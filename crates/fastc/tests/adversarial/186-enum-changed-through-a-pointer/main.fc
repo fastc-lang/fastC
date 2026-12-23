@@ -1,0 +1,19 @@
+enum T { A(i32), B, }
+
+fn flip(t: mref(T)) {
+    deref(t) = T_B;
+}
+
+@ensures(result == 1)
+fn f() -> i32 {
+    let t: T = T_A(1);
+    flip(addrm(t));
+    if is(t, T_A) {
+        return 1;
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return f();
+}

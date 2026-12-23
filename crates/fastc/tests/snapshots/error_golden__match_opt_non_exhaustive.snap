@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "non-exhaustive match on an `opt`: no arm for `none`", span: 111..118, src: "// RFC 0011: a match on an `opt` handles `some` and `none`.\nfn get(o: opt(i32)) -> i32 {\n    match o {\n        some(x) => {\n            return x;\n        }\n    }\n    return 0;\n}\n\nfn main() -> i32 {\n    return get(some(1));\n}\n", hint: Some("add the arm `none => { ... }`, or a final `_ => { ... }`"), file: None }

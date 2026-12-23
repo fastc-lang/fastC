@@ -239,6 +239,14 @@ fn stmt(s: &mut Stmt, elab: &Elaborations) {
                 block(b, elab);
             }
         }
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            expr(scrutinee, elab);
+            for arm in arms {
+                block(&mut arm.body, elab);
+            }
+        }
         Stmt::While { cond, body, .. } => {
             expr(cond, elab);
             block(body, elab);

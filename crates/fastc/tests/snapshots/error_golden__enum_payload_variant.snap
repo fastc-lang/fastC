@@ -1,5 +1,0 @@
----
-source: crates/fastc/tests/error_golden.rs
-expression: error_str
----
-Type { message: "variant `Text` of enum `Message` carries data, which fastC does not support", span: 60..69, src: "// #172: enum variants cannot carry data\nenum Message {\n    Text(i32),\n    Empty,\n}\n\nfn main() -> i32 {\n    let m: Message = Message_Empty;\n    discard(m);\n    return 0;\n}\n", hint: Some("enum variants must be plain names; to attach data, use a struct with a unit-enum tag field and the payload fields, or opt(T) / res(T, E). Data-carrying variants need an RFC (docs/rfcs/README.md)"), file: None }

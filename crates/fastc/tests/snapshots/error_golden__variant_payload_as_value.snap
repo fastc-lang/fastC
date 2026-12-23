@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "variant `Message_Text` carries data: build it with `Message_Text(...)`", span: 141..153, src: "// RFC 0011: a variant with data is built by calling it.\nenum Message {\n    Text(i32),\n    Empty,\n}\n\nfn main() -> i32 {\n    let m: Message = Message_Text;\n    discard(m);\n    return 0;\n}\n", hint: Some("`Message_Text` takes 1 value"), file: None }

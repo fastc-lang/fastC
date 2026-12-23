@@ -1,0 +1,15 @@
+enum Light {
+    Red(i32),
+    Amber,
+    Green,
+}
+
+@ensures(is(result, Light_Red) || is(result, Light_Amber))
+fn pass(l: Light) -> Light {
+    return l;
+}
+
+fn main() -> i32 {
+    discard(pass(Light_Amber));
+    return 0;
+}

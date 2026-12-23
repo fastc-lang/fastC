@@ -62,6 +62,10 @@ pub struct IntTy {
 impl IntTy {
     pub const I32: IntTy = IntTy::new(32, true);
 
+    /// The tag of an enum with payloads (RFC 0011): a `u32`, see
+    /// [`Ty::of_in`].
+    pub const TAG: IntTy = IntTy::new(32, false);
+
     /// `usize`.
     pub const USIZE: IntTy = IntTy {
         bits: 64,
@@ -143,6 +147,41 @@ impl Ty {
             _ => None,
         }
     }
+
+    /// [`Ty::of`], plus the enums with payloads in `enums` (RFC 0011),
+    /// modelled by their tag: a `u32` where variant `k` of `n` is `k`,
+    /// and every value from `n - 1` up is the last variant (see
+    /// [`tag_is`]). So every value VIR can give a tag denotes a variant,
+    /// and a model never shows a tag the C can't have.
+    pub fn of_in(
+        ty: &crate::ast::TypeExpr,
+        enums: Option<&std::collections::HashMap<String, crate::ast::EnumDecl>>,
+    ) -> Option<Ty> {
+        match ty {
+            crate::ast::TypeExpr::Named(n)
+                if enums
+                    .and_then(|e| e.get(n))
+                    .is_some_and(crate::typecheck::has_payload) =>
+            {
+                Some(Ty::Int(IntTy::TAG))
+            }
+            _ => Ty::of(ty),
+        }
+    }
+}
+
+/// `tag` holds variant `k` of an enum with `n` variants: `tag == k`, and
+/// for the last variant `tag >= n - 1` (see [`Ty::of_in`]).
+pub fn tag_is(tag: Expr, k: usize, n: usize) -> Expr {
+    if n <= 1 {
+        return Expr::Bool(true);
+    }
+    let op = if k + 1 >= n { CmpOp::Ge } else { CmpOp::Eq };
+    Expr::Cmp(
+        op,
+        Box::new(tag),
+        Box::new(Expr::Int(k.min(n - 1) as i128, IntTy::TAG)),
+    )
 }
 
 /// A variable. `name` is its SMT symbol, unique within the function.
@@ -444,6 +483,11 @@ pub struct Function {
     /// (#87): callee (mangled), clause index, and the clause over the
     /// callee's parameters and `result`.
     pub assumed: Vec<(String, usize, Expr)>,
+    /// Does the function model an enum tag (RFC 0011): a parameter,
+    /// `result`, local or `match` of an enum with payloads, a constructor
+    /// or `is(e, V)`? The tag is a plain `u32`, but the formal semantics
+    /// doesn't relate it to the enum yet (see `sexp::beyond_the_semantics`).
+    pub tags: bool,
     /// The elements of a slice `result`, when modelled (RFC 0012).
     pub result_elems: Option<Var>,
     /// The callees (mangled, sorted) whose calls keep every slice's
@@ -640,6 +684,9 @@ pub struct Ctx<'a> {
     /// For each function (mangled) whose `@ensures` a caller may assume
     /// after a direct call: the clauses, see [`CalleeEnsures`].
     pub callee_ensures: std::collections::HashMap<String, CalleeEnsures>,
+    /// Every enum, by canonical name: binders of a `match` take their
+    /// payload types from it (RFC 0011).
+    pub enums: std::collections::HashMap<String, crate::ast::EnumDecl>,
     /// The modelled return type of every function, by mangled name: the
     /// type lowering to C gives a direct call when it picks an overflow
     /// check (`Lower::infer_expr_type` reads the declared return type).
@@ -693,6 +740,7 @@ impl<'a> Ctx<'a> {
             len_accessors: Default::default(),
             prelude: Default::default(),
             alias_covered: Default::default(),
+            enums: Default::default(),
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
         ctx.alias_covered = collect_alias_covered(&file.items);
@@ -702,8 +750,9 @@ impl<'a> Ctx<'a> {
             &mut ctx.consts,
             &mut ctx.slice_consts,
         );
-        collect_returns(&file.items, &mut Vec::new(), &mut ctx.returns);
-        ctx.pure_fns = pure_functions(&file.items);
+        collect_enums(&file.items, &mut Vec::new(), &mut ctx.enums);
+        collect_returns(&file.items, &mut Vec::new(), &ctx.enums, &mut ctx.returns);
+        ctx.pure_fns = pure_functions(&file.items, &ctx.enums);
         let mut accessors = Default::default();
         collect_len_accessors(&file.items, &mut Vec::new(), &ctx, &mut accessors);
         ctx.len_accessors = accessors;
@@ -750,8 +799,21 @@ impl<'a> Ctx<'a> {
 /// The functions that never write memory (see [`Ctx::pure_fns`]), by
 /// mangled name: the greatest set closed under "its calls are all to
 /// members", found by removing offenders until none is left.
-fn pure_functions(items: &[crate::ast::Item]) -> std::collections::HashSet<String> {
+fn pure_functions(
+    items: &[crate::ast::Item],
+    enums: &std::collections::HashMap<String, crate::ast::EnumDecl>,
+) -> std::collections::HashSet<String> {
     use crate::ast::{Expr as E, Item, Stmt as S};
+    // A variant constructor (`E_V(..)`, RFC 0011) builds a value and
+    // writes no memory: it is not a callee.
+    let variants: std::collections::HashSet<String> = enums
+        .iter()
+        .flat_map(|(e, d)| {
+            d.variants
+                .iter()
+                .map(move |v| format!("{}_{}", e, v.name).replace("::", "__"))
+        })
+        .collect();
     fn collect<'i>(
         items: &'i [Item],
         path: &mut Vec<String>,
@@ -793,6 +855,11 @@ fn pure_functions(items: &[crate::ast::Item]) -> std::collections::HashSet<Strin
                     locals.push(name);
                     locals.extend(else_name.iter().map(String::as_str));
                 }
+                S::Match { arms, .. } => {
+                    for arm in arms {
+                        locals.extend(arm.pattern.kind.bound_names());
+                    }
+                }
                 S::For {
                     init: Some(crate::ast::ForInit::Assign { lhs, .. }),
                     step,
@@ -828,6 +895,9 @@ fn pure_functions(items: &[crate::ast::Item]) -> std::collections::HashSet<Strin
                         match lower::callee_name(callee) {
                             // A call through a local holds a function
                             // pointer: unknown.
+                            Some(c)
+                                if !locals.contains(&c.as_str())
+                                    && variants.contains(&c.replace("::", "__")) => {}
                             Some(c) if !locals.contains(&c.as_str()) => {
                                 callees.push(c.replace("::", "__"))
                             }
@@ -1015,16 +1085,42 @@ fn collect_len_accessors(
     }
 }
 
+/// Every enum declaration, by canonical name (`E`, `m::E`).
+fn collect_enums(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashMap<String, crate::ast::EnumDecl>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Enum(e) => {
+                let mut p = path.clone();
+                p.push(e.name.clone());
+                out.insert(p.join("::"), e.clone());
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_enums(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The modelled return types of non-generic functions, by mangled name.
 fn collect_returns(
     items: &[crate::ast::Item],
     path: &mut Vec<String>,
+    enums: &std::collections::HashMap<String, crate::ast::EnumDecl>,
     out: &mut std::collections::HashMap<String, Ty>,
 ) {
     for item in items {
         match item {
             crate::ast::Item::Fn(f) if f.generics.is_empty() => {
-                if let Some(t) = Ty::of(&f.return_type) {
+                if let Some(t) = Ty::of_in(&f.return_type, Some(enums)) {
                     let mut p = path.clone();
                     p.push(f.name.clone());
                     out.insert(p.join("__"), t);
@@ -1033,7 +1129,7 @@ fn collect_returns(
             crate::ast::Item::Mod(m) => {
                 if let Some(body) = &m.body {
                     path.push(m.name.clone());
-                    collect_returns(body, path, out);
+                    collect_returns(body, path, enums, out);
                     path.pop();
                 }
             }

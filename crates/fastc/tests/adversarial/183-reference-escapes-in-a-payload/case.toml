@@ -1,0 +1,9 @@
+attack = "Return a reference to a local wrapped in an enum variant, then take it back out with `match`."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#243", "#207"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["returns a reference to local `x`"]

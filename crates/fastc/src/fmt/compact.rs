@@ -142,6 +142,18 @@ impl Env {
                 }
                 Item::Enum(e) => {
                     self.plain_types.insert(e.name.clone());
+                    // A payload variant is called like a function
+                    // (RFC 0011): `E_V(cast(i64, 1))` is `E_V(1)`.
+                    if fns {
+                        for v in &e.variants {
+                            if let Some(payload) = &v.fields {
+                                self.fns.insert(
+                                    format!("{prefix}{}_{}", e.name, v.name),
+                                    (Some(payload.clone()), Some(TypeExpr::Named(e.name.clone()))),
+                                );
+                            }
+                        }
+                    }
                 }
                 Item::Opaque(o) => {
                     self.plain_types.insert(o.name.clone());
@@ -450,6 +462,23 @@ fn stmt(s: &mut Stmt, env: &mut Env) {
                 let bound = else_name.iter().map(|n| (n.clone(), TypeExpr::Infer));
                 env.scopes.push(bound.collect());
                 block(b, env);
+                env.scopes.pop();
+            }
+        }
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            expr(scrutinee, env);
+            for arm in arms {
+                // The binders hide outer locals, like an `if let`'s.
+                let bound = arm
+                    .pattern
+                    .kind
+                    .bound_names()
+                    .into_iter()
+                    .map(|n| (n.to_string(), TypeExpr::Infer));
+                env.scopes.push(bound.collect());
+                block(&mut arm.body, env);
                 env.scopes.pop();
             }
         }

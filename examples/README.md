@@ -14,6 +14,14 @@ This directory contains example programs demonstrating FastC features and patter
 |---|---|
 | [`frame/`](specs/frame/) | Since 1.4. One spec in `specs/frame.fcs` (with a refined type), two implementations bound with `@implements`, both proven at V3, and the `specs.lock` approval gate catching a weakened spec. |
 
+## Sum types and `match` (since 1.6)
+
+| Example | What it shows |
+|---|---|
+| [`sum_types.fc`](sum_types.fc) | Enum variants with payloads (structs, enums, `opt` / `res`, slices, an owning `Str`, a `Vec` of the enum itself), exhaustive `match`, `if let E_V(x) = e`, `is(e, E_V)`, matching through a reference, and releasing owning payloads by matching a value. |
+| [`expr_interpreter.fc`](expr_interpreter.fc) | A lexer, a recursive-descent parser into an arena (`Vec[Node]` with index children) and an evaluator for a small expression language with `let`; tokens, nodes, operators and errors are sum types. Its arithmetic helpers, including a `match` over operators, are proven at V3. |
+| [`selfhost-probe/lexer.fc`](selfhost-probe/lexer.fc) | A fastC lexer written in fastC (#233). `crates/fastc/tests/selfhost_probe.rs` checks that its token stream matches the compiler's Rust lexer on the prelude and several examples. |
+
 ## Tutorial Examples (`tutorials/`)
 
 A progressive series for learning FastC basics:

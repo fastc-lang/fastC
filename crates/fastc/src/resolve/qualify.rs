@@ -23,8 +23,8 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    Block, ConstExpr, ElseBranch, Expr, ExternItem, File, FnDecl, ForInit, ForStep, Item, Stmt,
-    TypeExpr,
+    Block, ConstExpr, ElseBranch, Expr, ExternItem, File, FnDecl, ForInit, ForStep, Item, Pattern,
+    PatternKind, Stmt, TypeExpr,
 };
 
 use super::scope::{SymbolKind, SymbolTable, fn_type};
@@ -38,6 +38,8 @@ pub struct Qualifications {
     types: HashMap<usize, String>,
     /// `ConstExpr::Ident` nodes (const initializers, `case` labels).
     consts: HashMap<usize, String>,
+    /// The variant of a `match` / `if let` pattern (RFC 0011).
+    patterns: HashMap<usize, String>,
 }
 
 fn addr<T>(node: &T) -> usize {
@@ -57,9 +59,13 @@ impl Qualifications {
         self.consts.insert(addr(node), canonical);
     }
 
+    pub(super) fn record_pattern(&mut self, node: &Pattern, canonical: String) {
+        self.patterns.insert(addr(node), canonical);
+    }
+
     /// Number of recorded rewrites.
     pub fn len(&self) -> usize {
-        self.exprs.len() + self.types.len() + self.consts.len()
+        self.exprs.len() + self.types.len() + self.consts.len() + self.patterns.len()
     }
 
     /// True when nothing needs rewriting.
@@ -131,8 +137,14 @@ impl Apply<'_> {
                         self.expr(pred);
                     }
                 }
-                Item::Enum(_) | Item::Opaque(_) | Item::Use(_) | Item::Impl(_) | Item::Trait(_) => {
+                Item::Enum(e) => {
+                    for v in &mut e.variants {
+                        for ty in v.fields.iter_mut().flatten() {
+                            self.ty(ty);
+                        }
+                    }
                 }
+                Item::Opaque(_) | Item::Use(_) | Item::Impl(_) | Item::Trait(_) => {}
             }
         }
     }
@@ -188,6 +200,20 @@ impl Apply<'_> {
                 self.block(then_block);
                 if let Some(b) = else_block {
                     self.block(b);
+                }
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.expr(scrutinee);
+                for arm in arms {
+                    if let Some(canonical) = self.quals.patterns.get(&addr(&arm.pattern))
+                        && let PatternKind::Variant { name, .. } = &mut arm.pattern.kind
+                    {
+                        *name = canonical.clone();
+                        self.applied += 1;
+                    }
+                    self.block(&mut arm.body);
                 }
             }
             Stmt::While {
@@ -277,7 +303,9 @@ impl Apply<'_> {
     fn expr(&mut self, e: &mut Expr) {
         if let Some(canonical) = self.quals.exprs.get(&addr(e)) {
             match e {
-                Expr::Ident { name, .. } | Expr::StructLit { name, .. } => {
+                Expr::Ident { name, .. }
+                | Expr::StructLit { name, .. }
+                | Expr::IsVariant { variant: name, .. } => {
                     *name = canonical.clone();
                     self.applied += 1;
                 }
@@ -307,7 +335,8 @@ impl Apply<'_> {
             Expr::Some { value, .. }
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
-            | Expr::Is { value, .. } => self.expr(value),
+            | Expr::Is { value, .. }
+            | Expr::IsVariant { value, .. } => self.expr(value),
             Expr::UnwrapOr { value, default, .. } => {
                 self.expr(value);
                 self.expr(default);

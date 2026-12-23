@@ -136,18 +136,24 @@ pub(crate) fn harmless_address(e: &ast::Expr, types: Option<&FnTypes>) -> bool {
         }
     }
     matches!(root, ast::Expr::Ident { .. })
-        && types
-            .get(root)
-            .is_some_and(|t| Ty::of(t).is_none() && !is_tagged(t) && !is_slice(t))
+        && types.get(root).is_some_and(|t| {
+            Ty::of(t).is_none() && !is_tagged(t) && !is_slice(t) && !types.is_data_enum(t)
+        })
 }
 
 /// The binding of a parameter or `result` of type `ty` held in `var_name`
 /// (with [`super::VARIANT_SUFFIX`] for an `opt` / `res`, and
 /// [`super::LEN_SUFFIX`] and [`super::ELEMS_SUFFIX`] for a slice). A
 /// slice's elements are modelled when `elems` (not in an `unsafe`
-/// function, where indexing is unchecked).
-fn param_binding(ty: &TypeExpr, var_name: String, elems: bool) -> Binding {
-    match Ty::of(ty) {
+/// function, where indexing is unchecked). An enum with payloads in
+/// `enums` is modelled by its tag (RFC 0011).
+fn param_binding(
+    ty: &TypeExpr,
+    var_name: String,
+    elems: bool,
+    enums: Option<&HashMap<String, ast::EnumDecl>>,
+) -> Binding {
+    match Ty::of_in(ty, enums) {
         Some(t) => Binding::Val(Var {
             name: var_name,
             ty: t,
@@ -209,6 +215,8 @@ pub struct Lowerer<'a> {
     result_tagged: bool,
     /// Is `result` a slice, modelled by its length (#155)?
     result_slice: bool,
+    /// Set when lowering models an enum tag (see [`super::Function::tags`]).
+    tags: std::cell::Cell<bool>,
     /// The elements of a slice `result` (RFC 0012).
     result_elems: Option<Var>,
     /// The elements of the slice the last lifted call returned, a fresh
@@ -587,6 +595,7 @@ pub fn lower_function_in(
         result_elems: None,
         pure_callees: Vec::new(),
         len_note: None,
+        tags: false,
     };
     let Some(types) = types else {
         return unmodelled("no type information for this function");
@@ -622,7 +631,12 @@ pub fn lower_function_in(
     let mut param_facts = Vec::new();
     let mut symbols = HashSet::new();
     for (index, p) in f.params.iter().enumerate() {
-        let binding = match param_binding(&p.ty, super::param_symbol(&p.name), !f.is_unsafe) {
+        let binding = match param_binding(
+            &p.ty,
+            super::param_symbol(&p.name),
+            !f.is_unsafe,
+            ctx.map(|c| &c.enums),
+        ) {
             b @ (Binding::Tag(_) | Binding::Slice(..)) => {
                 let (Binding::Tag(var) | Binding::Slice(var, _)) = &b else {
                     unreachable!()
@@ -737,6 +751,7 @@ pub fn lower_function_in(
         &f.return_type,
         super::RESULT_SYMBOL.to_string(),
         !f.is_unsafe,
+        ctx.map(|c| &c.enums),
     ) {
         Binding::Val(v) => Some(v),
         Binding::Tag(v) => {
@@ -784,6 +799,13 @@ pub fn lower_function_in(
         param_facts,
         abstracted,
         assumed: std::mem::take(&mut lw.assumed),
+        tags: f
+            .params
+            .iter()
+            .map(|p| &p.ty)
+            .chain(std::iter::once(&f.return_type))
+            .any(|t| lw.is_enum(t))
+            || lw.tags.get(),
         result_elems: lw.result_elems.clone(),
         pure_callees: std::mem::take(&mut lw.pure_callees).into_iter().collect(),
         len_note: f
@@ -931,7 +953,7 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
     for p in &f.params {
         scope.insert(
             p.name.clone(),
-            param_binding(&p.ty, super::param_symbol(&p.name), !f.is_unsafe),
+            param_binding(&p.ty, super::param_symbol(&p.name), !f.is_unsafe, None),
         );
     }
     let mut lw = Lowerer::new(types, f.is_unsafe, None, "");
@@ -960,6 +982,7 @@ pub fn params_stable(f: &FnDecl, types: Option<&FnTypes>) -> bool {
         && !scan.assigned.iter().any(|n| params.contains(n))
         && scan.names[f.params.len()..]
             .iter()
+            .chain(scan.binders.iter())
             .all(|n| !params.contains(n))
 }
 
@@ -993,6 +1016,10 @@ struct Scan<'s> {
     /// Does any expression take an address that is not a
     /// [`harmless_address`]?
     takes_address: bool,
+    /// The names `match` arms bind (RFC 0011). Each arm is its own scope,
+    /// in VIR and in the C (lowering restores its local types after an
+    /// arm), so arms may reuse a name, and a binder may shadow a `let`.
+    binders: Vec<&'s str>,
 }
 
 fn scan<'s>(f: &'s FnDecl, types: Option<&FnTypes>) -> Scan<'s> {
@@ -1011,10 +1038,19 @@ fn scan<'s>(f: &'s FnDecl, types: Option<&FnTypes>) -> Scan<'s> {
         });
     }
     assigned_in_block(&f.body, &mut assigned);
+    let mut binders = Vec::new();
+    for_each_stmt_in_block(&f.body, &mut |s| {
+        if let AStmt::Match { arms, .. } = s {
+            for arm in arms {
+                binders.extend(arm.pattern.kind.bound_names());
+            }
+        }
+    });
     Scan {
         names,
         assigned,
         takes_address,
+        binders,
     }
 }
 
@@ -1052,6 +1088,11 @@ fn assigned_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s str>) {
             assigned_in_block(then_block, out);
             if let Some(b) = else_block {
                 assigned_in_block(b, out);
+            }
+        }
+        AStmt::Match { arms, .. } => {
+            for arm in arms {
+                assigned_in_block(&arm.body, out);
             }
         }
         AStmt::While { body, .. } => assigned_in_block(body, out),
@@ -1102,14 +1143,21 @@ fn body_hazard(f: &FnDecl, types: &FnTypes) -> Option<String> {
     // `let ch = ...` in each branch, are the common case.
     let decls = declared_types(f);
     let mut seen = HashSet::new();
-    for n in scan.names {
-        if !seen.insert(n) && decls.get(n).copied().flatten().is_none() {
+    for n in &scan.names {
+        if !seen.insert(*n) && decls.get(n).copied().flatten().is_none() {
             return Some(format!(
                 "the name `{}` is declared more than once in the function, with different types \
                  or by an `if let`; rename one of them",
                 n
             ));
         }
+    }
+    if let Some(p) = scan
+        .binders
+        .iter()
+        .find(|b| f.params.iter().any(|p| p.name == **b))
+    {
+        return Some(format!("a `match` arm binds `{}`, a parameter's name", p));
     }
     None
 }
@@ -1181,6 +1229,15 @@ fn exprs_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s ast::Expr>, names: &mut Vec
                 Some(ElseBranch::Else(b)) => exprs_in_block(b, out, names),
                 Some(ElseBranch::ElseIf(s)) => exprs_in_stmt(s, out, names),
                 None => {}
+            }
+        }
+        // Binders are collected apart (see `Scan::binders`).
+        AStmt::Match {
+            scrutinee, arms, ..
+        } => {
+            out.push(scrutinee);
+            for arm in arms {
+                exprs_in_block(&arm.body, out, names);
             }
         }
         AStmt::IfLet {
@@ -1317,6 +1374,11 @@ fn for_each_stmt<'s>(s: &'s AStmt, f: &mut dyn FnMut(&'s AStmt)) {
                 for_each_stmt_in_block(b, f);
             }
         }
+        AStmt::Match { arms, .. } => {
+            for arm in arms {
+                for_each_stmt_in_block(&arm.body, f);
+            }
+        }
         AStmt::While { body, .. }
         | AStmt::For { body, .. }
         | AStmt::Defer { body, .. }
@@ -1355,6 +1417,7 @@ pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
         | E::Ok { value: operand, .. }
         | E::Err { value: operand, .. }
         | E::Is { value: operand, .. }
+        | E::IsVariant { value: operand, .. }
         | E::Field { base: operand, .. } => visit(operand, f),
         E::UnwrapOr { value, default, .. } => {
             visit(value, f);
@@ -1423,6 +1486,7 @@ impl<'a> Lowerer<'a> {
             mref_entry_lens: HashMap::new(),
             entry_clause: false,
             container_cur: HashMap::new(),
+            tags: std::cell::Cell::new(false),
         }
     }
 
@@ -1502,6 +1566,49 @@ impl<'a> Lowerer<'a> {
             }
             self.types.get(a).is_none_or(|t| may_mutate(t, prelude))
         })
+    }
+
+    /// [`Ty::of_in`] with the program's enums.
+    fn ty_of(&self, ty: &TypeExpr) -> Option<Ty> {
+        let t = Ty::of_in(ty, self.ctx.map(|c| &c.enums));
+        if t != Ty::of(ty) {
+            self.tags.set(true);
+        }
+        t
+    }
+
+    /// Is `ty` an enum with payloads, modelled by its tag?
+    fn is_enum(&self, ty: &TypeExpr) -> bool {
+        Ty::of_in(ty, self.ctx.map(|c| &c.enums)) != Ty::of(ty)
+    }
+
+    /// The index and the enum's variant count of the variant `e` builds:
+    /// a unit variant `E_W`, or a constructor call `E_V(..)`, of an enum
+    /// with payloads (RFC 0011). `None` for anything else (a local of
+    /// that name included).
+    fn variant_of(&self, e: &ast::Expr) -> Option<(usize, usize)> {
+        let name = match strip_parens(e) {
+            ast::Expr::Ident { name, .. } => name,
+            ast::Expr::Call { callee, .. } => match callee.as_ref() {
+                ast::Expr::Ident { name, .. } => name,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if self.lookup(name).is_some() {
+            return None;
+        }
+        self.variant_named(name)
+    }
+
+    /// The index and variant count of the variant named `name`, of an
+    /// enum with payloads.
+    fn variant_named(&self, name: &str) -> Option<(usize, usize)> {
+        self.tags.set(true);
+        let enums = &self.ctx?.enums;
+        let (owner, k, _) = crate::typecheck::find_variant(enums, name)?;
+        let decl = enums.get(owner)?;
+        crate::typecheck::has_payload(decl).then_some((k, decl.variants.len()))
     }
 
     /// The flow into a refined type at `value`'s span, if any.
@@ -1658,7 +1765,7 @@ impl<'a> Lowerer<'a> {
         if self.inert(e) {
             // The C still evaluates it, and checks its indexes (#88): a
             // value VIR models is evaluated, else only its bounds checks.
-            if self.types.get(e).is_some_and(|t| Ty::of(t).is_some()) {
+            if self.types.get(e).is_some_and(|t| self.ty_of(t).is_some()) {
                 let mut stmts = Vec::new();
                 if let Ok(v) = self.value(e, &mut stmts) {
                     out.extend(stmts);
@@ -1796,7 +1903,7 @@ impl<'a> Lowerer<'a> {
                     }
                     return Ok(());
                 }
-                match Ty::of(ty) {
+                match self.ty_of(ty) {
                     Some(t) => {
                         let var = self.fresh(name, t);
                         self.assign(&var, init, out)?;
@@ -1983,7 +2090,7 @@ impl<'a> Lowerer<'a> {
                 Ok(())
             }
             AStmt::GhostLet { name, ty, init, .. } => {
-                let lowered = Ty::of(ty).and_then(|t| {
+                let lowered = self.ty_of(ty).and_then(|t| {
                     let saved = self.lifted.take();
                     let v = self.expr(init).ok().filter(|v| v.ty() == t);
                     self.lifted = saved;
@@ -2053,6 +2160,19 @@ impl<'a> Lowerer<'a> {
                 r
             }
             AStmt::Switch { .. } => Err("`switch` is not modelled".into()),
+            AStmt::Match {
+                scrutinee,
+                arms,
+                if_let,
+                ..
+            } => {
+                // An `if let` without else may run no arm at all.
+                let exhaustive = !*if_let
+                    || arms
+                        .last()
+                        .is_some_and(|a| matches!(a.pattern.kind, ast::PatternKind::Wildcard));
+                self.lower_match(scrutinee, arms, exhaustive, out)
+            }
             AStmt::IfLet {
                 pattern,
                 name,
@@ -2119,6 +2239,132 @@ impl<'a> Lowerer<'a> {
                 Err("`break` / `continue` outside a modelled loop".into())
             }
         }
+    }
+
+    /// A `match` on an enum (RFC 0011). The scrutinee is evaluated for its
+    /// effects; which arm runs is an unknown choice (every arm stays
+    /// possible, an over-approximation: a proof holds, a counterexample
+    /// through it is inconclusive). Each binder is an unknown value of its
+    /// payload type.
+    fn lower_match(
+        &mut self,
+        scrutinee: &ast::Expr,
+        arms: &[ast::MatchArm],
+        exhaustive: bool,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), String> {
+        let scr_ty = self
+            .types
+            .get(scrutinee)
+            .cloned()
+            .ok_or("the `match` scrutinee has no recorded type")?;
+        self.tags.set(true);
+        let at = scrutinee.span().start;
+        // The arm runs by the scrutinee's tag when VIR models it (an enum
+        // with payloads, read by value); otherwise by an unknown choice.
+        let decl = self.ctx.and_then(|c| {
+            c.enums
+                .get(crate::typecheck::type_name_of(&scr_ty)?.as_str())
+        });
+        let modelled = self.ty_of(&scr_ty).is_some();
+        let tag = if modelled {
+            let mut stmts = Vec::new();
+            match self.value(scrutinee, &mut stmts) {
+                Ok(t) => {
+                    out.extend(stmts);
+                    Some(t)
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let tag = match tag {
+            Some(t) => t,
+            None => {
+                self.effect(scrutinee, out)?;
+                let choice = self.havoc(Ty::Int(IntTy::TAG), at, out);
+                self.abstracted.get_or_insert_with(|| {
+                    "which arm of a `match` runs is not modelled, so a model may take an arm \
+                     the value rules out"
+                        .to_string()
+                });
+                // Arm `i` runs when the choice is `i` (and, without an
+                // else, no arm when it is `n`).
+                let n = arms.len() + usize::from(!exhaustive);
+                let conds: Vec<Expr> = (0..arms.len())
+                    .map(|i| super::tag_is(Expr::Var(choice.clone()), i, n))
+                    .collect();
+                return self.lower_arms(arms, &scr_ty, conds, exhaustive, at, out);
+            }
+        };
+        // Arm conditions over the tag; `_` (and the last arm of an
+        // exhaustive match) takes the rest.
+        let n = decl.map_or(0, |d| d.variants.len());
+        let conds: Vec<Expr> = arms
+            .iter()
+            .map(|arm| match &arm.pattern.kind {
+                ast::PatternKind::Variant { name, .. } => self
+                    .variant_named(name)
+                    .map_or(Expr::Bool(false), |(k, n)| super::tag_is(tag.clone(), k, n)),
+                _ => Expr::Bool(true),
+            })
+            .collect();
+        let _ = n;
+        self.lower_arms(arms, &scr_ty, conds, exhaustive, at, out)
+    }
+
+    /// The arms of a `match`, arm `i` taken when `conds[i]` holds and no
+    /// earlier one did; when `exhaustive`, the last arm also when none
+    /// does.
+    fn lower_arms(
+        &mut self,
+        arms: &[ast::MatchArm],
+        scr_ty: &TypeExpr,
+        conds: Vec<Expr>,
+        exhaustive: bool,
+        at: usize,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(), String> {
+        let mut lowered: Vec<Vec<Stmt>> = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let mut body = Vec::new();
+            self.scopes.push(HashMap::new());
+            let binders = self
+                .ctx
+                .and_then(|c| crate::typecheck::binder_types(&c.enums, scr_ty, &arm.pattern.kind));
+            match binders {
+                Some(bs) => {
+                    for (n, t) in bs {
+                        self.bind_unknown(&n, &t, at, &mut body);
+                    }
+                }
+                None => {
+                    for n in arm.pattern.kind.bound_names() {
+                        self.bind(n, Binding::Opaque);
+                    }
+                }
+            }
+            let r = self.block(&arm.body, &mut body);
+            self.scopes.pop();
+            r?;
+            lowered.push(body);
+        }
+        // `if (choice == 0) { arm 0 } else if (choice == 1) ... else { last }`
+        let mut tail: Vec<Stmt> = if exhaustive {
+            lowered.pop().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for (body, cond) in lowered.into_iter().zip(conds).rev() {
+            tail = vec![Stmt::If {
+                cond,
+                then_: body,
+                else_: tail,
+            }];
+        }
+        out.extend(tail);
+        Ok(())
     }
 
     /// A loop, with or without invariants (#23, #94). The condition must
@@ -2370,7 +2616,7 @@ impl<'a> Lowerer<'a> {
     /// Bind `name`, of type `ty`, to an unknown value: the payload an
     /// `if let` binds (#137).
     fn bind_unknown(&mut self, name: &str, ty: &TypeExpr, at: usize, out: &mut Vec<Stmt>) {
-        let b = match Ty::of(ty) {
+        let b = match self.ty_of(ty) {
             Some(t) => Binding::Val(self.havoc(t, at, out)),
             None if is_tagged(ty) => Binding::Tag(self.havoc(Ty::Bool, at, out)),
             None if is_slice(ty) => {
@@ -2473,6 +2719,23 @@ impl<'a> Lowerer<'a> {
         if self.short_circuit > 0 {
             return Err("a call on the right of `&&` / `||` is not modelled".into());
         }
+        // A constructor `E_V(..)` (RFC 0011): its payload is evaluated for
+        // its calls and traps, and the value is the variant's tag.
+        if let Some((k, _)) = self.variant_of(e) {
+            for a in args {
+                self.payload(a)?;
+            }
+            let var = match dest {
+                Some(d) if d.ty == Ty::Int(IntTy::TAG) => d,
+                Some(_) => return Err("call result type does not match its destination".into()),
+                None => self.fresh("variant", Ty::Int(IntTy::TAG)),
+            };
+            self.lifted.as_mut().expect("lifting").push(Stmt::Assign {
+                var: var.clone(),
+                value: Expr::Int(k as i128, IntTy::TAG),
+            });
+            return Ok(Some(var));
+        }
         let callee = callee_name(callee).ok_or("indirect call")?;
         // A direct call to a fastC function (not through a local that
         // holds a function pointer): its signature's refinements apply,
@@ -2506,7 +2769,7 @@ impl<'a> Lowerer<'a> {
         let mut vargs = Vec::with_capacity(args.len());
         for a in args {
             let lowered = match self.types.get(a) {
-                Some(t) if Ty::of(t).is_some() => self.expr(a).ok(),
+                Some(t) if self.ty_of(t).is_some() => self.expr(a).ok(),
                 // An `opt` / `res` argument: its variant (#137).
                 Some(t) if is_tagged(t) => self.tag(a).ok(),
                 // A slice argument: its length (#155).
@@ -2529,7 +2792,7 @@ impl<'a> Lowerer<'a> {
                 None => return Err("a call argument is not modelled".into()),
             }
         }
-        let ret = self.types.get(e).and_then(|t| match Ty::of(t) {
+        let ret = self.types.get(e).and_then(|t| match self.ty_of(t) {
             Some(t) => Some(t),
             None if is_tagged(t) => Some(Ty::Bool),
             None if is_slice(t) => Some(Ty::Int(IntTy::USIZE)),
@@ -2904,9 +3167,24 @@ impl<'a> Lowerer<'a> {
                 }
                 None => match self.ctx.and_then(|c| c.consts.get(name)) {
                     Some(k) => k.clone(),
-                    None => return Err(format!("`{}` is not a parameter or local", name)),
+                    // A unit variant of an enum with payloads: its tag.
+                    None => match self.variant_named(name) {
+                        Some((k, _)) => Expr::Int(k as i128, IntTy::TAG),
+                        None => return Err(format!("`{}` is not a parameter or local", name)),
+                    },
                 },
             },
+            // `is(e, E_V)` (RFC 0011): a test of `e`'s tag.
+            E::IsVariant { value, variant, .. } => {
+                let (k, n) = self
+                    .variant_named(variant)
+                    .ok_or("`is` on an enum VIR does not model")?;
+                let t = self.expr(value)?;
+                if t.ty() != Ty::Int(IntTy::TAG) {
+                    return Err("`is` on a value VIR does not model as a tag".into());
+                }
+                super::tag_is(t, k, n)
+            }
             E::Unary { op, operand, .. } => {
                 let a = self.expr(operand)?;
                 match (op, a.ty()) {
@@ -3100,7 +3378,7 @@ impl<'a> Lowerer<'a> {
         };
         // Cross-check against the typechecker.
         if let Some(t) = self.types.get(e)
-            && Ty::of(t) != Some(lowered.ty())
+            && self.ty_of(t) != Some(lowered.ty())
         {
             return Err("type disagrees with the typechecker".into());
         }

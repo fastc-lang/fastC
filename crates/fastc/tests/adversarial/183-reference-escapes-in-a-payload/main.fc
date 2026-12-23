@@ -1,0 +1,20 @@
+enum Holder {
+    One(ref(i32)),
+    Nothing,
+}
+
+fn make() -> Holder {
+    let x: i32 = 7;
+    return Holder_One(addr(x));
+}
+
+fn main() -> i32 {
+    match make() {
+        Holder_One(r) => {
+            return deref(r);
+        }
+        Holder_Nothing => {
+            return 0;
+        }
+    }
+}

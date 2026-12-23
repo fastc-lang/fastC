@@ -757,7 +757,14 @@ impl<'a> Resolver<'a> {
         match item {
             Item::Fn(fn_decl) => self.resolve_fn(fn_decl),
             Item::Struct(struct_decl) => self.resolve_struct(struct_decl),
-            Item::Enum(_) => {} // Enum variants don't reference other names
+            // Payload types (RFC 0011) name other types.
+            Item::Enum(enum_decl) => {
+                for v in &enum_decl.variants {
+                    for ty in v.fields.iter().flatten() {
+                        self.resolve_type(ty);
+                    }
+                }
+            }
             Item::Const(const_decl) => self.resolve_const(const_decl),
             Item::Opaque(_) => {} // Opaque types don't reference other names
             Item::Extern(extern_block) => self.resolve_extern(extern_block),
@@ -1081,7 +1088,8 @@ impl<'a> Resolver<'a> {
             | Expr::Some { value: operand, .. }
             | Expr::Ok { value: operand, .. }
             | Expr::Err { value: operand, .. }
-            | Expr::Is { value: operand, .. } => self.check_contract_expr(operand, kind),
+            | Expr::Is { value: operand, .. }
+            | Expr::IsVariant { value: operand, .. } => self.check_contract_expr(operand, kind),
             Expr::UnwrapOr { value, default, .. } => {
                 let v = self.check_contract_expr(value, kind);
                 self.check_contract_expr(default, kind) && v
@@ -1204,6 +1212,35 @@ impl<'a> Resolver<'a> {
                         crate::ast::ElseBranch::ElseIf(if_stmt) => self.resolve_stmt(if_stmt),
                         crate::ast::ElseBranch::Else(block) => self.resolve_block(block),
                     }
+                }
+            }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                self.resolve_expr(scrutinee);
+                for arm in arms {
+                    if let crate::ast::PatternKind::Variant { name, .. } = &arm.pattern.kind
+                        && let Some(canonical) = self.resolve_variant(name, &arm.pattern.span)
+                        && canonical != *name
+                    {
+                        self.qualifications.record_pattern(&arm.pattern, canonical);
+                    }
+                    self.symbols.enter_scope();
+                    for bound in arm.pattern.kind.bound_names() {
+                        let symbol = Symbol {
+                            name: bound.to_string(),
+                            kind: SymbolKind::Variable,
+                            ty: TypeExpr::Void, // refined by the type checker
+                            span: arm.pattern.span.clone(),
+                        };
+                        if let Err(sym) = self.symbols.define(symbol) {
+                            self.error_redefinition(&sym.name, &sym.span);
+                        }
+                    }
+                    for stmt in &arm.body.stmts {
+                        self.resolve_stmt(stmt);
+                    }
+                    self.symbols.exit_scope();
                 }
             }
             Stmt::IfLet {
@@ -1381,6 +1418,35 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Resolve the variant name of a pattern or of `is(e, V)` (RFC 0011)
+    /// like an identifier; its canonical path, if it is a module item.
+    /// Whether it names a variant (of the right enum) is the type
+    /// checker's question.
+    fn resolve_variant(&mut self, name: &str, span: &Span) -> Option<String> {
+        let found = if name.contains("::") {
+            self.resolve_path(name)
+                .map(|(scope, sym)| (scope, sym.name))
+        } else {
+            self.symbols
+                .lookup_with_scope(name)
+                .map(|(scope, sym)| (scope, sym.name.clone()))
+        };
+        match found {
+            None => {
+                self.error_undefined(name, span);
+                None
+            }
+            Some((scope, leaf)) => {
+                if self.check_ambiguous(scope, &leaf, span) {
+                    return None;
+                }
+                let canonical = self.canonical_of(scope, &leaf).cloned()?;
+                self.check_private_at(scope, &leaf, &canonical, span);
+                Some(canonical)
+            }
+        }
+    }
+
     fn resolve_expr(&mut self, expr: &Expr) {
         match expr {
             Expr::IntLit { .. }
@@ -1468,6 +1534,18 @@ impl<'a> Resolver<'a> {
             }
             Expr::Is { value, .. } => {
                 self.resolve_expr(value);
+            }
+            Expr::IsVariant {
+                value,
+                variant,
+                span,
+            } => {
+                self.resolve_expr(value);
+                if let Some(canonical) = self.resolve_variant(variant, span)
+                    && canonical != *variant
+                {
+                    self.qualifications.record_expr(expr, canonical);
+                }
             }
             Expr::UnwrapOr { value, default, .. } => {
                 self.resolve_expr(value);

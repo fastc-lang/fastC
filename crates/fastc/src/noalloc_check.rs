@@ -142,6 +142,14 @@ fn walk_stmt_for_calls(stmt: &Stmt, out: &mut Vec<String>) {
                 walk_else_for_calls(e, out);
             }
         }
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            walk_expr_for_calls(scrutinee, out);
+            for arm in arms {
+                walk_block_for_calls(&arm.body, out);
+            }
+        }
         Stmt::IfLet {
             expr,
             then_block,
@@ -267,7 +275,8 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
         Expr::Some { value, .. }
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }
-        | Expr::Is { value, .. } => {
+        | Expr::Is { value, .. }
+        | Expr::IsVariant { value, .. } => {
             walk_expr_for_calls(value, out);
         }
         Expr::StructLit { fields, .. } => {

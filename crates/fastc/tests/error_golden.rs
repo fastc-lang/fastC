@@ -211,11 +211,53 @@ fn test_error_missing_struct_field() {
     );
 }
 
+// RFC 0011 (sum types and `match`, since 1.6).
+
 #[test]
-fn test_error_enum_payload_variant() {
+fn test_error_match_non_exhaustive() {
     test_error_snapshot(
-        "enum_payload_variant",
-        include_str!("errors/enum_payload_variant.fc"),
+        "match_non_exhaustive",
+        include_str!("errors/match_non_exhaustive.fc"),
+    );
+}
+
+#[test]
+fn test_error_match_wrong_arity() {
+    test_error_snapshot(
+        "match_wrong_arity",
+        include_str!("errors/match_wrong_arity.fc"),
+    );
+}
+
+#[test]
+fn test_error_match_move_out_of_ref() {
+    test_error_snapshot(
+        "match_move_out_of_ref",
+        include_str!("errors/match_move_out_of_ref.fc"),
+    );
+}
+
+#[test]
+fn test_error_match_opt_non_exhaustive() {
+    test_error_snapshot(
+        "match_opt_non_exhaustive",
+        include_str!("errors/match_opt_non_exhaustive.fc"),
+    );
+}
+
+#[test]
+fn test_error_enum_recursive_by_value() {
+    test_error_snapshot(
+        "enum_recursive_by_value",
+        include_str!("errors/enum_recursive_by_value.fc"),
+    );
+}
+
+#[test]
+fn test_error_variant_payload_as_value() {
+    test_error_snapshot(
+        "variant_payload_as_value",
+        include_str!("errors/variant_payload_as_value.fc"),
     );
 }
 

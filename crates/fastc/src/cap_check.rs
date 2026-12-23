@@ -204,6 +204,14 @@ fn walk_stmt(stmt: &Stmt, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
                 walk_else(e, ctx, errors, source);
             }
         }
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            walk_expr(scrutinee, ctx, errors, source);
+            for arm in arms {
+                walk_block(&arm.body, ctx, errors, source);
+            }
+        }
         Stmt::IfLet {
             expr,
             then_block,
@@ -354,7 +362,8 @@ fn walk_expr(expr: &Expr, ctx: Ctx, errors: &mut Vec<CompileError>, source: &str
         Expr::Some { value, .. }
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }
-        | Expr::Is { value, .. } => {
+        | Expr::Is { value, .. }
+        | Expr::IsVariant { value, .. } => {
             walk_expr(value, ctx, errors, source);
         }
         Expr::Closure { body, .. } => walk_block(body, ctx, errors, source),

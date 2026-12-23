@@ -1,6 +1,9 @@
 //! Statement parsing
 
-use crate::ast::{BinOp, Block, Case, ElseBranch, Expr, ForInit, ForStep, LetPattern, Stmt};
+use crate::ast::{
+    BinOp, Block, Case, ElseBranch, Expr, ForInit, ForStep, LetPattern, MatchArm, Pattern,
+    PatternKind, Stmt, Tag,
+};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -44,6 +47,12 @@ impl Parser<'_> {
             Token::Ident(word) if word == "ghost" && matches!(self.peek_at(1), Token::Let) => {
                 self.parse_ghost_let_stmt()
             }
+            // `match` is contextual (RFC 0011): `match e {` starts a match
+            // statement; anywhere else `match` is an ordinary name.
+            Token::Ident(word) if word == "match" => match self.try_parse_match_stmt()? {
+                Some(stmt) => Ok(stmt),
+                None => self.parse_expr_or_assign_stmt(),
+            },
             _ => self.parse_expr_or_assign_stmt(),
         }
     }
@@ -191,6 +200,19 @@ impl Parser<'_> {
         // Check for if-let
         if self.check(&Token::Let) {
             self.advance();
+            // `if let E_V(x, y) = e` / `if let E_W = e` (RFC 0011): a
+            // variant pattern. `if let x = unwrap_checked(e)` keeps its
+            // meaning.
+            if let Token::Ident(_) = self.current() {
+                let variant = match self.peek_at(1) {
+                    Token::LParen | Token::ColonColon => true,
+                    Token::Eq => !matches!(self.peek_at(2), Token::UnwrapChecked),
+                    _ => false,
+                };
+                if variant {
+                    return self.parse_if_let_variant(start);
+                }
+            }
             // `if let some(x) = e`, `if let ok(x) = e`, `if let err(x) = e`
             // (#137), or the original `if let x = unwrap_checked(e)`.
             let pattern = match self.current() {
@@ -293,6 +315,378 @@ impl Parser<'_> {
             else_block,
             span: start..end,
         })
+    }
+
+    /// `if let PATTERN = e { } [else { }]` with an enum-variant pattern
+    /// (RFC 0011), after `if let`: a [`Stmt::Match`] with `if_let` set,
+    /// whose else block is a final `_` arm.
+    fn parse_if_let_variant(&mut self, start: usize) -> Result<Stmt, CompileError> {
+        let pattern = self.parse_pattern()?;
+        if let PatternKind::Wildcard = pattern.kind {
+            return Err(CompileError::parse_with_hint(
+                "`if let _ = e` tests nothing",
+                pattern.span.clone(),
+                self.source,
+                "name a variant: `if let E_V(x) = e { ... }`",
+            ));
+        }
+        self.consume(&Token::Eq, "expected '=' in if-let")?;
+        let scrutinee = self.parse_expr_before_block()?;
+        let then_block = self.parse_block()?;
+        let mut arms = vec![MatchArm {
+            span: pattern.span.start..then_block.span.end,
+            pattern,
+            body: then_block,
+        }];
+        if self.check(&Token::Else) {
+            let else_start = self.current_span().start;
+            self.advance();
+            if self.check(&Token::If) {
+                return Err(CompileError::parse_with_hint(
+                    "an `if let` with a variant pattern can't be followed by `else if`",
+                    self.current_span(),
+                    self.source,
+                    "use `match e { ... }` with one arm per variant, or nest the `if` in the \
+                     else block",
+                ));
+            }
+            let body = self.parse_block()?;
+            arms.push(MatchArm {
+                pattern: Pattern {
+                    kind: PatternKind::Wildcard,
+                    span: else_start..else_start,
+                },
+                span: else_start..body.span.end,
+                body,
+            });
+        }
+        let end = self.previous_span().end;
+        Ok(Stmt::Match {
+            scrutinee,
+            arms,
+            if_let: true,
+            span: start..end,
+        })
+    }
+
+    /// At `match` (an identifier) at the start of a statement: parse a
+    /// match statement if `match` is followed by an expression and `{`,
+    /// else leave the position unchanged and return `None` (`match` is an
+    /// ordinary name there: `match = 1;`, `match(x);`).
+    fn try_parse_match_stmt(&mut self) -> Result<Option<Stmt>, CompileError> {
+        let saved = self.pos;
+        let start = self.current_span().start;
+        self.advance(); // `match`
+        if matches!(
+            self.current(),
+            Token::Eq | Token::Semi | Token::Dot | Token::ColonColon | Token::LBrace
+        ) {
+            self.pos = saved;
+            return Ok(None);
+        }
+        // A scrutinee is a bare condition (RFC 0010): no struct literal at
+        // its top level, and `match (e) {` is `match e {`.
+        let after_keyword = self.pos;
+        match self.parse_expr_before_block() {
+            Ok(_) if self.check(&Token::LBrace) => {}
+            _ => {
+                self.pos = saved;
+                return Ok(None);
+            }
+        }
+        self.pos = after_keyword;
+        let scrutinee = self.parse_condition()?;
+        self.consume(&Token::LBrace, "expected '{' to open the match")?;
+        let mut arms = Vec::new();
+        while !self.check(&Token::RBrace) && !self.is_at_end() {
+            let pattern = self.parse_pattern()?;
+            if !self.check(&Token::FatArrow) {
+                return Err(CompileError::parse_with_hint(
+                    "expected `=>` after the pattern of a match arm",
+                    self.current_span(),
+                    self.source,
+                    "a match arm is `PATTERN => { ... }`",
+                ));
+            }
+            self.advance();
+            if !self.check(&Token::LBrace) {
+                return Err(CompileError::parse_with_hint(
+                    "the body of a match arm must be a block",
+                    self.current_span(),
+                    self.source,
+                    "write `PATTERN => { ... }`; `match` is a statement, so to compute a \
+                     value assign it (or `return` it) in each arm",
+                ));
+            }
+            let body = self.parse_block()?;
+            if self.check(&Token::Comma) {
+                self.advance();
+            }
+            arms.push(MatchArm {
+                span: pattern.span.start..body.span.end,
+                pattern,
+                body,
+            });
+        }
+        self.consume(&Token::RBrace, "expected '}' to close the match")?;
+        let end = self.previous_span().end;
+        if arms.is_empty() {
+            return Err(CompileError::parse_with_hint(
+                "a match needs at least one arm",
+                start..end,
+                self.source,
+                "add one arm per variant: `E_V(x) => { ... }`",
+            ));
+        }
+        self.check_tag_arms(&arms)?;
+        Ok(Some(Stmt::Match {
+            scrutinee,
+            arms,
+            if_let: false,
+            span: start..end,
+        }))
+    }
+
+    /// A pattern (RFC 0011): `_`, a variant `E_V(x, _)` / `E_W` (a path),
+    /// or `some(x)` / `none` / `ok(v)` / `err(e)`.
+    fn parse_pattern(&mut self) -> Result<Pattern, CompileError> {
+        let start = self.current_span().start;
+        let kind = match self.current().clone() {
+            Token::Some | Token::Ok_ | Token::Err_ => {
+                let tag = match self.current() {
+                    Token::Some => Tag::Some,
+                    Token::Ok_ => Tag::Ok,
+                    _ => Tag::Err,
+                };
+                self.advance();
+                if !self.check(&Token::LParen) {
+                    return Err(CompileError::parse_with_hint(
+                        format!("`{}` holds a value: bind it", tag.keyword()),
+                        self.current_span(),
+                        self.source,
+                        format!(
+                            "write `{}(name)`, or `{}(_)` to ignore it",
+                            tag.keyword(),
+                            tag.keyword()
+                        ),
+                    ));
+                }
+                self.advance();
+                let binder = self.parse_binder()?;
+                self.consume(&Token::RParen, "expected ')' after the binder")?;
+                PatternKind::Tag {
+                    tag,
+                    binder: Some(binder),
+                }
+            }
+            Token::None => {
+                self.advance();
+                if self.check(&Token::LParen) {
+                    return Err(CompileError::parse_with_hint(
+                        "`none` holds no value",
+                        self.current_span(),
+                        self.source,
+                        "write the pattern as `none`",
+                    ));
+                }
+                PatternKind::Tag {
+                    tag: Tag::None,
+                    binder: None,
+                }
+            }
+            Token::Ident(first) => {
+                self.advance();
+                if first == "_" && !self.check(&Token::ColonColon) {
+                    PatternKind::Wildcard
+                } else {
+                    let mut name = first;
+                    while self.check(&Token::ColonColon) {
+                        self.advance();
+                        name.push_str("::");
+                        name.push_str(&self.expect_ident()?);
+                    }
+                    let binders = if self.check(&Token::LParen) {
+                        self.advance();
+                        if self.check(&Token::RParen) {
+                            return Err(CompileError::parse_with_hint(
+                                format!("`{}()` binds nothing", name),
+                                self.current_span(),
+                                self.source,
+                                format!(
+                                    "a variant without data is written `{}`, without parentheses",
+                                    name
+                                ),
+                            ));
+                        }
+                        let mut binders = vec![self.parse_binder()?];
+                        while self.check(&Token::Comma) {
+                            self.advance();
+                            if self.check(&Token::RParen) {
+                                break;
+                            }
+                            binders.push(self.parse_binder()?);
+                        }
+                        self.consume(&Token::RParen, "expected ')' after the pattern's binders")?;
+                        Some(binders)
+                    } else {
+                        None
+                    };
+                    PatternKind::Variant { name, binders }
+                }
+            }
+            _ => {
+                return Err(CompileError::parse_with_hint(
+                    "expected a pattern",
+                    self.current_span(),
+                    self.source,
+                    "a pattern is a variant (`E_V(x, _)`, `E_W`), `_`, `some(x)`, `none`, \
+                     `ok(v)` or `err(e)`; integers are matched with `switch`",
+                ));
+            }
+        };
+        let end = self.previous_span().end;
+        Ok(Pattern {
+            kind,
+            span: start..end,
+        })
+    }
+
+    /// A binder in a pattern: a name, or `_`. Patterns are one level deep.
+    fn parse_binder(&mut self) -> Result<String, CompileError> {
+        match self.current().clone() {
+            Token::Ident(name) => {
+                self.advance();
+                if self.check(&Token::LParen) || self.check(&Token::ColonColon) {
+                    return Err(CompileError::parse_with_hint(
+                        "patterns can't be nested",
+                        self.current_span(),
+                        self.source,
+                        "bind the payload to a name, and match on that name inside the arm",
+                    ));
+                }
+                Ok(name)
+            }
+            _ => Err(CompileError::parse_with_hint(
+                "expected a name or `_` to bind the payload to",
+                self.current_span(),
+                self.source,
+                "patterns bind payloads to names (`E_V(x)`) or ignore them (`E_V(_)`); \
+                 they can't contain literals or nested patterns: test those inside the arm",
+            )),
+        }
+    }
+
+    /// A match over `opt` / `res` patterns (`some(x)`, `none`, `ok(v)`,
+    /// `err(e)`) is checked here, from the patterns alone, since desugar
+    /// rewrites it to an `if let` before type checking: one family, each
+    /// variant at most once, `_` last and only if something is left, and
+    /// both variants covered.
+    fn check_tag_arms(&self, arms: &[MatchArm]) -> Result<(), CompileError> {
+        let tags: Vec<(Tag, &Pattern)> = arms
+            .iter()
+            .filter_map(|a| match &a.pattern.kind {
+                PatternKind::Tag { tag, .. } => Some((*tag, &a.pattern)),
+                _ => None,
+            })
+            .collect();
+        if tags.is_empty() {
+            return Ok(());
+        }
+        let err = |msg: String, span: &crate::lexer::Span, hint: &str| {
+            Err(CompileError::parse_with_hint(
+                msg,
+                span.clone(),
+                self.source,
+                hint.to_string(),
+            ))
+        };
+        let is_opt = tags[0].0.is_opt();
+        let (pos, neg) = if is_opt {
+            (Tag::Some, Tag::None)
+        } else {
+            (Tag::Ok, Tag::Err)
+        };
+        let mut seen: Vec<Tag> = Vec::new();
+        let mut wildcard = false;
+        for arm in arms {
+            if wildcard {
+                return err(
+                    "this arm is unreachable: the `_` arm before it matches everything".into(),
+                    &arm.pattern.span,
+                    "put `_` last, or remove it",
+                );
+            }
+            match &arm.pattern.kind {
+                PatternKind::Wildcard => wildcard = true,
+                PatternKind::Variant { name, .. } => {
+                    return err(
+                        format!(
+                            "`{}` is not a variant of `{}`",
+                            name,
+                            if is_opt { "opt" } else { "res" }
+                        ),
+                        &arm.pattern.span,
+                        if is_opt {
+                            "an `opt` is matched with `some(x)` and `none`"
+                        } else {
+                            "a `res` is matched with `ok(v)` and `err(e)`"
+                        },
+                    );
+                }
+                PatternKind::Tag { tag, .. } => {
+                    if tag.is_opt() != is_opt {
+                        return err(
+                            format!(
+                                "`{}` and `{}` patterns can't be mixed in one match",
+                                tags[0].0.keyword(),
+                                tag.keyword()
+                            ),
+                            &arm.pattern.span,
+                            "an `opt` is matched with `some(x)` and `none`, a `res` with \
+                             `ok(v)` and `err(e)`",
+                        );
+                    }
+                    if seen.contains(tag) {
+                        return err(
+                            format!("`{}` is matched twice", tag.keyword()),
+                            &arm.pattern.span,
+                            "remove one of the two arms",
+                        );
+                    }
+                    seen.push(*tag);
+                }
+            }
+        }
+        let covered = seen.contains(&pos) && seen.contains(&neg);
+        let last = &arms[arms.len() - 1].pattern;
+        if wildcard && covered {
+            return err(
+                format!(
+                    "this `_` arm is unreachable: `{}` and `{}` both have an arm",
+                    pos.keyword(),
+                    neg.keyword()
+                ),
+                &last.span,
+                "remove the `_` arm",
+            );
+        }
+        if !wildcard && !covered {
+            let missing = if seen.contains(&pos) { neg } else { pos };
+            let arm = match missing {
+                Tag::None => "none => { ... }".to_string(),
+                t => format!("{}(_) => {{ ... }}", t.keyword()),
+            };
+            return err(
+                format!(
+                    "non-exhaustive match on {}: no arm for `{}`",
+                    if is_opt { "an `opt`" } else { "a `res`" },
+                    missing.keyword()
+                ),
+                &tags[0].1.span,
+                &format!("add the arm `{}`, or a final `_ => {{ ... }}`", arm),
+            );
+        }
+        Ok(())
     }
 
     /// Parse a while statement

@@ -1,0 +1,9 @@
+attack = "Smuggle an `mref` past the no-alias rule inside an enum payload, next to another reference to the same local (RFC 0016 treated enums as holding nothing)."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#243", "#286"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]

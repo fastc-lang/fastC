@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "enum `Expr` contains itself by value (`Expr_Add` holds a `Expr`), so it has no finite size", span: 82..97, src: "// RFC 0011: an enum can't contain itself by value.\nenum Expr {\n    Num(i64),\n    Add(Expr, Expr),\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("keep the nodes in an arena (`Vec[Expr]`) and refer to them by index (`usize`), or hold a `Vec[Expr]`"), file: None }

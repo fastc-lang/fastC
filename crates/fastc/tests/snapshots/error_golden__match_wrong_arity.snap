@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "variant `Shape_Rect` holds 2 values, the pattern binds 1", span: 230..243, src: "// RFC 0011: a pattern binds one name (or `_`) per payload value.\nenum Shape {\n    Circle(i32),\n    Rect(i32, i32),\n}\n\nfn width(s: Shape) -> i32 {\n    match s {\n        Shape_Circle(r) => {\n            return r;\n        }\n        Shape_Rect(w) => {\n            return w;\n        }\n    }\n    return 0;\n}\n\nfn main() -> i32 {\n    return width(Shape_Circle(1));\n}\n", hint: Some("`Shape_Rect` holds (i32, i32); use `_` for a value you don't need"), file: None }

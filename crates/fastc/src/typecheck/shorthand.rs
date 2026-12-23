@@ -306,6 +306,20 @@ impl TypeChecker<'_> {
             }
         }
 
+        // Values of an enum with payloads are inspected, not compared
+        // (RFC 0011).
+        if matches!(op, BinOp::Eq | BinOp::Ne) && self.is_data_enum(&lhs_ty) {
+            self.error_with_hint(
+                format!(
+                    "values of `{}` can't be compared with `{}`: its variants carry data",
+                    lhs_ty,
+                    if op == BinOp::Eq { "==" } else { "!=" }
+                ),
+                span.clone(),
+                "test the variant with `is(e, E_V)`, or inspect it with `match`",
+            );
+        }
+
         match op {
             // Comparison operators return bool
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {

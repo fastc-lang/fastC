@@ -250,6 +250,14 @@ fn names_in_stmt(s: &Stmt, out: &mut HashSet<String>) {
                 None => {}
             }
         }
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            names_in_expr(scrutinee, out);
+            for arm in arms {
+                names_in_block(&arm.body, out);
+            }
+        }
         Stmt::IfLet {
             expr,
             then_block,
@@ -369,7 +377,8 @@ fn names_in_expr(e: &Expr, out: &mut HashSet<String>) {
         | Expr::Some { value: operand, .. }
         | Expr::Ok { value: operand, .. }
         | Expr::Err { value: operand, .. }
-        | Expr::Is { value: operand, .. } => names_in_expr(operand, out),
+        | Expr::Is { value: operand, .. }
+        | Expr::IsVariant { value: operand, .. } => names_in_expr(operand, out),
         Expr::Field { base, .. } => names_in_expr(base, out),
         Expr::At { base, index, .. } => {
             names_in_expr(base, out);
@@ -446,8 +455,17 @@ impl<'a, 'f> Walker<'a, 'f> {
                 if self.info.params.contains(n) {
                     return false;
                 }
-                if self.info.enums.contains_key(n) {
-                    return false;
+                // An enum writes through what its payloads can (RFC 0011);
+                // a unit enum holds nothing.
+                if let Some(e) = self.info.enums.get(n) {
+                    if !seen.insert(n.clone()) {
+                        return false;
+                    }
+                    return e
+                        .variants
+                        .iter()
+                        .flat_map(|v| v.fields.iter().flatten())
+                        .any(|t| self.writes_in(t, seen));
                 }
                 let Some(decl) = self.info.structs.get(n) else {
                     return true;
@@ -785,6 +803,39 @@ impl<'a, 'f> Walker<'a, 'f> {
                     None => {}
                 }
             }
+            Stmt::Match {
+                scrutinee, arms, ..
+            } => {
+                // A binder holds a copy of a payload (RFC 0011): what the
+                // enum reaches, and through a reference what the memory
+                // behind it holds.
+                let mut loans = self.value(scrutinee);
+                let t = self.ty(scrutinee).cloned();
+                if !matches!(t, Some(ref t) if !matches!(t, TypeExpr::Ref(_) | TypeExpr::Mref(_))) {
+                    let behind = self.value(&Expr::Deref {
+                        operand: Box::new(scrutinee.clone()),
+                        span: 0..0,
+                    });
+                    loans.extend(behind);
+                }
+                self.settle(None);
+                for arm in arms {
+                    let binders = t
+                        .as_ref()
+                        .and_then(|t| {
+                            crate::typecheck::binder_types(self.info.enums, t, &arm.pattern.kind)
+                        })
+                        .unwrap_or_else(|| {
+                            arm.pattern
+                                .kind
+                                .bound_names()
+                                .into_iter()
+                                .map(|n| (n.to_string(), TypeExpr::Infer))
+                                .collect()
+                        });
+                    self.arm_block(&binders, &loans, &arm.body);
+                }
+            }
             Stmt::IfLet {
                 name,
                 expr,
@@ -920,6 +971,24 @@ impl<'a, 'f> Walker<'a, 'f> {
             loop_stmt: None,
         });
         self.stmts(stmts);
+        self.frames.pop();
+        self.scopes.pop();
+    }
+
+    /// A `match` arm: its binders (an unknown type is `Infer`, which the
+    /// pass treats as able to hold anything), then its body.
+    fn arm_block(&mut self, binders: &[(String, TypeExpr)], loans: &Loans, b: &'f Block) {
+        self.scopes.push(Vec::new());
+        self.frames.push(Frame {
+            stmts: &b.stmts,
+            current: 0,
+            loop_stmt: None,
+        });
+        for (name, ty) in binders {
+            let ty = (*ty != TypeExpr::Infer).then_some(ty);
+            self.declare(name, ty, loans.clone());
+        }
+        self.stmts(&b.stmts);
         self.frames.pop();
         self.scopes.pop();
     }
@@ -1094,7 +1163,9 @@ impl<'a, 'f> Walker<'a, 'f> {
                 self.value(rhs);
                 Loans::new()
             }
-            Expr::Unary { operand, .. } | Expr::Is { value: operand, .. } => {
+            Expr::Unary { operand, .. }
+            | Expr::Is { value: operand, .. }
+            | Expr::IsVariant { value: operand, .. } => {
                 self.value(operand);
                 Loans::new()
             }
@@ -1440,6 +1511,7 @@ fn stmt_span(s: &Stmt) -> Span {
         | Stmt::Assign { span, .. }
         | Stmt::If { span, .. }
         | Stmt::IfLet { span, .. }
+        | Stmt::Match { span, .. }
         | Stmt::While { span, .. }
         | Stmt::For { span, .. }
         | Stmt::Switch { span, .. }

@@ -180,25 +180,268 @@ fn color_code(c: Color) -> i32 {
 
 ### Enums with Data
 
-Enum variants cannot carry data. A variant such as `Text(i32)` is an
-error: there is no syntax to construct or match one (before 1.4 the
-parser accepted it and the generated C did not compile,
-[#172](https://github.com/fastc-lang/fastC/issues/172)). Use unit enums,
-and `opt(T)` / `res(T, E)` or a struct with a tag field for data.
-Data-carrying variants would be a language change, through an
-[RFC](https://github.com/fastc-lang/fastC/tree/main/docs/rfcs).
+Since 1.6 (unreleased) a variant can carry data: a list of payload types
+in parentheses ([RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md)).
+A payload variant is built by calling it, `E_V(a, b)`; a variant without
+data is still the value `E_W`. A value is inspected with
+[`match`](#match), which must handle every variant, with
+[`if let`](#if-let-with-a-variant), or with [`is(e, E_V)`](#is):
 
-<!-- doc-test: expect-error "variant `Text` of enum `Message` carries data" -->
 ```fastc
-enum Message {
-    Text(i32),
+enum Shape {
+    Circle(i32),
+    Rect(i32, i32),
     Empty,
+}
+
+fn area(s: Shape) -> i32 {
+    match s {
+        Shape_Circle(r) => {
+            return (3 * (r * r));
+        }
+        Shape_Rect(w, h) => {
+            return (w * h);
+        }
+        Shape_Empty => {
+            return 0;
+        }
+    }
+}
+
+fn main() -> i32 {
+    let a: i32 = area(Shape_Rect(2, 3));
+    let b: i32 = area(Shape_Empty);
+    return (a + b) - 6;
+}
+```
+
+A payload can be any value type: integers, floats, `bool`, structs, other
+enums, `opt` / `res`, references and slices, and owning types such as
+`Str` or `Vec[T]`. It can't be `void` or an array by value. Enums are not
+generic, and `@repr` only applies to enums without data.
+
+#### Recursive data: arenas
+
+An enum can't contain itself by value: `Add(Expr, Expr)` would have no
+finite size, and is rejected. Keep the nodes in a `Vec` (an *arena*) and
+refer to them by index. Nodes stay plain values, the whole tree is
+released with one call, and each node has a stable integer ID for side
+tables:
+
+<!-- doc-test: expect-error "contains itself by value" -->
+```fastc
+enum Expr {
+    Num(i64),
+    Add(Expr, Expr),
 }
 
 fn main() -> i32 {
     return 0;
 }
 ```
+
+```fastc
+enum Expr {
+    Num(i64),
+    Add(usize, usize),
+    Neg(usize),
+}
+
+fn eval(nodes: ref(Vec[Expr]), i: usize, depth: i32) -> i64 {
+    if (depth > 64) {
+        return cast(i64, 0);
+    }
+    if (i >= vec::len(nodes)) {
+        return cast(i64, 0);
+    }
+    match vec::get(nodes, i) {
+        Expr_Num(n) => {
+            return n;
+        }
+        Expr_Add(a, b) => {
+            let l: i64 = eval(nodes, a, depth + 1);
+            let r: i64 = eval(nodes, b, depth + 1);
+            if ((l > cast(i64, 1000000)) || (r > cast(i64, 1000000))) {
+                return cast(i64, 0);
+            }
+            if ((l < cast(i64, -1000000)) || (r < cast(i64, -1000000))) {
+                return cast(i64, 0);
+            }
+            return (l + r);
+        }
+        Expr_Neg(a) => {
+            let v: i64 = eval(nodes, a, depth + 1);
+            if ((v > cast(i64, 1000000)) || (v < cast(i64, -1000000))) {
+                return cast(i64, 0);
+            }
+            return -v;
+        }
+    }
+}
+
+fn main() -> i32 {
+    let nodes: Vec[Expr] = vec::new(Expr_Num(cast(i64, 0)));
+    vec::push(addrm(nodes), Expr_Num(cast(i64, 2)));
+    vec::push(addrm(nodes), Expr_Num(cast(i64, 40)));
+    vec::push(addrm(nodes), Expr_Add(cast(usize, 0), cast(usize, 1)));
+    let v: i64 = eval(addr(nodes), cast(usize, 2), 0);
+    vec::release(addrm(nodes));
+    return cast(i32, v - cast(i64, 42));
+}
+```
+
+A payload may also hold a `Vec` of its own enum (`Items(Vec[Value])`):
+the `Vec` holds a pointer, so the size is finite.
+
+### Match
+
+`match e { PATTERN => { ... } ... }` runs the arm whose pattern matches.
+A pattern is a variant with one name (or `_`) per payload value,
+`E_V(x, _)`; a variant without data, `E_W`; or `_`, which matches
+anything and must come last. Patterns are one level deep: test a nested
+value inside the arm.
+
+Every `match` is **exhaustive**: each variant needs exactly one arm, or a
+final `_` arm covers what is left. A missing variant is a compile error
+that lists the arms to add:
+
+<!-- doc-test: expect-error "non-exhaustive match on `Shape`" -->
+```fastc
+enum Shape {
+    Circle(i32),
+    Rect(i32, i32),
+    Empty,
+}
+
+fn area(s: Shape) -> i32 {
+    match s {
+        Shape_Circle(r) => {
+            return r;
+        }
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return area(Shape_Empty);
+}
+```
+
+A `_` arm when every variant already has one is an error too, so that a
+variant added later is not silently swallowed: prefer listing every
+variant. `match` also works on enums without data and on `opt` / `res`
+(`some(x)`, `none`, `ok(v)`, `err(e)`), with the same rule:
+
+```fastc
+fn first_or(v: opt(i32), d: i32) -> i32 {
+    match v {
+        some(x) => {
+            return x;
+        }
+        none => {
+            return d;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return first_or(none(i32), 0);
+}
+```
+
+`match` is a statement. To compute a value, assign it in each arm or
+`return` from each arm. The scrutinee is evaluated once; parentheses
+around it are optional (`match e {` and `match (e) {`). `break` and
+`continue` in an arm apply to the enclosing loop. Integers are matched
+with [`switch`](control-flow.md#switch-statements).
+
+**Binders are copies.** Each name in a pattern is a new local holding a
+copy of that payload value. When a payload owns memory (a `Str`, a `Vec`),
+binding it *moves* it out of the matched value
+([heap ownership](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0008-heap-ownership.md)):
+matching a local consumes it in that arm, and matching through a
+reference may not bind it (write `_` instead):
+
+<!-- doc-test: expect-error "cannot move a `Str` value out of memory behind a reference" -->
+```fastc
+enum Tok {
+    Ident(Str),
+    Num(i64),
+}
+
+fn is_ident(t: ref(Tok)) -> bool {
+    match t {
+        Tok_Ident(name) => {
+            discard(addr(name));
+            return true;
+        }
+        Tok_Num(_) => {
+            return false;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+Matching through a reference is fine for payloads that own nothing
+(`match p { Tok_Num(n) => ... }` with `p: ref(Tok)`), and `Tok_Ident(_)`
+binds nothing.
+
+### If let with a variant
+
+`if let E_V(x, y) = e { ... } else { ... }` runs the first block when `e`
+holds `E_V`; the else block is optional and there is no exhaustiveness
+rule:
+
+```fastc
+enum Shape {
+    Circle(i32),
+    Rect(i32, i32),
+}
+
+fn width(s: Shape) -> i32 {
+    if let Shape_Rect(w, _) = s {
+        return w;
+    } else {
+        return 0;
+    }
+}
+
+fn main() -> i32 {
+    return width(Shape_Rect(4, 2)) - 4;
+}
+```
+
+### Is
+
+`is(e, E_V)` is a `bool`: does `e` hold variant `E_V`? It names the
+variant without its payload, and can be used in contracts:
+
+```fastc
+enum Tok {
+    Num(i64),
+    Eof,
+}
+
+@ensures(is(result, Tok_Eof))
+fn end() -> Tok {
+    return Tok_Eof;
+}
+
+fn main() -> i32 {
+    if (is(end(), Tok_Num)) {
+        return 1;
+    }
+    return 0;
+}
+```
+
+Values of an enum with data can't be compared with `==` (the payload
+might be a float or a `Str`); use `match` or `is`. (`is` is contextual: a
+program that defines its own function `is` calls that.)
 
 ## Examples
 
@@ -323,10 +566,47 @@ typedef enum Color {
 } Color;
 ```
 
+An enum with data is a tagged union with an explicit tag enum and one
+constructor function per variant (the `fc_` names belong to the
+compiler):
+
+```fastc
+enum Shape {
+    Circle(i32),
+    Rect(i32, i32),
+    Empty,
+}
+```
+
+```c
+typedef enum fc_tag_Shape {
+    fc_tag_Shape_Circle,
+    fc_tag_Shape_Rect,
+    fc_tag_Shape_Empty
+} fc_tag_Shape;
+
+typedef struct Shape {
+    fc_tag_Shape tag;
+    union {
+        struct { int32_t _0; } Circle;
+        struct { int32_t _0; int32_t _1; } Rect;
+    } as;
+} Shape;
+
+Shape Shape_Rect(int32_t _0, int32_t _1) {
+    return ((Shape){ .tag = fc_tag_Shape_Rect, .as.Rect._0 = _0, .as.Rect._1 = _1 });
+}
+```
+
+A `match` becomes an `if` / `else if` chain on `tag`, reading the payload
+of the arm's variant only.
+
 ## Best Practices
 
 1. **Use structs for related data** - Group fields that belong together
-2. **Use enums for fixed choices** - State machines, options, error codes
+2. **Use enums for fixed choices** - State machines, options, error codes;
+   give a variant data when the choices carry different values, and
+   `match` it so the compiler checks every case
 3. **Use `@repr(C)` for FFI** - When interfacing with C code
 4. **Keep structs small** - Large structs are expensive to copy
 5. **Pass large structs by reference** - Use `ref(T)` or `mref(T)`

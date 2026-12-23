@@ -13,12 +13,14 @@ mod moves;
 mod noalias;
 mod safety;
 mod shorthand;
+mod sumtypes;
 mod table;
 
 pub use context::*;
 pub(crate) use contracts::literal_value;
 pub use safety::*;
 pub(crate) use shorthand::mentions as mentions_any;
+pub(crate) use sumtypes::{binder_types, find_variant, has_payload};
 pub use table::{FnTypes, TypeTable};
 
 use crate::ast::{
@@ -215,7 +217,15 @@ impl<'a> TypeChecker<'a> {
     /// empty table behind. Verification reads it; lowering still infers
     /// its own C types.
     pub fn take_types(&mut self) -> TypeTable {
-        std::mem::take(&mut self.types)
+        let data_enums = self
+            .enum_decls
+            .iter()
+            .filter(|(_, d)| has_payload(d))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let mut types = std::mem::take(&mut self.types);
+        types.set_data_enums(data_enums);
+        types
     }
 
     pub fn check(&mut self, file: &File) -> Result<(), CompileError> {
@@ -244,6 +254,7 @@ impl<'a> TypeChecker<'a> {
             let info = moves::OwnInfo {
                 structs: &self.struct_decls,
                 drops: &self.drop_types,
+                enums: &self.enum_decls,
             };
             let found = moves::check_generic_calls(
                 &mut self.copies,
@@ -326,14 +337,21 @@ impl<'a> TypeChecker<'a> {
                     self.reject_array_types(&field.ty, &field.span);
                 }
             }
-            Item::Enum(enum_decl) => self.reject_payload_variants(enum_decl),
+            Item::Enum(enum_decl) => {
+                let name = if self.module_path.is_empty() {
+                    enum_decl.name.clone()
+                } else {
+                    format!("{}::{}", self.module_path.join("::"), enum_decl.name)
+                };
+                self.check_enum(enum_decl, &name, false);
+            }
             Item::Const(const_decl) => self.check_const(const_decl),
             Item::Opaque(_) => {}
             Item::Extern(extern_block) => {
                 // Validate FFI types in extern signatures
                 for extern_item in &extern_block.items {
                     if let ExternItem::Enum(enum_decl) = extern_item {
-                        self.reject_payload_variants(enum_decl);
+                        self.check_enum(enum_decl, &enum_decl.name, true);
                     }
                     if let ExternItem::Fn(proto) = extern_item {
                         // Check return type
@@ -351,28 +369,6 @@ impl<'a> TypeChecker<'a> {
             Item::Mod(mod_decl) => self.check_mod(mod_decl),
             Item::Impl(_) | Item::Trait(_) => {} // Desugared away before typecheck.
             Item::TypeAlias(alias) => self.check_type_alias(alias),
-        }
-    }
-
-    /// Enum variants that carry data (`Text(i32)`) are rejected (#172):
-    /// there is no expression that constructs one and no pattern that
-    /// reads its payload, and the C emitted for such an enum did not
-    /// declare its variants. Data-carrying variants are a language
-    /// change and need an RFC.
-    fn reject_payload_variants(&mut self, enum_decl: &EnumDecl) {
-        for variant in &enum_decl.variants {
-            if variant.fields.is_some() {
-                self.error_with_hint(
-                    format!(
-                        "variant `{}` of enum `{}` carries data, which fastC does not support",
-                        variant.name, enum_decl.name
-                    ),
-                    variant.span.clone(),
-                    "enum variants must be plain names; to attach data, use a struct with a \
-                     unit-enum tag field and the payload fields, or opt(T) / res(T, E). \
-                     Data-carrying variants need an RFC (docs/rfcs/README.md)",
-                );
-            }
         }
     }
 
@@ -578,6 +574,7 @@ impl<'a> TypeChecker<'a> {
             let info = moves::OwnInfo {
                 structs: &self.struct_decls,
                 drops: &self.drop_types,
+                enums: &self.enum_decls,
             };
             let empty = HashSet::new();
             let receivers = self.by_value_receivers.get(&name).unwrap_or(&empty);
@@ -790,6 +787,13 @@ impl<'a> TypeChecker<'a> {
                 }
             }
 
+            Stmt::Match {
+                scrutinee,
+                arms,
+                if_let,
+                span,
+            } => self.check_match(scrutinee, arms, *if_let, span),
+
             Stmt::While {
                 cond,
                 body,
@@ -907,7 +911,16 @@ impl<'a> TypeChecker<'a> {
                 let expr_ty = self.infer_expr(expr);
 
                 // Switch must be on integer or enum type
-                if !self.is_integer(&expr_ty) && !matches!(expr_ty, TypeExpr::Named(_)) {
+                if self.is_data_enum(&expr_ty) {
+                    self.error_with_hint(
+                        format!(
+                            "`switch` can't inspect `{}`: its variants carry data",
+                            expr_ty
+                        ),
+                        expr.span(),
+                        "use `match e { E_V(x) => { ... } ... }`",
+                    );
+                } else if !self.is_integer(&expr_ty) && !matches!(expr_ty, TypeExpr::Named(_)) {
                     self.error(
                         format!(
                             "switch expression must be integer or enum, got `{}`",
@@ -1295,6 +1308,12 @@ impl<'a> TypeChecker<'a> {
                 let Some(sym) = sym else {
                     return TypeExpr::Void; // Error already reported during resolution
                 };
+                if sym.kind == SymbolKind::Constant
+                    && self.callee_span.as_ref() != Some(span)
+                    && let Some(ty) = self.check_variant_value(name, span)
+                {
+                    return ty;
+                }
                 if matches!(sym.kind, SymbolKind::Function { variadic: true, .. })
                     && self.callee_span.as_ref() != Some(span)
                 {
@@ -1401,6 +1420,13 @@ impl<'a> TypeChecker<'a> {
                     }
                     // Fall through to the regular Field error path if the
                     // receiver type is not a struct or bounded type-param.
+                }
+
+                // `E_V(a, b)`: a variant constructor (RFC 0011).
+                if let Expr::Ident { name, .. } = callee.as_ref()
+                    && let Some(ty) = self.check_constructor(name, callee, args, span)
+                {
+                    return ty;
                 }
 
                 // Detect generic callees: look the identifier up directly so
@@ -1870,6 +1896,15 @@ impl<'a> TypeChecker<'a> {
                 }
                 // We don't know the ok type, use void as placeholder
                 TypeExpr::Res(Box::new(TypeExpr::Void), Box::new(inner_ty))
+            }
+
+            Expr::IsVariant {
+                value,
+                variant,
+                span,
+            } => {
+                self.check_is_variant(value, variant, span);
+                TypeExpr::Primitive(PrimitiveType::Bool)
             }
 
             Expr::Is { tag, value, span } => {

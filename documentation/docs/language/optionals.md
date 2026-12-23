@@ -54,8 +54,10 @@ fn main() -> i32 {
 
 The older spelling `if let value = unwrap_checked(maybe_value) { ... }`
 means the same and still works (it was the only form before 1.3).
-`if let value = maybe_value` without `some(...)` is a parse error, and
-there is no `match` on optionals. A struct literal can't follow `=`
+`if let value = maybe_value` without `some(...)` is a parse error. Since
+1.6 (unreleased) `match` reads an optional too, and must handle both
+cases: `match o { some(v) => { ... } none => { ... } }` (see
+[Match](structs-enums.md#match)). A struct literal can't follow `=`
 directly (its `{` would open the block): write `(P { ... })`.
 
 ### Example: Safe Division

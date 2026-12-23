@@ -203,16 +203,49 @@ fn doc_type(module: Option<&str>, s: &StructDecl) -> DocType {
 }
 
 fn doc_enum(module: Option<&str>, e: &EnumDecl) -> DocType {
-    let names: Vec<&str> = e.variants.iter().map(|v| v.name.as_str()).collect();
-    let variants: Vec<String> = names.iter().map(|v| format!("{}_{}", e.name, v)).collect();
+    // A variant with data shows its payload types (RFC 0011).
+    let names: Vec<String> = e
+        .variants
+        .iter()
+        .map(|v| match &v.fields {
+            Some(f) => format!(
+                "{}({})",
+                v.name,
+                f.iter()
+                    .map(|t| t.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None => v.name.clone(),
+        })
+        .collect();
+    let variants: Vec<String> = e
+        .variants
+        .iter()
+        .map(|v| format!("{}_{}", e.name, v.name))
+        .collect();
     let mut doc = e.doc_comments.clone();
     if !doc.is_empty() {
         doc.push(String::new());
     }
-    doc.push(format!(
-        "Variants are written `{}` (compare with `==`).",
-        variants.join("`, `")
-    ));
+    if e.variants.iter().any(|v| v.fields.is_some()) {
+        doc.push(format!(
+            "Variants are written `{}`: build one with `{}(...)`, inspect it with `match` or \
+             `is(e, {})`.",
+            variants.join("`, `"),
+            variants[e
+                .variants
+                .iter()
+                .position(|v| v.fields.is_some())
+                .unwrap_or(0)],
+            variants[0]
+        ));
+    } else {
+        doc.push(format!(
+            "Variants are written `{}` (compare with `==`).",
+            variants.join("`, `")
+        ));
+    }
     DocType {
         path: match module {
             Some(m) => format!("{}::{}", m, e.name),
@@ -324,11 +357,22 @@ const BUILTINS: &[(&str, &str)] = &[
         "unwrap_checked",
         "`if let v = unwrap_checked(o) { }` is the 1.0 form of `if let some(v) = o { }`",
     ),
+    (
+        "match",
+        "`match e { E_V(x, _) => { } E_W => { } }`: an exhaustive match on an enum, \
+         `opt` (`some(x)` / `none`) or `res` (`ok(v)` / `err(e)`); since 1.6",
+    ),
+    (
+        "is",
+        "`is(e, E_V)`: bool, the enum value `e` holds variant `E_V`; since 1.6",
+    ),
 ];
 
 const BUILTIN_NOTE: &str = "Builtins for `opt` / `res` (syntax, not in any module): \
 `some(x)`, `none(T)`, `ok(x)`, `err(e)`, `is_some`, `is_none`, `is_ok`, `is_err`, \
-`unwrap_or(x, d)`, and `if let some(v) = o { }` / `if let ok(v) = r { } else err(e) { }`.";
+`unwrap_or(x, d)`, and `if let some(v) = o { }` / `if let ok(v) = r { } else err(e) { }`. \
+Since 1.6, `match` on an enum, `opt` or `res` (exhaustive), enum variants with data \
+(`E_V(x)`), `if let E_V(x) = e { }` and `is(e, E_V)`.";
 
 const USAGE: &str = "Call a function as `module::name(...)`, or import it with \
 `use module::name;` at the top of the file. A function that takes a `ref(Cap*)` \

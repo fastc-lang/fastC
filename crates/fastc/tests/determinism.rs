@@ -127,3 +127,30 @@ fn test_determinism_complex_program() {
         "#,
     );
 }
+
+#[test]
+fn test_determinism_slice_constants_and_sum_types() {
+    // The static buffers of `bytes("...")` constants are numbered in
+    // constant-name order, not hash-map order; enums with payloads emit
+    // their tag enums, unions and constructors in a fixed order (RFC 0011).
+    let source = r#"
+const ZED: slice(u8) = bytes("zed");
+const ALPHA: slice(u8) = bytes("alpha");
+const MID: slice(u8) = bytes("mid");
+const OMEGA: slice(u8) = bytes("omega");
+enum Tok { Word(usize), Punct(u8), Eof, }
+enum Node { Leaf(i64), Pair(usize, usize), }
+fn main() -> i32 {
+    let t: Tok = Tok_Word(ZED.len + ALPHA.len + MID.len + OMEGA.len);
+    match t {
+        Tok_Word(n) => { return cast(i32, n) - 16; }
+        Tok_Punct(_) => { return 1; }
+        Tok_Eof => { return 2; }
+    }
+}
+"#;
+    let first = compile(source, "test.fc").expect("compiles");
+    for _ in 0..8 {
+        assert_eq!(compile(source, "test.fc").expect("compiles"), first);
+    }
+}

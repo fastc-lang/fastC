@@ -7,7 +7,9 @@
 //! outer ones), struct fields holding references, stores through an
 //! `mref` parameter and through calls (`set(q, r)`), calls that return a
 //! reference derived from their arguments (`id`, `pick`, `get`), `opt`
-//! payloads bound by `if let`, and returns. Many of them let a reference
+//! payloads bound by `if let`, enum variants holding references (RFC
+//! 0011: built, matched, bound by `if let`, returned out of an arm), and
+//! returns. Many of them let a reference
 //! outlive its local; many don't.
 //!
 //! For each program, `fastc compile` either rejects it with an escape
@@ -78,6 +80,20 @@ fn wrap_opt(r: ref(i32)) -> opt(ref(i32)) {
     return some(r);
 }
 
+// An enum whose variants hold references (RFC 0011).
+enum RB {
+    One(ref(i32)),
+    Two(ref(i32), i32),
+    Nothing,
+}
+
+fn wrap_rb(r: ref(i32), c: bool) -> RB {
+    if (c) {
+        return RB_One(r);
+    }
+    return RB_Two(r, 1);
+}
+
 // Reuses the stack frames the generated functions used.
 fn clobber(n: i32) -> i32 {
     let a: i32 = (n + 1);
@@ -102,6 +118,7 @@ enum Kind {
     Int,
     Ref,
     Hold,
+    Boxed,
 }
 
 impl Gen<'_> {
@@ -174,7 +191,7 @@ impl Gen<'_> {
     }
 
     fn stmt(&mut self, indent: usize, depth: usize) {
-        let choice = self.rng.below(13);
+        let choice = self.rng.below(17);
         match choice {
             0 | 1 => {
                 let v = self.name("x");
@@ -263,6 +280,60 @@ impl Gen<'_> {
                 self.line(indent + 1, &format!("return {e};"));
                 self.scopes.pop();
                 self.line(indent, "}");
+            }
+            13 => {
+                let v = self.name("e");
+                let e = self.reference(1);
+                if self.rng.chance(50) {
+                    self.line(indent, &format!("let {v}: RB = RB_One({e});"));
+                } else {
+                    self.line(indent, &format!("let {v}: RB = wrap_rb({e}, c);"));
+                }
+                self.declare(&v, Kind::Boxed);
+            }
+            14 if depth > 0 => {
+                let boxes = self.visible(Kind::Boxed);
+                let scrutinee = match boxes.get(self.rng.below(boxes.len().max(1))) {
+                    Some(b) if self.rng.chance(60) => b.clone(),
+                    _ => format!("wrap_rb({}, c)", self.reference(1)),
+                };
+                let (o1, o2) = (self.name("o"), self.name("o"));
+                self.line(indent, &format!("match {scrutinee} {{"));
+                self.line(indent + 1, &format!("RB_One({o1}) => {{"));
+                self.scopes.push(vec![(o1, Kind::Ref)]);
+                self.block(indent + 2, depth - 1);
+                self.scopes.pop();
+                self.line(indent + 1, "}");
+                self.line(indent + 1, &format!("RB_Two({o2}, _) => {{"));
+                self.scopes.push(vec![(o2, Kind::Ref)]);
+                self.block(indent + 2, depth - 1);
+                self.scopes.pop();
+                self.line(indent + 1, "}");
+                self.line(indent + 1, "RB_Nothing => {}");
+                self.line(indent, "}");
+            }
+            15 if depth > 0 => {
+                let boxes = self.visible(Kind::Boxed);
+                if let Some(b) = boxes.get(self.rng.below(boxes.len().max(1))) {
+                    let b = b.clone();
+                    let o = self.name("o");
+                    self.line(indent, &format!("if let RB_One({o}) = {b} {{"));
+                    self.scopes.push(vec![(o, Kind::Ref)]);
+                    self.block(indent + 1, depth - 1);
+                    self.scopes.pop();
+                    self.line(indent, "}");
+                }
+            }
+            16 if depth > 0 => {
+                // A reference returned out of an arm.
+                let boxes = self.visible(Kind::Boxed);
+                if let Some(b) = boxes.get(self.rng.below(boxes.len().max(1))) {
+                    let b = b.clone();
+                    let o = self.name("o");
+                    self.line(indent, &format!("if let RB_Two({o}, _) = {b} {{"));
+                    self.line(indent + 1, &format!("return {o};"));
+                    self.line(indent, "}");
+                }
             }
             _ => {
                 let v = self.name("x");

@@ -353,6 +353,9 @@ pub enum Token {
     DotDot,
     #[token("->")]
     Arrow,
+    /// `=>`, between a `match` arm's pattern and its block (since 1.6).
+    #[token("=>")]
+    FatArrow,
     #[token("::")]
     ColonColon,
 
@@ -584,6 +587,7 @@ impl fmt::Display for Token {
             Token::Ellipsis => write!(f, "..."),
             Token::DotDot => write!(f, ".."),
             Token::Arrow => write!(f, "->"),
+            Token::FatArrow => write!(f, "=>"),
             Token::ColonColon => write!(f, "::"),
             Token::Eof => write!(f, "<EOF>"),
         }

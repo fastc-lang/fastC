@@ -33,8 +33,10 @@
 //! read them.
 //!
 //! The formal semantics has no slice elements and no quantifiers (RFC
-//! 0012) yet. A function that reads or writes elements, or has a
-//! quantifier, or calls such a function, is in [`beyond_the_semantics`]
+//! 0012) yet, and doesn't relate an enum's tag (RFC 0011, a `u32` in VIR)
+//! to the enum. A function that reads or writes elements, has a
+//! quantifier, models a tag (`match`, `is`, a constructor, a value of an
+//! enum with payloads), or calls such a function, is in [`beyond_the_semantics`]
 //! and written with no clauses, body or facts: it must not be run. In the
 //! other functions the elements are invisible (never read), so their
 //! parameters, copies and havocs are left out.
@@ -61,12 +63,12 @@ pub fn program(fns: &[Function]) -> String {
 }
 
 /// The functions of `fns` the formal semantics can't run (see the module
-/// documentation): they use slice elements or a quantifier, or call one
-/// that does. Their runs are not compared.
+/// documentation): they use slice elements, a quantifier or an enum tag
+/// (RFC 0011), or call one that does. Their runs are not compared.
 pub fn beyond_the_semantics(fns: &[Function]) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = fns
         .iter()
-        .filter(|f| uses_elements(f))
+        .filter(|f| uses_elements(f) || f.tags)
         .map(|f| f.name.clone())
         .collect();
     loop {
@@ -616,6 +618,30 @@ mod tests {
             s.contains("(fn \"len\" (params (\"p.s/len\" 0 usize) (\"p.n\" 1 (i 32)))"),
             "{}",
             s
+        );
+    }
+
+    /// An enum's tag (RFC 0011) is a `u32` in VIR, but the formal
+    /// semantics doesn't relate it to the enum yet: a function that models
+    /// one (`match`, `is`, a constructor, a value of such an enum), and
+    /// its callers, are outlined.
+    #[test]
+    fn functions_with_enum_tags_are_outlined() {
+        let src = "enum T { N(i32), E, }\n\
+                   fn kind(t: T) -> i32 { match t { T_N(n) => { return n; } T_E => { return 0; } } }\n\
+                   fn make() -> i32 { return kind(T_N(3)); }\n\
+                   @ensures(is(result, T_E))\n\
+                   fn end() -> T { return T_E; }\n\
+                   fn plain(x: i32) -> i32 { return x; }\n\
+                   fn main() -> i32 { return 0; }\n";
+        let fns = crate::vir_program(src, "sexp.fc", VerifyLevel::V1).expect("compiles");
+        let beyond = super::beyond_the_semantics(&fns);
+        for f in ["kind", "make", "end"] {
+            assert!(beyond.contains(f), "{f}: {beyond:?}");
+        }
+        assert!(
+            !beyond.contains("plain") && !beyond.contains("main"),
+            "{beyond:?}"
         );
     }
 }

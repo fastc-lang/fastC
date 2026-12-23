@@ -1,0 +1,9 @@
+// RFC 0011: an enum can't contain itself by value.
+enum Expr {
+    Num(i64),
+    Add(Expr, Expr),
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -3,6 +3,7 @@
 mod c_ast;
 mod checks;
 mod prune;
+mod sumtypes;
 mod temporaries;
 mod unused;
 
@@ -148,6 +149,13 @@ pub struct Lower {
     saw_unsafe: bool,
     /// The static buffer of each `bytes("...")` literal lowered so far.
     byte_buffers: std::cell::RefCell<Vec<CByteBuffer>>,
+    /// Every enum, by C name (RFC 0011).
+    enum_info: HashMap<String, sumtypes::EnumInfo>,
+    /// Module-mangled variant name (`m__E_V`) -> (enum C name, index).
+    variant_index: HashMap<String, (String, usize)>,
+    /// Constructor C names of the unit variants of enums with payloads: a
+    /// use of such a variant is a call (`E_W()`).
+    unit_ctors: HashSet<String>,
 }
 
 /// What kind of construct a [`Scope`] entry stands for.
@@ -224,6 +232,9 @@ impl Lower {
             saw_unsafe: false,
             const_table: crate::consteval::Table::default(),
             byte_buffers: Default::default(),
+            enum_info: HashMap::new(),
+            variant_index: HashMap::new(),
+            unit_ctors: HashSet::new(),
         }
     }
 
@@ -881,17 +892,18 @@ impl Lower {
     /// so each one is a C constant expression whatever order the consts
     /// were declared in, and in whichever module.
     fn lower_consts(&self) -> Vec<CConst> {
-        let mut out: Vec<CConst> = self
-            .consts
-            .values()
+        // In name order: lowering a `bytes("...")` initializer numbers its
+        // static buffer, so the C must not depend on the map's order.
+        let mut infos: Vec<&ConstInfo> = self.consts.values().collect();
+        infos.sort_by(|a, b| a.c_name.cmp(&b.c_name));
+        infos
+            .into_iter()
             .map(|info| CConst {
                 name: info.c_name.clone(),
                 ty: info.ty.clone(),
                 value: self.lower_const_expr_in(&info.value, &info.ty, &info.module_path, 0),
             })
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        out
+            .collect()
     }
 
     /// Resolve an identifier to its emitted C name.
@@ -961,7 +973,9 @@ impl Lower {
             ast::Expr::StructLit { fields, .. } => {
                 fields.iter().any(|f| self.has_side_effects(&f.value))
             }
-            ast::Expr::Is { value, .. } => self.has_side_effects(value),
+            ast::Expr::Is { value, .. } | ast::Expr::IsVariant { value, .. } => {
+                self.has_side_effects(value)
+            }
             ast::Expr::UnwrapOr { value, default, .. } => {
                 self.has_side_effects(value) || self.has_side_effects(default)
             }
@@ -1254,6 +1268,9 @@ impl Lower {
                 if let Some(ty) = self.var_types.get(name) {
                     return ty.clone();
                 }
+                if let Some((enum_c, _)) = self.variant_of(name) {
+                    return CType::Named(enum_c);
+                }
                 self.lookup_const(name, &self.module_path)
                     .map(|c| c.ty.clone())
                     .unwrap_or(CType::Void)
@@ -1289,7 +1306,7 @@ impl Lower {
             ast::Expr::Err { value, .. } => {
                 CType::Res(Box::new(CType::Void), Box::new(self.infer_expr_type(value)))
             }
-            ast::Expr::Is { .. } => CType::Bool,
+            ast::Expr::Is { .. } | ast::Expr::IsVariant { .. } => CType::Bool,
             ast::Expr::UnwrapOr { value, .. } => match self.infer_expr_type(value) {
                 CType::Opt(inner) | CType::Res(inner, _) => *inner,
                 _ => CType::Void,
@@ -1350,6 +1367,7 @@ impl Lower {
         c_file.includes.push("\"fastc_runtime.h\"".to_string());
 
         self.collect_consts_and_externs(&file.items);
+        self.collect_enums(&file.items);
         self.const_table = crate::consteval::Table::new(&file.items);
 
         // Pre-walk every function declaration to collect return types,
@@ -1451,6 +1469,11 @@ impl Lower {
                 }
                 ast::Item::Struct(struct_decl) => {
                     c_file.type_defs.push(self.lower_struct(struct_decl));
+                }
+                ast::Item::Enum(enum_decl)
+                    if enum_decl.variants.iter().any(|v| v.fields.is_some()) =>
+                {
+                    self.lower_data_enum(enum_decl, c_file);
                 }
                 ast::Item::Enum(enum_decl) => {
                     c_file.type_defs.push(self.lower_enum(enum_decl));
@@ -1597,6 +1620,11 @@ impl Lower {
             if let CDecl::Struct { fields, .. } = decl {
                 for field in fields {
                     self.collect_types_from_type(&field.ty);
+                }
+            }
+            if let CDecl::TaggedUnion { members, .. } = decl {
+                for t in members.iter().flat_map(|(_, p)| p) {
+                    self.collect_types_from_type(t);
                 }
             }
         }
@@ -2676,6 +2704,9 @@ impl Lower {
 
                 pre_stmts
             }
+            ast::Stmt::Match {
+                scrutinee, arms, ..
+            } => self.lower_match(scrutinee, arms),
             ast::Stmt::Switch {
                 expr,
                 cases,
@@ -2879,7 +2910,22 @@ impl Lower {
             ast::Expr::IntLit { value, .. } => CExpr::IntLit(value.to_string()),
             ast::Expr::FloatLit { raw, .. } => CExpr::FloatLit(raw.clone()),
             ast::Expr::BoolLit { value, .. } => CExpr::BoolLit(*value),
-            ast::Expr::Ident { name, .. } => CExpr::Ident(self.resolve_ident(name)),
+            ast::Expr::Ident { name, .. } => {
+                let c_name = self.resolve_ident(name);
+                // A unit variant of an enum with payloads is built by its
+                // constructor (RFC 0011).
+                if !self.var_types.contains_key(name) && self.unit_ctors.contains(&c_name) {
+                    CExpr::Call {
+                        func: Box::new(CExpr::Ident(c_name)),
+                        args: Vec::new(),
+                    }
+                } else {
+                    CExpr::Ident(c_name)
+                }
+            }
+            ast::Expr::IsVariant { value, variant, .. } => {
+                self.lower_is_variant(value, variant, pre_stmts)
+            }
             ast::Expr::Binary { op, lhs, rhs, span } => {
                 // Handle short-circuit operators with temporaries
                 match op {
@@ -4075,6 +4121,7 @@ fn stmt_span(stmt: &ast::Stmt) -> crate::lexer::Span {
         | Stmt::Assign { span, .. }
         | Stmt::If { span, .. }
         | Stmt::IfLet { span, .. }
+        | Stmt::Match { span, .. }
         | Stmt::While { span, .. }
         | Stmt::For { span, .. }
         | Stmt::Switch { span, .. }
@@ -4153,6 +4200,10 @@ fn always_returns(stmts: &[ast::Stmt]) -> bool {
             else_block: Some(b),
             ..
         } => always_returns(&then_block.stmts) && always_returns(&b.stmts),
+        // Exhaustive, so some arm runs (an `if let` without else may not).
+        ast::Stmt::Match { arms, if_let, .. } => {
+            (!*if_let || arms.len() == 2) && arms.iter().all(|a| always_returns(&a.body.stmts))
+        }
         _ => false,
     })
 }
@@ -4272,6 +4323,14 @@ fn collect_addr_taken_stmt(stmt: &ast::Stmt, out: &mut HashSet<String>) {
                 None => {}
             }
         }
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_addr_taken_expr(scrutinee, out);
+            for arm in arms {
+                collect_addr_taken_block(&arm.body, out);
+            }
+        }
         Stmt::IfLet {
             expr,
             then_block,
@@ -4387,7 +4446,8 @@ fn collect_addr_taken_expr(expr: &ast::Expr, out: &mut HashSet<String>) {
         Expr::Some { value, .. }
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }
-        | Expr::Is { value, .. } => collect_addr_taken_expr(value, out),
+        | Expr::Is { value, .. }
+        | Expr::IsVariant { value, .. } => collect_addr_taken_expr(value, out),
         Expr::UnwrapOr { value, default, .. } => {
             collect_addr_taken_expr(value, out);
             collect_addr_taken_expr(default, out);
@@ -4441,6 +4501,15 @@ fn rewrite_result_ident(expr: &ast::Expr) -> ast::Expr {
         Expr::Is { tag, value, span } => Expr::Is {
             tag: *tag,
             value: Box::new(rewrite_result_ident(value)),
+            span: span.clone(),
+        },
+        Expr::IsVariant {
+            value,
+            variant,
+            span,
+        } => Expr::IsVariant {
+            value: Box::new(rewrite_result_ident(value)),
+            variant: variant.clone(),
             span: span.clone(),
         },
         Expr::UnwrapOr {
@@ -4815,6 +4884,7 @@ fn topo_sort_typedefs(defs: &mut [CDecl]) {
             CDecl::Struct { name, .. } => name,
             CDecl::Typedef { name, .. } => name,
             CDecl::Enum { name, .. } => name,
+            CDecl::TaggedUnion { name, .. } => name,
         }
     }
 
@@ -4864,6 +4934,15 @@ fn topo_sort_typedefs(defs: &mut [CDecl]) {
         if let CDecl::Struct { fields, .. } = decl {
             for f in fields {
                 collect_direct_deps(&f.ty, &mut deps);
+            }
+        }
+        if let CDecl::TaggedUnion {
+            tag_type, members, ..
+        } = decl
+        {
+            deps.insert(tag_type.clone());
+            for t in members.iter().flat_map(|(_, p)| p) {
+                collect_direct_deps(t, &mut deps);
             }
         }
         // Restrict to deps that are actually in `defs`; ignore externs.

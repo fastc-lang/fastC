@@ -176,7 +176,7 @@ impl Emitter {
         // ahead (pointers don't require complete types in C, but the
         // typedef alias still has to exist by name).
         for def in &file.type_defs {
-            if let CDecl::Struct { name, .. } = def {
+            if let CDecl::Struct { name, .. } | CDecl::TaggedUnion { name, .. } = def {
                 self.line(&format!("typedef struct {} {};", name, name));
             }
         }
@@ -239,6 +239,31 @@ impl Emitter {
             CDecl::Typedef { name, ty } => {
                 self.line(&format!("typedef {};", self.declare(ty, name)));
             }
+            CDecl::TaggedUnion {
+                name,
+                tag_type,
+                members,
+            } => {
+                self.line(&format!("typedef struct {} {{", name));
+                self.indent += 1;
+                self.line(&format!("{} tag;", tag_type));
+                if !members.is_empty() {
+                    self.line("union {");
+                    self.indent += 1;
+                    for (member, payload) in members {
+                        let fields: Vec<String> = payload
+                            .iter()
+                            .enumerate()
+                            .map(|(i, t)| format!("{};", self.declare(t, &format!("_{}", i))))
+                            .collect();
+                        self.line(&format!("struct {{ {} }} {};", fields.join(" "), member));
+                    }
+                    self.indent -= 1;
+                    self.line("} as;");
+                }
+                self.indent -= 1;
+                self.line(&format!("}} {};", name));
+            }
             CDecl::Enum { name, variants } => {
                 self.line(&format!("typedef enum {} {{", name));
                 self.indent += 1;
@@ -267,10 +292,24 @@ impl Emitter {
     fn emit_const(&mut self, c: &CConst) {
         // `static T const name`: the trailing `const` qualifies the object
         // itself, so a pointer-typed const reads `const uint8_t* const`.
+        // A struct value (a slice constant) is a brace initializer: a
+        // compound literal is not a constant expression in ISO C (GCC's
+        // `-Wpedantic` and MSVC reject it).
+        let value = match &c.value {
+            CExpr::Compound { fields, .. } if !fields.is_empty() => format!(
+                "{{ {} }}",
+                fields
+                    .iter()
+                    .map(|(name, val)| format!(".{} = {}", name, self.expr_to_string(val)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            other => self.expr_to_string(other),
+        };
         self.line(&format!(
             "static {} = {};",
             self.declare(&c.ty, &format!("const {}", c.name)),
-            self.expr_to_string(&c.value)
+            value
         ));
     }
 
@@ -411,13 +450,29 @@ impl Emitter {
                     self.emit_stmt(s);
                 }
                 self.indent -= 1;
-                if let Some(else_stmts) = else_ {
+                // An else holding only another `if` is written `else if`.
+                let mut rest = else_.as_ref();
+                while let Some(else_stmts) = rest {
+                    if let [CStmt::If { cond, then, else_ }] = else_stmts.as_slice() {
+                        self.line(&format!(
+                            "}} else if {} {{",
+                            paren_cond(&self.expr_to_string(strip_parens(cond)))
+                        ));
+                        self.indent += 1;
+                        for s in then {
+                            self.emit_stmt(s);
+                        }
+                        self.indent -= 1;
+                        rest = else_.as_ref();
+                        continue;
+                    }
                     self.line("} else {");
                     self.indent += 1;
                     for s in else_stmts {
                         self.emit_stmt(s);
                     }
                     self.indent -= 1;
+                    break;
                 }
                 self.line("}");
             }
@@ -981,6 +1036,11 @@ fn collect_fn_ptr_types(file: &CFile) -> Vec<CType> {
                 }
             }
             CDecl::Typedef { ty, .. } => walk_type(ty, &mut acc, &mut store),
+            CDecl::TaggedUnion { members, .. } => {
+                for t in members.iter().flat_map(|(_, p)| p) {
+                    walk_type(t, &mut acc, &mut store);
+                }
+            }
             CDecl::Enum { .. } => {}
         }
     }

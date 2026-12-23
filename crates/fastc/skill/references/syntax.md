@@ -193,6 +193,81 @@ fn main() -> i32 {
 - Each `if let` name must be unique in the function (as for `let`), or the
   prover leaves the body unmodelled.
 
+<!-- guide:enums -->
+## Sum types and `match` (since 1.6)
+
+```fastc
+enum Tok {
+    Num(i64),
+    Ident(usize, usize),
+    Plus,
+    Eof,
+}
+
+fn weight(t: Tok) -> i64 {
+    match t {
+        Tok_Num(n) => {
+            if (n < 0) || (n > 100) {
+                return 0;
+            }
+            return n;
+        }
+        Tok_Ident(_, len) => {
+            return cast(i64, len % 100);
+        }
+        Tok_Plus => {
+            return 1;
+        }
+        Tok_Eof => {
+            return 0;
+        }
+    }
+}
+
+@ensures(is(result, Tok_Eof))
+fn end() -> Tok {
+    return Tok_Eof;
+}
+
+fn main() -> i32 {
+    let t = Tok_Ident(0, 3);
+    if is(end(), Tok_Num) {
+        return 1;
+    }
+    if let Tok_Ident(start, _) = t {
+        discard(start);
+    }
+    return cast(i32, weight(t) - 3);
+}
+```
+
+- A variant with data is built by calling it (`Tok_Num(5)`); one without
+  is the value `Tok_Eof`. A literal argument takes the payload's type.
+- `match` is a statement and must handle every variant: an arm per
+  variant, or a last `_ => { }` that covers something. A missing variant
+  is `non-exhaustive match on Tok: no arm for ...`; paste the arms the hint
+  lists. Prefer listing every variant to `_`.
+- Patterns are one level deep: `Tok_Ident(start, _)` binds names or `_`;
+  match a nested value inside the arm. No guards, no `A | B`, no literal
+  patterns (integers use `switch`). Arms are blocks; assign or `return` in
+  each to compute a value.
+- Binders are copies. A payload that owns memory (`Str`, `Vec`) is moved
+  out when bound: match a value you own; through a `ref` bind it as `_`.
+- `is(e, Tok_Num)` is a `bool`, also in `@requires` / `@ensures`. Enums
+  with data have no `==` and no `switch`.
+- Recursive data (trees, ASTs): keep nodes in a `Vec[Node]` and use `usize`
+  indices for children; `Add(Expr, Expr)` is rejected (no finite size).
+
+| Write | Not |
+|---|---|
+| `enum E { V(i32, Str), W, }` | `enum E { V { x: i32 } }` (no named payload fields) |
+| `E_V(1, s)`, `E_W` | `E::V(1, s)`, `E_W()` |
+| `match e { E_V(x, _) => { ... } E_W => { ... } }` | `E_V(x, _) => expr,` (arms are blocks) |
+| `if let E_V(x, y) = e { } else { }` | `if let E_V(x, y) = e { } else if ...` |
+| `is(e, E_V)` | `e == E_V` (no `==` on enums with data) |
+| `Vec[Node]` + `usize` child indices | `enum Expr { Add(Expr, Expr) }` (infinite size) |
+<!-- /guide -->
+
 ## Capability-gated stdlib
 
 ```fastc

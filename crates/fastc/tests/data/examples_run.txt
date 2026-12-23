@@ -25,6 +25,7 @@ examples/drop.fc exit=0 stdout=0:cbf29ce484222325
 examples/ensures_demo.fc exit=7 stdout=0:cbf29ce484222325
 examples/enum_example.fc exit=0 stdout=0:cbf29ce484222325
 examples/env_rand_demo.fc exit=0 stdout=0:cbf29ce484222325
+examples/expr_interpreter.fc exit=0 stdout=36:5f1350577421b7a4
 examples/ffi_wrappers/file_io.fc exit=0 stdout=65:3fff7a04c2a09789
 examples/ffi_wrappers/parse_int.fc exit=0 stdout=195:0e1f7c50de5d92a1
 examples/ffi_wrappers/snprintf.fc exit=0 stdout=27:64d9e9072f03a924
@@ -62,6 +63,7 @@ examples/quantifiers.fc exit=0 stdout=0:cbf29ce484222325
 examples/refinements_demo.fc exit=0 stdout=0:cbf29ce484222325
 examples/res_example.fc exit=0 stdout=46:10898effcf6a74a5
 examples/safety_test.fc exit=8 stdout=0:cbf29ce484222325
+examples/selfhost-probe/lexer.fc exit=0 stdout=8:067c2307b5e87081
 examples/shortcircuit.fc exit=2 stdout=0:cbf29ce484222325
 examples/showcase/agent-bug/after.fc exit=0 stdout=0:cbf29ce484222325
 examples/showcase/agent-bug/before.fc exit=0 stdout=0:cbf29ce484222325
@@ -76,6 +78,7 @@ examples/str_helpers_demo.fc exit=111 stdout=12:782e1488cd5a68b7
 examples/str_repeat_hm_clone_demo.fc exit=182 stdout=0:cbf29ce484222325
 examples/str_split_demo.fc exit=89 stdout=0:cbf29ce484222325
 examples/str_trim_upper_demo.fc exit=84 stdout=0:cbf29ce484222325
+examples/sum_types.fc exit=154 stdout=0:cbf29ce484222325
 examples/supply_chain_demo/fastc_safe/src/main.fc exit=0 stdout=48:1640c75b06343e4e
 examples/switch_example.fc exit=20 stdout=0:cbf29ce484222325
 examples/time_cap_demo.fc exit=0 stdout=0:cbf29ce484222325

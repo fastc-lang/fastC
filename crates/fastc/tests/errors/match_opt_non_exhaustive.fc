@@ -1,0 +1,13 @@
+// RFC 0011: a match on an `opt` handles `some` and `none`.
+fn get(o: opt(i32)) -> i32 {
+    match o {
+        some(x) => {
+            return x;
+        }
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return get(some(1));
+}

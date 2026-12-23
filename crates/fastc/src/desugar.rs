@@ -15,7 +15,8 @@
 //! monomorphization pass (see `mono::rewrite_expr`).
 
 use crate::ast::{
-    Block, Expr, FieldInit, File, FnDecl, ForInit, ForStep, ImplBlock, Item, Param, Stmt, TypeExpr,
+    Block, Expr, FieldInit, File, FnDecl, ForInit, ForStep, ImplBlock, Item, Param, Span, Stmt,
+    TypeExpr,
 };
 
 /// Lift every `Item::Impl` method into a free `Item::Fn` named
@@ -25,6 +26,7 @@ use crate::ast::{
 pub fn desugar(file: &File) -> File {
     let mut items: Vec<Item> = Vec::with_capacity(file.items.len() * 2);
     let mut lifter = ClosureLifter::new();
+    lifter.user_is = defines_fn_is(&file.items);
     for item in &file.items {
         match item {
             Item::Impl(block) => items.extend(lifter.lift_impl(block)),
@@ -86,6 +88,100 @@ struct ClosureLifter {
     /// Whether the function being rewritten is a test function: a
     /// closure lifted out of it is one too, so it is removed with it.
     in_test: bool,
+    /// The program defines a function named `is`: `is(e, V)` calls it
+    /// rather than testing a variant (RFC 0011; `is` is contextual).
+    user_is: bool,
+}
+
+/// Does the program define a function (or extern prototype) named `is`?
+fn defines_fn_is(items: &[Item]) -> bool {
+    items.iter().any(|item| match item {
+        Item::Fn(f) => f.name == "is",
+        Item::Mod(m) => m.body.as_deref().is_some_and(defines_fn_is),
+        Item::Extern(b) => b
+            .items
+            .iter()
+            .any(|i| matches!(i, crate::ast::ExternItem::Fn(p) if p.name == "is")),
+        _ => false,
+    })
+}
+
+/// The variant named by the second argument of `is(e, V)`: a name or a
+/// module path (`m::E_V`).
+fn variant_arg(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Ident { name, .. } => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// A `match` over `opt` / `res` patterns (already checked by the parser)
+/// as the equivalent `if let` (RFC 0011): the positive variant (`some` /
+/// `ok`) is the then branch when it has an arm; otherwise the arm of the
+/// negative one (`none` / `err`) is, with `_` as the else.
+fn tag_match_to_if_let(scrutinee: Expr, arms: Vec<crate::ast::MatchArm>, span: Span) -> Stmt {
+    use crate::ast::{LetPattern, PatternKind, Tag};
+    let mut pos = None;
+    let mut neg = None;
+    let mut wild = None;
+    for arm in arms {
+        match &arm.pattern.kind {
+            PatternKind::Tag { tag, binder } => {
+                let b = binder.clone();
+                if tag.is_positive() {
+                    pos = Some((*tag, b, arm.body));
+                } else {
+                    neg = Some((*tag, b, arm.body));
+                }
+            }
+            _ => wild = Some(arm.body),
+        }
+    }
+    let underscore = || "_".to_string();
+    match (pos, neg) {
+        (Some((tag, binder, then_block)), neg) => {
+            let (else_name, else_block) = match neg {
+                Some((Tag::Err, b, body)) => (b.filter(|n| n != "_"), Some(body)),
+                Some((_, _, body)) => (None, Some(body)),
+                None => (None, wild),
+            };
+            Stmt::IfLet {
+                pattern: if tag == Tag::Some {
+                    LetPattern::Some
+                } else {
+                    LetPattern::Ok
+                },
+                name: binder.unwrap_or_else(underscore),
+                expr: scrutinee,
+                then_block,
+                else_name,
+                else_block,
+                span,
+            }
+        }
+        (None, Some((Tag::Err, binder, then_block))) => Stmt::IfLet {
+            pattern: LetPattern::Err,
+            name: binder.unwrap_or_else(underscore),
+            expr: scrutinee,
+            then_block,
+            else_name: None,
+            else_block: wild,
+            span,
+        },
+        // `none => A, _ => B`: `if let some(_) = e { B } else { A }`.
+        (None, neg) => Stmt::IfLet {
+            pattern: LetPattern::Some,
+            name: underscore(),
+            expr: scrutinee,
+            then_block: wild.unwrap_or(Block {
+                stmts: Vec::new(),
+                span: span.clone(),
+            }),
+            else_name: None,
+            else_block: neg.map(|(_, _, b)| b),
+            span,
+        },
+    }
 }
 
 /// Is `ty` the type `lit` has on its own (or left out)?
@@ -158,6 +254,14 @@ fn collect_mutated_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
             collect_mutated_block(then_block, out);
             if let Some(b) = else_block {
                 collect_mutated_block(b, out);
+            }
+        }
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_mutated_expr(scrutinee, out);
+            for arm in arms {
+                collect_mutated_block(&arm.body, out);
             }
         }
         Stmt::While {
@@ -265,7 +369,8 @@ fn collect_mutated_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
         Expr::Some { value, .. }
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }
-        | Expr::Is { value, .. } => collect_mutated_expr(value, out),
+        | Expr::Is { value, .. }
+        | Expr::IsVariant { value, .. } => collect_mutated_expr(value, out),
         Expr::StructLit { fields, .. } => fields
             .iter()
             .for_each(|f| collect_mutated_expr(&f.value, out)),
@@ -295,6 +400,7 @@ impl ClosureLifter {
             constant_scopes: Vec::new(),
             mutated: std::collections::HashSet::new(),
             in_test: false,
+            user_is: false,
         }
     }
 
@@ -699,6 +805,44 @@ impl ClosureLifter {
                     .map(|b| self.shadowed(else_name.iter(), |this| this.rewrite_block(b))),
                 span: span.clone(),
             },
+            Stmt::Match {
+                scrutinee,
+                arms,
+                if_let,
+                span,
+            } => {
+                let scrutinee = self.rewrite_expr(scrutinee);
+                let arms: Vec<crate::ast::MatchArm> = arms
+                    .iter()
+                    .map(|arm| {
+                        let bound: Vec<String> = arm
+                            .pattern
+                            .kind
+                            .bound_names()
+                            .into_iter()
+                            .map(String::from)
+                            .collect();
+                        crate::ast::MatchArm {
+                            pattern: arm.pattern.clone(),
+                            body: self.shadowed(bound.iter(), |this| this.rewrite_block(&arm.body)),
+                            span: arm.span.clone(),
+                        }
+                    })
+                    .collect();
+                let over_tags = arms
+                    .iter()
+                    .any(|a| matches!(a.pattern.kind, crate::ast::PatternKind::Tag { .. }));
+                if over_tags {
+                    tag_match_to_if_let(scrutinee, arms, span.clone())
+                } else {
+                    Stmt::Match {
+                        scrutinee,
+                        arms,
+                        if_let: *if_let,
+                        span: span.clone(),
+                    }
+                }
+            }
             Stmt::While {
                 cond,
                 body,
@@ -880,9 +1024,31 @@ impl ClosureLifter {
                     span: span.clone(),
                 }
             }
+            // `is(e, E_V)` (RFC 0011), unless the program has its own `is`.
+            Expr::Call { callee, args, span }
+                if !self.user_is
+                    && matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "is")
+                    && args.len() == 2
+                    && variant_arg(&args[1]).is_some() =>
+            {
+                Expr::IsVariant {
+                    value: Box::new(self.rewrite_expr(&args[0])),
+                    variant: variant_arg(&args[1]).unwrap_or_default(),
+                    span: span.clone(),
+                }
+            }
             Expr::Call { callee, args, span } => Expr::Call {
                 callee: Box::new(self.rewrite_expr(callee)),
                 args: args.iter().map(|a| self.rewrite_expr(a)).collect(),
+                span: span.clone(),
+            },
+            Expr::IsVariant {
+                value,
+                variant,
+                span,
+            } => Expr::IsVariant {
+                value: Box::new(self.rewrite_expr(value)),
+                variant: variant.clone(),
                 span: span.clone(),
             },
             Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
@@ -1161,6 +1327,24 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             else_block: else_block.as_ref().map(|b| subst_self_in_block(b, target)),
             span: span.clone(),
         },
+        Stmt::Match {
+            scrutinee,
+            arms,
+            if_let,
+            span,
+        } => Stmt::Match {
+            scrutinee: subst_self_in_expr(scrutinee, target),
+            arms: arms
+                .iter()
+                .map(|arm| crate::ast::MatchArm {
+                    pattern: arm.pattern.clone(),
+                    body: subst_self_in_block(&arm.body, target),
+                    span: arm.span.clone(),
+                })
+                .collect(),
+            if_let: *if_let,
+            span: span.clone(),
+        },
         Stmt::While {
             cond,
             body,
@@ -1372,6 +1556,15 @@ fn subst_self_in_expr(expr: &Expr, target: &str) -> Expr {
         Expr::Is { tag, value, span } => Expr::Is {
             tag: *tag,
             value: Box::new(subst_self_in_expr(value, target)),
+            span: span.clone(),
+        },
+        Expr::IsVariant {
+            value,
+            variant,
+            span,
+        } => Expr::IsVariant {
+            value: Box::new(subst_self_in_expr(value, target)),
+            variant: variant.clone(),
             span: span.clone(),
         },
         Expr::UnwrapOr {
