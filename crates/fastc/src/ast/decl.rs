@@ -202,6 +202,8 @@ pub struct FnDecl {
     /// [`TEST_BLOCK_PREFIX`]`N` with this display name. `None` for every
     /// other function, `@test` ones included.
     pub test_name: Option<String>,
+    /// Half-open bounds in parameter order for exhaustive test blocks.
+    pub test_domains: Vec<std::ops::Range<i32>>,
     /// `@verify(V0..V3)` — raises this function's verification level
     /// above the build's. `None` means "use the build level".
     pub verify: Option<crate::verify::VerifyLevel>,

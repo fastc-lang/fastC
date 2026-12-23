@@ -1321,9 +1321,22 @@ fn analyze_loaded(
     let declared = crate::verify::declared_levels(&mono_ast);
     // `@panics(never)` (#179) and `@example` (#180) are decided by proofs
     // at every level, so they switch the SMT tier on as V3 does.
-    let needs_smt = policy.level == VerifyLevel::V3
-        || declared.values().any(|l| *l == VerifyLevel::V3)
-        || crate::verify::needs_proofs(&mono_ast);
+    let v3 = policy.level == VerifyLevel::V3 || declared.values().any(|l| *l == VerifyLevel::V3);
+    // A V3 run requires its solver even for a program with zero obligations.
+    if v3 && !lints_only {
+        let backend = crate::discharge::SmtBackend::detect_for(discharge_config.solver);
+        if !backend.is_available() {
+            return Err(CompileError::verification(
+                backend.missing().unwrap_or_else(|| {
+                    "V3 needs the Z3 SMT solver, and `z3` is not on PATH".into()
+                }),
+                0..0,
+                source,
+                "install z3 or set FASTC_Z3 to its path. For cvc5 set FASTC_CVC5.",
+            ));
+        }
+    }
+    let needs_smt = v3 || crate::verify::needs_proofs(&mono_ast);
     let raised;
     let discharge_config = if needs_smt && !discharge_config.enable {
         raised = crate::discharge::DischargeConfig {

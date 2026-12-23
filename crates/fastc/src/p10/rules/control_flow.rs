@@ -462,6 +462,7 @@ mod tests {
                     complexity: None,
                     is_test: false,
                     test_name: None,
+                    test_domains: Vec::new(),
                     verify: None,
                     implements: None,
                     examples: Vec::new(),

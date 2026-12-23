@@ -6,6 +6,8 @@ The `build` and `run` commands provide a complete workflow for compiling and exe
 
 Build a project using its `fastc.toml` configuration.
 
+V3 requires the configured SMT solver even if no query needs it (1.7, unreleased). Install Z3 on `PATH` or point `FASTC_Z3` at its executable. Modes using cvc5 also accept `FASTC_CVC5`. See [solver selection](prove.md).
+
 ### Usage
 
 ```bash

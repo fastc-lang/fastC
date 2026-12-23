@@ -128,6 +128,7 @@ impl Parser<'_> {
                         complexity: None,
                         is_test: false,
                         test_name: None,
+                        test_domains: Vec::new(),
                         verify: attrs.verify,
                         implements: None,
                         examples: attrs.examples,

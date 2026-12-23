@@ -573,3 +573,66 @@ fn main() -> i32 {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
+
+#[test]
+fn exhaustive_is_opt_in_and_runs_the_cartesian_product() {
+    if !have_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("t.fc"),
+        r#"
+use io::println;
+test "ordinary" { @assert(true); }
+test "pairs"(x in -1..2, y in 2..4) {
+    if (x == 0) { return; }
+    if (y == 2) { println(cstr("two")); }
+    if (y == 3) { println(cstr("three")); }
+}
+test "last"(x in -1..2, y in 2..4) {
+    @assert((x != 1) || (y != 3));
+}
+fn main() -> i32 { return 0; }
+"#,
+    );
+    let run = |extra: &[&str]| {
+        fastc(dir.path())
+            .args(["test", "t.fc", "--level", "V1", "--output-format", "json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let ordinary = run(&[]);
+    assert!(ordinary.status.success(), "{}", text(&ordinary));
+    assert_eq!(json(&ordinary)["summary"]["selected"], 1);
+    let all = run(&["--exhaustive"]);
+    assert_eq!(all.status.code(), Some(1), "{}", text(&all));
+    let v = json(&all);
+    assert_eq!(v["summary"]["selected"], 3);
+    assert_eq!(v["tests"][1]["combinations"], 6);
+    assert_eq!(v["tests"][1]["stdout"], "two\nthree\ntwo\nthree\n");
+    assert_eq!(v["tests"][2]["outcome"], "failed");
+}
+
+#[test]
+fn invalid_exhaustive_domains_are_rejected_before_running() {
+    let dir = tempfile::tempdir().unwrap();
+    for (ranges, why) in [
+        ("x in 0..256, y in 0..257", "65536"),
+        ("x in 4..4", "empty test domain"),
+        ("x in 0..2, x in 1..3", "duplicate"),
+        ("x in 0..2147483648", "outside i32"),
+    ] {
+        write(
+            &dir.path().join("t.fc"),
+            &format!("test \"bad\"({ranges}) {{}}\nfn main() -> i32 {{ return 0; }}\n"),
+        );
+        let out = fastc(dir.path())
+            .args(["test", "t.fc", "--list", "--exhaustive"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+        assert!(text(&out).contains(why), "{}", text(&out));
+    }
+}

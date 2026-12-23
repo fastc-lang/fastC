@@ -193,9 +193,19 @@ pub struct SmtBackend {
     rlimit_max: Option<u64>,
     /// Which solver(s) decide.
     solver: Solver,
+    seed: Option<u32>,
 }
 
 impl SmtBackend {
+    /// Replay the full query, including splits and adaptive effort. Never
+    /// reuse a cache entry or spend extra queries minimising a model.
+    pub(crate) fn replay(mut self, q: &Query, timeout_ms: u64, seed: u32) -> &'static str {
+        self.seed = Some(seed);
+        let mut effort = self.rlimit;
+        let (result, _) = self.run_query(q, timeout_ms, None, false, true, &mut effort);
+        solver_word(&result)
+    }
+
     /// Find Z3 once ([`locate_z3`]: `FASTC_Z3`, else `z3` on PATH, as
     /// `z3.exe` and the other `PATHEXT` names on Windows), and cvc5 the
     /// same way ([`cvc5::locate_cvc5`]). Cached for the lifetime of the
@@ -228,6 +238,7 @@ impl SmtBackend {
             rlimit: super::DEFAULT_SMT_RLIMIT,
             rlimit_max: None,
             solver: Solver::Z3,
+            seed: None,
         }
     }
 
@@ -574,7 +585,10 @@ impl SmtBackend {
             };
             return (SmtResult::Unsupported(why), Vec::new());
         }
-        let smt_lib = q.script(rlimit);
+        let mut smt_lib = q.script(rlimit);
+        if let Some(seed) = self.seed {
+            smt_lib.insert_str(0, &format!("(set-option :random-seed {seed})\n"));
+        }
         let result_free = q.result_free.as_deref();
         // Sanitized SMT names back to source names, for the model, and
         // the probed elements of slices (RFC 0012).

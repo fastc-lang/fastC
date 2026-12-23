@@ -3,16 +3,22 @@
 Prove a file's `@requires` / `@ensures` obligations and report what remains, with a stable ID per obligation and a counterexample for each one that is false.
 
 ```bash
-fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--solver z3|cvc5|portfolio|cross-check] [--output-format text|json] [--bundle DIR] [--timing [--timing-output PATH]]
+fastc prove [FILE] [--level V0|V1|V2|V3] [--function NAME] [--prove-rlimit N] [--prove-timeout-ms MS] [--solver z3|cvc5|portfolio|cross-check] [--output-format text|json] [--bundle DIR] [--timing [--timing-output PATH]] [--brittleness N]
 fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--function NAME] [--no-smt] [--prove-rlimit N] [--prove-timeout-ms MS] [--solver SOLVER] [--output-format text|json]
 ```
 
-`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH` (`z3.exe` on Windows), or, since 1.4, at the path in `FASTC_Z3`; without it, a warning is printed and only the syntactic tier runs. A `FASTC_Z3` that doesn't name a file is an error. With `--output-format json`, `solver` reports the Z3 used: `{"z3": "<path>", "version": "Z3 version ..."}`, or `null`s when there is none.
+`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. The syntactic tier always runs. The Z3 tier runs when `z3` is on `PATH` (`z3.exe` on Windows), or, since 1.4, at the path in `FASTC_Z3`; without it, `prove` and `verify` warn that SMT proofs were skipped. V3 requires the solver. A `FASTC_Z3` that doesn't name a file is an error. With `--output-format json`, `solver` reports the Z3 used: `{"z3": "<path>", "version": "Z3 version ..."}`, or `null`s when there is none.
 
 | Command | Exit code |
 |---|---|
 | `fastc prove` | 1 if any obligation is **disproved**, if any obligation or (since 1.6 (unreleased)) safety check at **V3** is not proven, if a `@panics(never)` function is not proven trap-free, or if an `@example` is not entailed (since 1.5); otherwise 0 |
 | `fastc obligations` | 0 unless compilation fails |
+
+## Proof stability
+
+*1.7, unreleased.* Run `fastc prove --brittleness 5` to replay each reported SMT obligation (including safety checks) five times. N must be positive. Each replay uses the configured solver mode, a deterministic random seed and 75–99% of the usual resource limit and adaptive ceiling, rounded down to at least one unit. Replays bypass caches and stay out of proof bundles.
+
+The report identifies changes by stable obligation ID. A change from `unsat` to `unknown`, for example, means the replay ran out of resources. A `timed_out` answer can reflect machine load. The original verdict and exit status stand. With `--output-format json`, `brittleness.runs` gives N, `checked` counts SMT obligations and `changes` lists each differing replay with `id`, `function`, `baseline`, `observed`, `seed`, `rlimit` and `ceiling`.
 
 ## Example
 
@@ -81,7 +87,7 @@ Both fail a build at every level, so the `verdict` counts them: `passes` is fals
 
 The portfolio rule is fixed (Z3 first) and both solvers run under deterministic budgets, so the verdicts never depend on which solver is faster on a given machine. Under `cross-check`, `sat` from either solver is a counterexample (Z3's, minimised, when Z3 has one), and no verdict from either is `unknown`. When one answers `unsat` and the other `sat`, the solvers **disagree**: one of them is wrong. The obligation is reported `unknown` with a reason that starts `solver disagreement on PO-...` and names where the query was saved (`.fastc/disagreements/<hash>.z3.smt2` and `.cvc5.smt2` under the project, or the proof cache directory outside one); `verdict.passes` is false, its `blocking` entry has `"disagreement": true`, `fastc prove` exits 1, and `fastc build` / `compile` fail at every level, V0 to V3, with `the solvers disagree: PO-...`. Please report such a query.
 
-cvc5 is found through `FASTC_CVC5`, else as `cvc5` on `PATH` (`cvc5.exe` and the other `PATHEXT` names on Windows). A mode that needs a solver that is missing is an error, not a silent skip; plain `z3` stays optional as before. cvc5 runs the same query with its own deterministic budget, `prove_rlimit` units of its own (`--rlimit-per`); see [Choosing a solver](../language/contracts.md#choosing-a-solver).
+cvc5 is found through `FASTC_CVC5`, else as `cvc5` on `PATH` (`cvc5.exe` and the other `PATHEXT` names on Windows). A mode that needs a solver that is missing is an error, not a silent skip; plain `z3` stays optional below V3 except for brittleness checks. cvc5 runs the same query with its own deterministic budget, `prove_rlimit` units of its own (`--rlimit-per`); see [Choosing a solver](../language/contracts.md#choosing-a-solver).
 
 Outside the default, the JSON says who decided. The top-level `solver` object gains `mode`, `cvc5` (the path), `cvc5_version`, `rlimit` and `cvc5_rlimit`, and every obligation and safety check the SMT tier ran gets `solvers`, what each solver answered (`unsat`, `sat`, `unknown`, `timed_out` or `error`), in the order they ran:
 
@@ -192,7 +198,7 @@ Since 1.3, at V2 and V3 with static discharge on, the verifier also tries to pro
 
 When `z3` is not on `PATH`:
 
-- at **V3**, the build fails with an error telling you to install z3. If the syntactic tier proves everything, the build still passes.
+- at **V3**, the build fails with an error telling you to install z3. Since 1.7 (unreleased), this applies even when all obligations pass syntactically.
 - at **V2**, the build prints one warning line and keeps runtime checks for what the syntactic tier could not prove.
 
 A failing V3 build lists each unproven obligation with its ID, function, goal, status, and a counterexample or suggested fix:

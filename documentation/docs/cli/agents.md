@@ -39,6 +39,8 @@ fastc verify --no-run           # don't run main
 fastc verify --output-format json
 ```
 
+Since 1.7 (unreleased), the prove step warns when it skips SMT because Z3 is missing. At V3 a missing solver stops verification, even for a trivial program. Install Z3 on `PATH` or set `FASTC_Z3` to its executable. For modes using cvc5, use `FASTC_CVC5`.
+
 Inside a project, `fastc verify` runs `fastc check`, `fastc prove`,
 `fastc build` (with `--cc` for a program), `fastc test` and the program's
 `main` (with a 60 s limit, `--run-timeout` to change it), stops at the

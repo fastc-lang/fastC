@@ -417,7 +417,18 @@ impl Formatter {
             self.write_indent();
             self.write("test \"");
             self.write(&escape_string(name));
-            self.write("\" ");
+            self.write("\"");
+            if !decl.test_domains.is_empty() {
+                self.write("(");
+                for (i, (p, r)) in decl.params.iter().zip(&decl.test_domains).enumerate() {
+                    if i > 0 {
+                        self.write(", ");
+                    }
+                    self.write(&format!("{} in {}..{}", p.name, r.start, r.end));
+                }
+                self.write(")");
+            }
+            self.write(" ");
             self.format_block(&decl.body);
             self.newline();
             return;
