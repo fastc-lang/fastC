@@ -327,6 +327,51 @@ fn verify_outside_a_project_says_what_to_do() {
 /// ptrace-based sandbox (agents then reran with `detect_leaks=0` by hand,
 /// benchmarks/agent-tasks-hard). A heap overflow still fails the run.
 #[test]
+fn library_template_exports_add_and_verifies_at_v3() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "-t", "library", "mathlib"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("mathlib");
+    let src = std::fs::read_to_string(root.join("src/lib.fc")).unwrap();
+    assert!(src.contains("pub fn add("));
+    let manifest = std::fs::read_to_string(root.join("fastc.toml")).unwrap();
+    assert!(manifest.contains("fastc add json"));
+    assert!(manifest.contains("--path packages/json"));
+    if z3_available() {
+        let o = fastc(&root, &["verify", "--level", "V3"]);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+}
+
+#[test]
+fn syntax_guide_verifies_and_runs_at_v3() {
+    if !have_cc() || !z3_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "demo"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("demo");
+    let guide = fastc::guide::topic("syntax").unwrap();
+    let (_, block) = guide.split_once("```fastc\n").unwrap();
+    let (src, _) = block.split_once("```").unwrap();
+    std::fs::write(root.join("src/main.fc"), src).unwrap();
+    let o = fastc(&root, &["verify", "--level", "V3"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+#[test]
+fn plan_without_specs_points_to_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "demo"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = fastc(&dir.path().join("demo"), &["plan"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("fastc new --specs"), "{}", text(&o));
+    assert!(text(&o).contains("/language/spec-files/"), "{}", text(&o));
+}
+
+#[test]
 fn verify_sanitize_ignores_leaks_unless_asked() {
     if !have_cc() || cfg!(windows) || cfg!(target_os = "macos") {
         eprintln!("skipping: needs cc with LeakSanitizer");

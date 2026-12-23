@@ -24,8 +24,8 @@ type = "{type_str}"
 # link_libs = []
 
 [dependencies]
-# Git dependencies with version pinning
-# example = {{ git = "https://github.com/user/example", tag = "v1.0.0" }}
+# Add a pinned package with fastc add json or
+# fastc add https://github.com/fastc-lang/fastc-core --path packages/json
 # local_dep = {{ path = "../local_dep" }}
 "#
     )
@@ -51,9 +51,10 @@ pub fn lib_fc(name: &str) -> String {
     format!(
         r#"// {name} - A FastC library
 
-// Example function
-fn add(a: i32, b: i32) -> i32 {{
-    return (a + b);
+// Widen before adding so every pair of i32 values fits.
+@ensures(result == (cast(i64, a) + cast(i64, b)))
+pub fn add(a: i32, b: i32) -> i64 {{
+    return cast(i64, a) + cast(i64, b);
 }}
 
 // Example constant

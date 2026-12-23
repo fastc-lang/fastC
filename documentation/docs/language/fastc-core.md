@@ -58,8 +58,8 @@ fastc add https://github.com/fastc-lang/fastc-core --path packages/json
 fastc add https://github.com/fastc-lang/fastc-core#packages/json   # the same
 ```
 
-Adding a package from a directory of a repository is on fastC main
-(unreleased, milestone 2.0; see [`fastc add`](../cli/add.md)). With
+Adding a package from a directory of a repository is supported since 1.6
+(see [`fastc add`](../cli/add.md)). With
 fastC 1.5 or earlier, clone the repository and use a path dependency,
 pinned by your checkout rather than by `fastc.lock`:
 
@@ -747,7 +747,7 @@ no Unicode awareness.
 | `x\|y` | Alternation; the left alternative is preferred |
 | `(x)` | Grouping (no capture groups are reported) |
 | `\n` `\t` `\r` `\f` `\v` | Newline, tab, carriage return, form feed, vertical tab |
-| `\` + any other byte that is not an ASCII letter or digit | That byte literally: `\.`, `\*`, `\\`, `\(`, `\[`, `\{`, ... (in a fastC string literal the backslash itself is written `\\`: `cstr("a\\.b")`; an unknown escape such as `"\."` is a compile error since 1.6 (unreleased)) |
+| `\` + any other byte that is not an ASCII letter or digit | That byte literally: `\.`, `\*`, `\\`, `\(`, `\[`, `\{`, ... (in a fastC string literal the backslash itself is written `\\`: `cstr("a\\.b")`; an unknown escape such as `"\."` is a compile error since 1.6) |
 
 Everything else is a compile error (`RegexError.code` in brackets):
 an unbalanced `)` [1] or `(` [2], a quantifier with nothing to repeat
@@ -1230,7 +1230,7 @@ fn main() -> i32 {
 
 ### HashMap
 
-Since 1.8 (unreleased), `new_map` and `with_cap_map` derive each map's
+Since 1.6, `new_map` and `with_cap_map` derive each map's
 SipHash-1-3 key from a process-wide seed and a counter. The runtime reads
 OS entropy once on first use. If unavailable, it uses a weaker fallback
 based on clocks and addresses. Use `random_map` with `ref(CapRand)` to
@@ -1477,7 +1477,7 @@ use vec::copy_range;     // (v: ref(Vec[T]), start: usize, end: usize) -> Vec[T]
 use vec::reserve;        // (v: mref(Vec[T]), extra: usize) -> void
 ```
 
-Since 1.6 (unreleased) (#250):
+Since 1.6 (#250):
 
 ```fastc
 use vec::set;            // (v: mref(Vec[T]), i: usize, x: T) -> void, @requires(i < len)
@@ -1496,7 +1496,7 @@ index where `insert_at` keeps it sorted. `copy_range` requires
 no `Vec`-to-slice view: a slice can only come from C or `bytes("...")`
 today, so a view could outlive the vec's buffer. The index preconditions
 are checked at run time unless a call site proves them. Since 1.6
-(unreleased) the verifier models the length of a `ref(Vec[T])` parameter
+the verifier models the length of a `ref(Vec[T])` parameter
 (when nothing the function receives could change it), so a call guarded
 by `i < vec::len(v)` or a loop `@invariant` passes V3; a local vector's
 length is not tracked through `vec::push`, so such calls on it fail V3

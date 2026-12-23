@@ -272,7 +272,7 @@ See [Results](results.md) for details.
 
 ### Untrusted data
 
-`untrusted(T)` (since 1.6, unreleased) is a `T` a peer controls. Only a
+`untrusted(T)` (since 1.6) is a `T` a peer controls. Only a
 `@validator` can make a decision on it; see
 [Untrusted data and validators](untrusted.md).
 

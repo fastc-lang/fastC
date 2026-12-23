@@ -4,7 +4,7 @@ How to let several coding agents work on one fastC project at once, each in
 its own copy, without letting any of them weaken the specification. The
 fastC Agent Skill carries the agent's side of this
 (`skills/fastc/references/parallel-agents.md`); this page is the
-orchestrator's side. The parallel workflow starts in 1.6. Work orders arrive in 1.7 (unreleased).
+orchestrator's side. The parallel workflow and work orders are available since 1.6.
 
 ## The model
 

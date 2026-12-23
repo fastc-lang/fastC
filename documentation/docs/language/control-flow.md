@@ -109,7 +109,7 @@ See [Optionals](optionals.md) and [Results](results.md) for more details.
 
 ## Match
 
-Since 1.6 (unreleased), `match` picks an arm by the variant of an enum,
+Since 1.6, `match` picks an arm by the variant of an enum,
 an `opt` or a `res`, and binds the payload. It is **exhaustive**: every
 variant has an arm, or a final `_` arm covers the rest.
 

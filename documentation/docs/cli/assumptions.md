@@ -1,6 +1,6 @@
 # fastc assumptions
 
-*Since 1.6 (unreleased), [#183](https://github.com/fastc-lang/fastC/issues/183).* List what a verdict rests on, per package, and fail CI when that list grows.
+*Since 1.6, [#183](https://github.com/fastc-lang/fastC/issues/183).* List what a verdict rests on, per package, and fail CI when that list grows.
 
 ```bash
 fastc assumptions [FILE] [--level V0|V1|V2|V3] [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format json|text] [-o PATH] [--baseline PATH]
@@ -18,14 +18,14 @@ Without `FILE`, `fastc assumptions` proves the project's `src/main.fc` (or `src/
 | `unsafe_block` | `block 1`, `block 2`, ... | The function's own `unsafe` blocks, one entry each, so a second block is a new assumption. |
 | `unsafe_fn` | the function | It is declared `unsafe fn`. |
 | `reaches_unsafe` | the callee | It calls a function with `unsafe` code, directly or not. |
-| `assumed_valid` | `call 1`, `call 2`, ... | Since 1.6 (unreleased, [RFC 0025](../language/untrusted.md)): the function's own calls to `peer::assume_valid`, one entry each: untrusted data used as trusted without a validator. |
+| `assumed_valid` | `call 1`, `call 2`, ... | Since 1.6 ([RFC 0025](../language/untrusted.md)): the function's own calls to `peer::assume_valid`, one entry each: untrusted data used as trusted without a validator. |
 | `callee_runtime_check` | `callee@ensures[i]` | One of its proofs assumes a callee's `@ensures` that is checked at the callee's `return`, not proven. |
 | `runtime_check` | the obligation ID | An obligation that is not proven (`runtime`, `unknown` or `disproved`): its runtime check stays, so the program aborts instead of continuing. At V3 this is a call into the prelude, or an `unknown` accepted by `allow_unknown`. |
 | `unchecked` | the obligation ID | An obligation neither proven nor checked: the function runs at V0. |
 | `callee_level_v0`, `callee_level_v1` | the callee | It calls a function built at V0 (contracts not checked) or V1 (checked, never proven) from a function at a higher level. |
 | `panics_assumes` | what is assumed | What a `@panics(never)` claim takes on trust: `allocation`, `ffi: f`, `runtime: fc_...`, `unsafe: f`, `stack` unless this run computed a [stack bound](stack.md) for the function, and `termination` (nothing is claimed about it). Since 1.6, `stub: f` when the claim is deferred because `f` is a [`@stub`](../language/annotations.md#stub). |
 | `allow_unknown` | `allow_unknown = true` | Package-level: `[verification] allow_unknown` lets V3 accept obligations Z3 could not decide. |
-| `allow_runtime_checks` | `allow_runtime_checks = true` | Package-level (since 1.6 (unreleased), RFC 0014): `[verification] allow_runtime_checks` lets V3 accept runtime traps, the 1.5 rule. |
+| `allow_runtime_checks` | `allow_runtime_checks = true` | Package-level (since 1.6, RFC 0014): `[verification] allow_runtime_checks` lets V3 accept runtime traps, the 1.5 rule. |
 | `allowed_runtime_check` | the check's ID, or `residual_trap` | A safety check (overflow, division, shift, bounds) or a trap left in a function's generated C that V3 accepts only because of `allow_runtime_checks`: the function's postconditions hold only on runs that don't trap there. |
 | `dependency_level` | the dependency | Package-level: a dependency whose own `[verification] default` is below the project's level. |
 
@@ -35,7 +35,7 @@ Separately, `trusted` lists the components every verdict relies on: `compiler`, 
 
 ## Output
 
-The document (`"schema": "fastc.assumptions.v1"`) has the level, `allow_unknown`, `allow_runtime_checks` (since 1.6 (unreleased); present only when `true`), `trusted`, and one entry per package, root first, then by name. A function's assumptions go to the package whose module it is in; a dependency `wire` is loaded as `mod wire`, so `wire::ping` belongs to `wire`. A function of the root that reaches a dependency's extern function lists it too.
+The document (`"schema": "fastc.assumptions.v1"`) has the level, `allow_unknown`, `allow_runtime_checks` (since 1.6; present only when `true`), `trusted`, and one entry per package, root first, then by name. A function's assumptions go to the package whose module it is in; a dependency `wire` is loaded as `mod wire`, so `wire::ping` belongs to `wire`. A function of the root that reaches a dependency's extern function lists it too.
 
 ```json
 {

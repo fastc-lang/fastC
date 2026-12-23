@@ -142,7 +142,7 @@ fn fibonacci(n: i32) -> i32 {
 
 ## Guaranteed Tail Calls: `become`
 
-Since 1.6 (unreleased) (RFC 0024). `become f(args);` returns `f(args)`
+Since 1.6 (RFC 0024). `become f(args);` returns `f(args)`
 like `return f(args);`, but the caller's frame is gone before `f` runs,
 so a chain of tail calls (a loop written as recursion, a state machine,
 an interpreter whose handlers jump to each other) runs in constant stack

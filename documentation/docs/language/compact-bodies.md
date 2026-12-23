@@ -1,6 +1,6 @@
 # Compact bodies
 
-Since 1.6 (unreleased), function bodies have a shorter form
+Since 1.6, function bodies have a shorter form
 ([RFC 0010](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0010-token-efficient-bodies.md)).
 Most fastC is now written and read by coding agents, and every token of a
 body is paid for again on each repair turn. The parts a reviewer reads, the

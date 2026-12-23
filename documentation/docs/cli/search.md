@@ -1,6 +1,6 @@
 # Search the package index
 
-On fastC main (unreleased), search the [bundled package list](../ecosystem/packages.md)
+Since 1.6, search the [bundled package list](../ecosystem/packages.md)
 without a project or a network connection.
 
 ```bash

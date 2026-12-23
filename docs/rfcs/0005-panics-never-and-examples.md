@@ -26,7 +26,7 @@ fn main() -> i32 {
 }
 ```
 
-> **Amendment (1.6, [RFC 0014](0014-v3-no-runtime-traps.md), #245).** Since 1.6 (unreleased) V3 itself requires every safety check and every standard-library precondition in a V3 function's own code to be proven, and fails on a trap left in its generated C that no obligation describes. `@panics(never)` keeps the stronger claim described here: it holds at every level, and it also covers the function's callees (each user callee must be `@panics(never)`, each library callee trap-free). At V3 the two differ only in callees. The motivation below describes 1.5, where a V3 build passed with safety checks kept.
+> **Amendment (1.6, [RFC 0014](0014-v3-no-runtime-traps.md), #245).** Since 1.6 V3 itself requires every safety check and every standard-library precondition in a V3 function's own code to be proven, and fails on a trap left in its generated C that no obligation describes. `@panics(never)` keeps the stronger claim described here: it holds at every level, and it also covers the function's callees (each user callee must be `@panics(never)`, each library callee trap-free). At V3 the two differ only in callees. The motivation below describes 1.5, where a V3 build passed with safety checks kept.
 
 ## Motivation
 

@@ -42,7 +42,7 @@ A few rules to keep in mind:
   every `return` site in the body, including early returns.
 - Clauses are pure boolean expressions over the function's parameters
   (plus `result` for `@ensures`). No side effects and no allocation.
-  Since 1.6 (unreleased) a clause may call a named predicate or a
+  Since 1.6 a clause may call a named predicate or a
   `@purity(pure)` function that only reads its arguments and always
   returns ([Calls in contracts](#calls-in-contracts)).
 
@@ -236,7 +236,7 @@ query across the limit; the cache keys include the Z3 binary too.
 
 ## Choosing a solver
 
-*Since 1.6 (unreleased), #90.* The SMT tier can use
+*Since 1.6, #90.* The SMT tier can use
 [cvc5](https://cvc5.github.io/) as well as Z3. `solver` under
 `[verification]` picks the mode, and `--solver` overrides it on every
 command that proves (`build`, `run`, `compile`, `test`, `prove`,
@@ -521,7 +521,7 @@ same struct (or into it), the parameter not reassigned, and used only as
 reference. Otherwise an `@ensures` over it stays a runtime check. A call
 that gets the struct mutably (`g`, `addrm(deref(g))`, `addrm(deref(g).f)`)
 forgets what it may change, except what the callee's `@ensures` say. See
-[VIR: places](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md#places-behind-reference-parameters-271-since-16-unreleased).
+[VIR: places](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md#places-behind-reference-parameters-271-since-16).
 
 ## Contracts that mislead
 
@@ -558,7 +558,7 @@ When an agent sees one of these warnings, it should report it to the person who 
 
 ## Calls in contracts
 
-*Since 1.6 (unreleased), [#324](https://github.com/fastc-lang/fastC/issues/324), [RFC 0023](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0023-contract-expressiveness.md).*
+*Since 1.6, [#324](https://github.com/fastc-lang/fastC/issues/324), [RFC 0023](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0023-contract-expressiveness.md).*
 A condition used in many contracts can be named once, as a predicate,
 and called from `@requires`, `@ensures`, `@assert` and `@invariant`:
 
@@ -631,7 +631,7 @@ predicates (`where`) and `ghost let` initializers.
 
 ## Bounded quantifiers
 
-*Since 1.6 (unreleased), [#89](https://github.com/fastc-lang/fastC/issues/89), [RFC 0012](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0012-bounded-quantifiers.md).*
+*Since 1.6, [#89](https://github.com/fastc-lang/fastC/issues/89), [RFC 0012](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0012-bounded-quantifiers.md).*
 A contract can state a property of every index in a range, or of some
 index in it:
 
@@ -883,7 +883,7 @@ A file with an `@example` runs the SMT tier. `fastc prove` lists the results (JS
 
 An underdetermined example means the contract is weaker than its owner thinks. The fix is a stronger `@ensures`, decided by whoever owns the contract; deleting or editing the example to make the build pass is weakening the specification.
 
-For `@panics(never)`, which proves that a function cannot trap at all, see [Annotations](annotations.md). Since 1.6 (unreleased) V3 asks the same of a function's own code: every safety check and every call into the standard library must be proven ([`fastc prove`](../cli/prove.md#safety-checks)); `@panics(never)` adds its callees.
+For `@panics(never)`, which proves that a function cannot trap at all, see [Annotations](annotations.md). Since 1.6 V3 asks the same of a function's own code: every safety check and every call into the standard library must be proven ([`fastc prove`](../cli/prove.md#safety-checks)); `@panics(never)` adds its callees.
 
 ## Cross-links
 

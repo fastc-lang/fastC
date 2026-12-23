@@ -36,7 +36,7 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `prelude_callee` | On a `call_site` into a standard-library (prelude) function: `true` (since 1.4). The prelude always checks its own `@requires` on entry. Since 1.6 (unreleased) such a call site blocks V3 like any other unless it is `proven` (before, only when `disproved`), unless the project sets `allow_runtime_checks = true`. |
 | `assumes` | Callee `@ensures` clauses the proof may use (since 1.3), each with `holds_by` (`proof` or `runtime_check`). |
 | `timed_out` | Only on an `unknown` that hit the wall-clock safety net (machine load), not the resource limit. |
-| `solvers` | Only with `--solver` other than `z3` (since 1.6, unreleased): what each solver answered, e.g. `{"z3": "unsat", "cvc5": "unsat"}`. An `unknown` whose `reason` starts `solver disagreement` means Z3 and cvc5 gave opposite answers under `--solver cross-check`: the build fails at every level. Do not work around it; report it with the saved query the reason names. |
+| `solvers` | Only with `--solver` other than `z3` (since 1.6): what each solver answered, e.g. `{"z3": "unsat", "cvc5": "unsat"}`. An `unknown` whose `reason` starts `solver disagreement` means Z3 and cvc5 gave opposite answers under `--solver cross-check`: the build fails at every level. Do not work around it; report it with the saved query the reason names. |
 | `effort`, `expensive` | Since 1.6: the obligation needed more than the resource limit (`{"rlimit": N, "base": B}`), or is still `unknown` at the ceiling; `expensive` says what makes it cheaper. |
 
 Since 1.3 the report also lists overflow, division-by-zero and bounds checks

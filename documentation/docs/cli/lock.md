@@ -8,7 +8,7 @@ Think of it as `cargo update` with content-hash verification: every dep is
 anchored against the exact bytes that were fetched, and every subsequent
 build cross-checks against that anchor.
 
-## When a pin is required (unreleased)
+## When a pin is required (since 1.6)
 
 A branch, a tag or the default Git HEAD can move. If you wrote one of
 these dependencies by hand, run `fastc lock` first. Review the resolved
@@ -54,7 +54,7 @@ For each git dep in `fastc.toml`:
 Path deps (`{ path = "..." }`) are skipped — there's no upstream to attest
 to, and the build verifies them by recompilation instead.
 
-Since 1.6 (unreleased, [RFC 0026](../language/embedded-data.md)), the
+Since 1.6 ([RFC 0026](../language/embedded-data.md)), the
 same applies to every embedded data file under `[embed]`: `lock` hashes
 it and records an `[[embed]]` entry; a file whose hash differs from the
 recorded one is refused unless `--force` is given, and entries for names

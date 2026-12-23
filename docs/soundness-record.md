@@ -86,7 +86,7 @@ assumes; every **U** in how lowering emits C.
 | 1.1 | 0 | 0 | 3 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
-| 1.6 (unreleased) | 1 | 0 | 0 | 0 |
+| 1.6 | 1 | 0 | 0 | 0 |
 
 (#147, which only lost proofs, is not counted.)
 
@@ -162,7 +162,7 @@ second line of defence behind another check:
 | Fault | Why no program can tell it apart |
 |---|---|
 | `lower-narrow-cview-ignored` | VIR's model of lowering's type inference agrees with the typechecker on every expression VIR lowers, so the refusal it guards never fires. |
-| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so VIR refuses it in a clause and, since 1.6 (unreleased) (#247), gives an out-of-range value an unknown result in a body. |
+| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so VIR refuses it in a clause and, since 1.6 (#247), gives an out-of-range value an unknown result in a body. |
 | `elim-detail-ignored` | A proven check's detail (`type i32`, `len 4`, `slice s`) always matches lowering's view, because VIR refuses arithmetic whose C type would differ. |
 | `elim-in-spec` | VIR places safety checks only in body code, so no proven check has a span inside a specification. |
 | `elim-duplicate-span` | No two obligations of one function share a kind and a non-empty span. |

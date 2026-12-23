@@ -98,7 +98,7 @@ Each implementation is `proven` (every `@ensures` proven), `runtime` (some check
 - **`spec fn name(params) -> T;`** with `@requires`, `@ensures`, `@example`, `@panics(never)` and `@verify(V0..V3)` before it. `spec` is a keyword only here, in front of `fn`. Other annotations, generics and a body are errors.
 - **Type aliases**, plain or refined: `type Pos = i32 where self > 0;`.
 - **Opaque types** (since 1.6): `type Store;`, a type the implementation defines in `src/` (see below).
-- **Constants** and **predicates** (since 1.6 (unreleased), RFC 0023): `const MAX_CP: u32 = 0x10FFFF;`, `pred scalar(cp: u32) = ...;`. See [Constants and predicates](#constants-and-predicates).
+- **Constants** and **predicates** (since 1.6, RFC 0023): `const MAX_CP: u32 = 0x10FFFF;`, `pred scalar(cp: u32) = ...;`. See [Constants and predicates](#constants-and-predicates).
 - Doc comments and comments.
 
 Nothing else: no `use`, `mod`, `struct`, functions with bodies or `pub`. A spec's types are primitives, pointers, slices, arrays, `opt` / `res` and function types built from them, the prelude's `Vec[T]` and `Str` (since 1.6), and the aliases and opaque types declared in the same file. Naming a type from `src/` is an error.
@@ -189,7 +189,7 @@ fn store_set(s: mref(Table), key: ref(Str), value: ref(Str)) -> bool {
 
 ### Constants and predicates
 
-*Since 1.6 (unreleased), [#324](https://github.com/fastc-lang/fastC/issues/324).* A spec file can name a value or a condition once and use it in every clause:
+*Since 1.6, [#324](https://github.com/fastc-lang/fastC/issues/324).* A spec file can name a value or a condition once and use it in every clause:
 
 <!-- doc-test: spec "text" -->
 ```text
@@ -295,7 +295,7 @@ Every spec item (each `spec fn` and `type`) has an approved version in `specs.lo
 
 Since 1.5, every `spec fn` must also have an implementation: removing the last `@implements(module::name)` of a spec (or never writing one) unbinds it, so nothing has to meet it, and `fastc build` and `fastc run` fail at every level, as `fastc spec check` does ([#213](https://github.com/fastc-lang/fastC/issues/213)). For spec-first work, where a spec is approved before it is implemented, `[specs] unimplemented = "warn"` makes it a warning.
 
-The settings that decide what the gate and a passing build mean (`[specs]`, the `[verification]` levels, `allow_unknown` and, since 1.6 (unreleased), `solver` and `allow_runtime_checks`, `[lints] misleading_contracts`) are approved too, since 1.5 ( [#214](https://github.com/fastc-lang/fastC/issues/214)): `fastc spec approve` records them in `specs.lock`, and a different setting, such as `[specs] weakened = "warn"` added in the same change that weakens a spec, is an unapproved item `policy` that fails the build, whatever its own modes say ([The gate settings](../cli/spec.md#the-gate-settings)).
+The settings that decide what the gate and a passing build mean (`[specs]`, the `[verification]` levels, `allow_unknown` and, since 1.6, `solver` and `allow_runtime_checks`, `[lints] misleading_contracts`) are approved too, since 1.5 ( [#214](https://github.com/fastc-lang/fastC/issues/214)): `fastc spec approve` records them in `specs.lock`, and a different setting, such as `[specs] weakened = "warn"` added in the same change that weakens a spec, is an unapproved item `policy` that fails the build, whatever its own modes say ([The gate settings](../cli/spec.md#the-gate-settings)).
 
 After reviewing a change (`fastc spec check` shows the approved and the current version, and how it got weaker), a person runs `fastc spec approve`. It asks for confirmation on the terminal and writes `specs.lock`, which is committed with the spec change. Doc comments and formatting are not part of the approved form.
 
@@ -305,7 +305,7 @@ On its own the lock is a record, not a lock against an agent with write access: 
 
 ## Limitations
 
-- A spec clause calls only the spec file's own predicates (since 1.6 (unreleased)); it can't call a function from `src/`.
+- A spec clause calls only the spec file's own predicates (since 1.6); it can't call a function from `src/`.
 - Spec files cannot import each other, and their types are not visible from `src/`.
 - No generic specs, and no `@implements` on impl methods.
 - `@implements` in a dependency's modules is bound against the root project's `specs/`.

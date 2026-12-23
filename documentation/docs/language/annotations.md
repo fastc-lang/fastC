@@ -40,7 +40,7 @@ change and arrives in a minor release.
 | `@test`                          | `@test`                                | No        | Type-checked, left out of the build, run by `fastc test` (1.5). |
 | `@validator`                     | `@validator`                           | Yes       | Reads `untrusted(T)` input; needs an `@ensures` or refined return ([untrusted data](untrusted.md), 1.6). |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
-| `@export_checked`                | `@export_checked`                      | Yes       | Every `@requires` checked on entry, at every level (since 1.6 (unreleased), RFC 0024). |
+| `@export_checked`                | `@export_checked`                      | Yes       | Every `@requires` checked on entry, at every level (since 1.6, RFC 0024). |
 
 `@requires`, `@ensures` and `@example` are covered in [Contracts](contracts.md),
 `@assert` and `@invariant` in
@@ -328,7 +328,7 @@ checks are left out (`unsafe: name`); allocation (`allocation`: the
 allocator returns null rather than trapping); stack overflow; and
 termination.
 
-**`@panics(never)` and V3.** Since 1.6 (unreleased) ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md))
+**`@panics(never)` and V3.** Since 1.6 ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md))
 V3 already requires the first three rows, the two extra failures and the
 check of the generated C for every V3 function, so a V3 function's own
 code keeps no trap. What `@panics(never)` adds is the callees (rows four
@@ -616,7 +616,7 @@ fn sum(xs: slice(i32), n: usize) -> i32 {
 
 ## `@export_checked`
 
-Since 1.6 (unreleased) (RFC 0024, #325). For a library entry point that
+Since 1.6 (RFC 0024, #325). For a library entry point that
 a host calls from C, Rust or anything else outside the program: the
 caller isn't fastC, so nothing can prove the function's `@requires` at
 the call.

@@ -238,7 +238,7 @@ Now these settings are part of what a person approves:
 | Table | Keys |
 |---|---|
 | `[specs]` | `weakened`, `changed`, `unimplemented`, `approvers` |
-| `[verification]` | `default`, `release`, `allow_unknown`, `allow_runtime_checks` (since 1.6 (unreleased); recorded only when `true`) |
+| `[verification]` | `default`, `release`, `allow_unknown`, `allow_runtime_checks` (since 1.6; recorded only when `true`) |
 | `[lints]` | `misleading_contracts` |
 
 `fastc spec approve` records them in `specs.lock` (`[policy]`, under its SHA-256, and signed like an item when the project lists approvers); the default settings need no record. In `fastc build`, `fastc run` and `fastc spec check`, settings that differ from the approved ones (or, with no record, from the defaults) are an item named `policy`:

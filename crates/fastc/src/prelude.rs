@@ -5486,8 +5486,8 @@ mod cli {
     }
 
     /// Argument at index `i` as a null-terminated cstr. Returns a
-    /// NULL pointer if `i` is out of range — callers should check
-    /// against `cast(raw(u8), 0)` before dereferencing. argv[0] is
+    /// NULL pointer if `i` is out of range. Check the result with
+    /// `cli::is_null` before dereferencing. argv[0] is
     /// the program path. Named `arg_at` rather than `at` because
     /// `at` is a reserved keyword (raw-pointer indexing).
     pub fn arg_at(i: i32) -> raw(u8) {
@@ -7618,7 +7618,8 @@ mod str {
         return len(addr((deref(s)).data));
     }
 
-    /// Read the byte at index `i`. Caller must ensure `i < byte_count(s)`.
+    /// Read the byte at index `i`. The underlying vector access traps
+    /// if `i >= str::byte_count(s)`. Check the index before calling.
     @alloc(none)
     pub fn byte_at(s: ref(Str), i: usize) -> u8 {
         return get(addr((deref(s)).data), i);

@@ -33,7 +33,7 @@ A reader takes V3 to mean "everything is proven": DIRECTION.md calls it "V3 ever
 
 At V3 (a function at V3 by the build's level or by `@verify(V3)`; a test function stays at V2 unless it declares a level, #190), each of these must be `proven`:
 
-| | Before 1.6 | Since 1.6 (unreleased) |
+| | Before 1.6 | Since 1.6 |
 |---|---|---|
 | `@ensures`, `@assert`, `@invariant`, refinement flows, call sites to user functions | must be proven | unchanged |
 | `@requires` of the function itself | entry check, not a goal | unchanged |

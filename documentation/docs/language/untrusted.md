@@ -1,6 +1,6 @@
 # Untrusted data and validators
 
-*Since 1.6 (unreleased) ([#314](https://github.com/fastc-lang/fastC/issues/314)).
+*Since 1.6 ([#314](https://github.com/fastc-lang/fastC/issues/314)).
 The design is in
 [docs/rfcs/0025-untrusted-types.md](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0025-untrusted-types.md).*
 

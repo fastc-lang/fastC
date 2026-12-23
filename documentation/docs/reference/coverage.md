@@ -29,7 +29,7 @@ example to its guide page.
 |---|---|---|---|---|
 | `fn name(p: T) -> R { }` | [Functions](grammar.md#functions) | [Functions](../language/functions.md#function-declaration) | `examples/hello.fc` | 1.0 |
 | `-> void` functions | [Functions](grammar.md#functions) | [Functions](../language/functions.md#void-functions) | `examples/tutorials/03_functions.fc` | 1.0 |
-| `-> void` left out (`fn f() { }`) | [Functions](grammar.md#functions) | [Compact bodies](../language/compact-bodies.md#-void-left-out) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
+| `-> void` left out (`fn f() { }`) | [Functions](grammar.md#functions) | [Compact bodies](../language/compact-bodies.md#-void-left-out) | `examples/compact_bodies.fc` | 1.6 |
 | `pub` items | [Items](grammar.md#items) | [Functions](../language/functions.md#public-functions), [Modules](../language/modules.md) | `examples/capability-audit/after/main.fc` | 1.0 |
 | `unsafe fn` | [Items](grammar.md#items) | [Unsafe Code](../language/unsafe.md#unsafe-functions) | `examples/advanced/unsafe_patterns.fc` | 1.0 |
 | Generic functions `fn f[T](...)` | [Functions](grammar.md#functions) | [Generics](../language/traits-generics.md#generic-functions) | `examples/generic_id.fc` | 1.0 |
@@ -37,7 +37,7 @@ example to its guide page.
 | `struct` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#structs) | `examples/tutorials/09_structs.fc` | 1.0 |
 | Generic `struct S[T]` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Generics](../language/traits-generics.md#generic-structs) | `examples/generic_struct.fc` | 1.0 |
 | `enum` (unit variants, `E_V`) | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#enums) | `examples/enum_example.fc` | 1.0 |
-| Enum variants with payloads `V(T, U)`, built with `E_V(a, b)` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#enums-with-data) ([RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md); rejected in 1.4 and 1.5, [#172](https://github.com/fastc-lang/fastC/issues/172)) | `examples/sum_types.fc` | 1.6 (unreleased) |
+| Enum variants with payloads `V(T, U)`, built with `E_V(a, b)` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#enums-with-data) ([RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md); rejected in 1.4 and 1.5, [#172](https://github.com/fastc-lang/fastC/issues/172)) | `examples/sum_types.fc` | 1.6 |
 | `@repr(C)` / `@repr(u8)` ... | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Annotations](../language/annotations.md#reprc), [Structs and Enums](../language/structs-enums.md#c-compatible-layout) | `examples/interop_types.fc` | 1.0 |
 | `type Name = T;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Refinements](../language/refinements.md#type-aliases) | `examples/refinements_demo.fc` | 1.2 |
 | `type Name = T where pred;` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Refinements](../language/refinements.md#refinement-types) | `examples/refinements_demo.fc` | 1.2 |
@@ -53,9 +53,9 @@ example to its guide page.
 | `mod name { }` / `mod name;` | [Modules](grammar.md#modules) | [Modules](../language/modules.md#basic-module-shapes), [Project](../cli/project.md#modules) | `examples/launch_set_demo.fc` | 1.0 |
 | Module headers `//! @module = ...` | [Modules](grammar.md#modules) | [Modules](../language/modules.md#module-headers) | none | 1.0 |
 | Doc comments `///` | [Lexical elements](grammar.md#lexical-elements) | [Expressions](../language/expressions.md#comments) | `examples/refinements_demo.fc` | 1.0 |
-| `///` on struct fields, enum variants, methods and `extern` items | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#documenting-fields) | `examples/tokenizer_1_6.fc` | 1.6 (unreleased) |
-| Constant tables `const T: arr(u8, 3) = [...];` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Arrays and Slices](../language/arrays-slices.md#constant-tables) | `examples/tokenizer_1_6.fc` | 1.6 (unreleased) |
-| Trailing `,` in parameter, type parameter and type argument lists | [Functions](grammar.md#functions) | [Compile](../cli/compile.md#format-command) | none | 1.6 (unreleased) |
+| `///` on struct fields, enum variants, methods and `extern` items | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Structs and Enums](../language/structs-enums.md#documenting-fields) | `examples/tokenizer_1_6.fc` | 1.6 |
+| Constant tables `const T: arr(u8, 3) = [...];` | [Structs, enums, ...](grammar.md#structs-enums-aliases-constants) | [Arrays and Slices](../language/arrays-slices.md#constant-tables) | `examples/tokenizer_1_6.fc` | 1.6 |
+| Trailing `,` in parameter, type parameter and type argument lists | [Functions](grammar.md#functions) | [Compile](../cli/compile.md#format-command) | none | 1.6 |
 | `test { fn ... }` blocks, `@test` | [Files](grammar.md#files) | [Testing](../getting-started/testing.md#testing-fastc-programs), [Annotations](../language/annotations.md#test) | none | 1.0 |
 | `test "name" { ... }` blocks | [Files](grammar.md#files) | [fastc test](../cli/test.md) | none | 1.5 |
 
@@ -64,15 +64,15 @@ example to its guide page.
 | Construct | Grammar | Guide | Example | Since |
 |---|---|---|---|---|
 | `let x: T = e;`, assignment | [Statements](grammar.md#statements) | [Types](../language/types.md#type-annotations) | `examples/tutorials/02_variables.fc` | 1.0 |
-| `let x = e;` (type inferred) | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#let-without-a-type) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
-| `x += e;` and the other `op=` | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#compound-assignment) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
-| `if c { }`, `while c { }`, `switch e { }` (bare condition) | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#conditions-without-parentheses) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
+| `let x = e;` (type inferred) | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#let-without-a-type) | `examples/compact_bodies.fc` | 1.6 |
+| `x += e;` and the other `op=` | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#compound-assignment) | `examples/compact_bodies.fc` | 1.6 |
+| `if c { }`, `while c { }`, `switch e { }` (bare condition) | [Statements](grammar.md#statements) | [Compact bodies](../language/compact-bodies.md#conditions-without-parentheses) | `examples/compact_bodies.fc` | 1.6 |
 | `if (c) { } else if (c) { } else { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#if-statements) | `examples/tutorials/04_control_flow.fc` | 1.0 |
 | `if let x = unwrap_checked(o) { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#if-let-unwrapping-opt-and-res) | `examples/if_let_example.fc` | 1.0 |
 | `if let some(x) = o { }` | [Statements](grammar.md#statements) | [Optionals](../language/optionals.md#using-if-let) | `examples/ffi_wrappers/parse_int.fc` | 1.3 |
 | `if let ok(v) = r { } else err(e) { }` (and `err`/`ok`) | [Statements](grammar.md#statements) | [Results](../language/results.md#if-let-okv-if-let-erre) | `examples/res_example.fc` | 1.3 |
-| `match e { E_V(x, _) => { } _ => { } }` (exhaustive) | [Statements](grammar.md#statements) | [Structs and Enums](../language/structs-enums.md#match) | `examples/sum_types.fc`, `examples/expr_interpreter.fc` | 1.6 (unreleased) |
-| `if let E_V(x) = e { } else { }` | [Statements](grammar.md#statements) | [Structs and Enums](../language/structs-enums.md#if-let-with-a-variant) | `examples/sum_types.fc` | 1.6 (unreleased) |
+| `match e { E_V(x, _) => { } _ => { } }` (exhaustive) | [Statements](grammar.md#statements) | [Structs and Enums](../language/structs-enums.md#match) | `examples/sum_types.fc`, `examples/expr_interpreter.fc` | 1.6 |
+| `if let E_V(x) = e { } else { }` | [Statements](grammar.md#statements) | [Structs and Enums](../language/structs-enums.md#if-let-with-a-variant) | `examples/sum_types.fc` | 1.6 |
 | `while (c) { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#while-loops) | `examples/tutorials/04_control_flow.fc` | 1.0 |
 | `for (init; cond; step) { }` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#for-loops) | `examples/tutorials/04_control_flow.fc` | 1.0 |
 | `break;` / `continue;` | [Statements](grammar.md#statements) | [Control Flow](../language/control-flow.md#break-and-continue) | none | 1.0 |
@@ -91,22 +91,22 @@ example to its guide page.
 |---|---|---|---|---|
 | Integer literals (decimal, `0x`, `0b`, `0o`, `_`), floats, `true`/`false` | [Lexical elements](grammar.md#lexical-elements) | [Expressions](../language/expressions.md#literals), [Types](../language/types.md#literals) | `examples/advanced/constants.fc` | 1.0 |
 | `cstr("...")`, `bytes("...")` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#literals) | `examples/grep_lite.fc` | 1.0 |
-| Character literals `'a'`, `'\n'`, `'\u{E9}'` | [Lexical elements](grammar.md#lexical-elements) | [Expressions](../language/expressions.md#character-literals) | `examples/tokenizer_1_6.fc` | 1.6 (unreleased) |
-| Array literals `[a, b]`, `[v; N]` | [Expressions](grammar.md#expressions) | [Arrays and Slices](../language/arrays-slices.md#array-literals) | `examples/tokenizer_1_6.fc` | 1.6 (unreleased) |
+| Character literals `'a'`, `'\n'`, `'\u{E9}'` | [Lexical elements](grammar.md#lexical-elements) | [Expressions](../language/expressions.md#character-literals) | `examples/tokenizer_1_6.fc` | 1.6 |
+| Array literals `[a, b]`, `[v; N]` | [Expressions](grammar.md#expressions) | [Arrays and Slices](../language/arrays-slices.md#array-literals) | `examples/tokenizer_1_6.fc` | 1.6 |
 | Arithmetic `+ - * / %` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#operators) | `examples/overflow_example.fc` | 1.0 |
 | Comparison `== != < <= > >=` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#operators) | `examples/tutorials/04_control_flow.fc` | 1.0 |
 | Logical `&& \|\| !` (short-circuit) | [Expressions](grammar.md#expressions) | [Control Flow](../language/control-flow.md#short-circuit-evaluation), [Expressions](../language/expressions.md#operators) | `examples/shortcircuit.fc` | 1.0 |
 | Bitwise `& \| ^ ~`, shifts `<< >>` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#operators) | `examples/advanced/bitflags.fc` | 1.0 (shift traps 1.3, verified 1.4) |
 | Explicit grouping (one binary operator per expression) | [Design rules](grammar.md#design-rules) | [Expressions](../language/expressions.md#operators) | every example | 1.0 |
-| Same-operator chains `a + b + c` (`+ * && \|\| & \| ^`) | [Design rules](grammar.md#design-rules) | [Compact bodies](../language/compact-bodies.md#operator-chains) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
-| Literals typed by their context (`let n: u64 = 0;`, `i + 1`) | [Lexical elements](grammar.md#lexical-elements) | [Compact bodies](../language/compact-bodies.md#literals-typed-by-their-context) | `examples/compact_bodies.fc` | 1.6 (unreleased) |
+| Same-operator chains `a + b + c` (`+ * && \|\| & \| ^`) | [Design rules](grammar.md#design-rules) | [Compact bodies](../language/compact-bodies.md#operator-chains) | `examples/compact_bodies.fc` | 1.6 |
+| Literals typed by their context (`let n: u64 = 0;`, `i + 1`) | [Lexical elements](grammar.md#lexical-elements) | [Compact bodies](../language/compact-bodies.md#literals-typed-by-their-context) | `examples/compact_bodies.fc` | 1.6 |
 | `cast(T, e)` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#casts-and-sizeof), [Types](../language/types.md#type-casting) | `examples/vec_demo.fc` | 1.0 |
 | `sizeof(T)` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#casts-and-sizeof) | none | 1.0 |
 | `addr(x)`, `addrm(x)` | [Expressions](grammar.md#expressions) | [Pointers](../language/pointers.md#addr-and-addrm-taking-addresses) | `examples/pointers.fc` | 1.0 |
 | `deref(p)` | [Expressions](grammar.md#expressions) | [Pointers](../language/pointers.md#deref-dereferencing) | `examples/pointers.fc` | 1.0 |
 | `at(a, i)` | [Expressions](grammar.md#expressions) | [Arrays and Slices](../language/arrays-slices.md#element-access-at) | `examples/slice_example.fc` | 1.0 (array bounds checks 1.3) |
 | Slice length `s.len` | [Expressions](grammar.md#expressions) | [Arrays and Slices](../language/arrays-slices.md#length) | `examples/advanced/algorithms.fc` | 1.4 |
-| Sub-slices `at(s, lo..hi)` | [Expressions](grammar.md#expressions) | [Arrays and Slices](../language/arrays-slices.md#sub-slices) | `examples/tokenizer_1_6.fc` | 1.6 (unreleased) |
+| Sub-slices `at(s, lo..hi)` | [Expressions](grammar.md#expressions) | [Arrays and Slices](../language/arrays-slices.md#sub-slices) | `examples/tokenizer_1_6.fc` | 1.6 |
 | Struct literal `S { f: e }`, field access `s.f` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#structs-fields-and-calls), [Structs and Enums](../language/structs-enums.md#creating-instances) | `examples/tutorials/09_structs.fc` | 1.0 |
 | Calls, module paths `m::f(x)` | [Expressions](grammar.md#expressions) | [Expressions](../language/expressions.md#structs-fields-and-calls) | `examples/qualified_calls_demo.fc` | 1.0 |
 | Method calls `x.m(args)` | [Expressions](grammar.md#expressions) | [Generics](../language/traits-generics.md#methods-impl-blocks) | `examples/methods.fc` | 1.0 |
@@ -117,11 +117,11 @@ example to its guide page.
 | `ok(e)`, `err(e)` | [Expressions](grammar.md#expressions) | [Results](../language/results.md#creating-results) | `examples/res_example.fc` | 1.0 |
 | `is_some`, `is_none`, `unwrap_or` | [Expressions](grammar.md#expressions) | [Optionals](../language/optionals.md#testing-and-defaulting-is_some-is_none-and-unwrap_or-since-13) | `examples/res_example.fc` | 1.3 |
 | `is_ok`, `is_err` | [Expressions](grammar.md#expressions) | [Results](../language/results.md#is_ok-is_err-and-unwrap_or) | `examples/res_example.fc` | 1.3 |
-| `is(e, E_V)` | [Expressions](grammar.md#expressions) | [Structs and Enums](../language/structs-enums.md#is) | `examples/sum_types.fc` | 1.6 (unreleased) |
+| `is(e, E_V)` | [Expressions](grammar.md#expressions) | [Structs and Enums](../language/structs-enums.md#is) | `examples/sum_types.fc` | 1.6 |
 | `result` in `@ensures` | [Function annotations](grammar.md#function-annotations) | [Contracts](../language/contracts.md) | `examples/ensures_demo.fc` | 1.0 |
-| Bounded quantifiers `forall(i in lo..hi, p)`, `exists(i in lo..hi, p)` in specifications | [Expressions](grammar.md#expressions) | [Contracts](../language/contracts.md#bounded-quantifiers), [Cookbook](../language/contracts-cookbook.md#20-every-element-forall-and-exists) | `examples/quantifiers.fc` | 1.6 (unreleased) |
-| Named predicates `pred name(p: T) = e;`, and calls to them and to pure functions in specifications | [Items](grammar.md#items) | [Contracts](../language/contracts.md#calls-in-contracts) | `examples/spec_calls_demo.fc` | 1.6 (unreleased) |
-| `const` and `pred` in spec files | [Spec files](grammar.md#spec-files-fcs) | [Spec files](../language/spec-files.md#constants-and-predicates) | | 1.6 (unreleased) |
+| Bounded quantifiers `forall(i in lo..hi, p)`, `exists(i in lo..hi, p)` in specifications | [Expressions](grammar.md#expressions) | [Contracts](../language/contracts.md#bounded-quantifiers), [Cookbook](../language/contracts-cookbook.md#20-every-element-forall-and-exists) | `examples/quantifiers.fc` | 1.6 |
+| Named predicates `pred name(p: T) = e;`, and calls to them and to pure functions in specifications | [Items](grammar.md#items) | [Contracts](../language/contracts.md#calls-in-contracts) | `examples/spec_calls_demo.fc` | 1.6 |
+| `const` and `pred` in spec files | [Spec files](grammar.md#spec-files-fcs) | [Spec files](../language/spec-files.md#constants-and-predicates) | | 1.6 |
 | Reserved: `unwrap`, `unwrap_err`, `to_raw`, `to_rawm`, `from_raw*` | [Keywords](grammar.md#keywords) | Reserved, no syntax; a parse error with a hint since 1.4 ([#174](https://github.com/fastc-lang/fastC/issues/174)) | none | n/a |
 
 ## Types
@@ -134,7 +134,7 @@ example to its guide page.
 | `own(T)` | [Keywords](grammar.md#keywords) | Reserved, no constructor; a parse error since 1.4 ([#174](https://github.com/fastc-lang/fastC/issues/174)) | none | n/a |
 | `arr(T, N)` | [Types](grammar.md#types) | [Arrays and Slices](../language/arrays-slices.md#arrays-arrt-n) | `examples/tutorials/05_arrays_slices.fc` | 1.0 |
 | `slice(T)` | [Types](grammar.md#types) | [Arrays and Slices](../language/arrays-slices.md#slices-slicet) | `examples/slice_example.fc` | 1.0 |
-| `untrusted(T)` | [Types](grammar.md#types) | [Untrusted data and validators](../language/untrusted.md) | `examples/untrusted_ipc.fc` | 1.6 (unreleased) |
+| `untrusted(T)` | [Types](grammar.md#types) | [Untrusted data and validators](../language/untrusted.md) | `examples/untrusted_ipc.fc` | 1.6 |
 | `opt(T)` | [Types](grammar.md#types) | [Optionals](../language/optionals.md#the-optt-type) | `examples/opt_example.fc` | 1.0 |
 | `res(T, E)` | [Types](grammar.md#types) | [Results](../language/results.md) | `examples/res_example.fc` | 1.0 |
 | `fn(T) -> R`, `unsafe fn(T) -> R` | [Types](grammar.md#types) | [Closures](../language/closures.md#function-types) | `examples/fn_ptr.fc` | 1.0 |
@@ -195,9 +195,9 @@ its functions with their signatures and contracts ([Doc](../cli/doc.md)).
 | `uuid` | `CapRand` (for `v4`) | [fastc-core](../language/fastc-core.md#uuid) | none | 1.1 |
 | `crypto` | `CapRand` (for `random_bytes`) | [fastc-core](../language/fastc-core.md#crypto-primitives) | none | 1.2 |
 | `regex` | none | [fastc-core](../language/fastc-core.md#regex) | none | 1.2 |
-| `unicode` (`CodePoint`, `Str16`, `Latin1`) | none | [Text](../language/text.md#code-points) | `examples/text_demo.fc` | 1.6 (unreleased) |
-| `utf8`, `utf16` | none | [Text](../language/text.md#decoding-and-encoding) | `examples/text_demo.fc` | 1.6 (unreleased) |
-| `str16`, `latin1` | none | [Text](../language/text.md#16-bit-and-one-byte-strings) | `examples/text_demo.fc` | 1.6 (unreleased) |
+| `unicode` (`CodePoint`, `Str16`, `Latin1`) | none | [Text](../language/text.md#code-points) | `examples/text_demo.fc` | 1.6 |
+| `utf8`, `utf16` | none | [Text](../language/text.md#decoding-and-encoding) | `examples/text_demo.fc` | 1.6 |
+| `str16`, `latin1` | none | [Text](../language/text.md#16-bit-and-one-byte-strings) | `examples/text_demo.fc` | 1.6 |
 
 ## Command line
 

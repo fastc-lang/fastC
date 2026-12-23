@@ -3,7 +3,7 @@
 - Author(s): Dipankar Sarkar
 - Discussion: [#139](https://github.com/fastc-lang/fastC/pull/139)
 - Status: accepted for trial. The "trial first" bundle (C1, C2, C3, C4, C5,
-  C9) is implemented, additively, for 1.6 (unreleased); see
+  C9) is implemented, additively, for 1.6; see
   [Implementation in 1.6](#implementation-in-16). Evaluation pending: a first
   run with one model at N = 10 per cell (see
   [Evaluation with Claude Code](#evaluation-with-claude-code-2026-12-21)) is
@@ -678,7 +678,7 @@ criteria.
 
 ## Implementation in 1.6
 
-The bundle C1, C2, C3, C4, C5 and C9 is implemented in 1.6 (unreleased).
+The bundle C1, C2, C3, C4, C5 and C9 is implemented in 1.6.
 Everything is additive: a 1.5 program parses to the same tree, type-checks
 the same way and compiles to the same C.
 

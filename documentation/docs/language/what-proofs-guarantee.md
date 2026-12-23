@@ -8,7 +8,7 @@ The precise rules, the trusted computing base and the known holes are in [THREAT
 
 ## The tools say it too
 
-Since 1.6 (unreleased), `fastc prove` and `fastc verify` end their text output with a short summary derived from the verdict, and their JSON has a stable `guarantees` object:
+Since 1.6, `fastc prove` and `fastc verify` end their text output with a short summary derived from the verdict, and their JSON has a stable `guarantees` object:
 
 ```text
 What this run guarantees (V2, does not meet V3):
@@ -73,13 +73,13 @@ A "goal" is every obligation except a `@requires`: `@ensures`, `@assert`, `@inva
 | **Proof bundles and `fastc recheck`** | Anyone can re-run every SMT query a verdict used, from scratch and without the sources or a cache; a poisoned proof cache or a forged answer is caught. | The compiler that generated the queries is still trusted, and the syntactic and interval tiers send no query, so nothing of theirs is rechecked. Hashes are integrity, not authenticity. | `fastc prove --bundle`, `fastc build --bundle`, `fastc recheck` | **Unreleased (1.6)** |
 | **Second solver: cvc5** | With `solver = "cross-check"` (or `--solver cross-check`) an obligation is proven only when Z3 and cvc5 both answer `unsat`, and a disagreement fails the build at every level, so a wrong `unsat` from one solver alone proves nothing. `fastc recheck --solver cvc5` confirms a bundle's Z3 answers the same way. | A bug in fastC's encoding is shared by both solvers; `portfolio` (cvc5 only when Z3 has no verdict) trusts each solver on what it decides, and proves more, not more surely. | `solvers` per obligation in JSON, `.fastc/disagreements/`, `fastc recheck --solver cvc5` | **Unreleased (1.6)** |
 | **Deterministic budget** (`rlimit`) | The same source, Z3 binary and limit give the same verdict on every machine and under any load: a V3 build that passes on a laptop passes in CI. | A Z3 upgrade may move a borderline proof; a spent budget is `unknown`, never a proof. | `prove_rlimit`, `unknown` with or without `timed_out` | **1.3** |
-| **Verified compiler** (RFC 0013, the 2.0 goal) | Nothing yet. The target is a HOL4 theorem that the machine code only behaves as the fastC semantics allows, and that no obligation reported proven fails at run time. | Today the compiler, the verifier and the C compiler are trusted. The Pancake backend (M0) takes gcc and clang out of the path for the verified integer core, but the fastC-to-Pancake step is **tested, not proven** (only its unsigned division routine is proven, the first piece of M2). VIR's semantics is formalised in Rocq and, since M1, in HOL4 (with evaluators proven sound for it), but no guarantee depends on either. | `--backend pancake`, `formal/`, `formal-hol4/` | M0 and M1 **unreleased (1.6)**; theorem **planned** (2.0) |
+| **Verified compiler** (RFC 0013, the 2.0 goal) | Nothing yet. The target is a HOL4 theorem that the machine code only behaves as the fastC semantics allows, and that no obligation reported proven fails at run time. | Today the compiler, the verifier and the C compiler are trusted. The Pancake backend (M0) takes gcc and clang out of the path for the verified integer core, but the fastC-to-Pancake step is **tested, not proven** (only its unsigned division routine is proven, the first piece of M2). VIR's semantics is formalised in Rocq and, since M1, in HOL4 (with evaluators proven sound for it), but no guarantee depends on either. | `--backend pancake`, `formal/`, `formal-hol4/` | M0 and M1 **since 1.6**; theorem **planned** (2.0) |
 
 ## What proofs never cover
 
 Whatever the verdict, no fastC proof says anything about these:
 
-- **Termination**, unless it is proven: since 1.6 (unreleased, #294) `fastc prove` lists the functions with loops or recursion that are proven to terminate (`@decreases`, `@terminates`, see the table above). For every other function, proofs are about partial correctness, so a function that loops forever never violates its `@ensures`; the summary's "Never covered" line keeps listing termination for that reason.
+- **Termination**, unless it is proven: since 1.6 (#294) `fastc prove` lists the functions with loops or recursion that are proven to terminate (`@decreases`, `@terminates`, see the table above). For every other function, proofs are about partial correctness, so a function that loops forever never violates its `@ensures`; the summary's "Never covered" line keeps listing termination for that reason.
 - **Allocation failure.** The prelude's allocator traps when memory runs out or a size overflows; `@panics(never)` assumes allocation succeeds.
 - **Available stack space.** A [static bound](../cli/stack.md) applies only to its analysis build. Deep recursion can still overflow the stack.
 - **FFI and `unsafe` code.** An `extern` function's behaviour is an axiom; `unsafe` blocks are the author's responsibility. Both are listed in the assumptions ledger.
@@ -92,6 +92,6 @@ Whatever the verdict, no fastC proof says anything about these:
 - Say what was proven and at which level: "V3 passes", "`@ensures` of `withdraw` proven", "`parse` is `@panics(never)`".
 - Name the assumptions ("assuming `getpid` (extern)") and any runtime checks left.
 - Say what the contract covers, not that the program "is correct".
-- "No runtime trap" holds for V3 code only since 1.6 (unreleased) and only without `allow_runtime_checks`; for code built with 1.5 or earlier, or below V3, use `@panics(never)` for that claim.
+- "No runtime trap" holds for V3 code only since 1.6 and only without `allow_runtime_checks`; for code built with 1.5 or earlier, or below V3, use `@panics(never)` for that claim.
 
 See also: [Contracts](contracts.md), [Verification levels](../cli/prove.md#verification-levels), [fastc review](../cli/review.md), [fastc assumptions](../cli/assumptions.md), [Proof bundles and recheck](../cli/recheck.md).

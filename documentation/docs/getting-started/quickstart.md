@@ -1,32 +1,34 @@
-# Quick Start
+# Quick start
 
-Create, run, check and prove your first fastC project. You need `fastc` and a C compiler ([Installation](installation.md)); Z3 is optional and only used by `fastc prove`.
+Build a small fastC 1.6 project, test a boundary case and prove that a subtraction
+cannot overflow. [Install fastC](installation.md) and a C compiler first.
+Put Z3 on your `PATH` for the V3 step. The terminal excerpts below are trimmed.
 
 ## Create a project
-
-On GitHub, you can use [fastc-lang/fastc-template](https://github.com/fastc-lang/fastc-template)
-to start a repository. To follow this walkthrough locally, create a project with `fastc new` instead.
 
 ```bash
 fastc new hello_world
 cd hello_world
 ```
 
-This creates:
-
-```
+```text
 hello_world/
-├── fastc.toml      # Project manifest
-├── AGENTS.md       # Notes for AI coding agents working in this project
+├── fastc.toml
+├── src/
+│   └── main.fc
+├── Makefile
 ├── README.md
-├── Makefile        # Optional: the same build through make
 ├── .gitignore
-└── src/
-    └── main.fc     # Entry point
+├── AGENTS.md
+├── CLAUDE.md
+├── .claude/skills/fastc/
+└── .agents/skills/fastc/
 ```
 
-`src/main.fc`:
+The manifest is `fastc.toml`. The two skill directories contain the same
+[agent guidance](../cli/agents.md). Open `src/main.fc` to see the entry point.
 
+<!-- doc-test: run-stdout -->
 ```fastc
 // hello_world - A FastC application
 
@@ -38,172 +40,142 @@ fn main() -> i32 {
 }
 ```
 
-## Build and run
+The program writes this greeting to standard output.
 
-```bash
-fastc run
+```text
+Hello from hello_world!
 ```
 
+## Check an edit and verify the project
+
+Use `fastc check` for quick feedback on types. Run `fastc verify` to also
+prove contracts, build the program, run tests and run `main`.
+
+```text
+$ fastc check
+No errors found.
+$ fastc verify
+check: ok
+prove: 0 proven, 0 runtime, 0 unknown, 0 disproved; V2 passes
+build: ok
+test: no tests
+run: exit 0
+  stdout:
+    Hello from hello_world!
+verify: ok
 ```
-No dependencies to fetch.
-Compiling: /path/to/hello_world/src/main.fc
+
+Keep `return 0;` for success. A nonzero return from `main` makes verification
+fail. Print the answer you want to see.
+
+## Add a contract and a test
+
+Replace `src/main.fc` with this program. The caller must supply a positive
+integer. In exchange, `previous` promises a nonnegative result.
+
+<!-- doc-test: level "V3" tests run-stdout -->
+```fastc
+use io::print_int;
+
+@requires(n > 0)
+@ensures(result >= 0)
+fn previous(n: i32) -> i32 {
+    return n - 1;
+}
+
+fn main() -> i32 {
+    print_int(previous(8));
+    return 0;
+}
+
+test "smallest input" {
+    let got = previous(1);
+    @assert(got == 0);
+}
+```
+
+The program prints the predecessor of 8.
+
+```text
+7
+```
+
+The compiler infers the type of `got`. In a function body you can chain
+an associative operator such as `a + b + c`. When mixing operators, write
+the grouping explicitly, as in `a + (b * c)`. Subtraction does not chain.
+Inside contracts, parenthesise each operation. See [Expressions](../language/expressions.md).
+
+Format the file, check it and run just the tests. The test exercises the
+smallest input allowed by `@requires`.
+
+```text
+$ fastc fmt src/main.fc
+Formatted src/main.fc.
+$ fastc check
+No errors found.
+$ fastc test
+running 1 test(s) (verification V2)
+test smallest input ... ok (2 ms)
+
+test result: ok. 1 passed; 0 failed; 0 filtered out
+```
+
+## Read the proof
+
+Run `fastc prove` to see each obligation. Here are the three rows with
+the IDs omitted and spacing shortened.
+
+```text
+previous              requires   n > 0        proven at every call site (entry check removed)
+previous              ensures    result >= 0  proven (interval)
+main::call0->previous call_site  8 > 0        proven (syntactic)
+```
+
+The `call_site` row shows that `main` satisfies the precondition. In
+`previous`, the verifier can use `n > 0` to prove both that subtracting one
+fits in `i32` and that the result is nonnegative for **every** allowed input.
+
+The entry check can be removed when all callers are known. A separate
+`fastc build` emits a header for external C callers, so it keeps that check.
+The development build also writes [translation units](../cli/build-run.md#translation-units-and-the-object-cache)
+so unchanged code can be reused.
+
+```text
+$ fastc build
+  Contracts: 2 proven, 1 runtime, 0 unknown, 0 disproved
   Wrote: build/main.c
+  Wrote: build/main.units (3 units)
   Wrote: build/main.h
 FastC compilation complete.
-Compiling C code with cc...
-  cc build/main.c -o build/main -g -O0 -ffp-contract=off -lm
-  Wrote: build/main
-C compilation complete.
-Running: build/main
----
-Hello from hello_world!
----
 ```
 
-`fastc run` exits with the program's exit code, so it works in scripts. `fastc build` only produces the C in `build/`; `fastc build --cc` also compiles it to `build/main`.
+## Require proofs at V3
 
-## Add some code
+At V3, unproven postconditions, call-site obligations and safety checks
+fail the default policy. The `1 runtime` count here is the precondition
+entry, whose call site passed.
 
-Replace `src/main.fc` with:
-
-```fastc
-fn add(a: i32, b: i32) -> i32 {
-    return a + b;
-}
-
-fn main() -> i32 {
-    let x: i32 = 10;
-    let y: i32 = 20;
-    let sum: i32 = add(x, y);
-    return sum;
-}
+```text
+$ fastc verify --level V3
+check: ok
+prove: 2 proven, 1 runtime, 0 unknown, 0 disproved; V3 passes
+build: ok (V3)
+test: 1 passed, 0 failed
+run: exit 0
+  stdout:
+    7
+verify: ok
 ```
 
-```bash
-fastc run
+When a proof fails, read the first counterexample. Use `fastc guide` for
+the edit loop and `fastc guide loop` for help with proofs. Preview clauses
+the compiler can prove with `fastc fix --v3`. This example already passes.
+
+```text
+$ fastc fix --v3 src/main.fc
+src/main.fc: would add 0 proven clause group(s); obligations blocking V3: 0 -> 0
 ```
 
-The program prints nothing and `fastc run` reports `Program exited with code: 30`.
-
-A few rules that differ from C:
-
-- Every `let` has a type, and there is no `mut`: any binding can be reassigned.
-- Operators do not have precedence: `a + b + c` is an error, write `(a + b) + c`. `fastc fix` adds the parentheses for you.
-- Numbers are never converted implicitly: `cast(i64, x)`.
-- A string literal is not a value on its own: `cstr("text")` is a C string.
-
-## Type-check only
-
-```bash
-fastc check src/main.fc
-```
-
-prints `No errors found.` Add `--output-format json` for machine-readable diagnostics.
-
-## Contracts
-
-Functions can state what they require and what they guarantee. Make a module `src/account.fc`:
-
-<!-- doc-test: file "src/account.fc" -->
-```fastc
-@requires(balance >= 0)
-@requires(amount >= 0)
-@ensures(result >= 0)
-pub fn withdraw(balance: i64, amount: i64) -> i64 {
-    return (balance - amount);
-}
-```
-
-and use it from `src/main.fc`:
-
-<!-- doc-test: project -->
-```fastc
-mod account;
-
-fn main() -> i32 {
-    let left: i64 = account::withdraw(cast(i64, 100), cast(i64, 30));
-    return cast(i32, left);
-}
-```
-
-`fastc run` builds and runs it. A clause that is not proven at compile time is checked at runtime; with `cast(i64, 130)` instead of `30` the postcondition fails and the program stops with a message that names the obligation:
-
-```
-fastc: contract violated: PO-ee7497a65d: @ensures(result >= 0) in account::withdraw
----
-Program terminated by signal 6 (SIGABRT: a runtime check or contract failed; see the message above)
-```
-
-and `fastc run` exits with code 134. `PO-ee7497a65d` is the clause's stable obligation ID.
-
-`fastc prove` (with Z3 on `PATH`) checks every clause before the program runs, with the same IDs. It shows a counterexample for the postcondition, because `amount` can be larger than `balance`:
-
-```
-$ fastc prove
-PO-36ad9aab38  account::withdraw            requires  balance >= 0                     runtime check
-PO-b33cdbd215  account::withdraw            requires  amount >= 0                      runtime check
-PO-ee7497a65d  account::withdraw            ensures   result >= 0                      DISPROVED: amount=1 balance=0 result=-1  (suggest @requires(amount <= balance))
-3 obligations: 0 proven (0 syntactic, 0 interval, 0 smt), 2 runtime, 0 unknown, 1 disproved
-1 safety checks (overflow, division, bounds): 1 removed as proven, 0 kept
-```
-
-The `fastc prove` exit code is 1 because an obligation is disproved.
-
-Add `@requires(amount <= balance)` to `withdraw` and run `fastc prove` again: the postcondition is now `proven (smt)`: `result >= 0` holds on every return for any arguments that meet the `@requires`, so callers may rely on it, and its runtime check is removed from the generated C. The `@requires` clauses are still checked on entry. What each kind of proof establishes, and what none does, is in [What proofs guarantee](../language/what-proofs-guarantee.md). `fastc obligations --unresolved` lists only what still needs work, and `--hide-entry-checks` (since 1.3) also leaves out the `@requires` clauses checked on function entry (their callers' call-site obligations stay listed). See [prove](../cli/prove.md) and [Contracts](../language/contracts.md).
-
-## View the generated C
-
-```bash
-fastc compile src/main.fc -o main.c
-```
-
-`main.c` is plain C11. It contains your code and the prelude (standard library) functions it uses; your functions keep their names, with `#line` directives pointing back to the `.fc` source (and `<prelude>` for prelude code):
-
-```c
-int32_t add(int32_t a, int32_t b) {
-#line 2 "src/main.fc"
-    int32_t __tmp16;
-    if (__builtin_add_overflow(a, b, (&__tmp16))) {
-        fc_trap();
-    }
-    return __tmp16;
-}
-```
-
-Signed arithmetic is overflow-checked. `fastc compile` also writes `fastc_runtime.h` next to `main.c`, so `cc main.c -o main` works directly.
-
-## Project configuration
-
-```toml
-[package]
-name = "hello_world"
-version = "0.1.0"
-type = "binary"
-
-[build]
-# include_dirs = ["include"]
-# link_libs = []
-
-[dependencies]
-```
-
-Since 1.4, `fastc build --cc` and `fastc run` pass each
-`link_libs` entry (a plain library name, such as `"sqlite3"`) to the C
-compiler as `-l<name>`, and each `include_dirs` entry as `-I <dir>`
-(relative to the project directory), for the project and for every
-dependency.
-
-## Release builds and other compilers
-
-```bash
-fastc run --release            # -O2, no debug info
-fastc run --compiler clang     # a different C compiler
-fastc run --cflags "-Wall"     # extra C flags
-```
-
-## What's next?
-
-- Learn the [type system](../language/types.md) and [capabilities](../language/capabilities.md)
-- Write [contracts](../language/contracts.md)
-- Connect a coding agent with the [MCP server](../cli/mcp.md)
-- Set up your [editor](editor-setup.md)
+Review suggestions before adding `--write`, especially any new restrictions
+on callers. Then run `fastc verify --level V3` again. For a worked repair,
+see [Getting to V3](../guides/getting-to-v3.md).

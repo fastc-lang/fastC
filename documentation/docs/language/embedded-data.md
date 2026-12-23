@@ -1,6 +1,6 @@
 # Embedded data tables
 
-*Since 1.6 (unreleased) ([#319](https://github.com/fastc-lang/fastC/issues/319)).
+*Since 1.6 ([#319](https://github.com/fastc-lang/fastC/issues/319)).
 The design is in
 [docs/rfcs/0026-embedded-tables.md](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0026-embedded-tables.md).*
 

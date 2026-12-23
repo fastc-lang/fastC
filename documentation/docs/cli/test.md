@@ -85,7 +85,7 @@ fn main() -> i32 {
 
 ## Exhaustive tests
 
-*1.7, unreleased.* Run `fastc test --exhaustive` to include named blocks with bounded inputs. For example, the following block checks 12 pairs, including negative dividends.
+*Since 1.6.* Run `fastc test --exhaustive` to include named blocks with bounded inputs. For example, the following block checks 12 pairs, including negative dividends.
 
 ```fastc
 test "remainder"(x in -2..2, d in 1..4) {
