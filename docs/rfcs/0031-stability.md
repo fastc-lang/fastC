@@ -116,8 +116,8 @@ type binding only. It gives no authority to a program.
 
 ## Reservations for 2.0
 
-- Hard in 1.6 per #362: `become`. Add `capture`, `dyn`, `frozen` and `view` at 2.0. Include the `frozen::` and `view::` namespaces. Keep `unwrap_checked` reserved after removal.
-- Preserve contextual `type`, `where`, `ghost`, `test`, `spec`, `self`, `Self`, `null`, `forall`, `exists` and `in`. Keep `match` contextual. Keep `pred` special only at item start, `untrusted(T)` only as a type and `embed("name")` only in its initializer context. Include `@validator` from RFC 0025.
+- Hard in 1.6: `become` (#362) and `untrusted` (#363), both decided by the owner. Add `capture`, `dyn`, `frozen` and `view` at 2.0. Include the `frozen::` and `view::` namespaces. Keep `unwrap_checked` reserved after removal.
+- Preserve contextual `type`, `where`, `ghost`, `test`, `spec`, `self`, `Self`, `null`, `forall`, `exists` and `in`. Keep `match` contextual. Keep `pred` special only at item start and `embed("name")` only in its initializer context. Include `@validator` from RFC 0025.
 - Reserve type heads `labelled(T, L)`, `secret(T)`, `perm(T, p)`, `caged(T)`. Reserve item heads `machine Name {` and `session Name {`. Reserve `ascii "…"` in patterns.
 - Reserve `spec pred`, `spec const`, `spec type`, `use spec path::{…}` and `use spec(pkg) path::{…}`. Reserve unqualified `old(expr)` in postconditions. Reserve `in`, `..=` and `==>` in contracts and `in` after the binder in `for x in`. Reserve postfix `?` and `?[path]`. Keep names legal elsewhere.
 - Reserve `@private`, `@packed`, `@align`, `@bits`, `@depends`, `@globals`, `@declassify`, `@always`, `@eventually`, `@realtime`, `@draft`, `@step`, `@steps`. These are 13 distinct additions. Reject unknown and unimplemented annotations.
@@ -178,7 +178,7 @@ comments by substitution. Recheck the result. A second run must do nothing.
 | Release builds default to V3 | Run discharge and list failures by obligation ID. Offer reviewed project or function level changes such as `@verify(V2)` where permitted. Never silently add an exception or approve a spec diff. |
 | Manifest collisions and missing pins | Rename conflicting import keys and their uses together. Show the exact graph and hashes for review via `fastc lock --migrate`. Never choose a new revision or trust local bytes automatically. |
 
-Keep `untrusted` contextual. Keep the current return types of `net::recv`,
+`untrusted` is a hard keyword (owner decision). Keep the current return types of `net::recv`,
 `fs::read_bytes`, `io::read_line` and `proc::output` throughout 2.x.
 Offer the corresponding `*_untrusted` readers for callers that require
 validation. A default flip would force every caller to choose a validation
@@ -211,8 +211,8 @@ collisions. Record SHA-256 for each declared `[embed]` file too.
 Reject mismatches. Report dirty local paths in development. Require
 matching snapshots for release and locked builds.
 
-Builds read locks without writing. Make an absent Git pin an error at
-2.0. Read complete verifiable v0 pins throughout 2.x. Verify under v0
+Builds read locks without writing. An absent Git pin is an error at 2.0
+(owner decision). Read complete verifiable v0 pins throughout 2.x. Verify under v0
 rules before conversion. Show digest and graph changes before writing v1.
 The root controls evidence, verification exceptions and baseline updates.
 Dependencies cannot relax them. Keep valid `specs.lock` approvals intact.
@@ -303,15 +303,18 @@ break existing constructors. Explicit privacy leaves those intact.
    retained checks as appropriate. Repeat the full suite on each minor.
    Admit a 2.1 feature only with tests for old identifiers and new syntax.
 
+## Decided
+
+- `become` and `untrusted` are hard keywords from 1.6, with `fastc fix`
+  renames and release notes.
+- An absent Git pin is an error at 2.0. The migration is `fastc lock`.
+
 ## Open decisions for the owner
 
-- Ratify the early `become` break against the 1.x promise, or delay hard
-  reservation to 2.0. Require release notes and the fixer either way.
 - Approve compact output after reviewing the RFC 0010 trial and repository
   diff. Confirm the one removal and the retained weak panic annotation.
-- Confirm contextual `untrusted` and opt-in validated input paths before
-  freezing the four reader signatures.
-- Approve the missing-pin error and decide which root approvals a
-  per-function release downgrade requires.
+- Decide whether the four existing readers keep their signatures (this
+  draft's recommendation) or return `untrusted(T)` at 2.0.
+- Decide which root approvals a per-function release downgrade requires.
 - Confirm the public C export and target matrix for the ABI fixtures.
   Name the tree-sitter revision that must pass the release corpus.
