@@ -1121,10 +1121,18 @@ fn hashmap_doc_lists_borrows_and_postconditions() {
         "view: slice(u8)",
         "hashmap::get_mut",
         "hashmap::for_each_ctx",
-        "@ensures((deref(m)).len > 0)",
     ] {
         assert!(doc.contains(part), "missing {part}");
     }
+    // The module listing is one line per function (#278); contracts are
+    // in the per-function page.
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["doc", "hashmap::entry"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let entry = String::from_utf8(out.stdout).unwrap();
+    assert!(entry.contains("@ensures((deref(m)).len > 0)"), "{entry}");
 }
 
 #[test]

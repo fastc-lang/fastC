@@ -124,10 +124,14 @@ pub fn monomorphize(
     for (mangled, (fn_name, type_args)) in entries {
         if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
             let subst = build_subst(&generic_fn.generics, &type_args);
+            // `all_fns` holds signatures only (#290), so the chosen
+            // hasher's body comes from the file itself.
             let implementation = if fn_name == "hashmap::hm_hash"
                 && generic_fn.span.start >= crate::diag::files::PRELUDE_BASE
             {
-                pseudo_ctx.hashmap_hasher(&type_args)
+                pseudo_ctx
+                    .hashmap_hasher(&type_args)
+                    .map(|path| find_fn(&file.items, path).expect("prelude hasher has a body"))
             } else {
                 None
             };
@@ -1340,6 +1344,21 @@ fn collect_items_recursive(
     }
 }
 
+/// The declaration (with its body) of the function at `path`, such as
+/// `hashmap::hm_str_hash`, looking through `mod` bodies.
+fn find_fn<'a>(items: &'a [Item], path: &str) -> Option<&'a FnDecl> {
+    match path.split_once("::") {
+        Some((module, rest)) => items.iter().find_map(|item| match item {
+            Item::Mod(m) if m.name == module => find_fn(m.body.as_deref()?, rest),
+            _ => None,
+        }),
+        None => items.iter().find_map(|item| match item {
+            Item::Fn(f) if f.name == path => Some(f),
+            _ => None,
+        }),
+    }
+}
+
 /// `f` without its body, contracts and examples: what [`MonoCtx::all_fns`]
 /// needs of a function.
 fn signature_of(f: &FnDecl) -> FnDecl {
@@ -1456,7 +1475,7 @@ impl<'a> MonoCtx<'a> {
     /// mixing) and preserve all integer bits even on 32-bit targets.
     /// Resolve the full path and check the declaration's origin so a user
     /// type named Str still goes through the generic Hash implementation.
-    fn hashmap_hasher(&self, args: &[TypeExpr]) -> Option<&FnDecl> {
+    fn hashmap_hasher(&self, args: &[TypeExpr]) -> Option<&'static str> {
         let name = match args {
             [TypeExpr::Named(path)] => {
                 let decl = self.all_structs.get(path)?;
@@ -1469,7 +1488,7 @@ impl<'a> MonoCtx<'a> {
             [TypeExpr::Primitive(PrimitiveType::I64)] => "hashmap::hm_i64_hash",
             _ => return None,
         };
-        self.all_fns.get(name)
+        Some(name)
     }
 
     /// For each declared type parameter, verify that the corresponding
@@ -2995,10 +3014,8 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            ctx.hashmap_hasher(&[TypeExpr::Named("Str".into())])
-                .unwrap()
-                .name,
-            "hm_str_hash"
+            ctx.hashmap_hasher(&[TypeExpr::Named("Str".into())]),
+            Some("hashmap::hm_str_hash")
         );
     }
 
