@@ -1,4 +1,5 @@
 mod package_index;
+mod telemetry;
 use clap::{Parser, Subcommand, ValueEnum};
 use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
@@ -483,6 +484,28 @@ enum Commands {
         list: bool,
     },
 
+    /// Summarize local work-order telemetry
+    Report {
+        #[command(flatten)]
+        log: telemetry::Log,
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// Append one harness-supplied gate attempt to local telemetry
+    Record {
+        #[arg(long)]
+        work_order: String,
+        #[arg(long)]
+        outcome: fastc::verify_all::Outcome,
+        #[arg(long)]
+        duration_ms: u64,
+        #[command(flatten)]
+        usage: telemetry::Usage,
+        #[command(flatten)]
+        log: telemetry::Log,
+    },
+
     /// Check, prove, build, test and run the project in one step (since 1.6)
     ///
     /// Runs `fastc check`, `fastc prove`, `fastc build` (with `--cc` for a
@@ -495,6 +518,13 @@ enum Commands {
         /// Verify only this approved spec function, its callees and direct tests at V3.
         #[arg(long, value_name="MODULE::ITEM", conflicts_with_all=["sanitize", "no_run", "run_timeout"])]
         only: Option<String>,
+        /// Opt into local telemetry for this work order (stored as a digest)
+        #[arg(long)]
+        work_order: Option<String>,
+        #[command(flatten)]
+        usage: telemetry::Usage,
+        #[command(flatten)]
+        log: telemetry::Log,
         /// Verification level for prove and build (e.g. V3). Defaults to
         /// the project's `[verification] default`.
         #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
@@ -2071,8 +2101,21 @@ fn real_main() -> Result<()> {
                 }
             }
         }
+        Commands::Report { log, output_format } => {
+            log.report(matches!(output_format, CliCheckFormat::Json))?
+        }
+        Commands::Record {
+            log,
+            work_order,
+            outcome,
+            duration_ms,
+            usage,
+        } => log.append(&work_order, outcome, duration_ms, usage)?,
         Commands::Verify {
             only,
+            usage,
+            work_order,
+            log,
             level,
             sanitize,
             no_run,
@@ -2085,6 +2128,7 @@ fn real_main() -> Result<()> {
                      directory (for one file, use `fastc check FILE` and `fastc prove FILE`)"
                 ));
             };
+            let start = std::time::Instant::now();
             let report = if let Some(id) = only {
                 if level.is_some_and(|l| l != fastc::verify::VerifyLevel::V3) {
                     return Err(miette::miette!("--only requires V3"));
@@ -2101,6 +2145,17 @@ fn real_main() -> Result<()> {
                 };
                 fastc::verify_all::run(&opts)
             };
+            if let Some(id) = work_order {
+                let outcome = report
+                    .steps
+                    .iter()
+                    .find(|s| !s.ok)
+                    .map_or(fastc::verify_all::Outcome::Pass, |s| s.outcome);
+                if let Err(e) = log.append(&id, outcome, start.elapsed().as_millis() as u64, usage)
+                {
+                    eprintln!("warning: telemetry not recorded: {e}");
+                }
+            }
             match output_format {
                 CliCheckFormat::Json => {
                     let mut v = fastc::verify_all::render_json(&report);

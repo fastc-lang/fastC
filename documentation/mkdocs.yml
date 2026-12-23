@@ -87,6 +87,7 @@ nav:
     - Project Management: cli/project.md
     - 'Agent tooling':
       - 'Coding agents: guide, verify, permissions': cli/agents.md
+      - Work-order telemetry: cli/telemetry.md
       - Doc (stdlib lookup): cli/doc.md
       - Explain: cli/explain.md
       - Context: cli/context.md

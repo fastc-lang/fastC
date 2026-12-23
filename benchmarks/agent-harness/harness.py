@@ -1526,11 +1526,33 @@ def cmd_summarize(args) -> int:
     return 0
 
 
+def export_telemetry(rows: list[dict], fastc: str, path: Path) -> None:
+    """Each benchmark cell starts fresh, so it is a separate work order."""
+    # A fresh destination prevents accidental double counting on re-export.
+    path.touch(mode=0o600, exist_ok=False)
+    for index, row in enumerate(rows, 1):
+        first = row["failed_stages"].split(",")[0]
+        outcome = "pass" if row["pass"] == "True" else {
+            "spec": "spec-gate", "tests": "test", "check": "check",
+            "prove": "prove", "v3": "build",
+        }.get(first, "other")
+        cmd = [fastc, "record", "--telemetry-file", str(path), "--work-order", f"cell-{index}",
+               "--outcome", outcome, "--duration-ms", str(round(float(row["wall_s"]) * 1000))]
+        for field in ("turns", "input_tokens", "output_tokens"):
+            if row.get(field):
+                cmd.extend(["--" + field.replace("_", "-"), row[field]])
+        if row.get("cost_usd"):
+            cmd.extend(["--cost-usd-micros", str(round(float(row["cost_usd"]) * 1_000_000))])
+        subprocess.run(cmd, check=True)
+
+
 def cmd_stats(args) -> int:
     rows: list[dict] = []
     for path in args.csv:
         with open(path, newline="") as f:
             rows += list(csv.DictReader(f))
+    if args.telemetry_file:
+        export_telemetry(rows, args.fastc, Path(args.telemetry_file))
     sys.stdout.write(stats_report(rows))
     return 0
 
@@ -1576,6 +1598,7 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("csv")
     st = sub.add_parser("stats", help="rates with 95%% intervals, per stage, cost per passed task")
     st.add_argument("csv", nargs="+")
+    st.add_argument("--telemetry-file", help="export cells via fastc record to a new JSONL file")
     args = ap.parse_args(argv)
     return {"run": cmd_run, "probe": cmd_probe, "scaffold": cmd_scaffold, "grade": cmd_grade, "regrade": cmd_regrade,
             "summarize": cmd_summarize, "stats": cmd_stats}[args.cmd](args)
