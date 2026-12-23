@@ -1,6 +1,6 @@
 # fastc stack
 
-*Unreleased, [RFC 0017](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0017-stack.md).* Check how many bytes a function and its callees can use in a Linux x86-64 analysis build.
+*Unreleased, [RFC 0029](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0029-stack.md).* Check how many bytes a function and its callees can use in a Linux x86-64 analysis build.
 
 Save this as `entry.fc`.
 

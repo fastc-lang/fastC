@@ -1,4 +1,4 @@
-//! RFC 0017. Use the *same* compiler invocation for frames and edges.
+//! RFC 0029. Use the *same* compiler invocation for frames and edges.
 //! In particular, a source call graph would miss the entry wrapper, runtime
 //! functions and libc calls introduced while compiling the C.
 use crate::{diag::CompileError, panics::CFacts};

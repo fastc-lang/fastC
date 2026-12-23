@@ -1,4 +1,4 @@
-# RFC 0017: Static stack limits
+# RFC 0029: Static stack limits
 
 - Discussion: [#296](https://github.com/fastc-lang/fastC/issues/296)
 - Status: draft
