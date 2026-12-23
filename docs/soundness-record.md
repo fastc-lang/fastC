@@ -26,7 +26,8 @@ harness, `tests/soundness_differential.rs`, #93), **review** (reading
 code or docs while working on something else), **tutorial** (writing a
 docs example or tutorial), **corpus** (the adversarial corpus, #185),
 **faults** (a fault-injection run, #186), **user** (a report from a
-project using fastC).
+project using fastC), **integration** (rebasing a change onto main and
+finding a bug already there, before a release).
 
 ## Ledger
 
@@ -66,9 +67,13 @@ project using fastC).
 | 32 | [#308](https://github.com/fastc-lang/fastC/issues/308) B.3, [#322](https://github.com/fastc-lang/fastC/issues/322) | The syntactic tier took `x == x` (and `x <= x`, `x >= x`) for a tautology whatever `x`'s type: `@ensures(result == result)` on an `f64` was "proven" and its check removed, although it is false for a NaN (and MC003 reported it as a tautology). Since 1.6 only names of a non-float type count, and the SMT tier models floats (RFC 0020). | F | syntactic tier | 1.0 | 1.6 | user (rbrowse's specs) |
 | 33 | [#322](https://github.com/fastc-lang/fastC/issues/322) | `cast(i32, x)` of a float that doesn't fit (or a NaN) was a plain C conversion: undefined behaviour in safe code. Since 1.6 it traps, and the check is an obligation (RFC 0020). | U | lowering to C | 0.1 | 1.6 | review |
 | 34 | [#336](https://github.com/fastc-lang/fastC/issues/336) | Signed `+ - *`, negation, division and shifts inside an `unsafe` block were emitted unchecked, with no `-fwrapv`: overflow there was undefined behaviour, which the documentation of `unsafe` did not say. They are now checked as in safe code. | U | lowering to C | 0.1 | 1.6 | review |
+| 35 | [#383](https://github.com/fastc-lang/fastC/issues/383) | In a `match` arm, a binder named like a local `Vec` whose length was tracked took the outer vector's length: `vec::get(addr(v), 3)` on an empty payload `v` was "proven" and aborted at run time. A local shadowed by a binder is no longer tracked (test `sum_types::a_binder_shadowing_a_tracked_vector_is_another_vector`, corpus case `match-binder-shadows-a-tracked-vector`). Never released. | F | lowering to VIR | 1.6 (unreleased: #241 with #273's local `Vec` lengths) | 1.6 (#287, before release) | integration |
 
-Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 one, #32, a
-shape the syntactic tier took for a tautology without asking the type.
+Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 two: #32, a
+shape the syntactic tier took for a tautology without asking the type,
+and #35, where two 1.6 changes (`match` binders and local vector
+lengths) met on main before a release; it was found while rebasing a
+third change onto them.
 Every **F** so far was in how the verifier encodes values or what it
 assumes; every **U** in how lowering emits C.
 
@@ -76,22 +81,24 @@ assumes; every **U** in how lowering emits C.
 
 | Introduced in | F | U | G | W |
 |---|---|---|---|---|
-| 0.1 (prototype) | 1 | 8 | 0 | 3 |
+| 0.1 (prototype) | 1 | 9 | 0 | 3 |
 | 1.0 | 8 | 2 | 2 | 1 |
 | 1.1 | 0 | 0 | 3 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
+| 1.6 (unreleased) | 1 | 0 | 0 | 0 |
 
 (#147, which only lost proofs, is not counted.)
 
 | Net | Bugs found |
 |---|---|
-| review | 20 |
+| review | 21 |
 | harness | 5 |
 | tutorial | 3 |
 | corpus | 3 |
 | VIR evaluator | 1 |
 | user | 1 |
+| integration | 1 |
 
 Since it was added in 1.3, the harness has found five bugs, four of
 which broke a guarantee (#146, #148, #149, the `bytes` store). Bugs it

@@ -4,4 +4,4 @@
 
 ### Fixed
 - A `ref(Vec[T])` parameter the body reassigns no longer keeps its entry length past the `@requires` (a gap in #245's length tracking, found by adversarial case 133) (#270).
-- A `match` binder named like a local `Vec` whose length the verifier tracks no longer reads that local's length in its arm: a call site such as `vec::get(addr(v), 3)` there was reported proven from the outer vector's length (found rebasing #270 onto sum types, RFC 0011).
+- A `match` binder named like a local `Vec` whose length the verifier tracks no longer reads that local's length in its arm: a call site such as `vec::get(addr(v), 3)` there was reported proven from the outer vector's length (found rebasing #270 onto sum types, RFC 0011; #383).
