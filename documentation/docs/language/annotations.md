@@ -14,6 +14,8 @@ change and arrives in a minor release.
 | Annotation                       | Grammar                                | Enforced? | Notes                                          |
 |----------------------------------|----------------------------------------|-----------|------------------------------------------------|
 | `@noalloc`                       | `@noalloc`                             | Yes       | Transitive BFS over the allocator banned-list. |
+| `@alloc(none)`                   | `@alloc(none)`                         | Yes       | No allocation reachable, no call through a function pointer (1.6). |
+| `@alloc(bounded)`                | `@alloc(bounded)`                      | Yes       | Only pre-sized containers, created outside loops; nothing grows (1.6). |
 | `@purity(pure)`                  | `@purity(pure)`                        | Yes       | No alloc, no I/O, no logging in the call set.  |
 | `@purity(effect)`                | `@purity(effect)`                      | No        | Documentation-only.                            |
 | `@purity(io)`                    | `@purity(io)`                          | No        | Documentation-only.                            |
@@ -112,6 +114,55 @@ avoid the heap allocator.
 
 The diagnostic points at the function declaration (not the inner
 call), because the annotation contract is what's broken.
+
+## `@alloc(none)` and `@alloc(bounded)`
+
+Since 1.6 (#295, [RFC 0019](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0019-allocation-failure.md)).
+Both are checked over the call graph, prelude included, at every level.
+
+- **`@alloc(none)`**: nothing the function can reach allocates, and it calls
+  nothing through a function pointer. Other C functions are assumed not to
+  allocate and are listed (`ffi: name`).
+- **`@alloc(bounded)`**: it allocates only by creating pre-sized containers
+  (`vec::with_capacity`, `vec::try_with_capacity`, `vec::new`,
+  `str::with_cap`, `str::try_with_cap`, `str::make`, `hashmap::with_cap_map`,
+  `hashmap::new_map`, or a bounded function) at calls outside any loop or
+  recursion, and nothing grows: push with `vec::push_within` /
+  `str::push_byte_within`, whose `@requires(len < cap)` is proven or checked
+  on entry (a trap, never a reallocation).
+
+The prelude's growing operations trap when memory runs out; each user
+function that calls one is listed in the assumptions ledger (`allocation`).
+The `try_` variants return `res(_, AllocError)` instead:
+
+```fastc
+fn add(v: mref(Vec[i32]), x: i32) -> i32 {
+    if let err(e) = vec::try_push(v, x) {
+        discard(e);
+        return -1;
+    }
+    return 0;
+}
+
+@alloc(none)
+fn total(v: ref(Vec[i32])) -> i32 {
+    let s: i32 = 0;
+    let i: usize = 0;
+    while (i < vec::len(v)) {
+        s = s + vec::get(v, i);
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    let r: i32 = add(addrm(v), 2);
+    let t: i32 = total(addr(v));
+    vec::release(addrm(v));
+    return (r + t) - 2;
+}
+```
 
 ## `@requires` and `@ensures`
 

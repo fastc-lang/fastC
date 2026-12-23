@@ -340,6 +340,15 @@ impl Parser<'_> {
                 && more_implements.is_none()
                 && more_examples.is_empty()
             {
+                if self.check(&Token::AtAlloc) {
+                    return Err(CompileError::parse_with_hint(
+                        "expected `@alloc(none)` or `@alloc(bounded)`",
+                        self.current_span(),
+                        self.source,
+                        "`@alloc(none)`: the function never allocates; `@alloc(bounded)`: it allocates \
+                         only pre-sized containers, outside loops, and never grows them",
+                    ));
+                }
                 break;
             }
             a.examples.extend(more_examples);
@@ -573,6 +582,23 @@ impl Parser<'_> {
                 Token::AtStub => {
                     self.advance();
                     out.push(crate::ast::STUB.to_string());
+                }
+                // `@alloc(none)` / `@alloc(bounded)` (#295, RFC 0019).
+                // `none` lexes as the keyword of `none(T)`.
+                Token::AtAlloc
+                    if matches!(self.peek_at(1), Token::LParen)
+                        && matches!(self.peek_at(3), Token::RParen)
+                        && matches!(self.peek_at(2), Token::None | Token::Ident(_)) =>
+                {
+                    let word = match self.peek_at(2) {
+                        Token::None => "none".to_string(),
+                        Token::Ident(w) if w == "bounded" => w.clone(),
+                        _ => break,
+                    };
+                    for _ in 0..4 {
+                        self.advance();
+                    }
+                    out.push(format!("alloc({})", word));
                 }
                 _ => break,
             }
@@ -1388,6 +1414,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtStub
             | Token::AtNoalloc
             | Token::AtNodiverg
+            | Token::AtAlloc
             | Token::AtMem
             | Token::AtPanics
             | Token::AtPurity

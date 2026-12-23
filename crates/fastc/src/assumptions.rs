@@ -23,6 +23,7 @@
 //! | `unchecked` | the obligation ID | an obligation neither proven nor checked (V0) |
 //! | `callee_level_v0` / `callee_level_v1` | the callee | it calls a function built at V0 (nothing checked) or V1 (checked, never proven) |
 //! | `panics_assumes` | what is assumed | a `@panics(never)` claim's assumptions: `allocation`, `ffi: f`, `runtime: fc_..`, `unsafe: f`, `stack`, `termination`, and (since 1.6, #268) `stub: f` for a claim deferred by a `@stub` |
+//! | `allocation` | a prelude function, or `ffi: f` | the function calls a prelude function that traps when memory runs out (an infallible allocation; the `try_` variants return an error instead, #295); `ffi: f`: an `@alloc(..)` claim assumes the C function `f` does not allocate |
 //! | `allow_unknown` | `allow_unknown = true` | package level: V3 accepts `unknown` obligations |
 //! | `allow_runtime_checks` | `allow_runtime_checks = true` | package level: V3 accepts runtime traps (the 1.5 rule; RFC 0014, since 1.6) |
 //! | `allowed_runtime_check` | the check's ID, or `residual_trap` | a safety check (overflow, division, shift, bounds) or a trap in the generated C that V3 accepts only because of `allow_runtime_checks` |
@@ -73,11 +74,12 @@ pub enum Kind {
     Unchecked,
     AllowedRuntimeCheck,
     PanicsAssumes,
+    Allocation,
 }
 
 impl Kind {
     /// Every kind, in report order.
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::AllowUnknown,
         Kind::AllowRuntimeChecks,
         Kind::DependencyLevel,
@@ -92,6 +94,7 @@ impl Kind {
         Kind::Unchecked,
         Kind::AllowedRuntimeCheck,
         Kind::PanicsAssumes,
+        Kind::Allocation,
     ];
 
     /// The stable name used in JSON and baselines.
@@ -111,6 +114,7 @@ impl Kind {
             Kind::RuntimeCheck => "runtime_check",
             Kind::Unchecked => "unchecked",
             Kind::PanicsAssumes => "panics_assumes",
+            Kind::Allocation => "allocation",
         }
     }
 
@@ -517,6 +521,33 @@ pub fn ledger(
             "nothing about termination: a function that never returns never traps".to_string(),
             None,
         );
+    }
+    // Allocation (#295): infallible allocations trap when memory runs
+    // out, and an `@alloc(..)` claim assumes C functions don't allocate.
+    for a in report.alloc.iter().filter(|a| a.user && !a.is_test) {
+        let f = Some(shown(&a.function));
+        for callee in &a.oom_traps {
+            add(
+                f.clone(),
+                Kind::Allocation,
+                callee.clone(),
+                "traps when memory runs out (an infallible allocation); the `try_` variants \
+                 return an error instead"
+                    .to_string(),
+                None,
+            );
+        }
+        if a.claim.is_some() {
+            for x in &a.assumes {
+                add(
+                    f.clone(),
+                    Kind::Allocation,
+                    x.clone(),
+                    "@alloc(..) assumes this C function does not allocate".to_string(),
+                    None,
+                );
+            }
+        }
     }
     out.into_iter().collect()
 }

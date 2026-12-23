@@ -2179,6 +2179,11 @@ static inline const uint8_t* fc_raw_null(void) {
     return (const uint8_t*)0;
 }
 
+/* `mem::failed` (#295): did a `try_` allocation return null? */
+static inline bool fc_rawm_is_null(uint8_t* p) {
+    return p == (uint8_t*)0;
+}
+
 static inline bool fc_raw_is_null(const uint8_t* p) {
     return p == (const uint8_t*)0;
 }
@@ -2188,8 +2193,38 @@ static inline bool fc_raw_is_null(const uint8_t* p) {
  * overflows `size_t`, or an allocation that fails, traps instead of
  * returning a buffer smaller than asked for, or null. Never null: a
  * request for 0 bytes gets 1. */
+/* A failing allocator for tests (since 1.6, #295): compiled with
+ * -DFASTC_ALLOC_FAIL_HOOK, every allocation of the prelude after the
+ * first N fails, where N is the environment variable
+ * FASTC_ALLOC_FAIL_AFTER (unset: none fails). The trapping allocators
+ * then trap and the `try_` ones return null, so tests can drive the
+ * error paths. Ordinary builds compile none of it. */
+static inline int fc_alloc_should_fail(void) {
+#if defined(FASTC_ALLOC_FAIL_HOOK)
+    static long budget = -2;
+    if (budget == -2) {
+        const char* e = getenv("FASTC_ALLOC_FAIL_AFTER");
+        budget = (e != NULL) ? atol(e) : -1;
+        if (budget < 0) {
+            budget = -1;
+        }
+    }
+    if (budget < 0) {
+        return 0;
+    }
+    if (budget == 0) {
+        return 1;
+    }
+    budget--;
+#endif
+    return 0;
+}
+
 static inline uint8_t* fc_alloc_array(size_t n, size_t size) {
     if (size != 0 && n > SIZE_MAX / size) {
+        fc_trap();
+    }
+    if (fc_alloc_should_fail()) {
         fc_trap();
     }
     size_t bytes = n * size;
@@ -2234,12 +2269,41 @@ static inline uint8_t* fc_resize_array(uint8_t* ptr, size_t n, size_t size) {
     if (size != 0 && n > SIZE_MAX / size) {
         fc_trap();
     }
+    if (fc_alloc_should_fail()) {
+        fc_trap();
+    }
     size_t bytes = n * size;
     uint8_t* p = (uint8_t*)fc_realloc(ptr, bytes == 0 ? 1 : bytes);
     if (p == NULL) {
         fc_trap();
     }
     return p;
+}
+
+/* The fallible allocators (`mem::try_alloc_array` / `try_resize_array`,
+ * since 1.6, #295): like the two above, but a byte count that overflows
+ * `size_t` or an allocation that fails gives null instead of a trap. On
+ * null, `ptr` is untouched and still owned by the caller. */
+static inline uint8_t* fc_try_alloc_array(size_t n, size_t size) {
+    if (size != 0 && n > SIZE_MAX / size) {
+        return NULL;
+    }
+    if (fc_alloc_should_fail()) {
+        return NULL;
+    }
+    size_t bytes = n * size;
+    return (uint8_t*)malloc(bytes == 0 ? 1 : bytes);
+}
+
+static inline uint8_t* fc_try_resize_array(uint8_t* ptr, size_t n, size_t size) {
+    if (size != 0 && n > SIZE_MAX / size) {
+        return NULL;
+    }
+    if (fc_alloc_should_fail()) {
+        return NULL;
+    }
+    size_t bytes = n * size;
+    return (uint8_t*)realloc(ptr, bytes == 0 ? 1 : bytes);
 }
 
 /* TCP socket primitives for `mod http`.

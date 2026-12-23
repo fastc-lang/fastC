@@ -1,6 +1,6 @@
 ---
 name: fastc
-description: Write, fix, test and prove fastC code (.fc files, fastc.toml, the `fastc` compiler). fastC is not C; load this before writing or editing any .fc file. Use for any task in a fastC project: errors from `fastc check`, `build`, `test` or `verify`; making `fastc build --level V3` pass (disproved obligations, call-site preconditions, @invariant, safety checks); @requires / @ensures contracts; capability parameters; spec files (never edit specs or run `fastc spec approve`).
+description: Write, fix, test and prove fastC code (.fc files, fastc.toml, the `fastc` compiler). fastC is not C; load this before writing or editing any .fc file. Use for any task in a fastC project: errors from `fastc check`, `build`, `test` or `verify`; making `fastc build --level V3` pass (disproved obligations, call-site preconditions, @invariant, @alloc, safety checks); @requires / @ensures contracts; capability parameters; spec files (never edit specs or run `fastc spec approve`).
 ---
 
 # fastC: write it, then prove it

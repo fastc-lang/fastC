@@ -531,6 +531,17 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "moves",
         "a generic function that copies its `T` may be instantiated with an owning type",
     ),
+    // --- Allocation claims (alloc_check.rs, #295)
+    (
+        "alloc-indirect-ok",
+        "alloc",
+        "a call through a function pointer is taken to allocate nothing",
+    ),
+    (
+        "alloc-loop-ok",
+        "alloc",
+        "a pre-sized container created inside a loop counts as bounded",
+    ),
     // --- `@example` (examples.rs, #180)
     (
         "example-underdetermined-entailed",

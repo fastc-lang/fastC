@@ -103,6 +103,8 @@ pub struct Entry {
     pub panics: Option<crate::panics::FnPanics>,
     /// Marked `@stub` (#268): an unfinished implementation.
     pub stub: bool,
+    /// For a function with an `@alloc(..)` claim: whether it holds (#295).
+    pub alloc: Option<crate::alloc_check::FnAlloc>,
 }
 
 /// A function's spec-strength block (#182): how its obligations ended,
@@ -595,6 +597,11 @@ pub fn manifest(
                 .find(|p| p.function == mangled)
                 .cloned(),
             stub: report.stubs.contains_key(&mangled),
+            alloc: report
+                .alloc
+                .iter()
+                .find(|a| a.function == mangled && a.claim.is_some())
+                .cloned(),
         });
     }
     let totals = Totals {
@@ -872,6 +879,18 @@ pub fn review_source(
                     x.function.clone(),
                     "example".to_string(),
                     x.status.as_str().to_string(),
+                ));
+            }
+        }
+        // An `@alloc(..)` claim that does not hold fails at every level
+        // (#295).
+        for a in report.alloc.iter().filter(|a| a.user && !a.proven) {
+            for b in &a.blocking {
+                blocking.push((
+                    b.kind.to_string(),
+                    a.function.clone(),
+                    "alloc".to_string(),
+                    "not_proven".to_string(),
                 ));
             }
         }
@@ -1294,6 +1313,9 @@ impl Manifest {
                 if e.stub {
                     v["stub"] = true.into();
                 }
+                if let Some(a) = &e.alloc {
+                    v["alloc"] = a.to_json();
+                }
                 if let Some(c) = &e.change {
                     let spec: Vec<serde_json::Value> = c
                         .spec
@@ -1598,6 +1620,9 @@ impl Manifest {
                         let _ = writeln!(s, "  - {}", b.describe());
                     }
                 }
+            }
+            if let Some(a) = &e.alloc {
+                let _ = writeln!(s, "- Allocation: {}", a.summary());
             }
             if !e.examples.is_empty() {
                 let _ = writeln!(s, "- Examples:");

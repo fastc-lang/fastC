@@ -758,13 +758,21 @@ pub fn verdict_json(
         .into_iter()
         .map(|(name, _)| serde_json::Value::from(crate::prove::display_name(name)))
         .collect();
+    // `@alloc(..)` claims that do not hold (#295) fail at any level.
+    let alloc: Vec<serde_json::Value> = report
+        .alloc
+        .iter()
+        .filter(|a| a.user && !a.proven)
+        .map(|a| a.to_json())
+        .collect();
     let mut v = serde_json::json!({
         "level": level.as_str(),
         "level_source": source,
         "passes": blocking.is_empty()
             && panics.is_empty()
             && examples.is_empty()
-            && stubs.is_empty(),
+            && stubs.is_empty()
+            && alloc.is_empty(),
         "allow_unknown": allow_unknown,
         "allow_runtime_checks": policy.allow_runtime_checks,
         "blocking": blocking,
@@ -803,6 +811,9 @@ pub fn verdict_json(
         .collect();
     if !deferred.is_empty() {
         v["panics_deferred"] = deferred.into();
+    }
+    if !alloc.is_empty() {
+        v["alloc_blocking"] = alloc.into();
     }
     v
 }

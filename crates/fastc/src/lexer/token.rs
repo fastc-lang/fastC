@@ -267,6 +267,8 @@ pub enum Token {
     AtAssert,
     #[token("@invariant")]
     AtInvariant,
+    #[token("@alloc")]
+    AtAlloc,
 
     // Operators
     #[token("+")]
@@ -562,6 +564,7 @@ impl fmt::Display for Token {
             Token::AtExample => write!(f, "@example"),
             Token::AtAssert => write!(f, "@assert"),
             Token::AtInvariant => write!(f, "@invariant"),
+            Token::AtAlloc => write!(f, "@alloc"),
             Token::Plus => write!(f, "+"),
             Token::Minus => write!(f, "-"),
             Token::Star => write!(f, "*"),

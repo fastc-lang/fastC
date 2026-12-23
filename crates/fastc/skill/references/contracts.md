@@ -157,3 +157,42 @@ Report it to the user with the alternative and propose a stronger `@ensures`;
 disagree, which only the owner can settle. **Never delete or edit an
 `@example`.** If an example would help, propose it to the user; do not add
 examples to `specs/` yourself.
+
+## Allocation: `try_` APIs and `@alloc`
+
+Since 1.6, `vec::push`, `str::push_str` and the other growing prelude
+functions trap when memory runs out (listed as `allocation` in the
+assumptions ledger). To handle it, use the `try_` variants, which return
+`res(_, AllocError)` and leave the container unchanged on `err`:
+
+<!-- expect-prove: pass -->
+```fastc
+fn add(v: mref(Vec[i32]), x: i32) -> i32 {
+    if let err(e) = vec::try_push(v, x) {
+        discard(e);
+        return -1;
+    }
+    return 0;
+}
+
+@alloc(none)
+fn first(v: ref(Vec[i32])) -> i32 {
+    if (vec::len(v) == 0) {
+        return 0;
+    }
+    return vec::get(v, 0);
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    let r: i32 = add(addrm(v), 5);
+    let f: i32 = first(addr(v));
+    vec::release(addrm(v));
+    return (r + f) - 5;
+}
+```
+
+`@alloc(none)`: nothing reachable allocates. `@alloc(bounded)`: only
+pre-sized containers (`vec::with_capacity`, ...) created outside loops, filled
+with `vec::push_within`. Both fail the build when they don't hold; fix the
+code (or ask the user), never drop the claim to get a pass.
