@@ -545,7 +545,8 @@ fn traps(bin: &Path, args: &[&str]) {
 
 /// #336 (2): signed arithmetic in an `unsafe` block is checked like
 /// safe code: overflow, `MIN / -1`, division by zero and a bad shift
-/// count trap instead of being undefined behaviour in C.
+/// count trap instead of being undefined behaviour in C, also inside a
+/// `match` arm.
 #[test]
 fn unsafe_signed_arithmetic_is_checked() {
     if skip_without_cc() {
@@ -558,6 +559,8 @@ fn mul(a: i64, b: i64) -> i64 { let r: i64 = 0; unsafe { r = (a * b); } return r
 fn neg(a: i16) -> i16 { let r: i16 = 0; unsafe { r = -a; } return r; }
 fn div(a: i32, b: i32) -> i32 { let r: i32 = 0; unsafe { r = (a / b); } return r; }
 fn shl(a: i32, n: i32) -> i32 { let r: i32 = 0; unsafe { r = (a << n); } return r; }
+enum Num { Big(i32), Zero, }
+fn arm(n: Num) -> i32 { let r: i32 = 0; unsafe { match n { Num_Big(x) => { r = (x + 1); } Num_Zero => { r = 0; } } } return r; }
 fn main() -> i32 {
     let mode: i32 = cli::count();
     if (mode == 2) { return add(2147483647, 1); }
@@ -566,13 +569,15 @@ fn main() -> i32 {
     if (mode == 5) { return div((0 - 2147483647) - 1, -1); }
     if (mode == 6) { return div(1, mode - 6); }
     if (mode == 7) { return shl(1, 32); }
-    return (((add(40, 2) + cast(i32, mul(cast(i64, 3), cast(i64, -4)))) + (cast(i32, neg(cast(i16, 5))) + div(7, 2))) + shl(1, 4)) - 46;
+    if (mode == 8) { return arm(Num_Big(2147483647)); }
+    return ((((add(40, 2) + cast(i32, mul(cast(i64, 3), cast(i64, -4)))) + (cast(i32, neg(cast(i16, 5))) + div(7, 2))) + shl(1, 4)) - 46) + arm(Num_Zero);
 }
 "#;
     for bin in build("unsafe_arith", src, dir.path()) {
-        // 42 - 12 - 5 + 3 + 16 - 46 = -2: exits 254.
+        // 42 - 12 - 5 + 3 + 16 - 46 + 0 = -2: exits 254.
         assert_eq!(run(&bin, &[]).0, 254, "{}", bin.display());
-        for n in 1..=6 {
+        // Mode 8: the overflow is in a `match` arm (RFC 0011) in `unsafe`.
+        for n in 1..=7 {
             let args: Vec<&str> = std::iter::repeat_n("x", n).collect();
             traps(&bin, &args);
         }
