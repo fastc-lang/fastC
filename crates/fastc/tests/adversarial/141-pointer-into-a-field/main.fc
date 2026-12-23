@@ -1,4 +1,4 @@
-// `q` may point at `g`'s field (`f(addrm(s), addrm(s.x))`).
+// `q` points at `g`'s field (`f(addrm(s), addrm(s.x))`): the call breaks the no-alias rule.
 struct P {
     x: u32,
     y: u32,

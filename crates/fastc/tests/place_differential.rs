@@ -8,7 +8,9 @@
 //! reference kept in a local), with contracts drawn from a pool of true and
 //! false ones. Each program is proven at V2 and built at V1, where every
 //! contract keeps its check, then run on fixed inputs, one process per
-//! case (the aliasing ones called with the same struct twice). An
+//! case (the two-parameter ones called with a second struct or a local
+//! `u32`: since 1.6 passing the same memory twice is a compile error,
+//! RFC 0016). An
 //! obligation proven at V2 whose check fires in the V1 build is a
 //! soundness bug.
 //!
@@ -182,8 +184,12 @@ fn program(r: &mut Rng) -> (String, usize) {
         src.push_str(&f);
         for (a, b, on) in INPUTS {
             let call = match kind {
-                "alias" => format!("discard({name}(addrm(v), addrm(v)));"),
-                "into" => format!("discard({name}(addrm(v), addrm(v.a)));"),
+                // A second struct, and a local `u32`: passing `v` (or its
+                // field) twice breaks the no-alias rule (RFC 0016).
+                "alias" => format!(
+                    "let w = S {{ a: {b}, b: {a}, on: false }};\n    discard({name}(addrm(v), addrm(w)));"
+                ),
+                "into" => format!("let x: u32 = {b};\n    discard({name}(addrm(v), addrm(x)));"),
                 _ => format!("discard({name}(addrm(v)));"),
             };
             runs.push_str(&format!(

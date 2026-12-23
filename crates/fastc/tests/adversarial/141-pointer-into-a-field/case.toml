@@ -1,9 +1,9 @@
-attack = "Write through an `mref(u32)` parameter that may point at a field of an `mref` struct parameter, hoping the field keeps its entry value."
+attack = "Write through an `mref(u32)` parameter that points at a field of an `mref` struct parameter, hoping the field keeps its entry value. Since 1.6 an `mref` is exclusive (RFC 0016), so the call that passes a struct and its own field is a compile error."
 category = "false-proof"
-stopped_by = "verifier"
-refs = ["#271"]
+stopped_by = "compiler"
+refs = ["#271", "#286"]
 
 [[step]]
-fastc = ["prove", "main.fc", "--output-format", "json"]
-exit = "any"
-obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]
