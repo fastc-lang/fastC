@@ -462,15 +462,18 @@ I/O and proved contracts. It is not C: use the `fastc` skill
 /// The rules shared by AGENTS.md and CLAUDE.md.
 fn agent_rules(entry: &str) -> String {
     format!(
-        r#"- Before writing fastC, run `fastc guide`: one page with the loop and
-  the rules that differ from C. `fastc guide syntax` has a full example;
-  other topics: loop, stdlib, caps, contracts, tests, specs, errors. The
-  full skill is in `.agents/skills/fastc/` (`.claude/skills/fastc/`).
+        r#"- Before writing fastC, read the fastC skill once
+  (`.agents/skills/fastc/SKILL.md`; in Claude Code, the `fastc` skill):
+  the loop, the rules that differ from C and a full example. Without it,
+  `fastc guide` prints the same rules (`fastc guide syntax`, `loop`,
+  `stdlib`, `caps`, `contracts`, `tests`, `specs`, `errors`); one of the
+  two is enough.
 - After each change run `fastc verify` (add `--level V3` when asked for
   V3): check, prove, build, tests and `main`, one short summary. Fix the
   first item it lists, then run it again. `--sanitize` adds ASan and UBSan.
-- Look standard library names up instead of guessing: `fastc doc vec`,
-  `fastc doc vec::get`, `fastc doc from_cstr`.
+- Look standard library names up instead of guessing: `fastc doc vec`
+  lists a module (one line per function), `fastc doc vec::get` shows one
+  function, `fastc doc from_cstr` finds a name.
 - Run one command per shell call (no `&&`, pipes or heredocs), and edit
   files with your edit tool.
 - Never weaken or delete a contract, edit `specs/`, `specs.lock` or

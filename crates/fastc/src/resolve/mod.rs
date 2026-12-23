@@ -1894,6 +1894,14 @@ impl<'a> Resolver<'a> {
                  (or `v.len`)"
                     .to_string(),
             )
+        } else if name == "assert" {
+            // C's `assert(x)` (an agent's test, benchmarks/agent-tasks-hard)
+            // was answered with "did you mean 'hashset'?".
+            Some(
+                "fastC's assertion is the statement `@assert(x == 1);` (no call inside: bind it \
+                 first, `let r = f(2);` then `@assert(r == 4);`); in a test it fails the test"
+                    .to_string(),
+            )
         } else if name == "null" {
             // `null(T)` is parsed only when T starts with a type keyword
             // (#176); `null(FILE)` reaches here as a call.
@@ -1912,6 +1920,12 @@ impl<'a> Resolver<'a> {
                 h.push_str(&format!(" (also found: {})", in_modules[1..].join(", ")));
             }
             Some(h)
+        } else if matches!(name, "printf" | "puts" | "print" | "fprintf") {
+            Some(
+                "print with `io::println(cstr(\"text\"))`, `io::print_int(n)`, \
+                 `io::print_i64(n)` or `io::print_str(addr(s))`; there are no format strings"
+                    .to_string(),
+            )
         } else {
             // Try to find a similar name to suggest
             self.find_similar_name(name)
