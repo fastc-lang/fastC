@@ -1,0 +1,13 @@
+fn group(k: i32) -> i32 {
+    let r: i32 = 0;
+    switch (k) {
+        case 2:
+        case 3: { r = 7; }
+        default: { r = 1; }
+    }
+    return r;
+}
+
+fn main() -> i32 {
+    return group(2);
+}

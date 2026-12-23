@@ -170,6 +170,36 @@ impl SpecSet {
         out
     }
 
+    /// One warning per spec file whose module has the name of a prelude
+    /// module (`specs/base64.fcs`, #308). `@implements(base64::f)` names
+    /// the spec, but in code `base64::f` is the prelude's function, so a
+    /// reader (or an agent) can take one for the other.
+    pub fn prelude_shadow_warnings(&self) -> Vec<String> {
+        if self.files.is_empty() {
+            return Vec::new();
+        }
+        let prelude: BTreeSet<String> = crate::prelude::prelude_items()
+            .into_iter()
+            .filter_map(|i| match i {
+                Item::Mod(m) => Some(m.name),
+                _ => None,
+            })
+            .collect();
+        self.files
+            .iter()
+            .filter(|f| f.module.first().is_some_and(|m| prelude.contains(m)))
+            .map(|f| {
+                let m = &f.module[0];
+                format!(
+                    "spec file {} has the name of the prelude module `{m}`: \
+                     `@implements({m}::...)` names the spec, but `{m}::...` in code is the \
+                     prelude's; rename the file (e.g. {}/{m}_spec.{})",
+                    f.path, SPEC_DIR, SPEC_EXT
+                )
+            })
+            .collect()
+    }
+
     /// Per-file checks ([`validate_file`]) for every file.
     fn validate(&self) -> Result<(), CompileError> {
         let errors: Vec<CompileError> = self.files.iter().flat_map(validate_file).collect();

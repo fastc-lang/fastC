@@ -136,6 +136,46 @@ fn syntactic_refuses_constants_that_overflow_i32() {
 }
 
 #[test]
+fn syntactic_never_proves_float_self_comparison() {
+    // #308: for a NaN `x`, `x == x` is false (IEEE 754), so it is no
+    // tautology for a float, an operand of unknown type, or `result` of a
+    // float function; nor is `(x + 0) == x`.
+    let float_ob = |e: Expr, result: Option<&str>| {
+        let mut ob = fake_obligation(e);
+        ob.params[0].type_label = "float".to_string();
+        ob.result_type = result.map(str::to_string);
+        ob
+    };
+    let proven = |ob: &ContractObligation| super::syntactic::try_discharge(ob);
+    assert!(!proven(&float_ob(
+        bin(BinOp::Eq, ident("x"), ident("x")),
+        None
+    )));
+    assert!(!proven(&float_ob(
+        bin(BinOp::Ge, ident("x"), ident("x")),
+        None
+    )));
+    assert!(!proven(&float_ob(
+        bin(BinOp::Eq, ident("result"), ident("result")),
+        Some("float")
+    )));
+    assert!(!proven(&fake_obligation(bin(
+        BinOp::Eq,
+        ident("unknown"),
+        ident("unknown")
+    ))));
+    assert!(!proven(&float_ob(
+        bin(BinOp::Eq, bin(BinOp::Add, ident("x"), ilit(0)), ident("x")),
+        None
+    )));
+    // An integer `result` still is.
+    assert!(proven(&float_ob(
+        bin(BinOp::Eq, ident("result"), ident("result")),
+        Some("i32")
+    )));
+}
+
+#[test]
 fn syntactic_proves_tautology_same_ident() {
     // x >= x — always true regardless of x.
     let expr = bin(BinOp::Ge, ident("x"), ident("x"));

@@ -2691,14 +2691,14 @@ impl Lower {
                     .iter()
                     .map(|case| {
                         let value = self.lower_const_expr(&case.value, &scrutinee_ty);
-                        let mut case_stmts = self.lower_stmts_scoped(&case.stmts, false);
+                        let mut case_stmts = case_body(self.lower_stmts_scoped(&case.stmts, false));
                         case_stmts.push(CStmt::Break);
                         (value, case_stmts)
                     })
                     .collect();
 
                 let c_default = default.as_ref().map(|stmts| {
-                    let mut d = self.lower_stmts_scoped(stmts, false);
+                    let mut d = case_body(self.lower_stmts_scoped(stmts, false));
                     d.push(CStmt::Break);
                     d
                 });
@@ -4088,6 +4088,20 @@ fn stmt_span(stmt: &ast::Stmt) -> crate::lexer::Span {
         | Stmt::GhostLet { span, .. }
         | Stmt::Unsafe { span, .. } => span.clone(),
         Stmt::Block(b) => b.span.clone(),
+    }
+}
+
+/// The statements of a `case` (or `default`) in a C `switch`. A
+/// declaration directly under a label is not C11, and the cases of one
+/// `switch` share a scope, so two cases that each declare the same name
+/// (a `let`, or the `__ensures_result` of a `return` in a function with
+/// an `@ensures`, #308) would redeclare it. A body that declares
+/// anything gets a block of its own.
+fn case_body(stmts: Vec<CStmt>) -> Vec<CStmt> {
+    if stmts.iter().any(|s| matches!(s, CStmt::VarDecl { .. })) {
+        vec![CStmt::Block(stmts)]
+    } else {
+        stmts
     }
 }
 

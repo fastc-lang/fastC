@@ -103,9 +103,9 @@ pub fn hint_for(kind: Kind, message: &str, span: &Span, src: &str) -> Option<Str
 fn parse_hint(message: &str, span: &Span, src: &str, at: &str, word: &str) -> Option<String> {
     if message == "expected identifier" && NAME_LIKE_KEYWORDS.contains(&word) {
         return Some(format!(
-            "`{word}` is a reserved word in fastC and can't be a name; rename it, \
-             e.g. `let {word}_v: bool = true;` (also reserved: ok, err, some, none, ref, at, \
-             slice, opt, res, addr, cast)"
+            "`{word}` is a reserved word in fastC and can't name a variable, parameter, \
+             field or function; rename it, e.g. `{word}_v` (also reserved: ok, err, some, \
+             none, ref, at, slice, opt, res, addr, cast, bytes, opaque)"
         ));
     }
     if message == "expected '(' after 'none'" {

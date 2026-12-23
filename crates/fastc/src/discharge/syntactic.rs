@@ -50,7 +50,8 @@ pub(crate) fn try_discharge(ob: &ContractObligation) -> bool {
     }
     // Tautological comparison: same expression on both sides of an
     // equality- or order-relation that's always true.
-    if let Some(true) = tautological(&ob.expr) {
+    let int_name = |n: &str| obligation_int_name(ob, n);
+    if let Some(true) = tautological(&ob.expr, &int_name) {
         return true;
     }
     // Constant-fold and check if the whole thing reduces to `true`.
@@ -66,21 +67,80 @@ pub(crate) fn try_discharge(ob: &ContractObligation) -> bool {
     if excluded_middle(&ob.expr) {
         return true;
     }
-    if identity_arithmetic_equality(&ob.expr) {
+    if identity_arithmetic_equality(&ob.expr, &int_name) {
         return true;
     }
     false
+}
+
+/// Is `name` an integer or `bool` in the obligation: a parameter, or
+/// `result`, whose type label is neither a float nor unknown?
+fn obligation_int_name(ob: &ContractObligation, name: &str) -> bool {
+    let label = if name == "result" {
+        ob.result_type.as_deref()
+    } else {
+        ob.params
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.type_label.as_str())
+    };
+    label.is_some_and(is_int_label)
+}
+
+/// A type label (`super::type_label_from`) of an integer or `bool`.
+pub(crate) fn is_int_label(label: &str) -> bool {
+    matches!(
+        label,
+        "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "usize" | "isize" | "bool"
+    )
+}
+
+/// Is `e` known to be an integer or a `bool`, never a float? The shape
+/// rules below hold for integers only: under IEEE 754, `x == x` is false
+/// when `x` is NaN, and so is `(x + 0) == x` (#308). `int_name` says
+/// which identifiers are integers or `bool`s; anything else (a call, a
+/// field, an element, an unknown name) might be a float.
+fn known_int(e: &Expr, int_name: &dyn Fn(&str) -> bool) -> bool {
+    use crate::ast::{PrimitiveType, TypeExpr};
+    match e {
+        Expr::IntLit { .. } | Expr::BoolLit { .. } => true,
+        Expr::Ident { name, .. } => int_name(name),
+        Expr::Paren { inner, .. } => known_int(inner, int_name),
+        Expr::Unary { operand, .. } => known_int(operand, int_name),
+        Expr::Binary { op, lhs, rhs, .. } => match op {
+            // Comparisons and connectives give a `bool`.
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or => true,
+            _ => known_int(lhs, int_name) && known_int(rhs, int_name),
+        },
+        Expr::Cast { ty, .. } => matches!(
+            ty,
+            TypeExpr::Primitive(p) if !matches!(p, PrimitiveType::F32 | PrimitiveType::F64)
+        ),
+        // A slice's length.
+        Expr::Field { field, .. } => field == "len",
+        _ => false,
+    }
 }
 
 /// Is `e` true whatever its variables are, by its shape alone: a
 /// tautological comparison (`x >= x`), a constant that folds to `true`,
 /// `p || !p`, or an identity such as `(a + 0) == a`? Used by the
 /// misleading-contract lints (#182), which report such clauses.
-pub(crate) fn always_true(e: &Expr) -> bool {
-    tautological(e) == Some(true)
+///
+/// `int_name` says which identifiers are integers or `bool`s; the rules
+/// that are false for a NaN only fire on those.
+pub(crate) fn always_true(e: &Expr, int_name: &dyn Fn(&str) -> bool) -> bool {
+    tautological(e, int_name) == Some(true)
         || matches!(constant_fold(e), Some(Value::Bool(true)))
         || excluded_middle(e)
-        || identity_arithmetic_equality(e)
+        || identity_arithmetic_equality(e, int_name)
 }
 
 #[derive(Debug, Clone)]
@@ -93,15 +153,19 @@ enum Value {
 /// `x != x`, `x < x`, `x > x` (always false). When the same syntactic
 /// expression appears on both sides, the comparison's truth value is
 /// fixed regardless of `x`'s value at runtime.
-fn tautological(e: &Expr) -> Option<bool> {
+///
+/// Only for integers and `bool`s: for a float NaN, `x == x` is false and
+/// `x != x` is true (IEEE 754), so a comparison of anything that might be
+/// a float is never decided here (#308).
+fn tautological(e: &Expr, int_name: &dyn Fn(&str) -> bool) -> Option<bool> {
     let Expr::Binary { op, lhs, rhs, .. } = e else {
         // Look inside parens.
         if let Expr::Paren { inner, .. } = e {
-            return tautological(inner);
+            return tautological(inner, int_name);
         }
         return None;
     };
-    if !exprs_syntactically_equal(lhs, rhs) {
+    if !exprs_syntactically_equal(lhs, rhs) || !known_int(lhs, int_name) {
         return None;
     }
     match op {
@@ -270,7 +334,7 @@ fn excluded_middle(e: &Expr) -> bool {
 /// because adding/subtracting 0 and multiplying by 1 never produce
 /// the overflow trap (the result fits if the input did), and
 /// `x * 0` literally is 0.
-fn identity_arithmetic_equality(e: &Expr) -> bool {
+fn identity_arithmetic_equality(e: &Expr, int_name: &dyn Fn(&str) -> bool) -> bool {
     let Expr::Binary {
         op: BinOp::Eq,
         lhs,
@@ -280,6 +344,10 @@ fn identity_arithmetic_equality(e: &Expr) -> bool {
     else {
         return false;
     };
+    // `(x + 0) == x` is false for a NaN `x`.
+    if !known_int(lhs, int_name) || !known_int(rhs, int_name) {
+        return false;
+    }
     // Normalize: ensure we look at both orderings of the equality.
     is_identity_arithmetic(strip_parens(lhs), strip_parens(rhs))
         || is_identity_arithmetic(strip_parens(rhs), strip_parens(lhs))

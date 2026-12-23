@@ -1645,6 +1645,7 @@ pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
             GateMode::Warn => warnings.push(line),
         }
     }
+    warnings.extend(specs.prelude_shadow_warnings());
     for w in &warnings {
         eprintln!("warning: {}", w);
     }

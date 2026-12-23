@@ -265,3 +265,52 @@ fn cache_info_lists_the_shared_cache() {
             .starts_with(&*shared.to_string_lossy())
     }));
 }
+
+/// #308: `fastc build -o <out> --cache-dir <dir>` (a build driven by
+/// another build system) writes nothing into the project directory: the
+/// C goes to `<out>`, the proof caches to `<dir>`. `--cache-dir` wins
+/// over `FASTC_CACHE_DIR`.
+#[test]
+fn build_with_cache_dir_writes_nothing_into_the_source_tree() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let dir = copy(root.path(), "app", GOOD);
+    let out = root.path().join("out");
+    let cache = root.path().join("proofs");
+    let env_cache = root.path().join("env-proofs");
+    let o = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("build")
+        .arg("-o")
+        .arg(&out)
+        .arg("--cache-dir")
+        .arg(&cache)
+        .current_dir(&dir)
+        .env("HOME", &home)
+        .env("XDG_CACHE_HOME", &home)
+        .env("FASTC_CACHE_DIR", &env_cache)
+        .env_remove("FASTC_CACHE_READONLY")
+        .output()
+        .expect("spawn fastc");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(out.join("main.c").exists());
+    let mut left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["fastc.toml", "src"],
+        "the build wrote into the project"
+    );
+    assert!(
+        entries(&env_cache).is_empty(),
+        "--cache-dir overrides FASTC_CACHE_DIR"
+    );
+    if z3_available() {
+        assert!(
+            !entries(&cache).is_empty(),
+            "the proofs went to --cache-dir"
+        );
+    }
+}

@@ -1616,3 +1616,58 @@ fn check_source_checks_an_editor_buffer_like_load() {
     assert_eq!(src(&req), ["x > 0", "x < 100"]);
     assert_eq!(src(&ens), ["result > x", "result < 200"]);
 }
+
+/// #308: a spec file named after a prelude module (`specs/base64.fcs`)
+/// binds fine (`@implements(base64::...)` names the spec), but reads like
+/// the prelude's module, so the build warns about it.
+#[test]
+fn spec_file_named_after_a_prelude_module_warns() {
+    let p = project(&[
+        (
+            "specs/base64.fcs",
+            "@requires(n < 100)\n@ensures(result >= n)\nspec fn encoded_len(n: usize) -> usize;\n",
+        ),
+        (
+            "src/main.fc",
+            "@implements(base64::encoded_len)\nfn my_len(n: usize) -> usize {\n    return n;\n}\n\n\
+             fn main() -> i32 {\n    return cast(i32, my_len(cast(usize, 3)));\n}\n",
+        ),
+    ]);
+    // The spec's contracts bind to `my_len`, not the prelude's function.
+    let c = fastc::compile(
+        &read(p.path(), "src/main.fc"),
+        &p.path().join("src/main.fc").display().to_string(),
+    )
+    .unwrap();
+    assert!(c.contains("@requires(n < 100) in my_len"), "{c}");
+    let o = fastc(p.path(), &["spec", "approve", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = fastc(p.path(), &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains(
+            "warning: spec file specs/base64.fcs has the name of the prelude module `base64`"
+        ),
+        "{}",
+        text(&o)
+    );
+    let quiet = project(&[
+        (
+            "specs/lengths.fcs",
+            "@requires(n < 100)\nspec fn encoded_len(n: usize) -> usize;\n",
+        ),
+        (
+            "src/main.fc",
+            "@implements(lengths::encoded_len)\nfn my_len(n: usize) -> usize {\n    return n;\n}\n\n\
+             fn main() -> i32 {\n    return cast(i32, my_len(cast(usize, 3)));\n}\n",
+        ),
+    ]);
+    assert!(
+        fastc(quiet.path(), &["spec", "approve", "--yes"])
+            .status
+            .success()
+    );
+    let o = fastc(quiet.path(), &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("prelude module"), "{}", text(&o));
+}

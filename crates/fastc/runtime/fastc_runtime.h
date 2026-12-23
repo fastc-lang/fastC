@@ -72,6 +72,7 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <time.h>
 
 #if defined(_WIN32)
@@ -1872,6 +1873,15 @@ static inline uint32_t fc_rand_u32(void) {
     fc_rand_state = fc_rand_state * 1664525u + 1013904223u;
     return fc_rand_state;
 }
+
+/* libm, for the prelude's `math::floor` / `ceil` / `round` / `trunc` /
+ * `fmod` (#308). <math.h> is included above, so an `extern "C"` block
+ * may declare libm functions too. */
+static inline double fc_math_floor(double x) { return floor(x); }
+static inline double fc_math_ceil(double x) { return ceil(x); }
+static inline double fc_math_round(double x) { return round(x); }
+static inline double fc_math_trunc(double x) { return trunc(x); }
+static inline double fc_math_fmod(double x, double y) { return fmod(x, y); }
 
 /* Memory copy */
 static inline void fc_memcpy(void* dst, const void* src, size_t n) {

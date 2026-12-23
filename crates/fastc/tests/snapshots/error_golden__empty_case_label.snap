@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "empty `case`: fastC cases do not fall through, so a case with no statements would do nothing", span: 71..78, src: "fn group(k: i32) -> i32 {\n    let r: i32 = 0;\n    switch (k) {\n        case 2:\n        case 3: { r = 7; }\n        default: { r = 1; }\n    }\n    return r;\n}\n\nfn main() -> i32 {\n    return group(2);\n}\n", hint: Some("give each case its own body (move shared code into a function), or write `{}` after the label for a case that does nothing on purpose"), file: None }

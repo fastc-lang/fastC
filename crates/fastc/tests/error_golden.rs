@@ -317,3 +317,31 @@ fn test_error_stub_hides_no_failure() {
         include_str!("errors/stub_hides_no_failure.fc"),
     );
 }
+
+#[test]
+fn test_error_empty_case_label() {
+    // #308: fastC cases do not fall through, so `case 2: case 3: {..}`
+    // would run nothing for 2; an empty case is an error.
+    test_error_snapshot(
+        "empty_case_label",
+        include_str!("errors/empty_case_label.fc"),
+    );
+}
+
+#[test]
+fn test_error_reserved_field_err() {
+    // #308: `err` as a field name says it is a reserved word.
+    test_error_snapshot(
+        "reserved_field_err",
+        include_str!("errors/reserved_field_err.fc"),
+    );
+}
+
+#[test]
+fn test_error_reserved_param_bytes() {
+    // #308: `bytes` / `opaque` as parameter names say they are reserved.
+    test_error_snapshot(
+        "reserved_param_opaque",
+        include_str!("errors/reserved_param_opaque.fc"),
+    );
+}

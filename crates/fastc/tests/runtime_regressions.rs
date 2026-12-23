@@ -30,6 +30,12 @@ fn sanitizer_flags() -> &'static [&'static str] {
 /// Compile `source` with fastc, then with each C compiler under UBSan.
 /// Returns one binary per compiler.
 fn build(name: &str, source: &str, dir: &Path) -> Vec<PathBuf> {
+    build_with(name, source, dir, &[])
+}
+
+/// [`build`], linking with `libs` too (GNU-style drivers only: the C
+/// runtime has libm on Windows).
+fn build_with(name: &str, source: &str, dir: &Path, libs: &[&str]) -> Vec<PathBuf> {
     let src = dir.join(format!("{name}.fc"));
     let c_file = dir.join(format!("{name}.c"));
     std::fs::write(&src, source).unwrap();
@@ -49,7 +55,11 @@ fn build(name: &str, source: &str, dir: &Path) -> Vec<PathBuf> {
     let runtime = workspace_root().join("runtime");
     for cc in common::compilers() {
         let bin = exe_path(dir, &format!("{name}_{}", cc.name));
-        cc.must_build(name, &c_file, &[&runtime], &bin, sanitizer_flags());
+        let mut flags: Vec<&str> = sanitizer_flags().to_vec();
+        if !cc.is_msvc_like() {
+            flags.extend_from_slice(libs);
+        }
+        cc.must_build(name, &c_file, &[&runtime], &bin, &flags);
         bins.push(bin);
     }
     bins
@@ -399,6 +409,87 @@ fn main() -> i32 {
             want,
             "{}",
             bin.display()
+        );
+    }
+}
+
+/// #308: bugs found by rbrowse, built under UBSan and run.
+/// - (1) a `return` in several cases of a `switch` in a function with an
+///   `@ensures`, and two returns on one line, check each return;
+/// - (3) `@ensures(result == result)` on an `f64` is checked at run time
+///   (it is false for NaN), not reported as a tautology and dropped;
+/// - (6) `math::floor` / `ceil` / `round` / `trunc` / `fmod` and libm
+///   externs.
+#[test]
+fn rbrowse_switch_ensures_and_libm() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+extern "C" {
+    /// C's `floor`, declared by <math.h>.
+    fn floor(x: f64) -> f64;
+}
+@ensures(result >= 0)
+fn pick(k: i32) -> i32 {
+    switch (k) {
+        case 1: return 10;
+        case 2:
+            let t: i32 = 20;
+            return t;
+        case 3:
+            let u: i32 = (0 - 1);
+            return u;
+        default: return 0;
+    }
+}
+@ensures(result > 0)
+fn two(c: bool) -> i32 {
+    if (c) { return 1; } return 2;
+}
+@ensures(result == result)
+fn same(x: f64) -> f64 {
+    return x;
+}
+fn main() -> i32 {
+    let mode: i32 = cli::count();
+    if (mode == 2) {
+        return pick(3);
+    }
+    if (mode == 3) {
+        let nan: f64 = math::fmod(1.0, 0.0);
+        let s: f64 = same(nan);
+        return 1;
+    }
+    let f: f64 = 0.0;
+    unsafe { f = floor(2.5); }
+    let good: bool = (((math::floor(-2.5) == -3.0) && (math::ceil(-2.5) == -2.0)) && ((math::round(2.5) == 3.0) && (math::trunc(-2.7) == -2.0)));
+    let n: f64 = math::fmod(1.0, 0.0);
+    if ((good && (math::fmod(-7.5, 2.0) == -1.5)) && ((n != n) && (f == 2.0))) {
+        return ((pick(1) + pick(2)) + two(false));
+    }
+    return 1;
+}
+"#;
+    for bin in build_with("rbrowse_308", src, dir.path(), &["-lm"]) {
+        assert_eq!(run(&bin, &[]).0, 32, "{}", bin.display());
+        let out = Command::new(&bin).arg("x").output().unwrap();
+        assert!(
+            !out.status.success(),
+            "pick(3) returns -1: its @ensures fails"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("@ensures(result >= 0) in pick"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let out = Command::new(&bin).args(["x", "y"]).output().unwrap();
+        assert!(!out.status.success(), "same(NaN) fails `result == result`");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("@ensures(result == result) in same"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 }

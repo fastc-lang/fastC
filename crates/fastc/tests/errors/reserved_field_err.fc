@@ -1,0 +1,8 @@
+struct Outcome {
+    code: i32,
+    err: i32,
+}
+
+fn main() -> i32 {
+    return 0;
+}

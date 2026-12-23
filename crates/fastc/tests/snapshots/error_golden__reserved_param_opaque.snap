@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "expected identifier", span: 11..16, src: "fn size_of(bytes: usize, opaque: bool) -> usize {\n    return bytes;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("`bytes` is a reserved word in fastC and can't name a variable, parameter, field or function; rename it, e.g. `bytes_v` (also reserved: ok, err, some, none, ref, at, slice, opt, res, addr, cast, bytes, opaque)"), file: None }

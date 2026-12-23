@@ -209,6 +209,18 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/stub_hides_no_failure.fc",
         "golden diagnostic (#268): a callee that is not `@panics(never)`, behind a stub",
     ),
+    (
+        "crates/fastc/tests/errors/empty_case_label.fc",
+        "error-golden fixture (#308)",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_field_err.fc",
+        "error-golden fixture (#308)",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_param_opaque.fc",
+        "error-golden fixture (#308)",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.
@@ -929,6 +941,71 @@ fn main() -> i32 {
     let b: Box[i16] = Box { w: m::J, extra: 1 };
     let c: i16 = id(m::J);
     return cast(i32, ((vec::get(addr(v), cast(usize, 0)) + cast(u64, c)) + cast(u64, b.w)));
+}
+"#,
+    ),
+    (
+        // Issue #308 (1): a `return` in several cases of a `switch` in a
+        // function with an `@ensures` declared `__ensures_result` once per
+        // case in the switch's one scope; a `let` directly under a label
+        // is not C11 either. Two returns on one line, too.
+        "ensures_switch_returns.fc",
+        r#"
+@ensures(result >= 0)
+fn pick(k: i32) -> i32 {
+    switch (k) {
+        case 1: return 10;
+        case 2:
+            let t: i32 = 20;
+            return t;
+        case 3:
+            let u: i32 = 30;
+            return u;
+        default: return 0;
+    }
+}
+@ensures(result > 0)
+fn two(c: bool) -> i32 {
+    if (c) { return 1; } return 2;
+}
+fn main() -> i32 {
+    return ((pick(2) + two(false)) - 22);
+}
+"#,
+    ),
+    (
+        // Issue #308 (2): `result` as an `at(...)` index in an `@ensures`.
+        "ensures_result_index.fc",
+        r#"
+@requires(ends.len > 3)
+@ensures(result < ends.len)
+@ensures(at(ends, result) >= 0)
+fn idx(ends: slice(i32)) -> usize {
+    return cast(usize, 1);
+}
+fn main() -> i32 {
+    return 0;
+}
+"#,
+    ),
+    (
+        // Issue #308 (6): libm functions declared in an `extern "C"` block
+        // (with `///` docs, #308 (10)) have their prototypes from
+        // <math.h>, and the prelude's `math::floor` and friends.
+        "libm_externs.fc",
+        r#"
+extern "C" {
+    /// C's `fmod`.
+    fn fmod(x: f64, y: f64) -> f64;
+    /// C's `floor`.
+    fn floor(x: f64) -> f64;
+}
+fn main() -> i32 {
+    let a: f64 = 0.0;
+    unsafe { a = floor(fmod(7.5, 2.0)); }
+    let b: f64 = (((math::floor(2.5) + math::ceil(2.5)) + math::round(2.5)) + math::trunc(-2.5));
+    let c: f64 = math::fmod(7.5, 2.0);
+    return cast(i32, ((a + b) + c));
 }
 "#,
     ),
