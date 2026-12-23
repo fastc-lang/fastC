@@ -1972,7 +1972,8 @@ static inline uint64_t fc_hm_seed(bool second) {
         if (fc_os_entropy((uint8_t *)fc_hm_key, sizeof fc_hm_key) != 0) {
             /* Best effort only. random_map requires real OS entropy. */
             fc_hm_key[0] = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&second;
-            fc_hm_key[1] = (uint64_t)clock() ^ (uint64_t)(uintptr_t)&fc_hm_counter;
+            /* No clock(): WASI marks it deprecated, and -Werror makes that fatal. */
+            fc_hm_key[1] = ((uint64_t)time(NULL) * UINT64_C(0x9E3779B97F4A7C15)) ^ (uint64_t)(uintptr_t)&fc_hm_counter;
         }
         fc_hm_initialized = true;
     }
