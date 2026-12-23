@@ -339,12 +339,16 @@ impl<'a> Parser<'a> {
     }
 
     fn error(&self, message: &str) -> CompileError {
+        // `untrusted` (RFC 0025) is a keyword since 1.6 and was a name
+        // before: whatever the parser expected there, say so, like the
+        // float keywords in `expect_ident`.
         if matches!(self.current(), Token::Untrusted) {
             return CompileError::parse_with_hint(
-                "`untrusted` is a keyword since 1.6",
+                message,
                 self.current_span(),
                 self.source,
-                "rename it, `fastc fix` can do it",
+                "`untrusted` is a keyword since 1.6 (RFC 0025: untrusted data); rename it, \
+                 `fastc fix` can do it",
             );
         }
         CompileError::parse(message, self.current_span(), self.source)

@@ -439,6 +439,15 @@ fn test_error_float_keyword_as_name() {
     );
 }
 
+#[test]
+fn test_error_untrusted_keyword_as_name() {
+    // `untrusted` is a hard keyword since 1.6 (RFC 0025, #326).
+    test_error_snapshot(
+        "untrusted_keyword_as_name",
+        include_str!("errors/untrusted_keyword_as_name.fc"),
+    );
+}
+
 /// RFC 0025: untrusted data used as an index; the error names the
 /// validator that accepts it.
 #[test]

@@ -501,12 +501,14 @@ The words on the second-to-last line (`unwrap`, `unwrap_err`, `to_raw`,
 ([#174](https://github.com/fastc-lang/fastC/issues/174)). Since 1.4 using
 one where an expression is expected is a parse error that says what to
 write instead (`if let some(x) = e`, `unwrap_or(e, d)`,
-`cast(raw(T), addr(x))`, ...). `type`, `where`,
+`cast(raw(T), addr(x))`, ...). `untrusted` (RFC 0025) is a keyword since
+1.6; `fastc fix` renames an old identifier to `untrusted_2`, one file at
+a time. `type`, `where`,
 `ghost`, `test`, `spec`, `match`, `is`, `self` and `Self` are contextual and remain usable
 as names where the grammar does not expect them, and so is `null` (since
 1.4). The parser treats `null(` as a null pointer expression only if the
 next token is a primitive type or one of `raw`, `rawm`, `ref`, `mref`, `own`,
-`slice`, `arr`, `opt`, `res`. The type checker accepts only `null(raw(T))`
+`untrusted`, `slice`, `arr`, `opt`, `res`. The type checker accepts only `null(raw(T))`
 and `null(rawm(T))`. With an identifier, `null(x)` is an ordinary call.
 
 `...` is a token only at the end of an extern prototype's

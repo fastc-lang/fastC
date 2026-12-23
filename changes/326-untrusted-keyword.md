@@ -1,5 +1,8 @@
-### Changed
-- `untrusted` is a reserved keyword in 1.6 (unreleased, #326). This is
-  breaking for identifiers named `untrusted`. Run `fastc fix FILE` to
-  rename them to `untrusted_2` or the next unused suffix in that file.
-  The type syntax `untrusted(T)` is unchanged.
+### Changed (stricter)
+- **Breaking:** `untrusted` is a hard keyword since 1.6 (unreleased;
+  owner decision, #326, RFC 0025), so it can no longer be a name. A
+  name spelled `untrusted` is a parse error whose hint says to rename
+  it; `fastc fix FILE` renames it to `untrusted_2` (or the next unused
+  suffix) in that file, leaving `untrusted(T)` types alone. The rename
+  is per file: a module, function or field named `untrusted` that other
+  files use must be renamed there too.

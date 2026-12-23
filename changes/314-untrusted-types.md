@@ -1,6 +1,7 @@
 ### Added
 - Untrusted and validated types (since 1.6 (unreleased), RFC 0025, #314):
-  `untrusted(T)` marks data a peer controls, and `@validator` marks the
+  `untrusted(T)` marks data a peer controls (`untrusted` is a hard
+  keyword, see Changed (stricter)), and `@validator` marks the
   functions that may read it. In safe fastC, no condition, `switch`,
   `match`, `if let`, `is(e, E_V)`, operator, index, cast to a trusted
   type, method call, call that takes the plain type, generic
