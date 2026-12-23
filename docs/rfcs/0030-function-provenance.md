@@ -1,4 +1,4 @@
-# RFC: Function provenance
+# RFC 0030: Function provenance
 
 - Discussion [#264](https://github.com/fastc-lang/fastC/issues/264)
 - Status draft
