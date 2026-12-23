@@ -378,7 +378,8 @@ fn names_in_expr(e: &Expr, out: &mut HashSet<String>) {
         | Expr::Ok { value: operand, .. }
         | Expr::Err { value: operand, .. }
         | Expr::Is { value: operand, .. }
-        | Expr::IsVariant { value: operand, .. } => names_in_expr(operand, out),
+        | Expr::IsVariant { value: operand, .. }
+        | Expr::FloatFn { value: operand, .. } => names_in_expr(operand, out),
         Expr::Field { base, .. } => names_in_expr(base, out),
         Expr::At { base, index, .. } => {
             names_in_expr(base, out);
@@ -1163,9 +1164,11 @@ impl<'a, 'f> Walker<'a, 'f> {
                 self.value(rhs);
                 Loans::new()
             }
+            // A float builtin's result is a number or a `bool` (RFC 0020).
             Expr::Unary { operand, .. }
             | Expr::Is { value: operand, .. }
-            | Expr::IsVariant { value: operand, .. } => {
+            | Expr::IsVariant { value: operand, .. }
+            | Expr::FloatFn { value: operand, .. } => {
                 self.value(operand);
                 Loans::new()
             }
