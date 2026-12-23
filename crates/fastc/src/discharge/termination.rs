@@ -89,9 +89,29 @@ fn local_names(f: &FnDecl) -> HashSet<&str> {
                 out.insert(n);
             }
         }
+        // A `match` arm's binders (RFC 0011): a call through one is
+        // indirect.
+        Stmt::Match { arms, .. } => {
+            for arm in arms {
+                out.extend(binders(&arm.pattern));
+            }
+        }
         _ => {}
     });
     out
+}
+
+/// The names a `match` pattern binds.
+fn binders(p: &ast::Pattern) -> Vec<&str> {
+    match &p.kind {
+        ast::PatternKind::Variant {
+            binders: Some(bs), ..
+        } => bs.iter().map(String::as_str).collect(),
+        ast::PatternKind::Tag {
+            binder: Some(b), ..
+        } => vec![b.as_str()],
+        _ => Vec::new(),
+    }
 }
 
 /// The names of every `extern` function of the file: as declared inside
@@ -1380,6 +1400,15 @@ impl Steps<'_> {
                 };
                 a | b
             }
+            // `match` (RFC 0011): the paths of every arm, and the one past
+            // an `if let` that matched nothing.
+            Stmt::Match { arms, if_let, .. } => {
+                let mut c = if *if_let { inc } else { 0 };
+                for arm in arms {
+                    c |= self.seq(&arm.body.stmts, inc);
+                }
+                c
+            }
             Stmt::Block(b) | Stmt::Unsafe { body: b, .. } => self.seq(&b.stmts, inc),
             // A nested loop runs any number of times: its body must not
             // touch the counter (its own `continue`s are its own).
@@ -1422,6 +1451,13 @@ fn declared_type<'f>(f: &'f FnDecl, x: &str) -> Option<&'f ast::TypeExpr> {
             ..
         } if name == x => found.push(ty),
         Stmt::IfLet { name, .. } if name == x => found.push(&ast::TypeExpr::Infer),
+        Stmt::Match { arms, .. } => {
+            for arm in arms {
+                if binders(&arm.pattern).contains(&x) {
+                    found.push(&ast::TypeExpr::Infer);
+                }
+            }
+        }
         _ => {}
     });
     match found.as_slice() {
@@ -1545,6 +1581,11 @@ fn children<'s>(s: &'s Stmt, out: &mut Vec<&'s Stmt>) {
                 out.extend(d.iter());
             }
         }
+        Stmt::Match { arms, .. } => {
+            for arm in arms {
+                out.extend(arm.body.stmts.iter());
+            }
+        }
         _ => {}
     }
 }
@@ -1599,6 +1640,11 @@ fn declared_in(b: &Block) -> HashSet<&str> {
             out.insert(name.as_str());
             if let Some(n) = else_name {
                 out.insert(n.as_str());
+            }
+        }
+        Stmt::Match { arms, .. } => {
+            for arm in arms {
+                out.extend(binders(&arm.pattern));
             }
         }
         _ => {}

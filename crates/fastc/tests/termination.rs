@@ -205,6 +205,22 @@ fn counted_loop_rule_refuses_what_could_run_forever() {
             "shadow",
             "fn shadow(n: i32) -> i32 {\n    let i: i32 = 0;\n    while (i < n) {\n        if (n > 0) {\n            let i: i32 = 5;\n            discard(i);\n        }\n        i = i - 0;\n    }\n    return i;\n}\n",
         ),
+        // A `match` arm (RFC 0011) resets the counter.
+        (
+            "match_reset",
+            "enum Op { Reset, Keep, }\nfn match_reset(n: i32, op: Op) -> i32 {\n    let i: i32 = 0;\n    while (i < n) {\n        match op {\n            Op_Reset => {\n                i = 0;\n            }\n            Op_Keep => {\n            }\n        }\n        i = i + 1;\n    }\n    return i;\n}\n",
+        ),
+        // A `match` arm skips the step.
+        (
+            "match_skips",
+            "enum Op2 { Skip, Go, }\nfn match_skips(n: i32, op: Op2) -> i32 {\n    let i: i32 = 0;\n    while (i < n) {\n        match op {\n            Op2_Skip => {\n                continue;\n            }\n            Op2_Go => {\n            }\n        }\n        i = i + 1;\n    }\n    return i;\n}\n",
+        ),
+        // A `match` binder shadows the counter: the step in its arm moves
+        // the binder.
+        (
+            "match_shadow",
+            "enum Op3 { Set(i32), Go, }\nfn match_shadow(n: i32, op: Op3) -> i32 {\n    let i: i32 = 0;\n    while (i < n) {\n        match op {\n            Op3_Set(i) => {\n                i = i + 1;\n                discard(i);\n            }\n            Op3_Go => {\n                i = i + 1;\n            }\n        }\n    }\n    return i;\n}\n",
+        ),
         // No step at all.
         (
             "stuck",

@@ -2197,6 +2197,7 @@ fn variant_ctors(e: &crate::ast::EnumDecl, module_path: &[String]) -> Vec<(Strin
                     verify: None,
                     implements: None,
                     examples: Vec::new(),
+                    decreases: None,
                 },
             ))
         })
