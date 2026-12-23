@@ -559,6 +559,10 @@ impl<'a> TypeChecker<'a> {
         for clause in &fn_decl.requires {
             self.check_contract(clause, contracts::Clause::Requires);
         }
+        // So does a function's `@decreases` measure (#294).
+        for clause in fn_decl.decreases.iter().flat_map(|d| d.exprs.iter()) {
+            self.check_measure(clause);
+        }
 
         // Check body, unless elided (above).
         let errors_before = self.errors.len();
@@ -822,6 +826,7 @@ impl<'a> TypeChecker<'a> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let cond_ty = self.infer_expr(cond);
@@ -834,6 +839,9 @@ impl<'a> TypeChecker<'a> {
                 for inv in invariants {
                     self.check_contract(inv, contracts::Clause::Invariant);
                 }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
+                    self.check_measure(inv);
+                }
                 self.check_block(body);
             }
 
@@ -843,6 +851,7 @@ impl<'a> TypeChecker<'a> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.symbols.enter_scope();
@@ -917,6 +926,9 @@ impl<'a> TypeChecker<'a> {
 
                 for inv in invariants {
                     self.check_contract(inv, contracts::Clause::Invariant);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
+                    self.check_measure(inv);
                 }
 
                 for stmt in &body.stmts {

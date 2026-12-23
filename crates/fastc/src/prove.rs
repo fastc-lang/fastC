@@ -440,6 +440,10 @@ pub fn prove_source(
     report.examples.retain(|e| mine(&e.function));
     report.panics.retain(|p| mine(&p.function));
     report.alloc.retain(|a| mine(&a.function));
+    report.termination.retain(|o| {
+        mine(&o.function) && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
+    });
+    report.terminates.retain(|v| mine(&v.function));
     // The assumptions ledger (#183) of the selected function only.
     report
         .trust
@@ -647,6 +651,16 @@ pub fn render_text(report: &DischargeReport) -> String {
     }
     // `@alloc(..)` claims (#295).
     out.push_str(&crate::alloc_check::render_text(&report.alloc));
+    // Termination (#294): each function with a loop or recursion, or a
+    // `@terminates` claim, and what keeps the unproven ones back.
+    out.push_str(&crate::termination::render_text(&report.terminates));
+    for o in report
+        .termination
+        .iter()
+        .filter(|o| matches!(o.status, Status::Disproved { .. }))
+    {
+        out.push_str(&format!("  {}\n", crate::verify::describe(o)));
+    }
     out
 }
 

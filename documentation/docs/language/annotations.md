@@ -31,10 +31,12 @@ change and arrives in a minor release.
 | `@stub`                          | `@stub`                                | Yes       | Unfinished: `@panics(never)` deferred, V3 and release builds fail (since 1.6). |
 | `@assert(<expr>)`                | statement, `@assert(<expr>);`          | Yes       | Proven or checked at runtime (1.2).            |
 | `@invariant(<expr>)`             | above a loop                           | Yes       | Loop invariant, proven or checked (1.2).       |
+| `@decreases(<expr>, ...)`        | above a loop, or on a recursive `fn`   | Yes       | Termination measure, proven, never a runtime check (1.6). |
+| `@terminates`                    | `@terminates`                          | Yes       | Proven to terminate, at every level (1.6).     |
 | `@mem(arena = <ident>)`          | `@mem(arena = <ident>)`                | No        | Documentation-only in v1.x.                    |
 | `@complexity(O(<shape>))`        | see [shapes](#complexityoshape)        | No        | Documentation-only.                            |
 | `@pure`                          | `@pure`                                | No        | Pre-v1.3 boolean flag; documentation.          |
-| `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation.          |
+| `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation. Use `@terminates`, which is checked. |
 | `@test`                          | `@test`                                | No        | Type-checked, left out of the build, run by `fastc test` (1.5). |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
 
@@ -465,6 +467,78 @@ fn main() -> i32 {
 `@stub` can't annotate a `spec fn`: a spec states what every
 implementation must do; whether one is finished is a fact about that
 implementation.
+
+## `@decreases` and `@terminates`
+
+Since 1.6 (#294, [RFC 0018](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0018-termination.md)),
+`fastc prove` says which functions are proven to terminate. Without that,
+a proof says what holds *if* the function returns.
+
+### Grammar
+
+```text
+@decreases(<expr>, ...)    before a `while` / `for` (with its @invariant
+                           clauses), or before a recursive `fn`
+@terminates                before a `fn`
+```
+
+Each component is an integer specification expression (no calls). Several
+components are compared lexicographically.
+
+### Semantics
+
+- **A loop with `@decreases(m)`**: `m` is defined where each iteration's body
+  starts, non-negative in every iteration that goes around again
+  (`decreases_bound`), and smaller at every back edge (`decreases_step`).
+- **A loop without one** whose condition is a comparison (`i < n`, `k >= 0`,
+  or the first conjunct of an `&&` that is one) gets the measure the
+  comparison gives; a counted loop (`while (i < n) { ...; i = i + 1; }`) is
+  proven without a solver.
+- **A recursive function** (one that can call itself, directly or through
+  others) needs `@decreases` over its parameters on every function of the
+  cycle; each call into the cycle must make it smaller while it is
+  non-negative (`decreases_call`).
+- **`@terminates`** claims the function always returns or traps: its loops
+  and recursion are proven, it calls nothing through a function pointer,
+  and everything it calls terminates. C functions are assumed to return
+  (listed as `ffi: name`). The build fails at every level until it holds.
+- A written `@decreases` has no runtime check, so V3 requires its proof.
+  `[verification] require_termination = true` makes V3 require every
+  function to be proven to terminate.
+
+A loop's counterexample is reported only when running the function on the
+inputs shown breaks the measure.
+
+### Example
+
+```fastc
+@requires(a >= 0)
+@requires(b >= 0)
+fn gcd(a: i32, b: i32) -> i32 {
+    @invariant(a >= 0)
+    @invariant(b >= 0)
+    @decreases(b)
+    while (b != 0) {
+        let t: i32 = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+
+@terminates
+@decreases(n)
+fn fact(n: i32) -> i32 {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fact(n - 1);
+}
+
+fn main() -> i32 {
+    return gcd(12, 18) - 6;
+}
+```
 
 ## `@mem(arena = <ident>)`
 

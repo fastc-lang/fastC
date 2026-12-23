@@ -30,7 +30,8 @@ pub(super) struct FreeComment {
 /// One attribute clause written before a function, in source order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AttrKind {
-    /// `@noalloc` / `@nodiverg` / `@pure` (the flag name, without `@`).
+    /// `@noalloc` / `@nodiverg` / `@pure` / `@terminates` (the flag name,
+    /// without `@`).
     Flag(&'static str),
     Requires,
     Ensures,
@@ -46,6 +47,8 @@ pub(super) enum AttrKind {
     Example,
     /// `@alloc(none)` / `@alloc(bounded)` (#295).
     Alloc,
+    /// `@decreases(e, ...)` on a function (#294).
+    Decreases,
 }
 
 /// A numeric literal as written (`0xFF`, `1_000`, `1e-7`). The AST keeps
@@ -106,6 +109,8 @@ fn attr_kind(tok: &Token) -> Option<AttrKind> {
         Token::AtNoalloc => AttrKind::Flag("noalloc"),
         Token::AtNodiverg => AttrKind::Flag("nodiverg"),
         Token::AtAlloc => AttrKind::Alloc,
+        Token::AtTerminates => AttrKind::Flag("terminates"),
+        Token::AtDecreases => AttrKind::Decreases,
         Token::AtPure => AttrKind::Flag("pure"),
         Token::AtStub => AttrKind::Flag("stub"),
         Token::AtRequires => AttrKind::Requires,

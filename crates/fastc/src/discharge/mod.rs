@@ -79,6 +79,8 @@ mod smt;
 mod spec;
 pub(crate) mod suggest;
 mod syntactic;
+mod termination;
+pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 
 #[cfg(test)]
 mod tests;
@@ -307,6 +309,15 @@ pub enum ObligationKind {
     /// A shift's count is in range and, for a signed `<<`, its result
     /// fits (#163). A safety check.
     Shift,
+    /// A `@decreases` measure is defined and non-negative where it is
+    /// compared: at the start of each iteration of its loop, or on entry
+    /// to its recursive function (#294). A termination obligation.
+    DecreasesBound,
+    /// A loop's measure (its `@decreases`, or the gap its condition
+    /// gives) gets smaller at every back edge (#294).
+    DecreasesStep,
+    /// A call around a recursive cycle makes the measure smaller (#294).
+    DecreasesCall,
 }
 
 impl ObligationKind {
@@ -326,7 +337,21 @@ impl ObligationKind {
             ObligationKind::DivByZero => "div_by_zero",
             ObligationKind::Bounds => "bounds",
             ObligationKind::Shift => "shift",
+            ObligationKind::DecreasesBound => "decreases_bound",
+            ObligationKind::DecreasesStep => "decreases_step",
+            ObligationKind::DecreasesCall => "decreases_call",
         }
+    }
+
+    /// Is this a termination obligation (#294)? Those are listed under
+    /// `termination` in `discharge.json`; they own no runtime check.
+    pub fn is_termination(self) -> bool {
+        matches!(
+            self,
+            ObligationKind::DecreasesBound
+                | ObligationKind::DecreasesStep
+                | ObligationKind::DecreasesCall
+        )
     }
 
     /// Is this a safety check (overflow, division by zero, bounds, shift) rather
@@ -517,7 +542,10 @@ impl ContractObligation {
     pub fn keeps_runtime_check(&self) -> Option<bool> {
         let proven = matches!(self.status, Status::Proven { .. });
         match self.kind {
-            ObligationKind::CallSite => None,
+            ObligationKind::CallSite
+            | ObligationKind::DecreasesBound
+            | ObligationKind::DecreasesStep
+            | ObligationKind::DecreasesCall => None,
             ObligationKind::Refinement
             | ObligationKind::Overflow
             | ObligationKind::DivByZero
@@ -564,6 +592,14 @@ pub struct DischargeReport {
     /// driver from the monomorphised program; empty from the bare
     /// discharge entry points.
     pub alloc: Vec<crate::alloc_check::FnAlloc>,
+    /// Termination obligations (#294): every loop's measure, and every
+    /// call around a recursive cycle. Kept apart from `obligations`, like
+    /// `checks`, so they never change contract counts; the V3 gate
+    /// requires the ones a `@decreases` states.
+    pub termination: Vec<ContractObligation>,
+    /// Every function's termination verdict (#294), user functions and
+    /// library ones, in program order.
+    pub terminates: Vec<crate::termination::FnTermination>,
     /// The verdict on every `@panics(never)` function (#179). Filled in by
     /// the compiler driver after lowering ([`crate::panics::analyze`]),
     /// which needs the generated C; empty until then.
@@ -1016,6 +1052,20 @@ impl DischargeReport {
                 .unwrap_or_default()
                 .replace('\n', "\n  ");
             s.push_str(&format!(",\n  \"alloc\": {}", text));
+        }
+        // Termination (#294), only when a user function has a loop, is
+        // recursive or claims `@terminates`, so other reports are
+        // unchanged.
+        if !self.termination.is_empty()
+            || crate::termination::reported(&self.terminates)
+                .next()
+                .is_some()
+        {
+            let t = crate::termination::to_json(&self.termination, &self.terminates);
+            let text = serde_json::to_string_pretty(&t)
+                .unwrap_or_default()
+                .replace('\n', "\n  ");
+            s.push_str(&format!(",\n  \"termination\": {}", text));
         }
         for (key, items) in [
             (
@@ -1916,6 +1966,12 @@ fn discharge_program_for(
         "duplicate obligation IDs in a discharge report: {:?}",
         own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
     );
+    // Termination (#294): a whole-program pass, over the call graph.
+    let (termination, terminates) = if lints_only {
+        (Vec::new(), Vec::new())
+    } else {
+        termination::run(file, &program, cfg, smt.as_ref(), base, skip)
+    };
     let lints = {
         let fns: Vec<&Lowered<'_>> = program
             .order
@@ -1944,6 +2000,8 @@ fn discharge_program_for(
         lints,
         examples,
         alloc: Vec::new(),
+        termination,
+        terminates,
         panics: Vec::new(),
         residual: Vec::new(),
         unmodelled,
@@ -2433,6 +2491,12 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             runtime check at this point stays in.",
             base, ob.function
         ),
+        ObligationKind::DecreasesBound
+        | ObligationKind::DecreasesStep
+        | ObligationKind::DecreasesCall => format!(
+            "{} (in {}). The termination measure does not hold for these inputs.",
+            base, ob.function
+        ),
         ObligationKind::Overflow
         | ObligationKind::DivByZero
         | ObligationKind::Bounds
@@ -2456,6 +2520,9 @@ fn kind_label(ob: &ContractObligation) -> &'static str {
         ObligationKind::DivByZero => "division check",
         ObligationKind::Bounds => "bounds check",
         ObligationKind::Shift => "shift check",
+        ObligationKind::DecreasesBound => "@decreases bound",
+        ObligationKind::DecreasesStep => "@decreases step",
+        ObligationKind::DecreasesCall => "recursive call measure",
     }
 }
 

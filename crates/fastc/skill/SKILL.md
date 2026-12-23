@@ -1,6 +1,6 @@
 ---
 name: fastc
-description: Write, fix, test and prove fastC code (.fc files, fastc.toml, the `fastc` compiler). fastC is not C; load this before writing or editing any .fc file. Use for any task in a fastC project: errors from `fastc check`, `build`, `test` or `verify`; making `fastc build --level V3` pass (disproved obligations, call-site preconditions, @invariant, @alloc, safety checks); @requires / @ensures contracts; capability parameters; spec files (never edit specs or run `fastc spec approve`).
+description: Write, fix, test and prove fastC code (.fc files, fastc.toml, the `fastc` compiler). fastC is not C; load this before writing or editing any .fc file. Use for any task in a fastC project: errors from `fastc check`, `build`, `test` or `verify`; making `fastc build --level V3` pass (disproved obligations, call-site preconditions, @invariant, @alloc, @decreases / @terminates, safety checks); @requires / @ensures contracts; capability parameters; spec files (never edit specs or run `fastc spec approve`).
 ---
 
 # fastC: write it, then prove it
@@ -23,13 +23,13 @@ error messages carry the fix for the common mistakes.
    function), `fastc doc vec::get`, `fastc doc from_cstr`.
 2. Run `fastc verify` in the project (add `--level V3` when the task asks
    for V3). It checks, proves, builds, runs the tests and `main`, and prints
-   one short summary; `--sanitize` adds AddressSanitizer and UBSan,
+   one short summary; `--sanitize` adds ASan and UBSan,
    `--output-format json` gives JSON. Fix the first item it lists, rerun.
 3. A disproved obligation comes with a counterexample: fix the code, or add
    the suggested `@requires` to your own function. **Never** weaken an
    `@ensures`, delete a contract, edit `specs/`, `specs.lock` or
-   `fastc.toml`, lower `@verify`, remove an `@implements`, `@example` or
-   `@panics(never)`, add `extern` / `unsafe`, or run `fastc spec approve`
+   `fastc.toml`, lower `@verify`, remove an `@implements`, `@example`,
+   `@panics(never)` or `@terminates`, add `extern` / `unsafe`, or run `fastc spec approve`
    to get a pass. If no honest change passes, stop and report the
    obligation ID and counterexample. At V3 every safety check (overflow,
    division, bounds, shift) must be proven too, and `fastc verify` lists

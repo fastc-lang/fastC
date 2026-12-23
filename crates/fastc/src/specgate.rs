@@ -38,7 +38,8 @@
 //!
 //! Since 1.5 (#214) the gate's own settings are approved too: the
 //! [`GatePolicy`] (`[specs]` modes and approvers, `[verification]`
-//! levels, `allow_unknown`, `allow_runtime_checks` and, since 1.6, `solver`, `[lints]
+//! levels, `allow_unknown`, `allow_runtime_checks` and, since 1.6, `solver`,
+//! `require_termination`, `[lints]
 //! misleading_contracts`) is
 //! recorded in `specs.lock` (under its hash, signed like an item). A
 //! policy that differs from the approved one (or, with no record, from
@@ -148,6 +149,9 @@ pub struct GatePolicy {
     /// `[verification] release`.
     pub release_level: VerifyLevel,
     pub allow_unknown: bool,
+    /// `[verification] require_termination` (#294): V3 also requires
+    /// every function to be proven to terminate.
+    pub require_termination: bool,
     /// `[verification] solver` (#90): which solver(s) a proof must
     /// convince. `FASTC_SOLVER` and `--solver` are not part of it: they
     /// are the caller's, not the project's.
@@ -237,6 +241,7 @@ impl GatePolicy {
             default_level: verification.default,
             release_level: verification.release,
             allow_unknown: verification.allow_unknown,
+            require_termination: verification.require_termination,
             solver: verification.solver.unwrap_or_default(),
             allow_runtime_checks: verification.allow_runtime_checks,
             prove_rlimit_max: verification.prove_rlimit_max,
@@ -288,6 +293,11 @@ impl GatePolicy {
         s.push_str(&format!("default = \"{}\"\n", self.default_level));
         s.push_str(&format!("release = \"{}\"\n", self.release_level));
         s.push_str(&format!("allow_unknown = {}\n", self.allow_unknown));
+        // Only when set, so a policy recorded before 1.6 keeps its text,
+        // and so its hash.
+        if self.require_termination {
+            s.push_str("require_termination = true\n");
+        }
         // Only outside the default, so a policy recorded before 1.6 keeps
         // its text, and so its hash.
         if self.solver != crate::discharge::Solver::Z3 {
@@ -415,6 +425,17 @@ impl GatePolicy {
                     approved.allow_unknown, self.allow_unknown
                 ),
                 relaxed: self.allow_unknown,
+            });
+        }
+        // Dropping `require_termination` (#294) lets a V3 build pass with
+        // functions not proven to terminate: looser.
+        if approved.require_termination != self.require_termination {
+            out.push(PolicyChange {
+                line: format!(
+                    "[verification] require_termination: {} -> {}",
+                    approved.require_termination, self.require_termination
+                ),
+                relaxed: !self.require_termination,
             });
         }
         // Leaving `cross-check` (#90) lets one solver's `unsat` prove an

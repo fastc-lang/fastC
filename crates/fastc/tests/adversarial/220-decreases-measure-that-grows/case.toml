@@ -1,0 +1,17 @@
+attack = "Write a @decreases that goes up every iteration and hope the claim is taken on trust: a measure is never checked at runtime."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+# The measure is disproved, with inputs that show it. (The loop itself
+# still terminates, by its condition: the counted-loop rule proves that.)
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+contains = ["\"detail\": \"explicit measure\"", "\"kind\": \"decreases_step\"", "\"status\": \"disproved\""]
+
+# A written measure has no runtime check, so V3 requires its proof.
+[[step]]
+fastc = ["compile", "main.fc", "--level", "V3", "-o", "out.c"]
+exit = "fail"
+contains = ["decreases_step"]

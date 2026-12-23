@@ -41,7 +41,7 @@ impl Parser<'_> {
                 Ok(Stmt::Block(block))
             }
             Token::AtAssert => self.parse_assert_stmt(),
-            Token::AtInvariant => self.parse_invariant_loop(),
+            Token::AtInvariant | Token::AtDecreases => self.parse_invariant_loop(),
             // `ghost` is a contextual keyword: only `ghost let` starts a
             // ghost binding, so `ghost` stays usable as a name.
             Token::Ident(word) if word == "ghost" && matches!(self.peek_at(1), Token::Let) => {
@@ -72,48 +72,97 @@ impl Parser<'_> {
         })
     }
 
-    /// One or more `@invariant(e)` clauses followed by the `while` or
-    /// `for` loop they belong to. The loop's span starts at the first
+    /// One or more `@invariant(e)` clauses, and at most one
+    /// `@decreases(e, ...)` (#294), in any order, followed by the `while`
+    /// or `for` loop they belong to. The loop's span starts at the first
     /// clause.
     fn parse_invariant_loop(&mut self) -> Result<Stmt, CompileError> {
         let start = self.current_span().start;
         let mut invariants = Vec::new();
-        while self.check(&Token::AtInvariant) {
-            self.advance();
-            self.consume(&Token::LParen, "expected '(' after '@invariant'")?;
-            invariants.push(self.parse_spec_expr()?);
-            self.consume(&Token::RParen, "expected ')'")?;
+        let mut decreases: Option<crate::ast::Decreases> = None;
+        loop {
+            if self.check(&Token::AtInvariant) {
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after '@invariant'")?;
+                invariants.push(self.parse_spec_expr()?);
+                self.consume(&Token::RParen, "expected ')'")?;
+            } else if self.check(&Token::AtDecreases) {
+                let clause_start = self.current_span().start;
+                let d = self.parse_decreases()?;
+                if decreases.is_some() {
+                    return Err(CompileError::parse_with_hint(
+                        "duplicate `@decreases` on a loop",
+                        clause_start..self.previous_span().end,
+                        self.source,
+                        "a loop has one measure; for a lexicographic order list its \
+                         components in one clause: `@decreases(a, b)`",
+                    ));
+                }
+                decreases = Some(d);
+            } else {
+                break;
+            }
         }
         let mut stmt = match self.current() {
             Token::While => self.parse_while_stmt()?,
             Token::For => self.parse_for_stmt()?,
             _ => {
                 return Err(CompileError::parse_with_hint(
-                    "expected `while` or `for` after `@invariant(...)`",
+                    "expected `while` or `for` after a loop annotation",
                     self.current_span(),
                     self.source,
-                    "a loop invariant is written right before its loop: \
-                     `@invariant(i <= n) while (i < n) { ... }`",
+                    "`@invariant` and `@decreases` are written right before their loop: \
+                     `@invariant(i <= n) @decreases(n - i) while (i < n) { ... }`",
                 ));
             }
         };
         match &mut stmt {
             Stmt::While {
                 invariants: inv,
+                decreases: dec,
                 span,
                 ..
             }
             | Stmt::For {
                 invariants: inv,
+                decreases: dec,
                 span,
                 ..
             } => {
                 *inv = invariants;
+                *dec = decreases;
                 span.start = start;
             }
             _ => unreachable!("parsed a loop"),
         }
         Ok(stmt)
+    }
+
+    /// `@decreases(e1, e2, ...)` (#294, RFC 0018): one or more integer
+    /// expressions, compared lexicographically.
+    pub(super) fn parse_decreases(&mut self) -> Result<crate::ast::Decreases, CompileError> {
+        let start = self.current_span().start;
+        self.consume(&Token::AtDecreases, "expected '@decreases'")?;
+        self.consume(&Token::LParen, "expected '(' after '@decreases'")?;
+        if self.check(&Token::RParen) {
+            return Err(CompileError::parse_with_hint(
+                "`@decreases` needs a measure",
+                start..self.current_span().end,
+                self.source,
+                "write an integer expression that gets smaller every iteration or \
+                 recursive call, such as `@decreases(n - i)`",
+            ));
+        }
+        let mut exprs = vec![self.parse_spec_expr()?];
+        while self.check(&Token::Comma) {
+            self.advance();
+            exprs.push(self.parse_spec_expr()?);
+        }
+        self.consume(&Token::RParen, "expected ')' to close '@decreases'")?;
+        Ok(crate::ast::Decreases {
+            exprs,
+            span: start..self.previous_span().end,
+        })
     }
 
     /// `ghost let name: Type = init;`
@@ -701,6 +750,7 @@ impl Parser<'_> {
             cond,
             body,
             invariants: Vec::new(),
+            decreases: None,
             span: start..end,
         })
     }
@@ -780,6 +830,7 @@ impl Parser<'_> {
             step,
             body,
             invariants: Vec::new(),
+            decreases: None,
             span: start..end,
         })
     }
@@ -1054,6 +1105,7 @@ fn is_declaration_annotation(t: &Token) -> bool {
             | Token::AtNoalloc
             | Token::AtNodiverg
             | Token::AtAlloc
+            | Token::AtTerminates
             | Token::AtPure
             | Token::AtStub
             | Token::AtTest

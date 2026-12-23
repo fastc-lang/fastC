@@ -7,6 +7,12 @@
 //! Rationale: The absence of recursion and the presence of loop bounds
 //! prevents runaway code. This rule does not apply to iterations that are
 //! meant to be nonterminating (e.g., in a process scheduler).
+//!
+//! A loop with a `@decreases(...)` measure (#294, RFC 0018) states its
+//! bound: the measure's value on entry bounds the iterations, and the
+//! verifier proves it decreases (see `crate::termination`). This rule only
+//! looks at the syntax, so it accepts such a loop; whether the measure is
+//! proven is reported by `fastc prove` and required by `@terminates`.
 
 use super::{P10Config, P10Rule, P10Violation};
 use crate::ast::{Expr, Stmt};
@@ -60,6 +66,14 @@ impl P10Rule for LoopBoundsRule {
 
     fn check_stmt(&self, stmt: &Stmt, _config: &P10Config, _source: &str) -> Vec<P10Violation> {
         match stmt {
+            Stmt::While {
+                decreases: Some(_), ..
+            }
+            | Stmt::For {
+                decreases: Some(_), ..
+            } => {
+                vec![]
+            }
             Stmt::While { cond, span, .. } => {
                 if self.is_unbounded_while(cond) {
                     vec![
@@ -69,7 +83,7 @@ impl P10Rule for LoopBoundsRule {
                             span.clone(),
                         )
                         .with_help("Power of 10 Rule 2 requires all loops have provable termination")
-                        .with_note("Consider using a for loop with explicit bounds or add a maximum iteration counter"),
+                        .with_note("Consider using a for loop with explicit bounds, a maximum iteration counter, or a `@decreases(...)` measure the verifier proves"),
                     ]
                 } else {
                     vec![]
@@ -82,7 +96,7 @@ impl P10Rule for LoopBoundsRule {
                             .with_help(
                                 "Power of 10 Rule 2 requires all loops have provable termination",
                             )
-                            .with_note("Add a condition to ensure the loop terminates"),
+                            .with_note("Add a condition to ensure the loop terminates, or a `@decreases(...)` measure"),
                     ]
                 } else {
                     vec![]
@@ -110,6 +124,7 @@ mod tests {
                 span: 5..7,
             },
             invariants: Vec::new(),
+            decreases: None,
             span: 0..7,
         };
         let config = P10Config::safety_critical();
@@ -140,6 +155,7 @@ mod tests {
                 span: 7..9,
             },
             invariants: Vec::new(),
+            decreases: None,
             span: 0..9,
         };
         let config = P10Config::safety_critical();
@@ -160,6 +176,7 @@ mod tests {
                 span: 10..12,
             },
             invariants: Vec::new(),
+            decreases: None,
             span: 0..12,
         };
         let config = P10Config::safety_critical();

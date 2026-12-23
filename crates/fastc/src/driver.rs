@@ -698,12 +698,32 @@ fn enforce(
     source: &str,
     solver: crate::discharge::Solver,
 ) -> Result<(), CompileError> {
+    // `[verification] require_termination` (#294): every function at V3
+    // proven to terminate.
+    let termination = if policy.require_termination {
+        crate::termination::require_gate(&report.terminates, source)
+    } else {
+        Vec::new()
+    };
     // A cross-check disagreement (#90) fails the build at every level.
     if !crate::verify::any_v3(report) && report.disagreements().is_empty() {
-        return Ok(());
+        return if termination.is_empty() {
+            Ok(())
+        } else {
+            Err(CompileError::multiple(termination))
+        };
     }
     let z3 = crate::discharge::SmtBackend::detect_for(solver).is_available();
-    crate::verify::gate(report, policy, source, z3)
+    match crate::verify::gate(report, policy, source, z3) {
+        Ok(()) if termination.is_empty() => Ok(()),
+        Ok(()) => Err(CompileError::multiple(termination)),
+        Err(e) if termination.is_empty() => Err(e),
+        Err(e) => {
+            let mut all = vec![e];
+            all.extend(termination);
+            Err(CompileError::multiple(all))
+        }
+    }
 }
 
 /// The one compilation pipeline. `fastc compile` and `fastc build` both
@@ -831,6 +851,9 @@ fn finish_pipeline(
             .map_err(|e| e.relocate(&files))?;
         // `@alloc(none)` / `@alloc(bounded)` (#295), at every level.
         crate::alloc_check::gate(&discharge_report.alloc, source)
+            .map_err(|e| e.relocate(&files))?;
+        // `@terminates` (#294): decided by proofs, at every level.
+        crate::termination::gate(&discharge_report.terminates, source)
             .map_err(|e| e.relocate(&files))?;
     }
     // At V3 the generated C is needed too: a trap left in it that no
@@ -1374,7 +1397,9 @@ fn analyze_loaded(
             ));
         }
     }
-    let needs_smt = v3 || crate::verify::needs_proofs(&mono_ast);
+    // So is `@terminates` (#294).
+    let needs_smt =
+        v3 || crate::verify::needs_proofs(&mono_ast) || crate::termination::claimed(&mono_ast);
     let raised;
     let discharge_config = if needs_smt && !discharge_config.enable {
         raised = crate::discharge::DischargeConfig {

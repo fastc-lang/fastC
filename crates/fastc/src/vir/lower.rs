@@ -603,6 +603,12 @@ pub fn lower_function_in(
         pure_callees: Vec::new(),
         len_note: None,
         tags: false,
+        decreases: f.decreases.as_ref().map(|d| super::Measure {
+            span: d.span.clone(),
+            kind: super::MeasureKind::Explicit(
+                d.exprs.iter().map(|_| Err(why.to_string())).collect(),
+            ),
+        }),
     };
     let Some(types) = types else {
         return unmodelled("no type information for this function");
@@ -622,6 +628,7 @@ pub fn lower_function_in(
         exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
         exprs.extend(f.requires.iter());
         exprs.extend(f.ensures.iter());
+        exprs.extend(f.decreases.iter().flat_map(|d| &d.exprs));
         for e in exprs {
             visit(e, &mut |x| {
                 if let ast::Expr::Binary { span, .. }
@@ -788,6 +795,11 @@ pub fn lower_function_in(
         .iter()
         .map(|c| lw.clause(c, Some(result.as_ref())))
         .collect::<Vec<_>>();
+    // A function's measure is over its parameters on entry (#294).
+    let decreases = f.decreases.as_ref().map(|d| super::Measure {
+        span: d.span.clone(),
+        kind: super::MeasureKind::Explicit(d.exprs.iter().map(|c| lw.measure(c)).collect()),
+    });
 
     let body = lw.body(f, &param_facts);
     let abstracted = if body.is_ok() {
@@ -821,6 +833,16 @@ pub fn lower_function_in(
             .params
             .iter()
             .find_map(|p| lw.unstable_lens.get(&p.name).cloned()),
+        decreases,
+    }
+}
+
+/// A lowered `@decreases` component must be an integer (#294); the
+/// typechecker already insists, so this only guards what VIR assumes.
+fn measure_component(e: Expr) -> Result<Expr, String> {
+    match e.ty() {
+        Ty::Int(_) => Ok(e),
+        _ => Err("a measure component is not an integer".into()),
     }
 }
 
@@ -1271,10 +1293,12 @@ fn exprs_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s ast::Expr>, names: &mut Vec
             cond,
             body,
             invariants,
+            decreases,
             ..
         } => {
             out.push(cond);
             out.extend(invariants.iter());
+            out.extend(decreases.iter().flat_map(|d| &d.exprs));
             exprs_in_block(body, out, names);
         }
         AStmt::Assert { cond, .. } => out.push(cond),
@@ -1288,9 +1312,11 @@ fn exprs_in_stmt<'s>(s: &'s AStmt, out: &mut Vec<&'s ast::Expr>, names: &mut Vec
             step,
             body,
             invariants,
+            decreases,
             ..
         } => {
             out.extend(invariants.iter());
+            out.extend(decreases.iter().flat_map(|d| &d.exprs));
             match init {
                 Some(ast::ForInit::Let { name, init, .. }) => {
                     names.push(name);
@@ -1704,6 +1730,17 @@ impl<'a> Lowerer<'a> {
             return Err("the clause is not a bool".into());
         }
         Ok(out)
+    }
+
+    /// A `@decreases` component (#294): an integer expression, lowered
+    /// like a clause.
+    fn measure(&mut self, e: &ast::Expr) -> Result<Expr, String> {
+        let saved = self.lifted.take();
+        self.scopes.push(HashMap::new());
+        let out = self.expr(e);
+        self.scopes.pop();
+        self.lifted = saved;
+        measure_component(out?)
     }
 
     fn body(&mut self, f: &FnDecl, param_facts: &[Expr]) -> Result<Vec<Stmt>, String> {
@@ -2149,11 +2186,13 @@ impl<'a> Lowerer<'a> {
             }
             AStmt::While {
                 invariants,
+                decreases,
                 cond,
                 body,
                 span,
             } => {
-                let l = self.lower_loop(span, invariants, Some(cond), body, None)?;
+                let l =
+                    self.lower_loop(span, invariants, decreases.as_ref(), Some(cond), body, None)?;
                 out.push(Stmt::Loop(Box::new(l)));
                 Ok(())
             }
@@ -2163,6 +2202,7 @@ impl<'a> Lowerer<'a> {
                 step,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 self.scopes.push(HashMap::new());
@@ -2189,8 +2229,14 @@ impl<'a> Lowerer<'a> {
                         Some(ast::ForInit::Call(e)) => self.effect(e, out)?,
                         None => {}
                     }
-                    let l =
-                        self.lower_loop(span, invariants, cond.as_ref(), body, step.as_ref())?;
+                    let l = self.lower_loop(
+                        span,
+                        invariants,
+                        decreases.as_ref(),
+                        cond.as_ref(),
+                        body,
+                        step.as_ref(),
+                    )?;
                     out.push(Stmt::Loop(Box::new(l)));
                     Ok(())
                 })();
@@ -2409,10 +2455,15 @@ impl<'a> Lowerer<'a> {
     /// not call anything (it runs on every iteration, before the body).
     /// Without invariants, the VC knows nothing about the variables the
     /// loop changes at its head; the interval tier infers ranges for them.
+    ///
+    /// Its measure (#294) is its `@decreases`, lowered at the head like an
+    /// invariant, or else the one its condition gives
+    /// ([`super::inferred_measure`]).
     fn lower_loop(
         &mut self,
         span: &crate::ast::Span,
         invariants: &[ast::Expr],
+        decreases: Option<&ast::Decreases>,
         cond: Option<&ast::Expr>,
         body: &Block,
         step: Option<&ast::ForStep>,
@@ -2421,6 +2472,10 @@ impl<'a> Lowerer<'a> {
             .iter()
             .map(|inv| (inv.span(), self.clause(inv, None)))
             .collect();
+        let explicit = decreases.map(|d| super::Measure {
+            span: d.span.clone(),
+            kind: super::MeasureKind::Explicit(d.exprs.iter().map(|c| self.measure(c)).collect()),
+        });
         let (cond, cond_pre) = match cond {
             Some(c) => {
                 let saved = self.lifted.take();
@@ -2502,6 +2557,7 @@ impl<'a> Lowerer<'a> {
                 (v, fact)
             })
             .collect();
+        let decreases = explicit.or_else(|| super::inferred_measure(&cond, span));
         Ok(super::Loop {
             span: span.clone(),
             invariants,
@@ -2509,6 +2565,7 @@ impl<'a> Lowerer<'a> {
             cond,
             body: body_stmts,
             step: step_stmts,
+            decreases,
         })
     }
 

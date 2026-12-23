@@ -90,6 +90,8 @@ enum ContractKind {
     Invariant,
     /// The initializer of a `ghost let` (#23).
     Ghost,
+    /// A `@decreases(...)` measure, on a loop or a function (#294).
+    Decreases,
 }
 
 impl ContractKind {
@@ -101,6 +103,7 @@ impl ContractKind {
             ContractKind::Assert => "@assert",
             ContractKind::Invariant => "@invariant",
             ContractKind::Ghost => "a ghost initializer",
+            ContractKind::Decreases => "@decreases",
         }
     }
 
@@ -114,6 +117,10 @@ impl ContractKind {
             ContractKind::Refinement => "a refinement predicate can use `self` and constants",
             ContractKind::Assert | ContractKind::Invariant | ContractKind::Ghost => {
                 "it can use the parameters, locals and ghost variables in scope, and constants"
+            }
+            ContractKind::Decreases => {
+                "a loop's measure can use the parameters, locals and ghost variables in \
+                 scope, and constants; a function's, its parameters and constants"
             }
         }
     }
@@ -984,6 +991,15 @@ impl<'a> Resolver<'a> {
                 self.symbols.exit_scope();
             }
         }
+        // A function's `@decreases` (#294) reads its parameters on entry.
+        for clause in fn_decl.decreases.iter().flat_map(|d| d.exprs.iter()) {
+            let kind = ContractKind::Decreases;
+            self.in_contract = Some(kind);
+            if self.check_contract_expr(clause, kind) {
+                self.resolve_expr(clause);
+            }
+            self.in_contract = None;
+        }
     }
 
     /// Report the constructs a contract may not contain. Returns false
@@ -1006,16 +1022,22 @@ impl<'a> Resolver<'a> {
                          `deref(v).len > 0` for a `ref(Vec[T])` (`s.data.len` for a `Str`)"
                             .to_string(),
                     ),
-                    _ if matches!(kind, ContractKind::Assert | ContractKind::Invariant) => (
-                        format!("function calls are not allowed in {at}"),
-                        format!(
-                            "bind the call to a local first and use the local: \
+                    _ if matches!(
+                        kind,
+                        ContractKind::Assert | ContractKind::Invariant | ContractKind::Decreases
+                    ) =>
+                    {
+                        (
+                            format!("function calls are not allowed in {at}"),
+                            format!(
+                                "bind the call to a local first and use the local: \
                              `let n = vec::len(addr(v));` then `{at}(i <= n)` (for @assert, \
                              `fastc fix FILE` does it for you); \
                              {at} is a side-effect-free expression over locals, parameters, \
                              fields, `at(...)`, operators and `is_some(x)` / `is_ok(x)`"
-                        ),
-                    ),
+                            ),
+                        )
+                    }
                     _ => (
                         format!("function calls are not allowed in {at}"),
                         "a contract is checked at runtime, so a call would execute there; \
@@ -1296,11 +1318,15 @@ impl<'a> Resolver<'a> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.resolve_expr(cond);
                 for inv in invariants {
                     self.resolve_spec_expr(inv, ContractKind::Invariant);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
+                    self.resolve_spec_expr(inv, ContractKind::Decreases);
                 }
                 self.resolve_block(body);
             }
@@ -1310,6 +1336,7 @@ impl<'a> Resolver<'a> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 // For loop has its own scope for the init variable
@@ -1357,6 +1384,9 @@ impl<'a> Resolver<'a> {
                 // Invariants see the loop variable.
                 for inv in invariants {
                     self.resolve_spec_expr(inv, ContractKind::Invariant);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
+                    self.resolve_spec_expr(inv, ContractKind::Decreases);
                 }
 
                 // Body is nested inside the for scope

@@ -1,0 +1,9 @@
+attack = "Step the counter twice on one path of a `u8` loop bounded by 255, so it jumps over the bound and wraps, and hope the counted-loop rule only looks for a step."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+termination = [{ function = "twice", status = "not_proven" }]

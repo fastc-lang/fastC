@@ -34,6 +34,8 @@ pub(super) enum Clause {
     Assert,
     /// `@invariant(...)` (#23).
     Invariant,
+    /// A component of `@decreases(...)` (#294): an integer, not a bool.
+    Decreases,
 }
 
 impl Clause {
@@ -44,6 +46,7 @@ impl Clause {
             Clause::Refinement => "a refinement predicate",
             Clause::Assert => "@assert",
             Clause::Invariant => "@invariant",
+            Clause::Decreases => "@decreases",
         }
     }
 }
@@ -180,6 +183,42 @@ impl TypeChecker<'_> {
         // in a cast or `at(...)` checked by the body's rules.
         let outer = std::mem::replace(&mut self.in_contract, true);
         self.check_contract_inner(expr, clause);
+        self.in_contract = outer;
+    }
+
+    /// Typecheck one component of a `@decreases` measure (#294): a
+    /// well-typed integer expression, by the clause rules.
+    pub(super) fn check_measure(&mut self, expr: &Expr) {
+        let outer = std::mem::replace(&mut self.in_contract, true);
+        let clause = Clause::Decreases;
+        let ty = self.contract_ty(expr, clause);
+        let ty = self.settle(expr, ty, &I32, clause);
+        let integer = matches!(
+            ty,
+            TypeExpr::Primitive(
+                PrimitiveType::I8
+                    | PrimitiveType::I16
+                    | PrimitiveType::I32
+                    | PrimitiveType::I64
+                    | PrimitiveType::U8
+                    | PrimitiveType::U16
+                    | PrimitiveType::U32
+                    | PrimitiveType::U64
+                    | PrimitiveType::Usize
+                    | PrimitiveType::Isize
+            )
+        );
+        if !matches!(ty, TypeExpr::Void) && !integer {
+            self.error_with_hint(
+                format!(
+                    "type error in @decreases: a measure is an integer, got {}",
+                    type_to_source(&ty)
+                ),
+                expr.span(),
+                "write an integer expression that gets smaller every iteration, such as \
+                 `n - i`; list several for a lexicographic order: `@decreases(a, b)`",
+            );
+        }
         self.in_contract = outer;
     }
 

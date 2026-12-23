@@ -422,9 +422,14 @@ impl Walk {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 invariants.iter().for_each(|e| self.expr(e));
+                decreases
+                    .iter()
+                    .flat_map(|d| d.exprs.iter())
+                    .for_each(|e| self.expr(e));
                 self.expr(cond);
                 self.block(body);
             }
@@ -434,6 +439,7 @@ impl Walk {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 match init {
@@ -446,6 +452,10 @@ impl Walk {
                     None => {}
                 }
                 invariants.iter().for_each(|e| self.expr(e));
+                decreases
+                    .iter()
+                    .flat_map(|d| d.exprs.iter())
+                    .for_each(|e| self.expr(e));
                 if let Some(c) = cond {
                     self.expr(c);
                 }

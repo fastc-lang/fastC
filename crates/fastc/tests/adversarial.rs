@@ -31,6 +31,8 @@
 //! checks = [{ function = "f", kind = "overflow", removed = false }]
 //! panics = [{ function = "f", status = "not_proven" }]
 //! examples = [{ function = "f", status = "underdetermined" }]
+//! termination = [{ function = "f", status = "not_proven" }]
+//!                               # (#294: `termination.verdicts`)
 //! ```
 //!
 //! A step runs `fastc` (above), `git = [...]`, `write = { path, content }`,
@@ -91,6 +93,9 @@ struct Step {
     /// `@example` verdicts (`entailed`, `underdetermined`, ...).
     #[serde(default)]
     examples: Vec<Entry>,
+    /// Termination verdicts (`proven`, `not_proven`, #294).
+    #[serde(default)]
+    termination: Vec<Entry>,
     file: Option<FileCheck>,
 }
 
@@ -424,6 +429,7 @@ fn run_case(name: &str, src: &Path, case: &Case) -> Result<(), String> {
                 || !step.checks.is_empty()
                 || !step.panics.is_empty()
                 || !step.examples.is_empty()
+                || !step.termination.is_empty()
             {
                 let json: serde_json::Value = serde_json::from_str(&stdout)
                     .map_err(|e| at(format!("JSON output expected ({})\n{}", e, show())))?;
@@ -463,9 +469,19 @@ fn run_case(name: &str, src: &Path, case: &Case) -> Result<(), String> {
                         }
                     }
                 }
-                for (list, want) in [("panics", &step.panics), ("examples", &step.examples)] {
+                for (list, want) in [
+                    ("panics", &step.panics),
+                    ("examples", &step.examples),
+                    ("termination", &step.termination),
+                ] {
+                    // Termination verdicts sit under `termination.verdicts`.
+                    let entries = if list == "termination" {
+                        &json[list]["verdicts"]
+                    } else {
+                        &json[list]
+                    };
                     for x in want {
-                        let got: Vec<&str> = json[list]
+                        let got: Vec<&str> = entries
                             .as_array()
                             .into_iter()
                             .flatten()

@@ -369,6 +369,7 @@ fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
         verify: f.verify,
         implements: f.implements.clone(),
         examples: f.examples.clone(),
+        decreases: f.decreases.clone(),
     }
 }
 
@@ -657,11 +658,13 @@ impl StructPass<'_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => Stmt::While {
                 cond: self.expr(cond, None),
                 body: self.block(body),
                 invariants: invariants.into_iter().map(|e| self.expr(e, None)).collect(),
+                decreases: decreases.map(|d| d.into_map(|e| self.expr(e, None))),
                 span,
             },
             Stmt::For {
@@ -670,6 +673,7 @@ impl StructPass<'_> {
                 step,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let saved = self.env.clone();
@@ -693,6 +697,7 @@ impl StructPass<'_> {
                     ForInit::Call(e) => ForInit::Call(self.expr(e, None)),
                 });
                 let invariants = invariants.into_iter().map(|e| self.expr(e, None)).collect();
+                let decreases = decreases.map(|d| d.into_map(|e| self.expr(e, None)));
                 let cond = cond.map(|c| self.expr(c, None));
                 let step = step.map(|s| match s {
                     ForStep::Assign { lhs, rhs } => {
@@ -708,6 +713,7 @@ impl StructPass<'_> {
                 self.env = saved;
                 Stmt::For {
                     invariants,
+                    decreases,
                     init,
                     cond,
                     step,
@@ -1392,6 +1398,7 @@ fn signature_of(f: &FnDecl) -> FnDecl {
         verify: f.verify,
         implements: None,
         examples: Vec::new(),
+        decreases: None,
     }
 }
 
@@ -2207,6 +2214,7 @@ fn variant_ctors(e: &crate::ast::EnumDecl, module_path: &[String]) -> Vec<(Strin
                     verify: None,
                     implements: None,
                     examples: Vec::new(),
+                    decreases: None,
                 },
             ))
         })
@@ -2327,6 +2335,7 @@ fn specialize_fn(
         verify: generic_fn.verify,
         implements: generic_fn.implements.clone(),
         examples: generic_fn.examples.clone(),
+        decreases: generic_fn.decreases.clone(),
     }
 }
 
@@ -2360,6 +2369,7 @@ fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> F
         verify: f.verify,
         implements: f.implements.clone(),
         examples: f.examples.clone(),
+        decreases: f.decreases.clone(),
     }
 }
 
@@ -2575,6 +2585,7 @@ fn rewrite_stmt(
             cond,
             body,
             invariants,
+            decreases,
             span,
         } => Stmt::While {
             cond: rewrite_expr(cond, subst, ctx, env),
@@ -2582,6 +2593,9 @@ fn rewrite_stmt(
                 .iter()
                 .map(|e| rewrite_expr(e, subst, ctx, env))
                 .collect(),
+            decreases: decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| rewrite_expr(e, subst, ctx, env))),
             body: rewrite_block(body, subst, ctx, env, drop_stack),
             span: span.clone(),
         },
@@ -2591,6 +2605,7 @@ fn rewrite_stmt(
             step,
             body,
             invariants,
+            decreases,
             span,
         } => Stmt::For {
             init: init.as_ref().map(|i| rewrite_for_init(i, subst, ctx, env)),
@@ -2600,6 +2615,9 @@ fn rewrite_stmt(
                 .iter()
                 .map(|e| rewrite_expr(e, subst, ctx, env))
                 .collect(),
+            decreases: decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| rewrite_expr(e, subst, ctx, env))),
             body: rewrite_block(body, subst, ctx, env, drop_stack),
             span: span.clone(),
         },

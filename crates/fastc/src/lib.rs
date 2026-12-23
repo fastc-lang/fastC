@@ -70,6 +70,7 @@ pub mod specgate;
 pub mod stack;
 pub mod stdlib_doc;
 pub mod targets;
+pub mod termination;
 pub mod testrun;
 pub mod timing;
 pub mod trust_surface;

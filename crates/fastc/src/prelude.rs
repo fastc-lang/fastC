@@ -459,6 +459,8 @@ mod math {
     /// Greatest common divisor via the Euclidean algorithm. Operates
     /// on absolute values, so `gcd(-12, 8) = 4`. Returns 0 only when
     /// both inputs are zero — matches Python's convention.
+    // Trusted @terminates (#294): x and y are non-negative after abs_i32 (which traps on MIN), and the remainder stays below y.
+    @terminates
     pub fn gcd_i32(a: i32, b: i32) -> i32 {
         let x: i32 = abs_i32(a);
         let y: i32 = abs_i32(b);
@@ -882,6 +884,8 @@ mod log {
     /// Internal: write a null-terminated cstr to stdout without
     /// appending a newline. Walks the bytes one at a time. Used by
     /// `write_prefix` so the level tag and the message share a line.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     fn write_cstr_no_newline(s: raw(u8)) -> void {
         mem::check_cstr(s);
         let i: usize = cast(usize, 0);
@@ -5244,6 +5248,8 @@ mod cli {
     /// double-dashed form of `name`? `name` is passed without the
     /// leading `--` so callers write `has_flag(cstr("verbose"))`
     /// not `has_flag(cstr("--verbose"))`.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     fn arg_matches(arg: raw(u8), name: raw(u8)) -> bool {
         unsafe {
             if (at(arg, cast(usize, 0)) != cast(u8, 45)) { return false; }
@@ -5266,6 +5272,8 @@ mod cli {
 
     /// Internal: if `arg` is `--<name>=<...>`, return the byte
     /// index of the `=`; otherwise return -1.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     fn find_eq_after_match(arg: raw(u8), name: raw(u8)) -> i32 {
         unsafe {
             if (at(arg, cast(usize, 0)) != cast(u8, 45)) { return -1; }
@@ -5293,6 +5301,8 @@ mod cli {
     /// input returns `default`. A leading `-` is honored; subsequent
     /// non-digit characters terminate the scan (so `42xyz` parses
     /// as 42, matching how strtol behaves).
+    // Trusted @terminates (#294): it reads up to the first non-digit, at the latest the NUL that ends a C string.
+    @terminates
     fn parse_i32(s: raw(u8), fallback: i32) -> i32 {
         unsafe {
             let i: usize = cast(usize, 0);
@@ -7250,6 +7260,8 @@ mod str {
     /// Like `from_cstr` but writes into an existing `Str` rather than
     /// allocating a fresh one — useful for building up a string with
     /// multiple literal fragments without intermediate allocations.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     pub fn push_cstr(s: mref(Str), c: raw(u8)) -> void {
         mem::check_cstr(c);
         let i: usize = cast(usize, 0);
@@ -7294,6 +7306,8 @@ mod str {
     /// Linear-time naive scan — O(haystack.len * needle.len) worst
     /// case. Acceptable for v1 stdlib workloads; KMP / Boyer-Moore
     /// is a stage-2 optimization once benchmarks identify a hotspot.
+    // Trusted @terminates (#294): the outer loop moves i up to last_start, the inner one j up to nn.
+    @terminates
     pub fn find(haystack: ref(Str), needle: ref(Str)) -> opt(usize) {
         let hn: usize = len(addr((deref(haystack)).data));
         let nn: usize = len(addr((deref(needle)).data));
@@ -7416,6 +7430,8 @@ mod str {
     /// Return a fresh `Str` with leading ASCII whitespace removed.
     /// Caller owns the original and the result; neither is freed by
     /// this call.
+    // Trusted @terminates (#294): i moves up to n.
+    @terminates
     pub fn trim_start(s: ref(Str)) -> Str {
         let n: usize = len(addr((deref(s)).data));
         let buf: rawm(u8) = (deref(s)).data.data;
@@ -7446,6 +7462,8 @@ mod str {
     }
 
     /// Return a fresh `Str` with trailing ASCII whitespace removed.
+    // Trusted @terminates (#294): last moves down to 0.
+    @terminates
     pub fn trim_end(s: ref(Str)) -> Str {
         let n: usize = len(addr((deref(s)).data));
         let buf: rawm(u8) = (deref(s)).data.data;
@@ -7645,6 +7663,8 @@ mod str {
     /// owned-byte world. The terminating nul is *not* copied into the
     /// `Str`. Caller-supplied length: walks until a zero byte, so a
     /// non-null-terminated input is UB in v1.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     pub fn from_cstr(c: raw(u8)) -> Str {
         mem::check_cstr(c);
         let s: Str = make();
@@ -7774,6 +7794,8 @@ mod str {
     /// Append `n` in base 10: digits only, no leading zeros, `0` for
     /// zero. `push_u64(s, 18446744073709551615)` appends all 20 digits.
     /// Since 1.5.
+    // Trusted @terminates (#294): rest shrinks tenfold to 0, and i and j move towards each other.
+    @terminates
     pub fn push_u64(s: mref(Str), n: u64) -> void {
         // Digits least significant first, then reverse them in place.
         // Only constant divisors, so the generated C has no trap.
@@ -7818,6 +7840,8 @@ mod str {
     /// `0` to at least `min_width` digits (`push_hex_u64(s, 255, 4)`
     /// appends `00ff`; a `min_width` of 0 or 1 gives the shortest form).
     /// Since 1.5.
+    // Trusted @terminates (#294): rest shrinks sixteenfold to 0, digits moves up to min_width, and i and j move towards each other.
+    @terminates
     pub fn push_hex_u64(s: mref(Str), n: u64, min_width: usize) -> void {
         // Digits least significant first, then the zero padding, then
         // reverse the lot in place (as `push_u64` does).

@@ -52,11 +52,15 @@ pub enum Stmt {
     },
     /// `@invariant(e)* while (cond) { ... }`. `invariants` are the loop's
     /// `@invariant` clauses, in source order (#23); the span starts at the
-    /// first of them.
+    /// first of them, or at the loop's `@decreases` (#294) when that comes
+    /// first.
     While {
         cond: Expr,
         body: Block,
         invariants: Vec<Expr>,
+        /// `@decreases(e, ...)`: the loop's termination measure (#294,
+        /// RFC 0018). Proof-only: it never reaches the C.
+        decreases: Option<Decreases>,
         span: Span,
     },
     /// `@invariant(e)* for (init; cond; step) { ... }`
@@ -66,6 +70,8 @@ pub enum Stmt {
         step: Option<ForStep>,
         body: Block,
         invariants: Vec<Expr>,
+        /// `@decreases(e, ...)` (#294, RFC 0018).
+        decreases: Option<Decreases>,
         span: Span,
     },
     /// switch (expr) { case ...: ... }
@@ -103,6 +109,38 @@ pub enum Stmt {
         init: Expr,
         span: Span,
     },
+}
+
+/// `@decreases(e1, e2, ...)` (#294, RFC 0018): a termination measure, on a
+/// loop or on a recursive function. The integer expressions are compared
+/// lexicographically: each iteration (each recursive call) must make the
+/// tuple strictly smaller, and a signed component must be non-negative
+/// where it is compared. It is verification-only: lowering to C ignores
+/// it, and an unproven measure is never a runtime check.
+#[derive(Debug, Clone)]
+pub struct Decreases {
+    /// The components, most significant first (at least one).
+    pub exprs: Vec<Expr>,
+    /// The whole `@decreases(...)` clause.
+    pub span: Span,
+}
+
+impl Decreases {
+    /// The same clause with each component rewritten by `f`.
+    pub fn map_exprs(&self, mut f: impl FnMut(&Expr) -> Expr) -> Decreases {
+        Decreases {
+            exprs: self.exprs.iter().map(&mut f).collect(),
+            span: self.span.clone(),
+        }
+    }
+
+    /// [`Decreases::map_exprs`], consuming the clause.
+    pub fn into_map(self, f: impl FnMut(Expr) -> Expr) -> Decreases {
+        Decreases {
+            exprs: self.exprs.into_iter().map(f).collect(),
+            span: self.span,
+        }
+    }
 }
 
 /// The pattern of an `if let` (#137).

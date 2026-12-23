@@ -225,6 +225,22 @@ enum Goal<'a> {
     InvEntry(&'a Span),
     /// The invariant with this span is preserved by every iteration.
     InvPreserved(&'a Span),
+    /// The `@decreases` measure of the loop with this span is defined
+    /// whenever its body starts, and non-negative there whenever the
+    /// iteration reaches a back edge (#294).
+    DecBound(&'a Span),
+    /// The measure of the loop with this span is smaller at every back
+    /// edge than where the iteration's body started (#294).
+    DecStep(&'a Span),
+    /// The recursive call at `site`: `old`, the caller's measure on entry,
+    /// is non-negative there, and the callee's measure (over its `params`,
+    /// bound to the arguments) is below it (#294).
+    DecCall {
+        site: &'a Span,
+        params: &'a [(usize, Var)],
+        measure: &'a [Expr],
+        old: &'a [Var],
+    },
 }
 
 struct Gen<'a> {
@@ -271,6 +287,9 @@ impl<'a> Gen<'a> {
                 | Goal::Check(_)
                 | Goal::InvEntry(_)
                 | Goal::InvPreserved(_)
+                | Goal::DecBound(_)
+                | Goal::DecStep(_)
+                | Goal::DecCall { .. }
         )
     }
 }
@@ -480,12 +499,27 @@ impl Gen<'_> {
                     .iter()
                     .map(|a| a.as_ref().map(|a| enc.encode(a)).transpose())
                     .collect::<Result<Vec<_>, _>>()?;
+                let dec_goal;
                 let target = match &self.goal {
                     Goal::Call {
                         site: t,
                         params,
                         requires,
                     } if *t == site => Some((*params, *requires)),
+                    Goal::DecCall {
+                        site: t,
+                        params,
+                        measure,
+                        old,
+                    } if *t == site => {
+                        let new: Vec<Expr> = measure.to_vec();
+                        let old: Vec<Expr> = old.iter().cloned().map(Expr::Var).collect();
+                        dec_goal = Expr::And(
+                            Box::new(non_negative(&old)?),
+                            Box::new(lex_less(&new, &old)),
+                        );
+                        Some((*params, &dec_goal))
+                    }
                     _ => None,
                 };
                 let body = match target {
@@ -590,15 +624,45 @@ impl Gen<'_> {
                         .map(|(_, inv)| inv.as_ref().map_err(Clone::clone)),
                     _ => None,
                 };
-                let (post, exit, brk) = match preserved {
-                    Some(inv) => (self.required(inv?)?, "true".to_string(), "true".to_string()),
-                    None => ("true".to_string(), q.clone(), q),
+                // A goal about this loop's measure (#294), at every back
+                // edge, over its values captured where the body started:
+                // they are non-negative (bound), or the measure is now
+                // smaller (step). The bound's capture is ghost code, so the
+                // measure must be defined there.
+                let mut prefix: Vec<Stmt> = Vec::new();
+                let mut step_goal: Option<String> = None;
+                match self.goal {
+                    Goal::DecBound(target) | Goal::DecStep(target) if *target == l.span => {
+                        let bound = matches!(self.goal, Goal::DecBound(_));
+                        let m = l.decreases.as_ref().ok_or("the loop has no measure")?;
+                        let (capture, old) =
+                            measure_capture(m, &format!("d.{}", self.fresh.len()), bound)?;
+                        let goal = if bound {
+                            non_negative(&old)?
+                        } else {
+                            measure_less(m, &old)?
+                        };
+                        prefix = capture;
+                        step_goal = Some(if crate::fault::active("term-step-goal-true") {
+                            "true".to_string()
+                        } else {
+                            self.required(&goal)?
+                        });
+                    }
+                    _ => {}
+                }
+                let (post, exit, brk) = match (preserved, step_goal) {
+                    (Some(inv), _) => {
+                        (self.required(inv?)?, "true".to_string(), "true".to_string())
+                    }
+                    (None, Some(goal)) => (goal, "true".to_string(), "true".to_string()),
+                    (None, None) => ("true".to_string(), q.clone(), q),
                 };
                 let cont = self.block(&l.step, post)?;
                 self.loops.push((brk, cont.clone()));
                 let body = self.block(&l.body, cont);
                 self.loops.pop();
-                let body = body?;
+                let body = self.block(&prefix, body?)?;
                 let mut enc = Encoder::new();
                 let c = enc.encode(&l.cond)?;
                 let iter = guard(
@@ -1442,4 +1506,255 @@ pub fn mentions(e: &Expr, name: &str) -> bool {
         found |= matches!(x, Expr::Var(v) if v.name == name);
     });
     found
+}
+
+/// `new <lex old` (#294): the first component that differs is smaller.
+/// Components are compared at their own type (both sides have it).
+pub fn lex_less(new: &[Expr], old: &[Expr]) -> Expr {
+    let mut acc: Option<Expr> = None;
+    for (n, o) in new.iter().zip(old).rev() {
+        let less = Expr::Cmp(super::CmpOp::Lt, Box::new(n.clone()), Box::new(o.clone()));
+        acc = Some(match acc {
+            None => less,
+            Some(rest) => {
+                let eq = Expr::Cmp(super::CmpOp::Eq, Box::new(n.clone()), Box::new(o.clone()));
+                Expr::Or(
+                    Box::new(less),
+                    Box::new(Expr::And(Box::new(eq), Box::new(rest))),
+                )
+            }
+        });
+    }
+    acc.unwrap_or(Expr::Bool(false))
+}
+
+/// The lowered components of an explicit measure, or why not.
+pub fn measure_components(m: &super::Measure) -> Result<Vec<Expr>, String> {
+    match &m.kind {
+        super::MeasureKind::Explicit(cs) => cs
+            .iter()
+            .map(|c| {
+                c.clone()
+                    .map_err(|why| format!("the measure is not modelled: {}", why))
+            })
+            .collect(),
+        super::MeasureKind::Gap { .. } => Err("an inferred measure has no components".into()),
+    }
+}
+
+/// Every component of `old` is non-negative (#294): where the measure
+/// is compared, it must be bounded below.
+pub fn non_negative(old: &[Expr]) -> Result<Expr, String> {
+    let mut acc: Option<Expr> = None;
+    for c in old.iter().rev() {
+        let super::Ty::Int(t) = c.ty() else {
+            return Err("a measure component is not an integer".into());
+        };
+        let zero = if crate::fault::active("term-bound-unchecked") {
+            Expr::Int(t.min(), t)
+        } else {
+            Expr::Int(0, t)
+        };
+        let ge = Expr::Cmp(super::CmpOp::Ge, Box::new(c.clone()), Box::new(zero));
+        acc = Some(match acc {
+            None => ge,
+            Some(rest) => Expr::And(Box::new(ge), Box::new(rest)),
+        });
+    }
+    acc.ok_or_else(|| "the measure is empty".into())
+}
+
+/// The statements that capture a loop's measure where an iteration's
+/// body starts (into fresh variables named `prefix.k`), and those
+/// variables. As ghost code (`ghost`), the capture requires the measure
+/// to be defined; otherwise it assumes it (another obligation requires
+/// it).
+pub fn measure_capture(
+    m: &super::Measure,
+    prefix: &str,
+    ghost: bool,
+) -> Result<(Vec<Stmt>, Vec<Expr>), String> {
+    let parts: Vec<Expr> = match &m.kind {
+        super::MeasureKind::Explicit(_) => measure_components(m)?,
+        super::MeasureKind::Gap { lo, hi } => vec![lo.clone(), hi.clone()],
+    };
+    let mut stmts = Vec::new();
+    let mut old = Vec::new();
+    for (k, e) in parts.iter().enumerate() {
+        let var = Var {
+            name: format!("{}.{}", prefix, k),
+            ty: e.ty(),
+        };
+        stmts.push(if ghost {
+            Stmt::Ghost {
+                var: var.clone(),
+                value: e.clone(),
+            }
+        } else {
+            Stmt::Assign {
+                var: var.clone(),
+                value: e.clone(),
+            }
+        });
+        old.push(Expr::Var(var));
+    }
+    Ok((stmts, old))
+}
+
+/// The measure `m` now is below its captured values `old` (#294):
+/// lexicographically for an explicit measure; for a gap, `lo` has not
+/// gone down, `hi` has not gone up, and one of them moved.
+pub fn measure_less(m: &super::Measure, old: &[Expr]) -> Result<Expr, String> {
+    match &m.kind {
+        super::MeasureKind::Explicit(_) => Ok(lex_less(&measure_components(m)?, old)),
+        super::MeasureKind::Gap { lo, hi } => {
+            let [lo0, hi0] = old else {
+                return Err("a gap has two parts".into());
+            };
+            let cmp =
+                |op, a: &Expr, b: &Expr| Expr::Cmp(op, Box::new(a.clone()), Box::new(b.clone()));
+            use super::CmpOp::{Ge, Gt, Le, Lt};
+            let keeps = Expr::And(Box::new(cmp(Ge, lo, lo0)), Box::new(cmp(Le, hi, hi0)));
+            let moves = if crate::fault::active("term-gap-no-progress") {
+                Expr::Bool(true)
+            } else {
+                Expr::Or(Box::new(cmp(Gt, lo, lo0)), Box::new(cmp(Lt, hi, hi0)))
+            };
+            Ok(Expr::And(Box::new(keeps), Box::new(moves)))
+        }
+    }
+}
+
+/// The loop with span `span` in `stmts`, nested ones included.
+pub fn find_loop<'s>(stmts: &'s [Stmt], span: &Span) -> Option<&'s super::Loop> {
+    for s in stmts {
+        match s {
+            Stmt::Loop(l) if &l.span == span => return Some(l),
+            Stmt::Loop(l) => {
+                if let Some(x) = find_loop(&l.body, span).or_else(|| find_loop(&l.step, span)) {
+                    return Some(x);
+                }
+            }
+            Stmt::If { then_, else_, .. } => {
+                if let Some(x) = find_loop(then_, span).or_else(|| find_loop(else_, span)) {
+                    return Some(x);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Is the measure of the loop with span `span` defined where each
+/// iteration's body starts and non-negative there at every back edge
+/// (`step == false`), or smaller at every back edge than where the body
+/// started (`step == true`)? (#294)
+pub fn loop_measure_query(f: &Function, span: &Span, step: bool) -> Result<Query, String> {
+    let body = f.body.as_ref().map_err(Clone::clone)?;
+    if count(body, &|s| matches!(s, Stmt::Loop(l) if &l.span == span)) != 1 {
+        return Err("the loop is not modelled".into());
+    }
+    with_exact(|exact| {
+        let goal = if step {
+            Goal::DecStep(span)
+        } else {
+            Goal::DecBound(span)
+        };
+        let mut g = Gen::new(goal, None);
+        let mut decls = param_decls(f);
+        install(&mut g, &mut decls, Some(f), &[], exact);
+        let vc = g.block(body, "true".to_string())?;
+        decls.extend(std::mem::take(&mut g.fresh));
+        let instantiated = finish(&g, &mut decls);
+        let result_free = unconstrained(f, &g, &vc);
+        Ok((
+            Query {
+                decls,
+                vc,
+                body_modelled: true,
+                interval: false,
+                result_free,
+                exact: None,
+                split: Vec::new(),
+            },
+            instantiated,
+        ))
+    })
+}
+
+/// At the call `site` in `caller` (to a function of its call-graph
+/// cycle), is the callee's `measure` over its `params` (bound to the
+/// arguments) lexicographically below the caller's measure on entry, and
+/// that non-negative, on every path that reaches the call (#294)?
+pub fn call_measure_query(
+    caller: &Function,
+    site: &Span,
+    params: &[(usize, Var)],
+    measure: &[Expr],
+) -> Result<Query, String> {
+    let body = caller.body.as_ref().map_err(Clone::clone)?;
+    if count_sites(body, site) != 1 {
+        return Err("the call site is not unique in the modelled body".into());
+    }
+    let mine = measure_components(
+        caller
+            .decreases
+            .as_ref()
+            .ok_or("the caller has no measure")?,
+    )?;
+    if mine.len() != measure.len() || mine.iter().zip(measure).any(|(a, b)| a.ty() != b.ty()) {
+        return Err(
+            "the caller's and the callee's measures differ in length or component types".into(),
+        );
+    }
+    // The caller's measure on entry, captured (as ghost code: it must be
+    // defined) before anything runs.
+    let (capture, old): (Vec<Stmt>, Vec<Var>) = mine
+        .iter()
+        .enumerate()
+        .map(|(k, e)| {
+            let var = Var {
+                name: format!("d.entry.{}", k),
+                ty: e.ty(),
+            };
+            (
+                Stmt::Ghost {
+                    var: var.clone(),
+                    value: e.clone(),
+                },
+                var,
+            )
+        })
+        .unzip();
+    with_exact(|exact| {
+        let mut g = Gen::new(
+            Goal::DecCall {
+                site,
+                params,
+                measure,
+                old: &old,
+            },
+            None,
+        );
+        let mut decls = param_decls(caller);
+        install(&mut g, &mut decls, Some(caller), &[], exact);
+        let vc = g.block(body, "true".to_string())?;
+        let vc = g.block(&capture, vc)?;
+        decls.extend(std::mem::take(&mut g.fresh));
+        let instantiated = finish(&g, &mut decls);
+        let result_free = unconstrained(caller, &g, &vc);
+        Ok((
+            Query {
+                decls,
+                vc,
+                body_modelled: true,
+                interval: false,
+                result_free,
+                exact: None,
+                split: Vec::new(),
+            },
+            instantiated,
+        ))
+    })
 }

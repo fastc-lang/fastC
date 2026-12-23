@@ -434,6 +434,32 @@ pub fn render_fn(
         };
         let _ = writeln!(s, "\n**alloc:** {}", text);
     }
+    // Termination (#294): proven, or why not, for a function with a loop,
+    // recursion, a `@decreases` or a `@terminates` claim.
+    let verdict = ready.and_then(|list| {
+        list.iter().find_map(|p| {
+            p.report
+                .terminates
+                .iter()
+                .find(|v| norm(&v.function) == mangled)
+        })
+    });
+    let relevant = decl.claims_termination()
+        || decl.decreases.is_some()
+        || verdict.is_some_and(|v| v.has_own_obligations());
+    if relevant {
+        let claim = if decl.claims_termination() {
+            "@terminates: "
+        } else {
+            ""
+        };
+        let text = match (verdict, proofs) {
+            (Some(v), _) => v.summary(),
+            (None, ProofView::Unavailable(why)) => format!("not checked: {}", why),
+            (None, _) => "not proven yet".to_string(),
+        };
+        let _ = writeln!(s, "\n**termination:** {}{}", claim, text);
+    }
     if !decl.examples.is_empty() {
         let _ = writeln!(s, "\n**examples:**\n");
         for ex in &decl.examples {

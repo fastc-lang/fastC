@@ -110,7 +110,25 @@ pub struct Evaluator<'a> {
     /// The element arrays [`Value::Arr`] points into; a write makes a new
     /// one.
     arrays: Vec<Vec<i128>>,
+    /// The loop whose termination measure the run checks (#294), if any.
+    watch: Option<Watch>,
+    /// Steps each run may take.
+    budget: u64,
 }
+
+/// A loop measure to check as a run goes (#294): at the loop with this
+/// span, the measure where an iteration's body starts must be defined,
+/// and at the next back edge non-negative (`bound`), or the measure must
+/// be smaller there (`!bound`). A failure is a [`Outcome::Contract`]
+/// whose text starts with [`MEASURE_FAILED`].
+#[derive(Debug, Clone)]
+pub struct Watch {
+    pub span: crate::ast::Span,
+    pub bound: bool,
+}
+
+/// The start of the [`Outcome::Contract`] text of a measure failure.
+pub const MEASURE_FAILED: &str = "@decreases";
 
 /// Steps before a run is given up as unknown (a loop that doesn't end).
 const FUEL: u64 = 2_000_000;
@@ -125,7 +143,21 @@ impl<'a> Evaluator<'a> {
             depth: 0,
             unsure: false,
             arrays: Vec::new(),
+            watch: None,
+            budget: FUEL,
         }
+    }
+
+    /// Check the measure of the loop `watch` names in every later run
+    /// (#294).
+    pub fn watch(&mut self, watch: Watch) {
+        self.watch = Some(watch);
+    }
+
+    /// Give every later run `fuel` steps instead of the default.
+    pub fn with_fuel(mut self, fuel: u64) -> Self {
+        self.budget = fuel;
+        self
     }
 
     /// Run `name` on `args`, one per source parameter (unmodelled ones
@@ -143,7 +175,7 @@ impl<'a> Evaluator<'a> {
         args: &[Value],
         elems: &[Option<Vec<i128>>],
     ) -> Outcome {
-        self.fuel = FUEL;
+        self.fuel = self.budget;
         self.depth = 0;
         self.unsure = false;
         self.arrays.clear();
@@ -408,7 +440,58 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// The measure of `l` now, as integers: its components, or the gap's
+    /// `(lo, hi)`. A trap is a measure failure.
+    fn measure_now(&mut self, l: &Loop, env: &Env) -> Result<Vec<i128>, Stop> {
+        let failed = |what: &str| Stop::Contract(format!("{} {}", MEASURE_FAILED, what));
+        let m = l
+            .decreases
+            .as_ref()
+            .ok_or_else(|| Stop::Unknown("the loop has no measure".into()))?;
+        let exprs: Vec<&Expr> = match &m.kind {
+            super::MeasureKind::Explicit(cs) => cs
+                .iter()
+                .map(|c| {
+                    c.as_ref()
+                        .map_err(|why| Stop::Unknown(format!("the measure: {}", why)))
+                })
+                .collect::<Result<_, _>>()?,
+            super::MeasureKind::Gap { lo, hi } => vec![lo, hi],
+        };
+        let mut out = Vec::with_capacity(exprs.len());
+        for e in exprs {
+            match self.int(e, env) {
+                Ok(v) => out.push(v),
+                Err(Stop::Trap) => return Err(failed("traps")),
+                Err(s) => return Err(s),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Does the measure go from `old` to `new` the way it must (#294)?
+    fn measure_decreased(l: &Loop, old: &[i128], new: &[i128]) -> bool {
+        match l.decreases.as_ref().map(|m| &m.kind) {
+            Some(super::MeasureKind::Gap { .. }) => {
+                let (lo0, hi0, lo, hi) = (old[0], old[1], new[0], new[1]);
+                lo >= lo0 && hi <= hi0 && (lo > lo0 || hi < hi0)
+            }
+            _ => {
+                for (n, o) in new.iter().zip(old) {
+                    if n < o {
+                        return true;
+                    }
+                    if n > o {
+                        return false;
+                    }
+                }
+                false
+            }
+        }
+    }
+
     fn run_loop(&mut self, f: &Function, l: &Loop, env: &mut Env) -> Result<(), Stop> {
+        let watched = self.watch.clone().filter(|w| w.span == l.span);
         loop {
             self.tick()?;
             for (span, inv) in &l.invariants {
@@ -425,12 +508,45 @@ impl<'a> Evaluator<'a> {
             if !self.truth(&l.cond, env)? {
                 return Ok(());
             }
+            let old = match &watched {
+                Some(w) => Some(match self.measure_now(l, env) {
+                    // A measure that traps where the body starts fails
+                    // its bound, not its decrease.
+                    Err(Stop::Contract(_)) if !w.bound => {
+                        return Err(Stop::Unknown("the measure traps".into()));
+                    }
+                    r => r?,
+                }),
+                None => None,
+            };
             match self.block(f, &l.body, env) {
                 Ok(()) | Err(Stop::Continue) => {}
                 Err(Stop::Break) => return Ok(()),
                 Err(s) => return Err(s),
             }
             self.block(f, &l.step, env)?;
+            match (&watched, &old) {
+                // Going around again: the measure was non-negative.
+                (Some(w), Some(old)) if w.bound => {
+                    let explicit = l.decreases.as_ref().is_some_and(|m| m.is_explicit());
+                    if explicit && old.iter().any(|v| *v < 0) {
+                        return Err(Stop::Contract(format!(
+                            "{} is negative in an iteration that goes around again",
+                            MEASURE_FAILED
+                        )));
+                    }
+                }
+                (Some(_), Some(old)) => {
+                    let new = self.measure_now(l, env)?;
+                    if !Self::measure_decreased(l, old, &new) {
+                        return Err(Stop::Contract(format!(
+                            "{} does not decrease in an iteration",
+                            MEASURE_FAILED
+                        )));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 

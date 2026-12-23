@@ -472,6 +472,63 @@ pub struct Site {
     pub span: Span,
 }
 
+/// A termination measure (#294, RFC 0018): what gets smaller on every
+/// iteration of a loop or every call around a recursive cycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measure {
+    /// The `@decreases` clause, or the loop's condition for an inferred
+    /// measure.
+    pub span: Span,
+    pub kind: MeasureKind,
+}
+
+/// The two kinds of measure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeasureKind {
+    /// `@decreases(e1, ..., en)`: integer components compared
+    /// lexicographically, each lowered or why not. Each must be defined
+    /// and non-negative where it is compared (an iteration's start, a
+    /// function's entry), and the tuple must get strictly smaller.
+    Explicit(Vec<Result<Expr, String>>),
+    /// Inferred from a loop condition `lo < hi` or `lo <= hi` (or `hi >
+    /// lo`, `hi >= lo`, or the first conjunct of an `&&` that is one): the
+    /// gap `hi - lo`, as an unbounded integer, is positive (`<`) or
+    /// non-negative (`<=`) whenever the body runs, and an iteration must
+    /// not lower `lo`, not raise `hi`, and move one of them. No arithmetic,
+    /// so nothing can overflow.
+    Gap { lo: Expr, hi: Expr },
+}
+
+impl Measure {
+    /// `@decreases(...)` as written, rather than inferred.
+    pub fn is_explicit(&self) -> bool {
+        matches!(self.kind, MeasureKind::Explicit(_))
+    }
+}
+
+/// The measure of a loop with condition `cond` and no `@decreases`, when
+/// its condition has the shape [`MeasureKind::Gap`] needs (#294).
+pub fn inferred_measure(cond: &Expr, span: &Span) -> Option<Measure> {
+    match cond {
+        Expr::And(l, _) => inferred_measure(l, span),
+        Expr::Cmp(op, a, b) if matches!(a.ty(), Ty::Int(_)) => {
+            let (lo, hi) = match op {
+                CmpOp::Lt | CmpOp::Le => (a, b),
+                CmpOp::Gt | CmpOp::Ge => (b, a),
+                CmpOp::Eq | CmpOp::Ne => return None,
+            };
+            Some(Measure {
+                span: span.clone(),
+                kind: MeasureKind::Gap {
+                    lo: (**lo).clone(),
+                    hi: (**hi).clone(),
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
 /// A loop with invariants (#23).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loop {
@@ -488,6 +545,9 @@ pub struct Loop {
     pub body: Vec<Stmt>,
     /// A `for` loop's step, run after the body and on `continue`.
     pub step: Vec<Stmt>,
+    /// Its `@decreases` measure, or the one its condition gives (#294);
+    /// `None` when it has neither.
+    pub decreases: Option<Measure>,
 }
 
 /// A statement of a function body.
@@ -604,6 +664,9 @@ pub struct Function {
     /// (another parameter could change it), when that is so: said where a
     /// call-site precondition needs the length.
     pub len_note: Option<String>,
+    /// The function's `@decreases` measure over its parameters on entry
+    /// (#294): always [`MeasureKind::Explicit`].
+    pub decreases: Option<Measure>,
 }
 
 /// What a call may assume about a callee once it returns (#87): the

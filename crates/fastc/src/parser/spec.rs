@@ -132,6 +132,7 @@ impl Parser<'_> {
                         verify: attrs.verify,
                         implements: None,
                         examples: attrs.examples,
+                        decreases: attrs.decreases,
                     })
                 }
                 Token::Ident(word)

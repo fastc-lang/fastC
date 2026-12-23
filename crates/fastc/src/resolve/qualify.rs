@@ -157,6 +157,9 @@ impl Apply<'_> {
         for e in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
             self.expr(e);
         }
+        for e in f.decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
+            self.expr(e);
+        }
         self.block(&mut f.body);
     }
 
@@ -220,10 +223,14 @@ impl Apply<'_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.expr(cond);
                 for e in invariants {
+                    self.expr(e);
+                }
+                for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                     self.expr(e);
                 }
                 self.block(body);
@@ -234,6 +241,7 @@ impl Apply<'_> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 match init {
@@ -260,6 +268,9 @@ impl Apply<'_> {
                     None => {}
                 }
                 for e in invariants {
+                    self.expr(e);
+                }
+                for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                     self.expr(e);
                 }
                 self.block(body);

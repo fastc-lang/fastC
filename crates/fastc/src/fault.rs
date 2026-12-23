@@ -547,6 +547,57 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "alloc",
         "a pre-sized container created inside a loop counts as bounded",
     ),
+    // --- Termination (vir/vc.rs, termination.rs, #294)
+    (
+        "term-step-goal-true",
+        "termination",
+        "a loop's measure is never required to decrease",
+    ),
+    (
+        "term-bound-unchecked",
+        "termination",
+        "a measure may be negative where it is compared",
+    ),
+    (
+        "term-gap-no-progress",
+        "termination",
+        "an inferred measure is satisfied by an iteration that changes nothing",
+    ),
+    (
+        "term-recursion-unchecked",
+        "termination",
+        "a recursive function with @decreases gets no obligations for its calls",
+    ),
+    (
+        "term-callee-unchecked",
+        "termination",
+        "a function's termination does not depend on its callees'",
+    ),
+    (
+        "term-indirect-ok",
+        "termination",
+        "a call through a function pointer is taken to terminate",
+    ),
+    (
+        "term-counted-nonstrict",
+        "termination",
+        "the counted-loop rule accepts `<=` and `>=`, which can wrap",
+    ),
+    (
+        "term-counted-continue-ok",
+        "termination",
+        "the counted-loop rule ignores a `continue` that skips the step",
+    ),
+    (
+        "term-counted-steps-collapsed",
+        "termination",
+        "the counted-loop rule counts two steps on a path as one",
+    ),
+    (
+        "term-model-confirmed",
+        "termination",
+        "any model of a loop's measure obligation counts as a counterexample",
+    ),
     // --- `@example` (examples.rs, #180)
     (
         "example-underdetermined-entailed",

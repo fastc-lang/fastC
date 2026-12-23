@@ -138,6 +138,9 @@ reports the safety checks it looked at:
 $ fastc prove step1_runtime.fc
 0 obligations: 0 proven (0 syntactic, 0 interval, 0 smt), 0 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 1 removed as proven, 4 kept
+Termination: 2/2 function(s) with loops or recursion proven to terminate
+  find_eq: proven to terminate
+  parse_port: proven to terminate
 What this run guarantees (V2, does not meet V3):
   - Contracts: no goal to prove.
   - Removed from the C as proven (can't fire): 1 safety.
@@ -178,6 +181,9 @@ PO-c59ade5b04  find_eq                      ensures   result <= n               
 PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result <= 65535) proven (interval)
 4 obligations: 2 proven (0 syntactic, 2 interval, 0 smt), 1 runtime, 0 unknown, 1 disproved
 5 safety checks (overflow, division, bounds, shifts): 1 removed as proven, 4 kept
+Termination: 2/2 function(s) with loops or recursion proven to terminate
+  find_eq: proven to terminate
+  parse_port: proven to terminate
 Assumptions (4): 2 callee_runtime_check, 2 runtime_check
   fn find_eq: runtime_check PO-c59ade5b04: ensures `result <= n`: not proven, checked at runtime
   fn parse_port: callee_runtime_check push_digit@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
@@ -249,6 +255,9 @@ PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <=
 PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
 8 obligations: 3 proven (0 syntactic, 3 interval, 0 smt), 4 runtime, 0 unknown, 1 disproved
 5 safety checks (overflow, division, bounds, shifts): 3 removed as proven, 2 kept
+Termination: 2/2 function(s) with loops or recursion proven to terminate
+  find_eq: proven to terminate
+  parse_port: proven to terminate
 Assumptions (5): 2 callee_runtime_check, 3 runtime_check
   fn find_eq: runtime_check PO-c59ade5b04: ensures `result <= n`: not proven, checked at runtime
   fn parse_port: callee_runtime_check push_digit@ensures[0]: the proof assumes a callee `@ensures` that is checked at its `return`, not proven
@@ -293,6 +302,9 @@ PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <=
 PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
 8 obligations: 4 proven (0 syntactic, 4 interval, 0 smt), 4 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 3 removed as proven, 2 kept
+Termination: 2/2 function(s) with loops or recursion proven to terminate
+  find_eq: proven to terminate
+  parse_port: proven to terminate
 Assumptions (3): 1 callee_runtime_check, 2 runtime_check
   fn find_eq: runtime_check PO-c59ade5b04: ensures `result <= n`: not proven, checked at runtime
   fn parse_port: runtime_check PO-3917de8945: call_site `(value >= 0) && (value <= 6553)`: not proven, the callee's entry check stays
@@ -446,6 +458,9 @@ PO-32f551ddcc  port_setting::call1->parse_port call_site n <= s.len             
 PO-ac9adc1eb4  show::call0->port_setting    call_site s.len <= s.len                   proven (smt)
 16 obligations: 11 proven (0 syntactic, 5 interval, 6 smt), 5 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 5 removed as proven, 0 kept
+Termination: 2/2 function(s) with loops or recursion proven to terminate
+  find_eq: proven to terminate
+  parse_port: proven to terminate
 What this run guarantees (V2, meets V3):
   - Contracts: 11 of 11 goals proven; a proven @ensures holds on every return, so callers may rely on it.
   - @requires proven at every call site: 5 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
@@ -555,6 +570,9 @@ PO-32f551ddcc  port_setting::call1->parse_port call_site n <= s.len             
 PO-ac9adc1eb4  show::call0->port_setting    call_site s.len <= s.len                   proven (smt)
 16 obligations: 11 proven (0 syntactic, 4 interval, 7 smt), 5 runtime, 0 unknown, 0 disproved
 5 safety checks (overflow, division, bounds, shifts): 5 removed as proven, 0 kept
+Termination: 2/2 function(s) with loops or recursion proven to terminate
+  find_eq: proven to terminate
+  parse_port: proven to terminate
 What this run guarantees (V2, meets V3):
   - Contracts: 11 of 11 goals proven; a proven @ensures holds on every return, so callers may rely on it.
   - @requires proven at every call site: 5 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
