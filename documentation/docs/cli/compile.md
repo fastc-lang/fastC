@@ -155,6 +155,29 @@ This runs all compiler phases except code generation:
 - Name resolution
 - Type checking
 
+### Checking module by module
+
+Since 1.6 (unreleased), `fastc check` of a project remembers, for each
+module file, what a successful check found in it (RFC 0015, #231): its
+functions' call edges and misleading-contract lints, under
+`.fastc/cache/queries/` at the project root. The next check reads a module
+file whose text is unchanged, and whose dependencies' function signatures
+and contracts are unchanged, with its function bodies left out: every
+declaration, signature, contract, type and generic function is still
+checked, so editing one function's body re-checks one module, and editing
+a contract re-checks the modules that call into it. Editing a type, an
+`impl` or a constant re-checks every module. The prelude is cached the
+same way.
+
+The result is the same as a check without the cache: the same errors and
+lints, in the same order, at the same positions. Only a successful check
+is recorded, so a module that fails is checked in full until it passes.
+`FASTC_INCREMENTAL=0` turns this off; `--timing` lists each module as a
+`check(<module>)` entry that hit or missed. At 100K lines (200 module
+files), `fastc check` after a one-function edit takes about 0.37 s instead
+of 1.45 s under heavy load (see
+[benchmarks/scale/RESULTS.md](https://github.com/fastc-lang/fastC/blob/main/benchmarks/scale/RESULTS.md)).
+
 ### Success Output
 
 ```text

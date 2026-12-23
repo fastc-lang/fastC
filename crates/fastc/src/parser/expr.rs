@@ -737,6 +737,7 @@ impl Parser<'_> {
     /// the introducer itself. Return type is mandatory in v1 because
     /// type inference is too restricted to recover it from the body.
     fn parse_closure(&mut self, start: usize) -> Result<Expr, CompileError> {
+        self.closures += 1;
         // Empty-param shortcut: `||` is the single-token form.
         if matches!(self.current(), crate::lexer::Token::OrOr) {
             self.advance();

@@ -22,6 +22,12 @@ pub struct ModuleLoader {
     /// Every module file loaded, with the base offset its spans were
     /// shifted by (#42).
     files: SourceFiles,
+    /// Module path of the module being expanded.
+    modpath: Vec<String>,
+    /// The per-module check this load is for, if any (RFC 0015): module
+    /// files it knows unchanged are parsed with their bodies blanked, and
+    /// every file loaded is recorded in it.
+    session: Option<crate::db::units::Session>,
 }
 
 impl ModuleLoader {
@@ -31,7 +37,21 @@ impl ModuleLoader {
             resolver: ModuleResolver::new(project_root.to_path_buf()),
             loaded: HashSet::new(),
             files: SourceFiles::default(),
+            modpath: Vec::new(),
+            session: None,
         }
+    }
+
+    /// Load for a per-module check (RFC 0015): module files the session
+    /// knows unchanged are parsed with their function bodies blanked, and
+    /// every file loaded is recorded in it.
+    pub fn set_session(&mut self, session: Option<crate::db::units::Session>) {
+        self.session = session;
+    }
+
+    /// Take back the session given to [`Self::set_session`].
+    pub fn take_session(&mut self) -> Option<crate::db::units::Session> {
+        self.session.take()
     }
 
     /// Create a new module loader with dependency directories
@@ -40,6 +60,8 @@ impl ModuleLoader {
             resolver: ModuleResolver::with_dep_dirs(project_root.to_path_buf(), dep_dirs),
             loaded: HashSet::new(),
             files: SourceFiles::default(),
+            modpath: Vec::new(),
+            session: None,
         }
     }
 
@@ -51,6 +73,8 @@ impl ModuleLoader {
             resolver,
             loaded: HashSet::new(),
             files: SourceFiles::default(),
+            modpath: Vec::new(),
+            session: None,
         })
     }
 
@@ -65,8 +89,10 @@ impl ModuleLoader {
             match item {
                 Item::Mod(mod_decl) if mod_decl.body.is_none() => {
                     // External module - load and expand
-                    let expanded = self.load_and_expand_module(&mod_decl, source_dir)?;
-                    new_items.push(Item::Mod(expanded));
+                    self.modpath.push(mod_decl.name.clone());
+                    let expanded = self.load_and_expand_module(&mod_decl, source_dir);
+                    self.modpath.pop();
+                    new_items.push(Item::Mod(expanded?));
                 }
                 Item::Mod(mut mod_decl) if mod_decl.body.is_some() => {
                     // Inline module - recursively expand nested modules
@@ -74,7 +100,10 @@ impl ModuleLoader {
                         let mut inner_ast = File {
                             items: std::mem::take(body),
                         };
-                        self.expand_modules(&mut inner_ast, source_dir)?;
+                        self.modpath.push(mod_decl.name.clone());
+                        let expanded = self.expand_modules(&mut inner_ast, source_dir);
+                        self.modpath.pop();
+                        expanded?;
                         *body = inner_ast.items;
                     }
                     new_items.push(Item::Mod(mod_decl));
@@ -109,7 +138,11 @@ impl ModuleLoader {
         self.loaded.insert(canonical.clone());
 
         // Load and parse the module file
-        let source = std::fs::read_to_string(&module_path).map_err(|e| LoaderError::Io {
+        let source = match overlay_text(&canonical) {
+            Some(text) => Ok(text),
+            None => std::fs::read_to_string(&module_path),
+        }
+        .map_err(|e| LoaderError::Io {
             path: module_path.clone(),
             error: e.to_string(),
         })?;
@@ -163,13 +196,46 @@ impl ModuleLoader {
     /// in (#42).
     fn parse_module(&mut self, source: String, path: &Path) -> Result<File, LoaderError> {
         let base = self.files.next_module_base();
+        let filename = path.to_string_lossy().to_string();
+        // A module file a per-module check knows unchanged is parsed with
+        // its function bodies blanked (RFC 0015).
+        if let Some((blanked, info, hash)) =
+            self.session.as_ref().and_then(|s| s.text_to_parse(&source))
+            && let Ok((file, tokens)) = parse_at(&blanked, &filename, base)
+        {
+            if let Some(session) = self.session.as_mut() {
+                session.add_unit(
+                    &filename,
+                    self.modpath.clone(),
+                    base,
+                    &source,
+                    Some((info, hash)),
+                    &tokens,
+                    &file,
+                    0,
+                );
+            }
+            self.files.add(base, filename, source);
+            return Ok(file);
+        }
         let mut tokens = strip_comments(Lexer::new(&source).collect());
         shift_tokens(&mut tokens, base);
 
-        let filename = path.to_string_lossy().to_string();
-        let parsed = Parser::new(&tokens, &source, &filename)
-            .with_base(base)
-            .parse_file();
+        let mut parser = Parser::new(&tokens, &source, &filename).with_base(base);
+        let parsed = parser.parse_file();
+        let closures = parser.closures();
+        if let (Ok(file), Some(session)) = (&parsed, self.session.as_mut()) {
+            session.add_unit(
+                &filename,
+                self.modpath.clone(),
+                base,
+                &source,
+                None,
+                &tokens,
+                file,
+                closures,
+            );
+        }
         self.files.add(base, filename, source);
         parsed.map_err(|e| {
             let e = e.relocate(&self.files);
@@ -195,6 +261,49 @@ impl ModuleLoader {
     pub fn root(&self) -> &Path {
         self.resolver.root()
     }
+}
+
+thread_local! {
+    /// Module file texts that replace what is on disk, by canonical path
+    /// (an editor's unsaved buffers, #253). Set by [`with_overlay`].
+    static OVERLAY: std::cell::RefCell<std::collections::HashMap<PathBuf, String>> =
+        std::cell::RefCell::default();
+}
+
+/// Run `f` with the module loader reading each file of `files` (path to
+/// text) from the map instead of the disk: how the language server checks
+/// a project with a document's unsaved text (#253).
+pub fn with_overlay<R>(
+    files: std::collections::HashMap<PathBuf, String>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let canonical = files
+        .into_iter()
+        .map(|(p, t)| (p.canonicalize().unwrap_or(p), t))
+        .collect();
+    let prev = OVERLAY.with(|o| std::mem::replace(&mut *o.borrow_mut(), canonical));
+    let out = f();
+    OVERLAY.with(|o| *o.borrow_mut() = prev);
+    out
+}
+
+fn overlay_text(canonical: &Path) -> Option<String> {
+    OVERLAY.with(|o| o.borrow().get(canonical).cloned())
+}
+
+/// Parse `source` (the text of `filename`) at `base`, as the loader
+/// parses a module file; also returns the tokens.
+pub(crate) fn parse_at(
+    source: &str,
+    filename: &str,
+    base: usize,
+) -> Result<(File, Vec<crate::lexer::Spanned<crate::lexer::Token>>), crate::diag::CompileError> {
+    let mut tokens = strip_comments(Lexer::new(source).collect());
+    shift_tokens(&mut tokens, base);
+    let file = Parser::new(&tokens, source, filename)
+        .with_base(base)
+        .parse_file()?;
+    Ok((file, tokens))
 }
 
 /// Errors that can occur during module loading

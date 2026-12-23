@@ -17,6 +17,80 @@ identical verdicts.
 [RFC 0015](../../docs/rfcs/0015-incremental-builds-at-scale.md) lays out
 the remaining work against #231's targets.
 
+**Phase 1 (per-module check, [below](#phase-1-per-module-check))**:
+`fastc check` after an edit at 100K lines takes 0.31 s instead of 1.5 s
+(4.7x, interleaved, load 33 to 55) and 0.8 s instead of 3.9 s at 250K,
+with peak memory down from 556 MB to 172 MB at 100K; the LSP checks a
+module file in its project (#253).
+
+## Phase 1: per-module check
+
+`fastc check` reads every module file whose text and whose dependencies'
+function interfaces are unchanged since a successful check with its
+function bodies blanked, and takes those functions' call edges and lints
+from the check's record (RFC 0015 phase 1, `crates/fastc/src/db/units.rs`).
+The prelude is cached the same way. Interleaved with `main` at #256 as
+before (`ab.py --steps check,check_body,check_contract,...`, each round
+runs the old compiler then the new one), minimum of the rounds:
+
+| 100K lines (200 modules), 5 rounds, load 33 to 55 | before | after | speed-up | peak RSS before → after |
+|---|---:|---:|---:|---:|
+| `fastc check`, no-op | 1.51 s | 0.31 s | 4.8x | 556 → 172 MB |
+| `fastc check` after a body edit | 1.54 s | 0.31 s | 4.9x | 556 → 172 MB |
+| `fastc check` after a contract edit | 1.47 s | 0.32 s | 4.5x | 556 → 173 MB |
+| `fastc prove`, no-op (unchanged by phase 1) | 6.0 s | 7.4 s | load | 715 → 606 MB |
+| `fastc prove` after a body edit (unchanged by phase 1) | 6.5 s | 6.5 s | load | 716 → 606 MB |
+
+| 10K lines (20 modules), 5 rounds, load 48 to 77 | before | after | speed-up |
+|---|---:|---:|---:|
+| `fastc check`, no-op | 0.42 s | 0.050 s | 8x |
+| `fastc check` after a body edit | 0.30 s | 0.085 s | 3.5x |
+| `fastc check` after a contract edit | 0.47 s | 0.089 s | 5x |
+| `fastc prove` after a body edit | 0.67 s | 0.50 s | 1.3x |
+
+| 250K lines (500 modules), 3 rounds, load 36 to 66 | before | after | speed-up | peak RSS before → after |
+|---|---:|---:|---:|---:|
+| `fastc check`, no-op | 4.00 s | 0.78 s | 5.1x | 1309 → 949 MB (first round, no records yet) |
+| `fastc check` after a body edit | 3.88 s | 0.79 s | 4.9x | 1309 → 379 MB |
+| `fastc check` after a contract edit | 3.83 s | 0.90 s | 4.3x | 1309 → 379 MB |
+
+The 100K rows ran with the prelude cached too; the 10K and 250K rows
+before it was. The prove rows did not
+change in this phase beyond a cheaper monomorphization (only signatures of
+functions are copied now); their spread is the machine's load. A contract
+edit re-checks the edited module and the modules that call it (here 2
+of 200); a type, `impl` or constant edit re-checks every module. What is
+left of a warm `fastc check` at 100K (pass times from `--timing`, load
+about 30): reading and hashing the 200 files and their records and
+parsing the blanked files 42 ms, monomorphization 60 ms, VIR lowering of
+the lints 30 ms, type checking 40 ms (declarations and the edited module),
+resolve 32 ms, desugar 17 ms, the call-graph passes 14 ms, process
+start-up and output the rest. Every module's declarations and contracts
+are still checked on every run, which is what keeps a CLI check above
+0.1 s; the compiler service (phase 4) keeps them in memory.
+
+The LSP, `didChange` to diagnostics and to the background proof, minimum
+of 3 edits (`lsp_latency.py`, load 25 to 40):
+
+| 100K lines, LSP | before | after |
+|---|---:|---:|
+| `src/main.fc` → diagnostics | 0.81 s | 0.18 s |
+| `src/main.fc` → `fastc/proved` | 4.1 s | 2.8 s |
+| `src/m0100.fc` (a module file) → diagnostics | wrong: one false `undefined name` error | 0.20 s, checked in its project (#253) |
+| `src/m0100.fc` → `fastc/proved` | never proven | 3.2 s |
+
+**Equality.** `benchmarks/scale/equiv.py` (a CI job, *Incremental equals
+clean*) runs a scripted sequence of edits on `scale_10k` (two body edits,
+a contract edit, a reset, a type error and its fix, a misleading contract
+and its removal, an entry-file edit) and after each one compares `fastc
+check` (text, exit code and JSON) and `fastc prove --output-format json`
+with warm caches against a clean run without caches: identical, with
+18 to 21 of the 21 units (20 modules and the prelude) checked from their
+records. `crates/fastc/tests/module_queries.rs` does the same on a small
+project with closures, generics, impls, `@noalloc` and `@purity(pure)`
+reached through an elided module, lints, nested module files and failing
+checks.
+
 ## Summary at 100K lines
 
 Interleaved before/after (each round runs the old compiler, then the new
@@ -237,7 +311,9 @@ another module, root) is re-proven and matches an uncached run.
 
 1. **The front end re-checks everything** (about 1.3 s at 100K, 3.2 s at
    250K for `fastc check`). Needs per-module queries (phase 1) and, for the
-   100 ms target, a warm process (phase 4).
+   100 ms target, a warm process (phase 4). *Phase 1 done for `fastc
+   check` (0.31 s at 100K, see above); `prove` and `build` still run the
+   whole front end.*
 2. **Warm proofs still rebuild every cached function's obligations**
    (phase 2, obligation fingerprints), and the lints re-encode every query.
 3. **One C translation unit**: `cc -O0` takes about 7.5 s at 100K and 19
@@ -248,6 +324,8 @@ another module, root) is re-proven and matches an uncached run.
    checks a module file on its own, so every cross-module reference in it
    is reported as unresolved (measured: `m0100.fc` of `scale_100k` gets
    `undefined name 'm0099::g0_grow'` and is never proven; #253). Phase 4.
+   *Phase 1 checks a module file through its project's entry file and
+   checks module by module (0.2 s at 100K, #253 fixed).*
 5. **Memory**: peak RSS is about 1.4 to 1.7 GB at 250K lines (about 6.5 KB
    per line), slightly more with parallel proofs.
 

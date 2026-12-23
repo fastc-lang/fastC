@@ -1171,3 +1171,116 @@ fn panics_never_and_examples_show_in_hover_and_diagnostics() {
     assert!(h.contains("**examples:**"), "{h}");
     assert!(h.contains("underdetermined"), "{h}");
 }
+
+const ACCOUNT: &str = "\
+@requires(balance >= 0)
+@requires(amount >= 0)
+@requires(amount <= balance)
+@ensures(result >= 0)
+pub fn withdraw(balance: i64, amount: i64) -> i64 {
+    return (balance - amount);
+}
+";
+
+const SHOP: &str = "\
+@requires(price >= 0)
+@requires(price <= 100)
+pub fn buy(price: i64) -> i64 {
+    return account::withdraw(cast(i64, 100), price);
+}
+
+pub fn refund(price: i64) -> i64 {
+    return account::withdraw(cast(i64, 10), price);
+}
+";
+
+const SHOP_MAIN: &str = "\
+mod account;
+mod shop;
+
+fn main() -> i32 {
+    let left: i64 = shop::buy(cast(i64, 30));
+    return 0;
+}
+";
+
+#[test]
+fn module_file_is_checked_in_its_project() {
+    // #253: a module file used to be checked on its own, so every
+    // reference to another module was an unresolved name.
+    let mut s = Server::start(
+        &[
+            ("src/account.fc", ACCOUNT),
+            ("src/shop.fc", SHOP),
+            ("src/main.fc", SHOP_MAIN),
+        ],
+        "",
+    );
+    let uri = s.open("src/shop.fc", None);
+    assert_eq!(
+        render_diags(&s.diagnostics(&uri, 1)),
+        "",
+        "the project checks"
+    );
+
+    // An error in the module file points into it.
+    let broken = SHOP.replace(
+        "return account::withdraw(cast(i64, 10), price);",
+        "return true;",
+    );
+    s.change(&uri, 2, &broken);
+    let diags = s.diagnostics(&uri, 2);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let (l, _) = pos(&broken, "return true;", 0, 0);
+    assert_eq!(diags[0]["range"]["start"]["line"], l, "{diags:?}");
+
+    // Another module's unsaved text is what the project is checked with:
+    // removing `withdraw` from the open (unsaved) `account.fc` breaks
+    // `shop.fc`, reported in `shop.fc`.
+    s.change(&uri, 3, SHOP);
+    assert!(s.diagnostics(&uri, 3).is_empty());
+    let account = s.open(
+        "src/account.fc",
+        Some("pub fn other() -> i32 {\n    return 1;\n}\n"),
+    );
+    let _ = s.diagnostics(&account, 1);
+    s.change(&uri, 4, &format!("{SHOP}\n"));
+    let diags = s.diagnostics(&uri, 4);
+    assert!(
+        render_diags(&diags).contains("withdraw"),
+        "{}",
+        render_diags(&diags)
+    );
+}
+
+#[test]
+fn module_file_is_proven_in_its_project() {
+    // #253: a module file's obligations are proven with the project, and
+    // reported at their place in the file.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let mut s = Server::start(
+        &[
+            ("src/account.fc", ACCOUNT),
+            ("src/shop.fc", SHOP),
+            ("src/main.fc", SHOP_MAIN),
+        ],
+        "",
+    );
+    let uri = s.open("src/shop.fc", None);
+    assert!(s.diagnostics(&uri, 1).is_empty());
+    let (summary, diags) = s.proved(&uri, 1);
+    assert!(summary["disproved"].as_u64().unwrap() >= 1, "{summary}");
+    // `refund` may withdraw more than 10: the call-site precondition is
+    // disproved, on the call in `shop.fc`.
+    let (l, _) = pos(SHOP, "account::withdraw(cast(i64, 10)", 0, 0);
+    assert!(
+        diags
+            .iter()
+            .any(|d| d["range"]["start"]["line"] == l && d["severity"] == 2),
+        "{}",
+        render_diags(&diags)
+    );
+}

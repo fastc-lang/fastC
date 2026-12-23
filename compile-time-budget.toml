@@ -48,7 +48,7 @@ regression_threshold = 0.20
 # 11-32 ms on an i9-12950HX, but 64 ms on the GitHub ubuntu-latest runner
 # (2026-12-19). Warn-only until it holds on CI hardware; the target stays.
 enforce = false
-note = "warn-only: 11-32 ms locally (i9-12950HX), 64 ms on GitHub ubuntu-latest, 2026-12-19"
+note = "warn-only: 11-32 ms locally (i9-12950HX), 64 ms on GitHub ubuntu-latest, 2026-12-19; 56 ms locally under load (174 ms before RFC 0015 phase 1's cheaper monomorphization, same conditions), 2026-12-22"
 fixture = "contracts_10k"
 mode = "check_incremental"
 
@@ -86,7 +86,7 @@ description = "Edit one contract, re-check the 100K-line fixture (warm process)"
 target_ms = 100
 regression_threshold = 0.20
 enforce = false
-note = "warn-only: 754-956 ms on an i9-12950HX under load, 949 ms on GitHub ubuntu-latest, 2026-12-21; every run re-checks all 200 modules (RFC 0015 phases 1 and 4)"
+note = "warn-only: 180 ms on an i9-12950HX under load (766 ms before RFC 0015 phase 1, same conditions), 2026-12-22; the edited module and its 2 callers are re-checked, the other 197 from their interfaces; 100 ms needs the compiler service (phase 4)"
 fixture = "scale_100k"
 mode = "check_incremental"
 
@@ -104,7 +104,7 @@ description = "Peak RSS of `fastc obligations --no-smt` on the 100K-line fixture
 target_mb = 512
 regression_threshold = 0.20
 enforce = false
-note = "warn-only: 652 MB on an i9-12950HX with 16 proof threads, 2026-12-21"
+note = "warn-only: 553 MB on an i9-12950HX with 16 proof threads, 2026-12-22 (655 MB before monomorphization stopped copying function bodies); `fastc check` peaks at 172 MB after an edit"
 fixture = "scale_100k"
 mode = "peak_rss"
 

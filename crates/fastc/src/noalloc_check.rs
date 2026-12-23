@@ -50,15 +50,27 @@ const BANNED: &[&str] = &[
 ];
 
 pub fn check_noalloc(file: &File, source: &str) -> Result<(), CompileError> {
-    let mut all_fns: Vec<(Vec<String>, FnDecl)> = Vec::new();
+    let mut all_fns: Vec<(Vec<String>, &FnDecl)> = Vec::new();
     collect_fns(&file.items, &[], &mut all_fns);
+    // Functions whose bodies a per-module check elided (RFC 0015) bring
+    // their call edges from its record.
+    let elision = crate::db::units::elision();
 
     // Build an outgoing-calls map: fn_name -> Vec<callee_name>.
     let mut outgoing: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
     for (path, f) in &all_fns {
-        let mut calls = Vec::new();
-        walk_block_for_calls(&f.body, &mut calls);
+        let calls = match elision.as_deref().and_then(|e| e.get(f.span.start)) {
+            Some(e) => e.noalloc_calls.clone(),
+            None => {
+                let mut calls = Vec::new();
+                walk_block_for_calls(&f.body, &mut calls);
+                if let Some(e) = &elision {
+                    e.note_noalloc(f.span.start, &calls);
+                }
+                calls
+            }
+        };
         outgoing.insert(canonical_name(path, &f.name), calls);
     }
 
@@ -98,10 +110,10 @@ pub(crate) fn canonical_name(path: &[String], name: &str) -> String {
     }
 }
 
-fn collect_fns(items: &[Item], path: &[String], out: &mut Vec<(Vec<String>, FnDecl)>) {
+fn collect_fns<'a>(items: &'a [Item], path: &[String], out: &mut Vec<(Vec<String>, &'a FnDecl)>) {
     for item in items {
         match item {
-            Item::Fn(f) => out.push((path.to_vec(), f.clone())),
+            Item::Fn(f) => out.push((path.to_vec(), f)),
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
                     let mut p = path.to_vec();

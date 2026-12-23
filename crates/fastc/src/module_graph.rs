@@ -45,7 +45,7 @@ pub fn check_strict(
     source: &str,
     in_project: &dyn Fn(usize) -> bool,
 ) -> Result<(), CompileError> {
-    let mut all_mods: Vec<(Vec<String>, ModDecl)> = Vec::new();
+    let mut all_mods: Vec<(Vec<String>, &ModDecl)> = Vec::new();
     collect_mods(&file.items, &[], &mut all_mods);
     let errors = all_mods
         .iter()
@@ -71,7 +71,7 @@ pub fn check_strict(
 /// with a header must declare every required key, and the cross-module
 /// checks apply to every module that has one.
 pub fn validate(file: &File, source: &str) -> Result<(), CompileError> {
-    let mut all_mods: Vec<(Vec<String>, ModDecl)> = Vec::new();
+    let mut all_mods: Vec<(Vec<String>, &ModDecl)> = Vec::new();
     collect_mods(&file.items, &[], &mut all_mods);
 
     let mut errors: Vec<CompileError> = Vec::new();
@@ -224,10 +224,10 @@ fn missing_keys(h: &ModuleHeader) -> Vec<&'static str> {
     out
 }
 
-fn collect_mods(items: &[Item], path: &[String], out: &mut Vec<(Vec<String>, ModDecl)>) {
+fn collect_mods<'a>(items: &'a [Item], path: &[String], out: &mut Vec<(Vec<String>, &'a ModDecl)>) {
     for item in items {
         if let Item::Mod(m) = item {
-            out.push((path.to_vec(), m.clone()));
+            out.push((path.to_vec(), m));
             if let Some(body) = &m.body {
                 let mut p = path.to_vec();
                 p.push(m.name.clone());
@@ -250,7 +250,7 @@ fn used_modules(items: &[Item]) -> HashSet<String> {
     out
 }
 
-fn build_arch_order(all_mods: &[(Vec<String>, ModDecl)]) -> HashMap<String, usize> {
+fn build_arch_order(all_mods: &[(Vec<String>, &ModDecl)]) -> HashMap<String, usize> {
     let mut order: HashMap<String, usize> = HashMap::new();
     let mut next = 0usize;
     for (_, m) in all_mods {

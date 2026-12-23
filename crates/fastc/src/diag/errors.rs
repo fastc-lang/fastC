@@ -314,6 +314,32 @@ impl CompileError {
         }
     }
 
+    /// Rename the file of every error: `rename` gets each error's
+    /// [`Self::file`] and returns the new one (`None` for the file being
+    /// compiled). The language server uses it to show a project's errors
+    /// in the module file being edited (#253).
+    pub fn map_files(self, rename: &dyn Fn(Option<&str>) -> Option<String>) -> Self {
+        match self {
+            CompileError::Multiple { errors } => CompileError::Multiple {
+                errors: errors.into_iter().map(|e| e.map_files(rename)).collect(),
+            },
+            mut other => {
+                let file = match &mut other {
+                    CompileError::Parse { file, .. }
+                    | CompileError::Resolve { file, .. }
+                    | CompileError::Type { file, .. }
+                    | CompileError::Safety { file, .. }
+                    | CompileError::P10 { file, .. }
+                    | CompileError::Verification { file, .. }
+                    | CompileError::Backend { file, .. } => file,
+                    CompileError::Multiple { .. } => unreachable!(),
+                };
+                *file = rename(file.as_deref().map(String::as_str)).map(Box::new);
+                other
+            }
+        }
+    }
+
     /// Point every span that belongs to a module file or the prelude
     /// (see [`super::files`]) at that file: the span becomes relative to
     /// the file, the source text is the file's, and [`Self::file`]

@@ -44,6 +44,10 @@ pub struct Parser<'a> {
     /// parenthesised condition keeps its `Expr::Paren`. Without it (every
     /// other caller), `if (c)` and `if c` parse to the same tree.
     surface: bool,
+    /// Closures parsed so far. Desugaring numbers the functions it lifts
+    /// them to across the whole program, so a module file holding one
+    /// is never checked from its interface alone (RFC 0015 phase 1).
+    closures: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -62,7 +66,13 @@ impl<'a> Parser<'a> {
             test_blocks: 0,
             spec_expr: false,
             surface: false,
+            closures: 0,
         }
+    }
+
+    /// The number of closures parsed so far.
+    pub fn closures(&self) -> usize {
+        self.closures
     }
 
     /// Keep the surface form of the source (for `fastc fmt`): `if (c)`

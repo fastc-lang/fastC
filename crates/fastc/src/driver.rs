@@ -280,19 +280,113 @@ pub fn check_with_p10(
     filename: &str,
     p10_config: P10Config,
 ) -> Result<(), CompileError> {
+    check_with_files(source, filename, p10_config).0
+}
+
+/// [`check_with_p10`], also returning the module and prelude files the
+/// check loaded (`None` when loading them failed): where each module
+/// file's spans start, for mapping a span back to its file.
+pub fn check_with_files(
+    source: &str,
+    filename: &str,
+    p10_config: P10Config,
+) -> (Result<(), CompileError>, Option<SourceFiles>) {
+    let mut files = None;
+    let result = check_loading(source, filename, p10_config, &mut files);
+    (result, files)
+}
+
+fn check_loading(
+    source: &str,
+    filename: &str,
+    p10_config: P10Config,
+    loaded: &mut Option<SourceFiles>,
+) -> Result<(), CompileError> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
         strip_comments(lexer.collect())
     });
 
-    let mut ast = time_pass("parse", || {
+    let (mut ast, closures) = time_pass("parse", || {
         let mut parser = Parser::new(&tokens, source, filename);
-        parser.parse_file()
+        parser.parse_file().map(|f| (f, parser.closures()))
     })?;
 
-    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
-    crate::diag::files::with_files(&files, || check_loaded(ast, source, p10_config))
-        .map_err(|e| e.relocate(&files))
+    let mut session = check_session(filename, format!("check {:?}", p10_config), &p10_config);
+    if let Some(s) = session.as_mut() {
+        s.add_unit(
+            filename,
+            Vec::new(),
+            0,
+            source,
+            None,
+            &tokens,
+            &ast,
+            closures,
+        );
+    }
+    let (files, _) = load_modules_in(&mut ast, filename, source, Vec::new(), &mut session)?;
+    *loaded = Some(files.clone());
+    let elision = plan_elision(&mut ast, session.as_mut()).map_err(|e| e.relocate(&files))?;
+    let result = crate::db::units::with_elision(elision.clone(), || {
+        crate::diag::files::with_files(&files, || check_loaded(ast, source, p10_config))
+    })
+    .map_err(|e| e.relocate(&files));
+    if result.is_ok()
+        && let (Some(s), Some(e)) = (&session, &elision)
+    {
+        s.store_records(e);
+    }
+    result
+}
+
+/// A per-module check of `filename` (RFC 0015 phase 1,
+/// [`crate::db::units`]): when it is in a project, the module files whose
+/// check is recorded under the same inputs are checked from their
+/// interfaces. `mode` names the check's configuration. Off with
+/// `FASTC_INCREMENTAL=0`, and under the safety-critical Power of 10 rules
+/// unless recursion is allowed (the recursion rule reads every body).
+fn check_session(
+    filename: &str,
+    mode: String,
+    p10_config: &P10Config,
+) -> Option<crate::db::units::Session> {
+    if !crate::db::units::enabled() {
+        return None;
+    }
+    if p10_config.level == crate::p10::SafetyLevel::SafetyCritical && !p10_config.allow_recursion {
+        return None;
+    }
+    let root = find_project_root(Path::new(filename))?;
+    Some(crate::db::units::Session::new(&root, mode))
+}
+
+/// Look up the check of every unit `session` loaded, parse the blanked
+/// units that missed again whole, and return the elision to check with.
+fn plan_elision(
+    ast: &mut File,
+    session: Option<&mut crate::db::units::Session>,
+) -> Result<Option<std::rc::Rc<crate::db::units::Elision>>, CompileError> {
+    let Some(session) = session else {
+        return Ok(None);
+    };
+    session.add_prelude();
+    let hits = time_pass("query_plan", || session.plan());
+    for (u, hit) in session.units.iter().zip(&hits).skip(1) {
+        let name = if u.prelude {
+            crate::diag::files::PRELUDE_FILE.to_string()
+        } else {
+            u.modpath.join("::")
+        };
+        crate::timing::record_query(format!("check({})", name), *hit);
+    }
+    for (u, hit) in session.units.iter().zip(&hits) {
+        if u.blanked && !hit {
+            let (file, _) = crate::deps::parse_at(&u.text, &u.path, u.base)?;
+            crate::db::units::splice(&mut ast.items, &u.modpath, file.items);
+        }
+    }
+    Ok(Some(std::rc::Rc::new(session.elision())))
 }
 
 /// [`check_with_p10`] plus the misleading-contract lints that need no
@@ -882,30 +976,62 @@ fn analyze_for(
         strip_comments(lexer.collect())
     });
 
-    let mut ast = time_pass("parse", || {
+    let (mut ast, closures) = time_pass("parse", || {
         let mut parser = Parser::new(&tokens, source, filename);
-        parser.parse_file()
+        parser.parse_file().map(|f| (f, parser.closures()))
     })?;
 
-    let (files, _) = load_modules(&mut ast, filename, source, dep_dirs)?;
+    // `fastc check` (the lints alone) checks module by module (RFC 0015).
+    let mut session = if lints_only && !tests {
+        check_session(
+            filename,
+            format!(
+                "check-lints {:?} {:?} {:?} {}",
+                p10_config, discharge_config, policy, exported
+            ),
+            &p10_config,
+        )
+    } else {
+        None
+    };
+    if let Some(s) = session.as_mut() {
+        s.add_unit(
+            filename,
+            Vec::new(),
+            0,
+            source,
+            None,
+            &tokens,
+            &ast,
+            closures,
+        );
+    }
+    let (files, _) = load_modules_in(&mut ast, filename, source, dep_dirs, &mut session)?;
+    let elision = plan_elision(&mut ast, session.as_mut()).map_err(|e| e.relocate(&files))?;
     // The assumptions ledger (#183) needs the program as written, modules
     // included and before the prelude is added (the prelude is trusted
     // and listed as such, not walked).
     let trust = crate::trust_surface::TrustSurface::from_file(&ast);
-    let (mono_ast, mut report, refinements) = crate::diag::files::with_files(&files, || {
-        analyze_loaded(
-            ast,
-            source,
-            p10_config,
-            discharge_config,
-            policy,
-            keep,
-            exported,
-            tests,
-            lints_only,
-        )
-    })
-    .map_err(|e| e.relocate(&files))?;
+    let (mono_ast, mut report, refinements) =
+        crate::db::units::with_elision(elision.clone(), || {
+            crate::diag::files::with_files(&files, || {
+                analyze_loaded(
+                    ast,
+                    source,
+                    p10_config,
+                    discharge_config,
+                    policy,
+                    keep,
+                    exported,
+                    tests,
+                    lints_only,
+                )
+            })
+        })
+        .map_err(|e| e.relocate(&files))?;
+    if let (Some(s), Some(e)) = (&session, &elision) {
+        s.store_records(e);
+    }
     report.trust = trust;
     Ok((mono_ast, report, refinements, files))
 }
@@ -943,7 +1069,7 @@ fn analyze_loaded(
     // before any further pass — these declarations become part of the
     // user's compilation unit. See `crate::prelude`.
     let (ast, prelude_fns) = time_pass("prelude", || {
-        let prelude = prelude_items();
+        let prelude = crate::db::units::prelude_items();
         let names = (
             crate::prelude::fn_names(&prelude),
             crate::prelude::generic_fn_names(&prelude),
@@ -1164,7 +1290,19 @@ fn load_modules(
     source: &str,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
 ) -> Result<(SourceFiles, Vec<crate::specfile::Binding>), CompileError> {
-    let mut files = expand_modules(ast, filename, source, dep_dirs)?;
+    load_modules_in(ast, filename, source, dep_dirs, &mut None)
+}
+
+/// [`load_modules`] for a per-module check: the loader parses through
+/// `session` (see [`crate::deps::ModuleLoader::set_session`]).
+fn load_modules_in(
+    ast: &mut File,
+    filename: &str,
+    source: &str,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    session: &mut Option<crate::db::units::Session>,
+) -> Result<(SourceFiles, Vec<crate::specfile::Binding>), CompileError> {
+    let mut files = expand_modules_in(ast, filename, source, dep_dirs, session)?;
     let project_root = find_project_root(Path::new(filename));
     let mut bindings = Vec::new();
     if crate::specfile::uses_implements(ast) {
@@ -1190,6 +1328,17 @@ pub(crate) fn expand_modules(
     source: &str,
     dep_dirs: Vec<(String, std::path::PathBuf)>,
 ) -> Result<SourceFiles, CompileError> {
+    expand_modules_in(ast, filename, source, dep_dirs, &mut None)
+}
+
+/// [`expand_modules`], with the loader parsing through `session`.
+fn expand_modules_in(
+    ast: &mut File,
+    filename: &str,
+    source: &str,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    session: &mut Option<crate::db::units::Session>,
+) -> Result<SourceFiles, CompileError> {
     let source_path = Path::new(filename);
     let mut files = SourceFiles::default();
     let project_root = find_project_root(source_path);
@@ -1197,7 +1346,10 @@ pub(crate) fn expand_modules(
         let source_dir = source_path.parent().unwrap_or(Path::new("."));
         files = time_pass("module_load", || {
             let mut loader = ModuleLoader::with_dep_dirs(project_root, dep_dirs);
-            loader.expand_modules(ast, source_dir)?;
+            loader.set_session(session.take());
+            let expanded = loader.expand_modules(ast, source_dir);
+            *session = loader.take_session();
+            expanded?;
             Ok::<_, CompileError>(loader.take_files())
         })?;
         // `[package] strict_modules = true` (#171): every inline `mod` in
@@ -1227,6 +1379,25 @@ pub(crate) fn expand_modules(
     Ok(files)
 }
 
+/// The entry file of the project `path` is in (`src/main.fc`, else
+/// `src/lib.fc`), when `path` is another file of it: the file a module
+/// file is checked through, so its references to other modules resolve
+/// (#253). `None` outside a project, for the entry file itself, and when
+/// the project has no entry file.
+pub fn project_entry_for(path: &Path) -> Option<std::path::PathBuf> {
+    let abs = std::path::absolute(path).ok()?;
+    let root = find_project_root(&abs)?;
+    let entry = ["src/main.fc", "src/lib.fc"]
+        .iter()
+        .map(|rel| root.join(rel))
+        .find(|p| p.exists())?;
+    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    };
+    (!same(&entry, &abs)).then_some(entry)
+}
+
 /// Find the project root by looking for fastc.toml
 fn find_project_root(source_path: &Path) -> Option<std::path::PathBuf> {
     Manifest::find(source_path).map(|manifest_path| {
@@ -1242,7 +1413,7 @@ fn find_project_root(source_path: &Path) -> Option<std::path::PathBuf> {
 /// corresponding primitive impls so bounded generics like
 /// `fn max[T: Ord](...)` can be instantiated with primitive types.
 fn prepend_prelude(user: File) -> File {
-    prepend_items(prelude_items(), user)
+    prepend_items(crate::db::units::prelude_items(), user)
 }
 
 fn prepend_items(mut items: Vec<crate::ast::Item>, mut user: File) -> File {

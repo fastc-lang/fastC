@@ -470,6 +470,12 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_fn(&mut self, fn_decl: &FnDecl) {
+        // A function whose body a per-module check elided was checked
+        // when its module last checked cleanly, against the same
+        // declarations (RFC 0015, [`crate::db::units`]).
+        if crate::db::units::is_elided(fn_decl.span.start) {
+            return;
+        }
         // Enter function scope
         self.symbols.enter_scope();
 

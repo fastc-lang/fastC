@@ -24,11 +24,13 @@ fastc cache clean [--build] [--proofs] [--deps] [--all]
 | `proofs-smt` | project | `<project>/.fastc/cache/discharge/` | Z3 verdicts, keyed by the SMT query |
 | `proofs-fn` | project | `<project>/.fastc/cache/queries/discharge/` | Whole-function proof records |
 | `mutate` | project | `<project>/.fastc/cache/mutate/` | The last `fastc mutate` result per source, which `fastc review` shows (since 1.4) |
+| `modules` | project | `<project>/.fastc/cache/queries/modules/` | What a successful `fastc check` found in each module file, so the next check can leave out the bodies of unchanged modules (since 1.6 (unreleased), [Checking module by module](compile.md#checking-module-by-module)) |
+| `units` | project | `<project>/.fastc/cache/queries/units/` | Where each module file's function bodies are and the fingerprints of its interface, by the file's contents (since 1.6 (unreleased)) |
 | `build` | user | `<cache>/fastc/build/` | Emitted C for single-file compiles |
 | `build-project` | user | `<cache>/fastc/project/` | Emitted C and header for project builds |
-| `proofs-smt`, `proofs-fn`, `mutate` | user | `<cache>/fastc/proofs/.fastc/cache/…` | Proofs of files outside any project |
+| `proofs-smt`, `proofs-fn`, `mutate`, `modules`, `units` | user | `<cache>/fastc/proofs/.fastc/cache/…` | Proofs of files outside any project |
 | `deps` | user | `<cache>/fastc/deps/<name>/<hash>/` | Fetched git dependencies |
-| `proofs-smt`, `proofs-fn`, `mutate` | shared | `$FASTC_CACHE_DIR/discharge/`, `…/queries/discharge/`, `…/mutate/` | The proof caches of every project, when `FASTC_CACHE_DIR` is set (since 1.6 (unreleased)) |
+| `proofs-smt`, `proofs-fn`, `mutate`, `modules`, `units` | shared | `$FASTC_CACHE_DIR/discharge/`, `…/queries/discharge/`, `…/mutate/`, `…/queries/modules/`, `…/queries/units/` | The proof caches of every project, when `FASTC_CACHE_DIR` is set (since 1.6 (unreleased)) |
 
 `<cache>` is the user cache directory: `$XDG_CACHE_HOME` or `~/.cache` on
 Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows. The

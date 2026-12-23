@@ -101,7 +101,7 @@ fn mentions_capability(ty: &TypeExpr) -> bool {
 /// for `@purity(pure)`: every function with a capability parameter (all
 /// prelude I/O outside the standard streams takes one, by the
 /// capability rule), and every function in `mod io`.
-fn purity_effectful(all_fns: &[(Vec<String>, FnDecl)]) -> HashSet<String> {
+fn purity_effectful(all_fns: &[(Vec<String>, &FnDecl)]) -> HashSet<String> {
     all_fns
         .iter()
         .filter(|(path, f)| {
@@ -122,14 +122,26 @@ fn is_impure_callee(callee: &str, effectful: &HashSet<String>) -> bool {
 }
 
 pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> {
-    let mut all_fns: Vec<(Vec<String>, FnDecl)> = Vec::new();
+    let mut all_fns: Vec<(Vec<String>, &FnDecl)> = Vec::new();
     collect_fns(&file.items, &[], &mut all_fns);
+    // Functions whose bodies a per-module check elided (RFC 0015) bring
+    // their call edges from its record.
+    let elision = crate::db::units::elision();
 
     // Build the outgoing-calls map once; both checks reuse it.
     let mut outgoing: HashMap<String, Vec<String>> = HashMap::new();
     for (path, f) in &all_fns {
-        let mut calls = Vec::new();
-        walk_block_for_calls(&f.body, &mut calls);
+        let calls = match elision.as_deref().and_then(|e| e.get(f.span.start)) {
+            Some(e) => e.annot_calls.clone(),
+            None => {
+                let mut calls = Vec::new();
+                walk_block_for_calls(&f.body, &mut calls);
+                if let Some(e) = &elision {
+                    e.note_annot(f.span.start, &calls);
+                }
+                calls
+            }
+        };
         outgoing.insert(canonical_name(path, &f.name), calls);
     }
 
@@ -204,10 +216,10 @@ pub fn check_annotations(file: &File, source: &str) -> Result<(), CompileError> 
     }
 }
 
-fn collect_fns(items: &[Item], path: &[String], out: &mut Vec<(Vec<String>, FnDecl)>) {
+fn collect_fns<'a>(items: &'a [Item], path: &[String], out: &mut Vec<(Vec<String>, &'a FnDecl)>) {
     for item in items {
         match item {
-            Item::Fn(f) => out.push((path.to_vec(), f.clone())),
+            Item::Fn(f) => out.push((path.to_vec(), f)),
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
                     let mut p = path.to_vec();
