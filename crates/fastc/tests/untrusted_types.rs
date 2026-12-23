@@ -397,6 +397,11 @@ fn sum_types_do_not_launder_untrusted_data() {
             "untrusted data used as a `match` value: `m` has type `untrusted(Msg)`",
         ),
         (
+            "an enum holding itself through an untrusted payload",
+            "enum Rec { Node(untrusted(Rec)), Leaf, }\nfn main() -> i32 { return 0; }".to_string(),
+            "enum `Rec` contains itself by value (`Rec_Node` holds a `untrusted(Rec)`)",
+        ),
+        (
             "a match through an untrusted reference",
             format!(
                 "{MSG}fn f(m: untrusted(ref(Msg))) -> u32 {{ match m {{ Msg_Open(t) => {{ return 1; }} \

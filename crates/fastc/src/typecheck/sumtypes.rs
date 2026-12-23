@@ -231,7 +231,9 @@ impl TypeChecker<'_> {
                     .iter()
                     .any(|f| self.contains_by_value(f, target, seen))
             }
-            TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.contains_by_value(t, target, seen),
+            TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                self.contains_by_value(t, target, seen)
+            }
             TypeExpr::Res(a, b) => {
                 self.contains_by_value(a, target, seen) || self.contains_by_value(b, target, seen)
             }
