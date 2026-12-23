@@ -165,6 +165,9 @@ fn stmt_uses_elements(s: &Stmt) -> bool {
         }
         Stmt::Check { goal, .. } => match goal {
             CheckGoal::InRange { index, len, .. } => has_elements(index) || has_elements(len),
+            CheckGoal::SubRange { lo, hi, len, .. } => {
+                has_elements(lo) || has_elements(hi) || has_elements(len)
+            }
             CheckGoal::Op(_) | CheckGoal::Unproven(_) => false,
         },
         Stmt::Return(None) | Stmt::Break | Stmt::Continue => false,
@@ -417,6 +420,15 @@ fn stmt(out: &mut String, s: &Stmt) {
                 CheckGoal::InRange { index, len, .. } => {
                     out.push_str("(in_range ");
                     expr(out, index);
+                    out.push(' ');
+                    expr(out, len);
+                    out.push(')');
+                }
+                CheckGoal::SubRange { lo, hi, len, .. } => {
+                    out.push_str("(sub_range ");
+                    expr(out, lo);
+                    out.push(' ');
+                    expr(out, hi);
                     out.push(' ');
                     expr(out, len);
                     out.push(')');

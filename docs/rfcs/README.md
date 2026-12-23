@@ -35,6 +35,7 @@ An accepted RFC is a decision, not a promise of a date.
 | [0016](0016-no-alias-mref.md) | An `mref` is exclusive: a no-alias rule for mutable references, and what the verifier assumes from it (#286) | draft; implemented for 1.6 |
 | [0019](0019-allocation-failure.md) | Allocation failure: fallible `try_` APIs, `@alloc(none)` and `@alloc(bounded)` (#295) | draft |
 | [0020](0020-ieee-floats.md) | IEEE 754 floats that verification can see: `f32ieee` / `f64ieee`, `is_nan` / `is_finite` / `signbit` / `bit_cast`, floats in the verifier (#322) | draft |
+| [0022](0022-syntax-for-self-hosting.md) | 1.6 syntax for self-hosting: character literals, array literals and constant tables, sub-slices `at(s, lo..hi)`, trailing commas and a 100-column `fmt`, `///` on fields and variants (#292) | draft (implemented for 1.6) |
 | [0027](0027-assurance.md) | Bounded tests and proof stability (#340) | draft |
 | [0028](0028-plan.md) | Work orders for approved spec functions (#263) | draft |
 | [0029](0029-stack.md) | Static stack limits and `fastc stack` (#296) | draft |

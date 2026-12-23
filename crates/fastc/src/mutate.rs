@@ -1262,6 +1262,16 @@ impl Generator<'_> {
                     self.expr(&f.value);
                 }
             }
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(x);
+                }
+            }
+            // The base of a sub-slice may need to stay a place.
+            Expr::SubSlice { lo, hi, .. } => {
+                self.expr(lo);
+                self.expr(hi);
+            }
             Expr::FloatLit { .. }
             | Expr::BoolLit { .. }
             | Expr::SizeOf { .. }

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "a `///` doc comment documents the next variant, but none follows", span: 55..56, src: "enum Kind {\n    Word,\n    Number,\n    /// Punctuation.\n}\n", hint: Some("write `//` for a comment that documents nothing"), file: None }

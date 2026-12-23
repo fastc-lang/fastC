@@ -376,6 +376,20 @@ fn collect_mutated_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
             .iter()
             .for_each(|f| collect_mutated_expr(&f.value, out)),
         Expr::Closure { body, .. } => collect_mutated_block(body, out),
+        Expr::ArrayLit { elems, .. } => {
+            for x in elems {
+                collect_mutated_expr(x, out);
+            }
+        }
+        Expr::SubSlice { base, lo, hi, .. } => {
+            // A sub-slice of an array can be written through, like `addrm`.
+            if let Some(root) = place_root(base) {
+                out.insert(root.to_string());
+            }
+            collect_mutated_expr(base, out);
+            collect_mutated_expr(lo, out);
+            collect_mutated_expr(hi, out);
+        }
         Expr::Quant { lo, hi, body, .. } => {
             collect_mutated_expr(lo, out);
             collect_mutated_expr(hi, out);
@@ -1148,6 +1162,9 @@ impl ClosureLifter {
                 span: span.clone(),
             },
             q @ Expr::Quant { .. } => q.map_quant(|x| self.rewrite_expr(x)).expect("a quantifier"),
+            e @ (Expr::ArrayLit { .. } | Expr::SubSlice { .. }) => {
+                e.map_children(|x| self.rewrite_expr(x))
+            }
             Expr::Ident { .. }
             | Expr::IntLit { .. }
             | Expr::FloatLit { .. }
@@ -1624,6 +1641,9 @@ fn subst_self_in_expr(expr: &Expr, target: &str) -> Expr {
         q @ Expr::Quant { .. } => q
             .map_quant(|x| subst_self_in_expr(x, target))
             .expect("a quantifier"),
+        e @ (Expr::ArrayLit { .. } | Expr::SubSlice { .. }) => {
+            e.map_children(|x| subst_self_in_expr(x, target))
+        }
     }
 }
 

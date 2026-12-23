@@ -70,7 +70,13 @@ struct Match {
     dist: usize,
 }
 
-fn find_match(data: ref(Vec[u8]), head: ref(Vec[u32]), prev: ref(Vec[u32]), i: usize, max_chain: usize) -> Match {
+fn find_match(
+    data: ref(Vec[u8]),
+    head: ref(Vec[u32]),
+    prev: ref(Vec[u32]),
+    i: usize,
+    max_chain: usize,
+) -> Match {
     let n: usize = vec::len(data);
     let best: Match = Match { len: cast(usize, 0), dist: cast(usize, 0) };
     if ((i + MIN_MATCH) > n) {

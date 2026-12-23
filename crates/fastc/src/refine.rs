@@ -1182,6 +1182,16 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
             p.expand(ret, false, span);
             block_types(p, body);
         }
+        Expr::ArrayLit { elems, .. } => {
+            for x in elems {
+                expr_types(p, x, span);
+            }
+        }
+        Expr::SubSlice { base, lo, hi, .. } => {
+            expr_types(p, base, span);
+            expr_types(p, lo, span);
+            expr_types(p, hi, span);
+        }
         Expr::Quant { lo, hi, body, .. } => {
             expr_types(p, lo, span);
             expr_types(p, hi, span);
@@ -1803,6 +1813,16 @@ impl FnWalk {
                 );
                 self.expr(p, body, ctx, span);
                 self.scopes.pop();
+            }
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(p, x, ctx, span);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.expr(p, base, ctx, span);
+                self.expr(p, lo, ctx, span);
+                self.expr(p, hi, ctx, span);
             }
             Expr::IntLit { .. }
             | Expr::FloatLit { .. }

@@ -302,6 +302,14 @@ impl Scan {
             }
             ConstExpr::Unary { operand, .. } => self.const_expr(operand),
             ConstExpr::Paren(inner) | ConstExpr::Cast { expr: inner, .. } => self.const_expr(inner),
+            ConstExpr::Array { elems, count } => {
+                for x in elems {
+                    self.const_expr(x);
+                }
+                if let Some(n) = count {
+                    self.const_expr(n);
+                }
+            }
             ConstExpr::IntLit(_)
             | ConstExpr::FloatLit(_)
             | ConstExpr::BoolLit(_)
@@ -494,6 +502,16 @@ impl Scan {
                 }
             }
             Expr::Closure { body, .. } => self.block(body, caller),
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(x, caller);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.expr(base, caller);
+                self.expr(lo, caller);
+                self.expr(hi, caller);
+            }
             Expr::Quant { lo, hi, body, .. } => {
                 self.expr(lo, caller);
                 self.expr(hi, caller);

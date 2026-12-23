@@ -29,6 +29,7 @@ fn answer() -> i32 {
 | Binary | `0b1010` | `i32` |
 | Octal | `0o17` | `i32` |
 | Float | `2.5`, `2.5e1`, `1e-3` | `f64` |
+| Character (since 1.6) | `'a'`, `'\n'`, `'\u{E9}'` | `i32`, the code point |
 | Boolean | `true`, `false` | `bool` |
 
 With nothing to say otherwise an integer literal is `i32` and a float
@@ -39,8 +40,54 @@ struct field, or the other operand of a binary operator
 literal that does not fit is an error. Elsewhere use `cast`:
 `cast(u64, 0)`. (Inside a contract clause, an integer literal takes the
 type of the other operand, as it always has.) See
-[Compact bodies](compact-bodies.md). There are no character literals; use
-the byte value (`cast(u8, 65)`, or `65` where a `u8` is expected).
+[Compact bodies](compact-bodies.md).
+
+### Character literals
+
+*Since 1.6* ([RFC 0022](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0022-syntax-for-self-hosting.md)).
+A character literal is an integer literal spelled as a character: its
+value is the character's code point (`'a'` is 97, `'€'` is 8364), and it
+is typed like any integer literal, so `'a'` compared with a `u8` is a
+`u8`:
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn is_space(c: u8) -> bool {
+    return (c == ' ') || (c == '\t') || (c == '\n') || (c == '\r');
+}
+
+fn main() -> i32 {
+    let s = bytes("a b");
+    let spaces: i32 = 0;
+    let i: usize = 0;
+    while i < s.len {
+        if is_space(at(s, i)) {
+            spaces += 1;
+        }
+        i += 1;
+    }
+    let e: u32 = '\u{E9}';
+    io::print_i64(cast(i64, spaces));
+    io::put_char(' ');
+    io::print_i64(cast(i64, e));
+    io::put_char('\n');
+    return 0;
+}
+```
+
+```text
+1 233
+```
+
+The escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\"` and
+`\u{...}` with 1 to 6 hex digits, which must name a Unicode scalar value
+(a surrogate such as `\u{D800}` is an error: write `0xD800`). An empty
+literal, two characters and any other escape are errors. A literal whose
+code point does not fit the type is an error too (`'€'` as a `u8`).
+
+`'é'` as a `u8` is 233: the byte a one-byte (Latin-1) string stores, not
+the UTF-8 encoding of `é`, which is two bytes. Compare bytes of UTF-8 text
+with ASCII literals only.
 
 A string literal on its own is not an expression. Wrap it:
 

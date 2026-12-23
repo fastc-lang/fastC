@@ -287,6 +287,9 @@ fn check_stmts(
                 CheckGoal::InRange { .. } => {
                     return Err(fail("an index".into(), Some(site.span.clone())));
                 }
+                CheckGoal::SubRange { .. } => {
+                    return Err(fail("a sub-slice".into(), Some(site.span.clone())));
+                }
                 CheckGoal::Unproven(why) => {
                     let what = match site.kind {
                         SiteKind::Opaque => "code the verification IR leaves out",

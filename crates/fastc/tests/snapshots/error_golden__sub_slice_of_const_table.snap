@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "cannot take a sub-slice of the constant `DIGITS`", span: 131..147, src: "const DIGITS: arr(u8, 4) = ['0', '1', '2', '3'];\n\nfn zero(s: slice(u8)) -> void {\n    at(s, 0) = 0;\n}\n\nfn main() -> i32 {\n    zero(at(DIGITS, 0..2));\n    return 0;\n}\n", hint: Some("a constant can't change: copy it into a local first (`let t = TABLE;`), or read its elements with `at(TABLE, i)`"), file: None }

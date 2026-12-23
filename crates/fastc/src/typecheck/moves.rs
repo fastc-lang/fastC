@@ -1078,6 +1078,17 @@ impl Walker<'_> {
                     self.value(&f.value, m);
                 }
             }
+            Expr::ArrayLit { elems, .. } => {
+                for e in elems {
+                    self.value(e, m);
+                }
+            }
+            // A sub-slice (RFC 0022) borrows its base.
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.borrow(base, m);
+                self.value(lo, m);
+                self.value(hi, m);
+            }
         }
     }
 

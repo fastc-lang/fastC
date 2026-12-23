@@ -969,6 +969,28 @@ impl Walker<'_> {
                 }
                 p
             }
+            Expr::ArrayLit { elems, .. } => {
+                let mut p = Prov::new();
+                for e in elems {
+                    p.extend(self.value(e));
+                }
+                p
+            }
+            // `at(s, lo..hi)` (RFC 0022) points where `s` points; of an
+            // array, into the array itself, like `addrm(a)`.
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.value(lo);
+                self.value(hi);
+                match self.ty(base).cloned() {
+                    Some(TypeExpr::Slice(_)) => self.value_raw(base),
+                    Some(TypeExpr::Arr(..)) => self.place(base),
+                    _ => {
+                        let mut p = self.place(base);
+                        p.extend(Self::or_global(self.value_raw(base)));
+                        p
+                    }
+                }
+            }
             Expr::Call { callee, args, span } => self.call(callee, args, span),
         }
     }

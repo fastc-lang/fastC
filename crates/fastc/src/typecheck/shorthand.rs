@@ -186,10 +186,19 @@ impl TypeChecker<'_> {
         if let Some((lo, hi)) = range
             && !(lo..=hi).contains(&value)
         {
+            // A character literal (RFC 0022) is named as written.
+            let written = self
+                .source
+                .get(lit.span())
+                .filter(|t| t.starts_with('\''))
+                .map(|t| format!("character literal `{}` ({})", t, value));
             self.error_with_hint(
                 format!(
-                    "integer literal `{}` does not fit in `{}`",
-                    crate::fmt::expr_to_source(expr),
+                    "{} does not fit in `{}`",
+                    written.unwrap_or_else(|| format!(
+                        "integer literal `{}`",
+                        crate::fmt::expr_to_source(expr)
+                    )),
                     p
                 ),
                 span.clone(),

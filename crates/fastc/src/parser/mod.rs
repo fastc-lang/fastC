@@ -238,6 +238,25 @@ impl<'a> Parser<'a> {
                 ),
             ));
         }
+        // A character literal that spells no code point (RFC 0022).
+        if let Some(t) = self
+            .tokens
+            .iter()
+            .find(|t| matches!(t.node, crate::lexer::Token::InvalidChar(_)))
+            && let crate::lexer::Token::InvalidChar(message) = &t.node
+        {
+            return Err(CompileError::parse_with_hint(
+                message.clone(),
+                t.span.clone(),
+                self.source,
+                format!(
+                    "a character literal is one character or one escape ({}) between single \
+                     quotes, such as `'a'` or `'\\n'`; a surrogate or any other value is \
+                     written as an integer (`0xD800`)",
+                    crate::lexer::token::CHAR_ESCAPES
+                ),
+            ));
+        }
         let mut items = Vec::new();
 
         while !self.is_at_end() {
@@ -391,6 +410,21 @@ impl<'a> Parser<'a> {
             }
         }
         out
+    }
+
+    /// `///` lines collected before something that can't carry them (the
+    /// closing `}` of a struct, an enum or a block): an error, since 1.6
+    /// (RFC 0022) the parser keeps every doc comment it accepts.
+    fn dangling_docs(&self, docs: &[String], what: &str) -> Result<(), CompileError> {
+        if docs.is_empty() || !self.check(&Token::RBrace) {
+            return Ok(());
+        }
+        Err(CompileError::parse_with_hint(
+            format!("a `///` doc comment documents the next {what}, but none follows"),
+            self.current_span(),
+            self.source,
+            "write `//` for a comment that documents nothing",
+        ))
     }
 
     fn error(&self, message: &str) -> CompileError {

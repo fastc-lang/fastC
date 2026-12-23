@@ -324,6 +324,8 @@ pub struct Field {
     pub name: String,
     pub ty: TypeExpr,
     pub span: Span,
+    /// `///` lines written above the field (since 1.6, RFC 0022).
+    pub doc_comments: Vec<String>,
 }
 
 /// Enum declaration
@@ -342,6 +344,8 @@ pub struct Variant {
     pub name: String,
     pub fields: Option<Vec<TypeExpr>>,
     pub span: Span,
+    /// `///` lines written above the variant (since 1.6, RFC 0022).
+    pub doc_comments: Vec<String>,
 }
 
 /// Constant declaration
@@ -359,6 +363,9 @@ pub struct ConstDecl {
 pub struct OpaqueDecl {
     pub name: String,
     pub span: Span,
+    /// `///` lines written above the declaration (since 1.6, RFC 0022;
+    /// before, `///` was kept only on top-level items).
+    pub doc_comments: Vec<String>,
 }
 
 /// Extern block
@@ -392,6 +399,9 @@ pub struct FnProto {
     pub variadic: bool,
     pub return_type: TypeExpr,
     pub span: Span,
+    /// `///` lines written above the prototype: a trait method's, or since
+    /// 1.6 (RFC 0022) an `extern` function's.
+    pub doc_comments: Vec<String>,
 }
 
 /// Representation attribute

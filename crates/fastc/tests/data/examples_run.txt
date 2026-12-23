@@ -85,6 +85,7 @@ examples/templates/out_param.fc exit=0 stdout=0:cbf29ce484222325
 examples/templates/parser.fc exit=0 stdout=0:cbf29ce484222325
 examples/templates/state_machine.fc exit=0 stdout=0:cbf29ce484222325
 examples/time_cap_demo.fc exit=0 stdout=0:cbf29ce484222325
+examples/tokenizer_1_6.fc exit=9 stdout=40:f8528dd0f24b64c5
 examples/traits.fc exit=42 stdout=0:cbf29ce484222325
 examples/tutorials/01_hello_world.fc exit=0 stdout=0:cbf29ce484222325
 examples/tutorials/02_variables.fc exit=52 stdout=0:cbf29ce484222325

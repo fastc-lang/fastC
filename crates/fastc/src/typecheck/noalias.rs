@@ -21,8 +21,9 @@
 //! - **Kinds** are type-directed: a value whose type contains an `mref`
 //!   (or a type parameter, or a type the pass can't see) can write
 //!   through what it reaches; anything else only reads. Slices and raw
-//!   pointers are outside the rule (slices only ever view static data or
-//!   memory from `unsafe` code; raw pointers need `unsafe`).
+//!   pointers are outside the rule (slices view static data, memory from
+//!   `unsafe` code, or, since RFC 0022, an array through `at(a, lo..hi)`,
+//!   which is a shared loan of the array; raw pointers need `unsafe`).
 //!
 //! The rule:
 //!
@@ -394,6 +395,16 @@ fn names_in_expr(e: &Expr, out: &mut HashSet<String>) {
                 names_in_expr(&f.value, out);
             }
         }
+        Expr::ArrayLit { elems, .. } => {
+            for x in elems {
+                names_in_expr(x, out);
+            }
+        }
+        Expr::SubSlice { base, lo, hi, .. } => {
+            names_in_expr(base, out);
+            names_in_expr(lo, out);
+            names_in_expr(hi, out);
+        }
         Expr::Call { callee, args, .. } => {
             names_in_expr(callee, out);
             for a in args {
@@ -439,9 +450,10 @@ impl<'a, 'f> Walker<'a, 'f> {
                 self.writes_in(t, seen)
             }
             TypeExpr::Res(a, b) => self.writes_in(a, seen) || self.writes_in(b, seen),
-            // Outside the rule: slices view static data or memory from
-            // `unsafe` code, raw pointers need `unsafe`, and a function
-            // value captures nothing.
+            // Outside the rule: slices view static data, memory from
+            // `unsafe` code, or (since RFC 0022) an array, as a shared
+            // loan of it; raw pointers need `unsafe`, and a function value
+            // captures nothing.
             TypeExpr::Slice(_)
             | TypeExpr::Raw(_)
             | TypeExpr::Rawm(_)
@@ -1256,6 +1268,50 @@ impl<'a, 'f> Walker<'a, 'f> {
                 let mut out = Loans::new();
                 for (_, _, l) in parts {
                     out.extend(l);
+                }
+                out
+            }
+            Expr::ArrayLit { elems, .. } => {
+                let mut out = Loans::new();
+                for x in elems {
+                    out.extend(self.value(x));
+                }
+                out
+            }
+            // `at(s, lo..hi)` (RFC 0022) reaches what `s` reaches; of an
+            // array, the array itself: a borrow of it, like `addr`. A slice
+            // can't write in this rule (see `writes`), so the loan is
+            // shared, and a slice and an `mref` of one array can't be held
+            // or passed together.
+            Expr::SubSlice { base, lo, hi, span } => {
+                self.value(lo);
+                self.value(hi);
+                if let Some(TypeExpr::Slice(_)) = self.ty(base) {
+                    return self.value_raw(base);
+                }
+                let places = self.place(base);
+                let own = Family::Borrow(span.start, span.end);
+                let mut fresh = Vec::new();
+                let mut out = Loans::new();
+                for (root, path, fam) in &places {
+                    let loan = Loan {
+                        root: *root,
+                        path: path.clone(),
+                        family: fam.unwrap_or(own),
+                        mutable: false,
+                    };
+                    if fam.is_none() {
+                        fresh.push(loan.clone());
+                    }
+                    out.insert(loan);
+                }
+                if !fresh.is_empty() {
+                    let text = self.text(e);
+                    self.fresh.push(Fresh {
+                        loans: fresh,
+                        span: span.clone(),
+                        text,
+                    });
                 }
                 out
             }

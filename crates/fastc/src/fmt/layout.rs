@@ -166,6 +166,9 @@ impl Layout {
                         LitValue::Int(n)
                     }
                     Token::FloatLit(f) => LitValue::Float(f),
+                    // A character literal is an integer literal spelled as
+                    // a character (RFC 0022): its spelling is kept too.
+                    Token::CharLit(c) => LitValue::Int(i128::from(c)),
                     _ => return None,
                 };
                 Some(Literal {
@@ -209,7 +212,10 @@ impl Layout {
     }
 
     /// `///` lines directly before an item that stores doc comments
-    /// (fn, struct, enum, const, trait, impl) are printed from the AST.
+    /// (fn, struct, enum, const, trait, impl, opaque, and since 1.6 a
+    /// struct field, an enum variant, a method or an extern item, which
+    /// start with a name or one of those keywords) are printed from the
+    /// AST.
     /// Before any other item the parser discards them, so they stay free
     /// comments and are printed verbatim.
     fn own_doc_comments(all: &[Spanned<Token>], parsed: &[usize], owned: &mut HashSet<usize>) {
@@ -262,11 +268,14 @@ impl Layout {
                     | Token::Enum
                     | Token::Const
                     | Token::Trait
-                    | Token::Impl,
+                    | Token::Impl
+                    | Token::Opaque,
                 ) => true,
                 // `type Name = ...;` and, in a spec file, `spec fn`
-                // (contextual keywords).
-                Some(Token::Ident(w)) => w == "type" || w == "spec",
+                // (contextual keywords); a struct field or an enum variant
+                // (RFC 0022). The parser accepts `///` before a name
+                // nowhere else.
+                Some(Token::Ident(_)) => true,
                 _ => false,
             };
             if carries_docs {
@@ -373,6 +382,25 @@ impl Layout {
             .ok()?;
         let lit = &self.literals[i];
         (lit.value == value).then_some(lit.text.as_str())
+    }
+
+    /// The first literal with `value` in `scope` at or after `from`: its
+    /// index in source order and its spelling. Constant expressions are
+    /// printed in source order, so the printer walks them with this.
+    pub fn literal_from(
+        &self,
+        scope: &Span,
+        from: usize,
+        value: LitValue,
+    ) -> Option<(usize, &str)> {
+        let first = self
+            .literals
+            .partition_point(|l| l.start < scope.start.max(from));
+        self.literals[first..]
+            .iter()
+            .take_while(|l| l.start < scope.end)
+            .find(|l| l.value == value)
+            .map(|l| (l.start, l.text.as_str()))
     }
 
     /// The spelling of literals with `value` inside `scope`, if they all

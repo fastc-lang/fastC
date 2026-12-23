@@ -258,6 +258,11 @@ impl CFacts {
                     self.expr(e);
                 }
             }
+            CExpr::InitList(items) => {
+                for e in items {
+                    self.expr(e);
+                }
+            }
             CExpr::IntLit(_)
             | CExpr::FloatLit(_)
             | CExpr::BoolLit(_)

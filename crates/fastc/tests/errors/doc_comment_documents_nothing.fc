@@ -1,0 +1,5 @@
+enum Kind {
+    Word,
+    Number,
+    /// Punctuation.
+}

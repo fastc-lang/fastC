@@ -636,6 +636,80 @@ pub fn render_alias(decl: &TypeAliasDecl) -> String {
     s.trim_end().to_string()
 }
 
+/// Hover markdown for a struct field or an enum variant declared in
+/// `items` (since 1.6, with its `///` doc comment, RFC 0022): `w` names
+/// a variant `E_V`, or a field, read after a `.` or written in its
+/// struct's declaration.
+pub fn render_member(items: &[Item], content: &str, w: &WordAt) -> Option<String> {
+    fn walk<'a>(items: &'a [Item], out: &mut Vec<&'a Item>) {
+        for item in items {
+            match item {
+                Item::Mod(m) => walk(m.body.as_deref().unwrap_or(&[]), out),
+                other => out.push(other),
+            }
+        }
+    }
+    let mut all = Vec::new();
+    walk(items, &mut all);
+    let mut structs = Vec::new();
+    let mut enums = Vec::new();
+    for item in all {
+        match item {
+            Item::Struct(s) => structs.push(s),
+            Item::Enum(e) => enums.push(e),
+            Item::Extern(b) => {
+                for x in &b.items {
+                    match x {
+                        fastc::ast::ExternItem::Struct(s) => structs.push(s),
+                        fastc::ast::ExternItem::Enum(e) => enums.push(e),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let docs = |s: &mut String, d: &[String]| {
+        if !d.is_empty() {
+            let _ = write!(s, "\n\n{}", d.join("\n"));
+        }
+    };
+    for e in &enums {
+        for v in &e.variants {
+            if w.word == format!("{}_{}", e.name, v.name)
+                || (w.word == v.name && (v.span.start..v.span.end).contains(&w.offset))
+            {
+                let mut s = format!("```fastc\nenum {} {{ {}", e.name, v.name);
+                if let Some(fields) = &v.fields {
+                    let tys: Vec<String> = fields.iter().map(fastc::fmt::type_to_source).collect();
+                    let _ = write!(s, "({})", tys.join(", "));
+                }
+                s.push_str(" }\n```");
+                docs(&mut s, &v.doc_comments);
+                return Some(s);
+            }
+        }
+    }
+    let after_dot = content[..w.offset.min(content.len())].ends_with('.');
+    for st in &structs {
+        let in_decl = (st.span.start..st.span.end).contains(&w.offset);
+        if !(after_dot || in_decl) {
+            continue;
+        }
+        if let Some(f) = st.fields.iter().find(|f| f.name == w.word) {
+            let mut s = format!(
+                "```fastc\nstruct {} {{ {}: {} }}\n```",
+                st.name,
+                f.name,
+                fastc::fmt::type_to_source(&f.ty)
+            );
+            docs(&mut s, &f.doc_comments);
+            return Some(s);
+        }
+    }
+    None
+}
+
 fn stdlib() -> &'static fastc::stdlib_doc::Stdlib {
     static LIB: OnceLock<fastc::stdlib_doc::Stdlib> = OnceLock::new();
     LIB.get_or_init(fastc::stdlib_doc::stdlib)
@@ -666,6 +740,33 @@ mod tests {
         assert_eq!(w.qualified, "fs::read_bytes");
         assert!(w.called);
         assert!(word_at(src, Position::new(3, 0)).is_none());
+    }
+
+    /// RFC 0022: a field's and a variant's `///` comment on hover.
+    #[test]
+    fn hover_shows_the_doc_comment_of_a_field_and_a_variant() {
+        let src = "/// A token.\nstruct Token {\n    /// Byte offset of its first byte.\n    start: usize,\n}\n\nenum Kind {\n    /// A run of letters.\n    Word,\n}\n\nfn f(t: Token) -> usize {\n    let k = Kind_Word;\n    return t.start;\n}\n";
+        let file = parse(src, "t.fc").expect("parses");
+        // `t.start` in the body.
+        let line = 13;
+        let col = src.lines().nth(line).unwrap().find("start").unwrap() as u32;
+        let w = word_at(src, Position::new(line as u32, col)).unwrap();
+        let text = render_member(&file.items, src, &w).expect("a field hover");
+        assert!(text.contains("struct Token { start: usize }"), "{}", text);
+        assert!(text.contains("Byte offset of its first byte."), "{}", text);
+        // `Kind_Word`.
+        let line = 12;
+        let col = src.lines().nth(line).unwrap().find("Kind_Word").unwrap() as u32;
+        let w = word_at(src, Position::new(line as u32, col + 2)).unwrap();
+        let text = render_member(&file.items, src, &w).expect("a variant hover");
+        assert!(text.contains("enum Kind { Word }"), "{}", text);
+        assert!(text.contains("A run of letters."), "{}", text);
+        // A local named like a field is not a field.
+        let src2 =
+            "struct P {\n    x: i32,\n}\n\nfn g() -> i32 {\n    let x = 1;\n    return x;\n}\n";
+        let file2 = parse(src2, "t.fc").unwrap();
+        let w = word_at(src2, Position::new(6, 11)).unwrap();
+        assert!(render_member(&file2.items, src2, &w).is_none());
     }
 
     #[test]

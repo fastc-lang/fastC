@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`\\u{D800}` is a surrogate, not a Unicode scalar value", span: 36..46, src: "fn first_half() -> u32 {\n    return '\\u{D800}';\n}\n", hint: Some("a character literal is one character or one escape (\\n, \\r, \\t, \\0, \\\\, \\', \\\" and \\u{...} (1 to 6 hex digits)) between single quotes, such as `'a'` or `'\\n'`; a surrogate or any other value is written as an integer (`0xD800`)"), file: None }

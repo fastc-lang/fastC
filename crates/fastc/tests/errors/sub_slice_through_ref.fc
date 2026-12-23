@@ -1,0 +1,3 @@
+fn head(a: ref(arr(u8, 8))) -> slice(u8) {
+    return at(deref(a), 0..4);
+}

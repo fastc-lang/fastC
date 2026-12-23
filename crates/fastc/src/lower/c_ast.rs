@@ -269,6 +269,9 @@ pub enum CExpr {
         ty: CType,
         fields: Vec<(String, CExpr)>,
     },
+    /// `{a, b, c}`: the initializer of an array (RFC 0022), only as a
+    /// declaration's initializer.
+    InitList(Vec<CExpr>),
 }
 
 /// C binary operators

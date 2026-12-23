@@ -984,6 +984,14 @@ impl Lower {
             ast::Expr::UnwrapOr { value, default, .. } => {
                 self.has_side_effects(value) || self.has_side_effects(default)
             }
+            ast::Expr::SubSlice { base, lo, hi, .. } => {
+                self.has_side_effects(base)
+                    || self.has_side_effects(lo)
+                    || self.has_side_effects(hi)
+            }
+            // Lowered into a fresh temporary, its elements' calls first,
+            // in order: the value itself is a plain name.
+            ast::Expr::ArrayLit { .. } => false,
             _ => false,
         }
     }
@@ -1352,6 +1360,23 @@ impl Lower {
                 | CType::Array(inner, _) => *inner,
                 _ => CType::Void,
             },
+            // `at(s, lo..hi)` (RFC 0022): a slice of the elements.
+            ast::Expr::SubSlice { base, .. } => match self.infer_expr_type(base) {
+                CType::Slice(inner) | CType::Array(inner, _) => CType::Slice(inner),
+                _ => CType::Void,
+            },
+            // `[a, b]` / `[v; N]` (RFC 0022): typechecking made every
+            // element the element type (literals are cast to it).
+            ast::Expr::ArrayLit { elems, count, .. } => {
+                let elem = elems
+                    .first()
+                    .map_or(CType::Void, |e| self.infer_expr_type(e));
+                let n = match count {
+                    Some(n) => self.eval_const_size(n),
+                    None => elems.len(),
+                };
+                CType::Array(Box::new(elem), n)
+            }
             ast::Expr::Deref { operand, .. } => match self.infer_expr_type(operand) {
                 CType::Ptr(inner) | CType::ConstPtr(inner) => *inner,
                 _ => CType::Void,
@@ -1784,6 +1809,11 @@ impl Lower {
             CExpr::Compound { ty, fields, .. } => {
                 self.collect_types_from_type(ty);
                 for (_, val) in fields {
+                    self.collect_types_from_expr(val);
+                }
+            }
+            CExpr::InitList(items) => {
+                for val in items {
                     self.collect_types_from_expr(val);
                 }
             }
@@ -3289,6 +3319,22 @@ impl Lower {
                     .map(|(arg, (c_arg, arg_pre))| (arg, c_arg, arg_pre))
                     .collect();
                 let mut c_args = self.sequence_operands(operands, pre_stmts);
+                // A constant table passed by value: the callee copies it on
+                // entry and never writes through its argument, so the
+                // `const` of the C array is cast away (RFC 0022).
+                for (i, (arg, c_arg)) in args.iter().zip(c_args.iter_mut()).enumerate() {
+                    if let (Some(CType::Array(elem, _)), ast::Expr::Ident { name, .. }) =
+                        (param_types.get(i), arg)
+                        && !self.var_types.contains_key(name)
+                        && self.lookup_const(name, &self.module_path).is_some()
+                    {
+                        let inner = std::mem::replace(c_arg, CExpr::IntLit(String::new()));
+                        *c_arg = CExpr::Cast {
+                            ty: CType::Ptr(elem.clone()),
+                            expr: Box::new(inner),
+                        };
+                    }
+                }
 
                 // Arguments passed through a C `...` (#181): cast each to
                 // the type C's default argument promotions give it, spelled
@@ -3765,6 +3811,14 @@ impl Lower {
                 ..
             } => self.lower_quant(*kind, var, lo, hi, body, pre_stmts),
 
+            ast::Expr::ArrayLit { elems, count, .. } => {
+                let ty = self.infer_expr_type(expr);
+                self.lower_array_lit(elems, count.is_some(), ty, pre_stmts)
+            }
+            ast::Expr::SubSlice { base, lo, hi, span } => {
+                self.lower_sub_slice(base, lo, hi, span, pre_stmts)
+            }
+
             _ => {
                 // TODO: Handle other expressions
                 CExpr::Ident("/* TODO */".to_string())
@@ -4004,6 +4058,11 @@ impl Lower {
             ast::ConstExpr::FloatLit(n) => CExpr::FloatLit(format!("{:?}", n)),
             ast::ConstExpr::BoolLit(b) => CExpr::BoolLit(*b),
             ast::ConstExpr::Ident(name) => match self.lookup_const(name, path) {
+                // A table named in another table: its initializer list (C
+                // can't cast to an array type).
+                Some(info) if depth < 64 && matches!(info.ty, CType::Array(..)) => {
+                    self.lower_const_expr_in(&info.value, &info.ty, &info.module_path, depth + 1)
+                }
                 Some(info) if depth < 64 => CExpr::Cast {
                     ty: info.ty.clone(),
                     expr: Box::new(CExpr::Paren(Box::new(self.lower_const_expr_in(
@@ -4065,6 +4124,25 @@ impl Lower {
                 expr: Box::new(CExpr::StringLit(s.clone())),
             },
             ast::ConstExpr::Bytes(s) => self.bytes_slice(s),
+            // A constant table (RFC 0022): a C initializer list, each
+            // element at the element type.
+            ast::ConstExpr::Array { elems, count } => {
+                let elem_ty = match &ty {
+                    CType::Array(t, _) => (**t).clone(),
+                    _ => CType::Void,
+                };
+                match count {
+                    Some(n) => {
+                        let n = self.eval_const_size(n);
+                        let v = elems
+                            .first()
+                            .map(|e| rec(e, &elem_ty))
+                            .unwrap_or(CExpr::IntLit("0".to_string()));
+                        CExpr::InitList(vec![v; n])
+                    }
+                    None => CExpr::InitList(elems.iter().map(|e| rec(e, &elem_ty)).collect()),
+                }
+            }
         }
     }
 
@@ -4218,6 +4296,260 @@ impl Lower {
         )
     }
 
+    /// An array literal (RFC 0022) of C type `ty` (`T[N]`), as a fresh
+    /// local array: `T tmp[N] = {a, b};` when no element calls a function
+    /// or is itself an array, else declared and filled element by element
+    /// in order (C leaves the evaluation order of an initializer list
+    /// unspecified). `[v; N]` evaluates `v` once.
+    fn lower_array_lit(
+        &mut self,
+        elems: &[ast::Expr],
+        repeat: bool,
+        ty: CType,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> CExpr {
+        let CType::Array(elem_ty, n) = ty.clone() else {
+            return CExpr::Ident("/* unknown array literal type */".to_string());
+        };
+        let tmp = self.fresh_temp();
+        self.var_types.insert(tmp.clone(), ty.clone());
+        let elem_is_array = matches!(*elem_ty, CType::Array(..));
+        // `tmp[index] = v;` (a copy for an array element).
+        let store = |index: CExpr, v: CExpr| {
+            let slot = CExpr::Index {
+                base: Box::new(CExpr::Ident(tmp.clone())),
+                index: Box::new(index),
+            };
+            if elem_is_array {
+                array_copy(slot, v, &elem_ty)
+            } else {
+                CStmt::Assign { lhs: slot, rhs: v }
+            }
+        };
+        if repeat {
+            let value = &elems[0];
+            let c = self.lower_expr_expecting(value, &elem_ty, pre_stmts);
+            if !elem_is_array && matches!(&c, CExpr::IntLit(v) if v == "0") {
+                pre_stmts.push(CStmt::VarDecl {
+                    name: tmp.clone(),
+                    ty,
+                    init: Some(CExpr::InitList(vec![CExpr::IntLit("0".to_string())])),
+                });
+                return CExpr::Ident(tmp);
+            }
+            let c = if elem_is_array {
+                c
+            } else {
+                self.capture_value(value, c, Some((*elem_ty).clone()), pre_stmts)
+            };
+            pre_stmts.push(CStmt::VarDecl {
+                name: tmp.clone(),
+                ty,
+                init: None,
+            });
+            // `size_t i = 0; while (i < N) { tmp[i] = v; i = i + 1; }`
+            let i = self.fresh_temp();
+            pre_stmts.push(CStmt::VarDecl {
+                name: i.clone(),
+                ty: CType::SizeT,
+                init: Some(CExpr::IntLit("0".to_string())),
+            });
+            pre_stmts.push(CStmt::While {
+                cond: CExpr::Binary {
+                    op: CBinOp::Lt,
+                    lhs: Box::new(CExpr::Ident(i.clone())),
+                    rhs: Box::new(CExpr::IntLit(n.to_string())),
+                },
+                body: vec![
+                    store(CExpr::Ident(i.clone()), c),
+                    CStmt::Assign {
+                        lhs: CExpr::Ident(i.clone()),
+                        rhs: CExpr::Binary {
+                            op: CBinOp::Add,
+                            lhs: Box::new(CExpr::Ident(i.clone())),
+                            rhs: Box::new(CExpr::IntLit("1".to_string())),
+                        },
+                    },
+                ],
+            });
+            return CExpr::Ident(tmp);
+        }
+        let mut lowered = Vec::with_capacity(elems.len());
+        let mut plain = !elem_is_array;
+        for e in elems {
+            let mut pre = Vec::new();
+            let c = self.lower_expr_expecting(e, &elem_ty, &mut pre);
+            if !pre.is_empty() || expr_calls_user_fn(&c) {
+                plain = false;
+            }
+            lowered.push((c, pre));
+        }
+        if plain {
+            pre_stmts.push(CStmt::VarDecl {
+                name: tmp.clone(),
+                ty,
+                init: Some(CExpr::InitList(
+                    lowered.into_iter().map(|(c, _)| c).collect(),
+                )),
+            });
+            return CExpr::Ident(tmp);
+        }
+        pre_stmts.push(CStmt::VarDecl {
+            name: tmp.clone(),
+            ty,
+            init: None,
+        });
+        for (i, (c, pre)) in lowered.into_iter().enumerate() {
+            pre_stmts.extend(pre);
+            pre_stmts.push(store(CExpr::IntLit(i.to_string()), c));
+        }
+        CExpr::Ident(tmp)
+    }
+
+    /// `at(base, lo..hi)` (RFC 0022): the slice `{ data + lo, hi - lo }`
+    /// over a slice or an array, after the check `lo <= hi <= len` (left
+    /// out when discharge proved it, as a bounds check).
+    fn lower_sub_slice(
+        &mut self,
+        base: &ast::Expr,
+        lo: &ast::Expr,
+        hi: &ast::Expr,
+        span: &ast::Span,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> CExpr {
+        let base_ty = self.infer_expr_type(base);
+        let (elem, len_detail) = match &base_ty {
+            CType::Slice(t) => ((**t).clone(), self.slice_len_detail(base)),
+            CType::Array(t, n) => ((**t).clone(), Some(format!("len {}", n))),
+            _ => return CExpr::Ident("/* unknown sub-slice base */".to_string()),
+        };
+        let checked = !self.in_unsafe
+            && !self.safety_check_removed(
+                crate::discharge::ObligationKind::Bounds,
+                span,
+                len_detail,
+            );
+        // The base, then `lo`, then `hi`, each evaluated once.
+        let mut base_pre = Vec::new();
+        let c_base = self.lower_expr(base, &mut base_pre);
+        // The elements' address: an array decays to it.
+        let (data, len) = match &base_ty {
+            CType::Array(_, n) => (c_base, CExpr::IntLit(n.to_string())),
+            _ => {
+                let c_base = if self.has_side_effects(base) || !self.is_stable(base) {
+                    self.capture_value(base, c_base, Some(base_ty.clone()), &mut base_pre)
+                } else {
+                    c_base
+                };
+                (
+                    CExpr::Field {
+                        base: Box::new(c_base.clone()),
+                        field: "data".to_string(),
+                    },
+                    CExpr::Field {
+                        base: Box::new(c_base),
+                        field: "len".to_string(),
+                    },
+                )
+            }
+        };
+        let data = match &base_ty {
+            CType::Array(..) if !self.is_stable(base) => {
+                let ptr = self.fresh_temp();
+                base_pre.push(CStmt::VarDecl {
+                    name: ptr.clone(),
+                    ty: CType::Ptr(Box::new(elem.clone())),
+                    init: Some(data),
+                });
+                CExpr::Ident(ptr)
+            }
+            _ => data,
+        };
+        let mut lo_pre = Vec::new();
+        let c_lo = self.lower_expr_expecting(lo, &CType::SizeT, &mut lo_pre);
+        let mut hi_pre = Vec::new();
+        let c_hi = self.lower_expr_expecting(hi, &CType::SizeT, &mut hi_pre);
+        pre_stmts.extend(base_pre);
+        let mut bounds =
+            self.sequence_operands(vec![(lo, c_lo, lo_pre), (hi, c_hi, hi_pre)], pre_stmts);
+        let c_hi = bounds.pop().unwrap_or(CExpr::IntLit("0".to_string()));
+        let c_lo = bounds.pop().unwrap_or(CExpr::IntLit("0".to_string()));
+        // Each bound is read twice (the check, the slice): a value a call
+        // could change is read once, into a temporary.
+        let c_lo = if self.is_stable(lo) && !self.has_side_effects(lo) {
+            c_lo
+        } else {
+            self.capture_value(lo, c_lo, Some(CType::SizeT), pre_stmts)
+        };
+        let c_hi = if self.is_stable(hi) && !self.has_side_effects(hi) {
+            c_hi
+        } else {
+            self.capture_value(hi, c_hi, Some(CType::SizeT), pre_stmts)
+        };
+        if checked {
+            // `if (lo > hi || hi > len) fc_trap();`, leaving out a
+            // comparison of a value with itself (`at(s, i..s.len)`), which
+            // can't fail and which C compilers warn about.
+            let same = |a: &CExpr, b: &CExpr| format!("{:?}", a) == format!("{:?}", b);
+            let mut parts = Vec::new();
+            let zero = |e: &CExpr| match e {
+                CExpr::IntLit(v) => v == "0",
+                CExpr::Cast { expr, .. } => matches!(&**expr, CExpr::IntLit(v) if v == "0"),
+                _ => false,
+            };
+            if !same(&c_lo, &c_hi) && !zero(&c_lo) {
+                parts.push(CExpr::Binary {
+                    op: CBinOp::Gt,
+                    lhs: Box::new(c_lo.clone()),
+                    rhs: Box::new(c_hi.clone()),
+                });
+            }
+            if !same(&c_hi, &len) {
+                parts.push(CExpr::Binary {
+                    op: CBinOp::Gt,
+                    lhs: Box::new(c_hi.clone()),
+                    rhs: Box::new(len),
+                });
+            }
+            let cond = parts.into_iter().reduce(|a, b| CExpr::Binary {
+                op: CBinOp::Or,
+                lhs: Box::new(a),
+                rhs: Box::new(b),
+            });
+            if let Some(cond) = cond {
+                pre_stmts.push(CStmt::If {
+                    cond,
+                    then: vec![CStmt::Expr(CExpr::Call {
+                        func: Box::new(CExpr::Ident("fc_trap".to_string())),
+                        args: vec![],
+                    })],
+                    else_: None,
+                });
+            }
+        }
+        CExpr::Compound {
+            ty: CType::Slice(Box::new(elem)),
+            fields: vec![
+                (
+                    "data".to_string(),
+                    CExpr::Binary {
+                        op: CBinOp::Add,
+                        lhs: Box::new(data),
+                        rhs: Box::new(c_lo.clone()),
+                    },
+                ),
+                (
+                    "len".to_string(),
+                    CExpr::Binary {
+                        op: CBinOp::Sub,
+                        lhs: Box::new(c_hi),
+                        rhs: Box::new(c_lo),
+                    },
+                ),
+            ],
+        }
+    }
+
     fn fresh_temp(&mut self) -> String {
         let name = format!("__tmp{}", self.temp_counter);
         self.temp_counter += 1;
@@ -4367,6 +4699,7 @@ fn expr_calls_user_fn(e: &CExpr) -> bool {
             CExpr::Index { base, index } => expr(base) || expr(index),
             CExpr::Cast { expr: e, .. } => expr(e),
             CExpr::Compound { fields, .. } => fields.iter().any(|(_, e)| expr(e)),
+            CExpr::InitList(items) => items.iter().any(expr),
             CExpr::IntLit(_)
             | CExpr::FloatLit(_)
             | CExpr::BoolLit(_)

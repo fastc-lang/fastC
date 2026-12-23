@@ -324,6 +324,16 @@ impl<'a> Evaluator<'a> {
                         self.unsure = true;
                     }
                 }
+                // The check of a sub-slice (RFC 0022): a goal placed before
+                // the statement, as for an index.
+                CheckGoal::SubRange { lo, hi, len, .. } => {
+                    let l = self.int(lo, env)?;
+                    let h = self.int(hi, env)?;
+                    let n = self.int(len, env)?;
+                    if l > h || h > n {
+                        self.unsure = true;
+                    }
+                }
                 // A check the C performs that VIR can't state.
                 CheckGoal::Unproven(_) => self.unsure = true,
             },

@@ -329,6 +329,17 @@ impl Parser<'_> {
                     span: start..end,
                 })
             }
+            // `'a'` is the integer literal 97 (RFC 0022).
+            Token::CharLit(c) => {
+                self.advance();
+                let end = self.previous_span().end;
+                Ok(Expr::IntLit {
+                    value: i128::from(c),
+                    span: start..end,
+                })
+            }
+            // `[a, b, c]` / `[v; N]`: an array literal (RFC 0022).
+            Token::LBracket => self.parse_array_literal(start),
             Token::FloatLit(n) => {
                 let raw = self.tokens[self.pos].span.clone();
                 let raw_str = self.text(&raw).unwrap_or_default().to_string();
@@ -412,7 +423,36 @@ impl Parser<'_> {
                 self.consume(&Token::LParen, "expected '(' after 'at'")?;
                 let base = self.parse_expr()?;
                 self.consume(&Token::Comma, "expected ',' in 'at'")?;
+                if self.check(&Token::DotDot) {
+                    return Err(CompileError::parse_with_hint(
+                        "a sub-slice range needs its start",
+                        self.current_span(),
+                        self.source,
+                        "write both ends: `at(s, 0..n)`",
+                    ));
+                }
                 let index = self.parse_expr()?;
+                // `at(s, lo..hi)`: a sub-slice (RFC 0022).
+                if self.check(&Token::DotDot) {
+                    self.advance();
+                    if self.check(&Token::RParen) {
+                        return Err(CompileError::parse_with_hint(
+                            "a sub-slice range needs its end",
+                            self.current_span(),
+                            self.source,
+                            "write both ends: `at(s, i..s.len)`",
+                        ));
+                    }
+                    let hi = self.parse_expr()?;
+                    self.consume(&Token::RParen, "expected ')'")?;
+                    let end = self.previous_span().end;
+                    return Ok(Expr::SubSlice {
+                        base: Box::new(base),
+                        lo: Box::new(index),
+                        hi: Box::new(hi),
+                        span: start..end,
+                    });
+                }
                 self.consume(&Token::RParen, "expected ')'")?;
                 let end = self.previous_span().end;
                 Ok(Expr::At {
@@ -707,6 +747,47 @@ impl Parser<'_> {
         }
     }
 
+    /// An array literal at `[` (RFC 0022): `[a, b, c]` (a trailing comma
+    /// allowed) or `[v; N]` with `N` a constant expression.
+    fn parse_array_literal(&mut self, start: usize) -> Result<Expr, CompileError> {
+        self.advance(); // `[`
+        if self.check(&Token::RBracket) {
+            return Err(CompileError::parse_with_hint(
+                "an array literal needs at least one element",
+                start..self.current_span().end,
+                self.source,
+                "an `arr(T, N)` has `N >= 1` elements: write them, `[0, 0]`, or `[0; N]`",
+            ));
+        }
+        let first = self.parse_expr()?;
+        if self.check(&Token::Semi) {
+            self.advance();
+            let count = self.parse_const_expr()?;
+            self.consume(&Token::RBracket, "expected ']' after the array length")?;
+            let end = self.previous_span().end;
+            return Ok(Expr::ArrayLit {
+                elems: vec![first],
+                count: Some(Box::new(count)),
+                span: start..end,
+            });
+        }
+        let mut elems = vec![first];
+        while self.check(&Token::Comma) {
+            self.advance();
+            if self.check(&Token::RBracket) {
+                break;
+            }
+            elems.push(self.parse_expr()?);
+        }
+        self.consume(&Token::RBracket, "expected ',' or ']' in an array literal")?;
+        let end = self.previous_span().end;
+        Ok(Expr::ArrayLit {
+            elems,
+            count: None,
+            span: start..end,
+        })
+    }
+
     /// At `forall ( name in` or `exists ( name in`: a bounded quantifier.
     fn starts_quantifier(&self, word: &str) -> bool {
         matches!(word, "forall" | "exists")
@@ -814,6 +895,10 @@ impl Parser<'_> {
                     break;
                 }
                 self.advance();
+                // A trailing comma (since 1.6, RFC 0022).
+                if self.check(&crate::lexer::Token::Or) {
+                    break;
+                }
             }
         }
         self.consume(

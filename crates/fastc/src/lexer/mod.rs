@@ -53,6 +53,21 @@ impl Iterator for Lexer<'_> {
                 if let Some(message) = token::string_literal_error(slice) {
                     return Some(Spanned::new(Token::InvalidString(message), span));
                 }
+                // A character literal that spells no code point, or a
+                // lone `'` (RFC 0022): the parser reports it.
+                if slice == "'" && self.inner.remainder().starts_with('\'') {
+                    self.inner.bump(1);
+                    return Some(Spanned::new(
+                        Token::InvalidChar("an empty character literal `''`".to_string()),
+                        self.inner.span(),
+                    ));
+                }
+                if slice.starts_with('\'') {
+                    let message = token::char_literal_value(slice)
+                        .err()
+                        .unwrap_or_else(|| "invalid character literal".to_string());
+                    return Some(Spanned::new(Token::InvalidChar(message), span));
+                }
                 // Skip invalid tokens and continue
                 // In a real implementation we'd report errors
                 Some(Spanned::new(Token::Ident(slice.to_string()), span))
@@ -84,6 +99,38 @@ mod tests {
             let tokens: Vec<_> = Lexer::new(src).map(|t| t.node).collect();
             match &tokens[0] {
                 Token::InvalidString(m) => assert!(m.contains(bad), "{src}: {m}"),
+                other => panic!("{src}: {other:?}"),
+            }
+        }
+    }
+
+    /// RFC 0022: a character literal is its code point; anything else
+    /// is an `InvalidChar` token saying why.
+    #[test]
+    fn char_literals() {
+        let tokens: Vec<_> =
+            Lexer::new(r#"'a' '\n' '\'' '\\' '\u{E9}' '\u{10FFFF}' 'é' '€' '\0' '\t' '\r' '\"'"#)
+                .map(|t| t.node)
+                .collect();
+        let want = [
+            0x61, 0x0A, 0x27, 0x5C, 0xE9, 0x10FFFF, 0xE9, 0x20AC, 0, 9, 13, 0x22,
+        ];
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(tokens[i], Token::CharLit(*w), "literal {i}");
+        }
+        for (src, why) in [
+            ("''", "empty"),
+            ("'ab'", "one character"),
+            (r"'\q'", "unknown escape"),
+            (r"'\u{D800}'", "surrogate"),
+            (r"'\u{110000}'", "above U+10FFFF"),
+            (r"'\u{}'", "hex digits"),
+            (r"'\u41'", "\\u{...}"),
+            ("'a", "no closing"),
+        ] {
+            let tokens: Vec<_> = Lexer::new(src).map(|t| t.node).collect();
+            match &tokens[0] {
+                Token::InvalidChar(m) => assert!(m.contains(why), "{src}: {m}"),
                 other => panic!("{src}: {other:?}"),
             }
         }

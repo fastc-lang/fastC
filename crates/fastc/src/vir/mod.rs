@@ -447,6 +447,15 @@ pub enum CheckGoal {
         /// `slice s` for the slice named `s`.
         of: String,
     },
+    /// `lo <= hi <= len`, the check of a sub-slice `at(s, lo..hi)` (RFC
+    /// 0022). `lo`, `hi` and `len` are `usize`s, compared unsigned as the
+    /// C does; `of` is as for `InRange`.
+    SubRange {
+        lo: Expr,
+        hi: Expr,
+        len: Expr,
+        of: String,
+    },
     /// A check the C performs that VIR can't state (an index into a slice
     /// whose length it doesn't know, or an index it doesn't model): never
     /// proven, listed so the report covers every check (#168). Also marks

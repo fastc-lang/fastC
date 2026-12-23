@@ -100,10 +100,10 @@ fn_decl         ::= "fn" IDENT [ type_params ]
                     "(" [ param_list ] ")" [ "->" type ] block
                                          (* "-> type" optional for void since 1.6 *)
 
-param_list      ::= param { "," param }
+param_list      ::= param { "," param } [ "," ]            (* trailing "," since 1.6 *)
 param           ::= IDENT ":" type
 
-type_params     ::= "[" type_param { "," type_param } "]"
+type_params     ::= "[" type_param { "," type_param } [ "," ] "]"
 type_param      ::= IDENT [ ":" IDENT { "+" IDENT } ]      (* trait bounds *)
 
 block           ::= "{" { statement } "}"
@@ -154,10 +154,11 @@ repr_attr       ::= "@repr" "(" ( "C" | "i8" | "u8" | "i16" | "u16"
                                 | "i32" | "u32" | "i64" | "u64" ) ")"
 
 struct_decl     ::= "struct" IDENT [ type_params ] "{" [ field { "," field } [ "," ] ] "}"
-field           ::= IDENT ":" type
+field           ::= { DOC_COMMENT } IDENT ":" type          (* "///" since 1.6 *)
 
 enum_decl       ::= "enum" IDENT "{" [ variant { "," variant } [ "," ] ] "}"
-variant         ::= IDENT [ "(" type { "," type } ")" ]         (* payload since 1.6 *)
+variant         ::= { DOC_COMMENT } IDENT [ "(" [ type { "," type } [ "," ] ] ")" ]
+                                     (* payload and "///" since 1.6 *)
 
 type_alias      ::= "type" IDENT "=" type [ "where" expr ] ";"   (* since 1.2 *)
 
@@ -165,6 +166,14 @@ const_decl      ::= "const" IDENT ":" type "=" const_expr ";"
 
 opaque_decl     ::= "opaque" IDENT ";"
 ```
+
+Since 1.6 ([RFC 0022](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0022-syntax-for-self-hosting.md))
+`///` lines document a struct field or an enum variant (as well as trait
+and impl methods and the items of an `extern` block); `///` followed by no
+field, variant or item before the closing `}` is an error. A `const` of
+type `arr(T, N)` is a *constant table*: its value is an array literal of
+constants, and it is read-only (no assignment to its elements, no
+`addrm`, no sub-slice).
 
 `type` and `where` are contextual keywords. A `type` alias with `where` is a
 [refinement type](../language/refinements.md); `self` in the predicate is
@@ -178,9 +187,9 @@ without payloads takes `@repr`. See
 ### Traits and impls
 
 ```text
-trait_decl      ::= "trait" IDENT "{" { [ "unsafe" ] fn_proto } "}"
+trait_decl      ::= "trait" IDENT "{" { { DOC_COMMENT } [ "unsafe" ] fn_proto } "}"
 
-impl_block      ::= "impl" type_name [ "for" type_name ] "{" { [ "unsafe" ] { fn_annotation } fn_decl } "}"
+impl_block      ::= "impl" type_name [ "for" type_name ] "{" { { DOC_COMMENT } [ "unsafe" ] { fn_annotation } fn_decl } "}"
 
 type_name       ::= IDENT | primitive_type
 
@@ -200,7 +209,8 @@ implements trait `Tr`. A method's first parameter is `self: ref(Self)` or
 ```text
 extern_block    ::= "extern" STRING_LIT "{" { extern_item } "}"
 
-extern_item     ::= [ "unsafe" ] extern_fn_proto
+extern_item     ::= { DOC_COMMENT } extern_entry           (* "///" since 1.6 *)
+extern_entry    ::= [ "unsafe" ] extern_fn_proto
                   | [ repr_attr ] struct_decl
                   | [ repr_attr ] enum_decl
                   | opaque_decl
@@ -342,7 +352,9 @@ unary           ::= ( "-" | "!" | "~" ) unary
 postfix         ::= primary { "(" [ expr { "," expr } [ "," ] ] ")"   (* call *)
                             | "." IDENT }                             (* field, method *)
 
-primary         ::= INT_LIT | FLOAT_LIT | "true" | "false"
+primary         ::= INT_LIT | FLOAT_LIT | CHAR_LIT | "true" | "false"   (* CHAR_LIT since 1.6 *)
+                  | "[" expr { "," expr } [ "," ] "]"                  (* array literal, since 1.6 *)
+                  | "[" expr ";" const_expr "]"                        (* since 1.6 *)
                   | path
                   | path "{" [ IDENT ":" expr { "," IDENT ":" expr } [ "," ] ] "}"
                                                                       (* struct literal *)
@@ -352,13 +364,15 @@ primary         ::= INT_LIT | FLOAT_LIT | "true" | "false"
 
 path            ::= IDENT { "::" IDENT }
 
-closure         ::= "|" [ param_list ] "|" [ "->" type ] block
+closure         ::= "|" [ param_list ] "|" [ "->" type ] block   (* trailing "," since 1.6 *)
                   | "||" [ "->" type ] block       (* "-> type" optional for void since 1.6 *)
 
 builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
                   | "addrm" "(" expr ")"           (* mref(T) to a place *)
                   | "deref" "(" expr ")"
                   | "at" "(" expr "," expr ")"     (* bounds-checked index; also a place *)
+                  | "at" "(" expr "," expr ".." expr ")"
+                                                   (* sub-slice, since 1.6 *)
                   | "cast" "(" type "," expr ")"
                   | "sizeof" "(" type ")"
                   | "cstr" "(" STRING_LIT ")"      (* NUL-terminated raw(u8) *)
@@ -380,7 +394,9 @@ quantifier      ::= ( "forall" | "exists" ) "(" IDENT "in" expr ".." expr "," ex
 
 const_expr      ::= const_unary [ binary_op const_unary ]
 const_unary     ::= ( "-" | "!" | "~" ) const_unary | const_primary
-const_primary   ::= INT_LIT | FLOAT_LIT | "true" | "false" | IDENT
+const_primary   ::= INT_LIT | FLOAT_LIT | CHAR_LIT | "true" | "false" | IDENT
+                  | "[" const_expr { "," const_expr } [ "," ] "]"      (* table, since 1.6 *)
+                  | "[" const_expr ";" const_expr "]"
                   | "(" const_expr ")"
                   | "cast" "(" type "," const_expr ")"
                   | "cstr" "(" STRING_LIT ")"
@@ -397,6 +413,17 @@ spec file); see [Contracts](../language/contracts.md#bounded-quantifiers).
 Neither `forall`, `exists` nor `in` is a keyword: the form is recognised
 by `forall (` or `exists (` followed by a name and `in`, so a function
 named `exists` is still called as `exists(x)`.
+
+An array literal (since 1.6, RFC 0022) is an `arr(T, N)`: `[a, b, c]`
+has `N = 3`, and `[v; N]` holds `N` copies of `v` (evaluated once; `N` a
+constant, at least 1). When the context fixes an array type the elements
+are checked against its `T` and there must be exactly `N` of them;
+otherwise `T` is the first element's type. There is no empty array
+literal, and none in a contract clause. `at(s, lo..hi)` (since 1.6) is the
+`slice(T)` of the elements `lo` to `hi - 1` of a slice or an array place;
+`lo` and `hi` are `usize`, and it traps unless `lo <= hi <= len`, like an
+index, unless the verifier proves it. See
+[Arrays and Slices](../language/arrays-slices.md).
 
 A method call `x.m(args)` is a field access followed by a call. A bare
 string literal is not an expression: wrap it in `cstr(...)` or
@@ -416,7 +443,7 @@ type            ::= primitive_type
                   | "opt" "(" type ")"
                   | "res" "(" type "," type ")"
                   | [ "unsafe" ] "fn" "(" [ type { "," type } ] ")" "->" type
-                  | IDENT [ "[" type { "," type } "]" ]     (* named, or generic instance *)
+                  | IDENT [ "[" type { "," type } [ "," ] "]" ]   (* named, or generic instance *)
 
 primitive_type  ::= "i8" | "i16" | "i32" | "i64" | "isize"
                   | "u8" | "u16" | "u32" | "u64" | "usize"
@@ -465,6 +492,11 @@ FLOAT_LIT       ::= [0-9][0-9_]* "." [0-9][0-9_]* [ ( "e" | "E" ) [ "+" | "-" ] 
 
 STRING_LIT      ::= '"' { any character except '"' and '\' | '\' any character } '"'
 
+CHAR_LIT        ::= "'" ( any character except "'", "\" and a line break | char_escape ) "'"
+                                                   (* since 1.6 *)
+char_escape     ::= "\n" | "\r" | "\t" | "\0" | "\\" | "\'" | '\"'
+                  | "\u{" hex_digit [ hex_digit ... up to 6 ] "}"
+
 COMMENT         ::= "//" { any } NEWLINE
                   | "/*" { any } "*/"
 DOC_COMMENT     ::= "///" { any } NEWLINE          (* attaches to the next item *)
@@ -479,8 +511,16 @@ arguments fix its type), a struct field, the other
 operand of a binary operator), and a float literal `f32` where `f32` is
 expected; a literal that does not fit is an error. Elsewhere other types
 need `cast(T, ...)`. Inside a contract clause an integer literal takes the
-type of the other operand. There are no character
-literals, array literals or `c"..."` strings.
+type of the other operand. There are no `c"..."` strings.
+
+A character literal (since 1.6, [RFC 0022](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0022-syntax-for-self-hosting.md))
+is an integer literal spelled as a character: `'a'` is 97, `'\n'` is 10,
+`'é'` and `'\u{E9}'` are 233. It is typed like any integer literal (the
+context's integer type, an error when the value does not fit it, `i32`
+with nothing to fix it). `'\u{...}'` must be a Unicode scalar value (not a
+surrogate, at most `10FFFF`); `''`, two characters and any other escape
+are errors. A trailing `,` is accepted in every comma-separated list except
+the fixed-arity builtins (`at`, `cast`, ...) and after a variadic `...`.
 
 ### Keywords
 
@@ -509,10 +549,11 @@ next token is a primitive type or one of `raw`, `rawm`, `ref`, `mref`, `own`,
 and `null(rawm(T))`. With an identifier, `null(x)` is an ordinary call.
 
 `...` is a token only at the end of an extern prototype's
-parameters. `..` (since 1.6) is a token only in a quantifier's range,
-and `forall`, `exists` and `in` are contextual there too. `is(e, V)` is the variant test unless the program defines a
-function named `is` (since 1.6). `=>` (since 1.6) separates a match
-arm's pattern from its block.
+parameters. `..` (since 1.6) is a token only in a quantifier's range
+and in a sub-slice `at(s, lo..hi)`, and `forall`, `exists` and `in` are
+contextual there too. `is(e, V)` is the variant test unless the program
+defines a function named `is` (since 1.6). `=>` (since 1.6) separates a
+match arm's pattern from its block.
 
 Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 

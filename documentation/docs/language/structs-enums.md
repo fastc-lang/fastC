@@ -21,6 +21,26 @@ struct Rectangle {
 }
 ```
 
+### Documenting fields
+
+*Since 1.6.* A `///` doc comment documents the field below it, as it
+documents an item. `fastc fmt` keeps it with the field, and the language
+server shows it when you hover the field:
+
+```fastc
+/// A token of the tokenizer.
+struct Token {
+    /// The token's kind.
+    kind: u8,
+    /// Byte offset of its first byte.
+    start: usize,
+}
+```
+
+`///` with no field after it, before the closing `}`, is an error; write
+`//` for a comment that documents nothing. Enum variants, trait and impl
+methods and the items of an `extern` block take `///` the same way.
+
 ### Creating Instances
 
 Use struct literals. Every field must be given:
@@ -129,6 +149,17 @@ enum Direction {
     South,
     East,
     West,
+}
+```
+
+A variant can be documented with `///` (since 1.6):
+
+```fastc
+enum Kind {
+    /// A run of letters.
+    Word,
+    /// A run of digits.
+    Number,
 }
 ```
 

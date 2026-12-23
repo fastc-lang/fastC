@@ -91,6 +91,11 @@ fn expr_idents(e: &CExpr, out: &mut HashSet<String>) {
                 expr_idents(e, out);
             }
         }
+        CExpr::InitList(items) => {
+            for e in items {
+                expr_idents(e, out);
+            }
+        }
         CExpr::IntLit(_)
         | CExpr::FloatLit(_)
         | CExpr::BoolLit(_)

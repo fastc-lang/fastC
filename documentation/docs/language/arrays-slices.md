@@ -1,9 +1,11 @@
 # Arrays and Slices
 
 fastC has two built-in sequence types: fixed-size arrays, `arr(T, N)`,
-and slices, `slice(T)`, a pointer plus a length. Neither has a literal
-syntax (`[1, 2, 3]` does not parse). For a collection built in fastC
-code, use `Vec[T]` from the prelude:
+and slices, `slice(T)`, a pointer plus a length. Since 1.6 an array has a
+literal, `[1, 2, 3]` or `[0; 64]`, a `const` can hold a read-only table,
+and `at(s, lo..hi)` is a slice of part of a slice or an array
+([RFC 0022](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0022-syntax-for-self-hosting.md)).
+For a collection that grows, use `Vec[T]` from the prelude:
 
 <!-- doc-test: fragment -->
 ```fastc
@@ -26,14 +28,97 @@ them to describe its buffer. The same holds for `HashMap` and
 
 Arrays have a fixed size known at compile time. The type is `arr(T, N)`.
 
-### Where arrays come from
+### Array literals
 
-There is no array literal, and a `let` must have an initialiser, so a
-local array can't be declared from scratch. Array values come from
-parameters, struct fields and copies of other arrays; memory for them
-comes from C or from `mem::alloc` in `unsafe` code. This makes arrays
-mostly useful for fixed-layout data such as struct fields and C
-buffers.
+*Since 1.6.* `[a, b, c]` is an array of three elements, and `[v; N]` an
+array of `N` copies of `v` (evaluated once; `N` is a constant, at least
+1). A local buffer is declared with one:
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn total(a: arr(i32, 4)) -> i32 {
+    return at(a, 0) + at(a, 1) + at(a, 2) + at(a, 3);
+}
+
+fn main() -> i32 {
+    let primes: arr(i32, 4) = [2, 3, 5, 7];
+    let buf: arr(u8, 256) = [0; 256];
+    let grid = [[1, 2], [3, 4]];
+    at(buf, 0) = 'h';
+    io::print_i64(cast(i64, total(primes)));
+    io::put_char(' ');
+    io::print_i64(cast(i64, total([1, 1, 1, 1])));
+    io::put_char(' ');
+    io::print_i64(cast(i64, at(at(grid, 1), 0)));
+    io::put_char('\n');
+    return cast(i32, at(buf, 1));
+}
+```
+
+```text
+17 4 3
+```
+
+When the context fixes an array type (an annotated `let`, an assignment,
+a parameter, a struct field), each element is checked against its element
+type, so literals take it, and the literal must have exactly as many
+elements as the type says:
+
+<!-- doc-test: expect-error "this array literal has 3 elements" -->
+```fastc
+fn main() -> i32 {
+    let row: arr(u8, 4) = [1, 2, 3];
+    return cast(i32, at(row, 0));
+}
+```
+
+Otherwise the element type is the first element's (`let a = [1, 2, 3];`
+is an `arr(i32, 3)`). Elements are evaluated left to right. `[v; N]`
+copies `v`, so `v` can't own memory (a `Vec`, a `Str`, a struct holding
+one): list the elements instead. There is no empty array (`[]`), and an
+array literal can't appear in a contract.
+
+### Constant tables
+
+*Since 1.6.* A `const` of an array type holds a table, written as an
+array literal of constants:
+
+<!-- doc-test: run-stdout -->
+```fastc
+const HEX: arr(u8, 16) = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
+
+fn main() -> i32 {
+    let n: u8 = 0xC4;
+    io::put_char(cast(i32, at(HEX, cast(usize, n >> 4))));
+    io::put_char(cast(i32, at(HEX, cast(usize, n & 15))));
+    io::put_char('\n');
+    return 0;
+}
+```
+
+```text
+c4
+```
+
+A table is read-only, like every constant: assigning an element,
+`addrm` of it or of an element, and a sub-slice of it (a slice can be
+written through) are errors. Copy it into a local to change the copy
+(`let t = HEX;`). Reading `at(HEX, i)` is bounds-checked against its
+length like any array index, and a proven index loses its check.
+
+<!-- doc-test: expect-error "cannot assign to part of the constant `HEX`" -->
+```fastc
+const HEX: arr(u8, 2) = ['0', '1'];
+
+fn main() -> i32 {
+    at(HEX, 0) = 'x';
+    return 0;
+}
+```
+
+Other array values come from parameters, struct fields and copies of
+other arrays; memory for them can also come from C or from
+`mem::alloc` in `unsafe` code.
 
 ### Size in Type
 
@@ -67,7 +152,8 @@ struct Buffers {
 ### Copies and References
 
 Arrays are values: `let`, assignment and passing an array as an
-argument copy it, so a function that writes to its array parameter
+argument copy it (since 1.6 the two lengths must agree: an `arr(u8, 2)`
+is not an `arr(u8, 8)`), so a function that writes to its array parameter
 changes its own copy. To share an array, pass `ref(arr(T, N))` or
 `mref(arr(T, N))` and index through it with `at(deref(a), i)`:
 
@@ -111,8 +197,78 @@ let message: slice(u8) = bytes("Hello, world!");
 let h: u8 = at(message, cast(usize, 0));
 ```
 
-Other slices come from C (a parameter or an `extern` function's result).
-There is no conversion from an array to a slice yet.
+Other slices come from C (a parameter or an `extern` function's result),
+and since 1.6 from arrays and other slices, below.
+
+### Sub-slices
+
+*Since 1.6.* `at(s, lo..hi)` is the slice of the elements `lo`, `lo + 1`,
+..., `hi - 1` of `s`, a slice or an array. `lo` and `hi` are `usize`
+(both are always written: `at(s, 0..n)`, `at(s, i..s.len)`), and the
+length of the result is `hi - lo`. It is how an array becomes a slice:
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn sum(s: slice(u8)) -> u32 {
+    let total: u32 = 0;
+    let i: usize = 0;
+    while i < s.len {
+        total += cast(u32, at(s, i));
+        i += 1;
+    }
+    return total;
+}
+
+fn main() -> i32 {
+    let buf: arr(u8, 6) = [1, 2, 3, 4, 5, 6];
+    let all = at(buf, 0..6);
+    io::print_i64(cast(i64, sum(all)));
+    io::put_char(' ');
+    io::print_i64(cast(i64, sum(at(all, 2..4))));
+    io::put_char('\n');
+    return 0;
+}
+```
+
+```text
+21 7
+```
+
+A sub-slice traps unless `lo <= hi <= len`, like an index past the end.
+The verifier states the check as a bounds obligation: proven (from a
+guard, a `@requires` or a loop `@invariant`), it leaves the generated C at
+V2 and V3, and it knows the result's length, so a callee's
+`@requires(i < s.len)` is proven from it:
+
+<!-- doc-test: level "V3" -->
+```fastc
+@requires(i < s.len)
+fn get(s: slice(u8), i: usize) -> u8 {
+    return at(s, i);
+}
+
+fn last_of_window(s: slice(u8), lo: usize, n: usize) -> u8 {
+    if (lo > s.len) || (n > (s.len - lo)) || (n == 0) {
+        return 0;
+    }
+    let w = at(s, lo..(lo + n));
+    return get(w, n - 1);
+}
+```
+
+The slice points into the array, so the array must be a place that can be
+written: a local, a by-value parameter (the function's own copy), a field
+or element of one, or an array behind an `mref`; not a constant table,
+and not an array behind a `ref`. And like `addr` of a local, a sub-slice
+of a local array can't outlive it:
+
+<!-- doc-test: expect-error "returns a reference to local `buf`" -->
+```fastc
+fn window() -> slice(u8) {
+    let buf: arr(u8, 16) = [0; 16];
+    return at(buf, 2..6);
+}
+```
 
 ### Length
 

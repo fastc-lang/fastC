@@ -983,6 +983,12 @@ fn runtime_trap_suggestion(ob: &ContractObligation) -> Option<String> {
             "the signed arithmetic may overflow, which traps: bound the operands with \
              @requires or a refined type, guard the operation, or compute in a wider type"
         }
+        // `at(s, lo..hi)` (RFC 0022).
+        ObligationKind::Bounds if matches!(ob.expr, crate::ast::Expr::SubSlice { .. }) => {
+            "the sub-slice may not lie inside the slice (`lo <= hi <= len`), which traps: \
+             guard it (`if (hi <= s.len)`), add a @requires, or bound it with a loop \
+             @invariant"
+        }
         ObligationKind::Bounds => {
             "the index may be out of range, which traps: guard it (`if (i < s.len)`), add \
              a @requires, or bound it with a loop @invariant"

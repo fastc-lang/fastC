@@ -758,6 +758,13 @@ impl An<'_> {
                 }
                 Ok(i.lo >= 0 && (below || i.hi < n.lo))
             }
+            // `lo <= hi <= len` (RFC 0022), from the bounds alone.
+            CheckGoal::SubRange { lo, hi, len, .. } => {
+                let l = int(self.eval(lo, env, Mode::Exec)?)?;
+                let h = int(self.eval(hi, env, Mode::Exec)?)?;
+                let n = int(self.eval(len, env, Mode::Exec)?)?;
+                Ok(l.hi <= h.lo && h.hi <= n.lo)
+            }
         }
     }
 
@@ -1299,6 +1306,11 @@ impl Mentions {
                     CheckGoal::Op(e) => self.expr(e),
                     CheckGoal::InRange { index, len, .. } => {
                         self.expr(index);
+                        self.expr(len);
+                    }
+                    CheckGoal::SubRange { lo, hi, len, .. } => {
+                        self.expr(lo);
+                        self.expr(hi);
                         self.expr(len);
                     }
                     CheckGoal::Unproven(_) => {}

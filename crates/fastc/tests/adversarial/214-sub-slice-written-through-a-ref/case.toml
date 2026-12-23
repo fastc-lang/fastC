@@ -1,0 +1,9 @@
+attack = "Make a writable sub-slice of an array reached through a read-only `ref`, and write through it (RFC 0022)."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#292"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["cannot take a sub-slice of a place reached through a `ref`"]
