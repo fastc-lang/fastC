@@ -165,3 +165,15 @@ writing it.
 
 Z3 must be on `PATH` for the SMT tier. Without it `fastc prove` warns and
 only the syntactic tier runs, so most `@ensures` stay `runtime`.
+
+## Embedded data tables
+
+A table of binary data (Unicode properties, a suffix list) is a constant
+`const T: slice(u16) = embed("name");` whose file `fastc.toml` declares
+under `[embed]` (`name = "data/name.bin"`). Elements are fixed-width
+integers or structs of them, little-endian, no padding; `T.len` is known
+to the verifier, so guard each index with `i < T.len` (or a `@requires`)
+and it is proven. The table is read-only. Its hash is in `fastc.lock`: if
+a build fails with "embedded data ... changed", the file differs from the
+reviewed one. Report it; never run `fastc lock --force` or edit
+`fastc.lock` or `fastc.toml` yourself to get a pass.

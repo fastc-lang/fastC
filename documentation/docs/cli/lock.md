@@ -54,6 +54,22 @@ For each git dep in `fastc.toml`:
 Path deps (`{ path = "..." }`) are skipped — there's no upstream to attest
 to, and the build verifies them by recompilation instead.
 
+Since 1.6 (unreleased, [RFC 0026](../language/embedded-data.md)), the
+same applies to every embedded data file under `[embed]`: `lock` hashes
+it and records an `[[embed]]` entry; a file whose hash differs from the
+recorded one is refused unless `--force` is given, and entries for names
+`[embed]` no longer declares are dropped. `fastc build` records a file
+the first time it uses it, and fails (as do `fastc check`, `compile` and
+`prove`) when a recorded file has changed:
+
+```toml
+[[embed]]
+name = "classes"
+path = "data/classes.bin"
+size = 37
+sha256 = "5d8c..."
+```
+
 ## The `fastc.lock` Schema
 
 ```toml

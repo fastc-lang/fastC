@@ -375,6 +375,29 @@ impl Parser<'_> {
                 self.advance();
                 Ok(ConstExpr::BoolLit(false))
             }
+            // `embed("name")` (RFC 0026). A contextual keyword: a constant
+            // expression could not call anything before, so `embed(` is new.
+            Token::Ident(name) if name == "embed" && self.peek_at(1) == &Token::LParen => {
+                self.advance();
+                self.advance();
+                let name = match self.current().clone() {
+                    Token::StringLit(s) => {
+                        self.advance();
+                        s
+                    }
+                    _ => {
+                        return Err(CompileError::parse_with_hint(
+                            "expected the name of an embedded data file",
+                            self.current_span(),
+                            self.source,
+                            "write `embed(\"name\")`, where `name` is a key of `[embed]` in \
+                             fastc.toml: `[embed] name = \"data/table.bin\"`",
+                        ));
+                    }
+                };
+                self.consume(&Token::RParen, "expected ')' to close 'embed('")?;
+                Ok(ConstExpr::Embed(crate::ast::EmbedRef { name, data: None }))
+            }
             Token::Ident(name) => {
                 self.advance();
                 Ok(ConstExpr::Ident(name))

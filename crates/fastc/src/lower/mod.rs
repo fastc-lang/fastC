@@ -162,7 +162,14 @@ pub struct Lower {
     /// Constructor C names of the unit variants of enums with payloads: a
     /// use of such a variant is a call (`E_W()`).
     unit_ctors: HashSet<String>,
+    /// The array of each `embed(...)` table lowered so far, and its C
+    /// name by (embed name, element type), so a table is emitted once.
+    tables: std::cell::RefCell<EmbedTables>,
 }
+
+/// The `embed(...)` tables lowered so far, and each one's C name by
+/// (embed name, element type).
+type EmbedTables = (Vec<CTable>, HashMap<(String, String), String>);
 
 /// What kind of construct a [`Scope`] entry stands for.
 #[derive(Debug)]
@@ -243,6 +250,7 @@ impl Lower {
             enum_info: HashMap::new(),
             variant_index: HashMap::new(),
             unit_ctors: HashSet::new(),
+            tables: Default::default(),
         }
     }
 
@@ -910,8 +918,9 @@ impl Lower {
     /// so each one is a C constant expression whatever order the consts
     /// were declared in, and in whichever module.
     fn lower_consts(&self) -> Vec<CConst> {
-        // In name order: lowering a `bytes("...")` initializer numbers its
-        // static buffer, so the C must not depend on the map's order.
+        // In name order: lowering a constant may name a static buffer
+        // (`fc_bytes_N`, `fc_embed_N`), and the numbering must not depend
+        // on the hash map's order.
         let mut infos: Vec<&ConstInfo> = self.consts.values().collect();
         infos.sort_by(|a, b| a.c_name.cmp(&b.c_name));
         infos
@@ -1430,6 +1439,7 @@ impl Lower {
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
         c_file.byte_buffers = self.byte_buffers.take();
+        c_file.tables = self.tables.take().0;
         // Only the prelude functions the program reaches are emitted
         // (#43); this also drops the opt/res typedefs only they used.
         prune::prune_unreachable_prelude(&mut c_file);
@@ -1684,6 +1694,12 @@ impl Lower {
 
     /// Collect all slice/opt/res instantiations used in the file
     fn collect_types_from_file(&mut self, c_file: &CFile) {
+        // Constants are lowered after the functions; their types (a
+        // `slice(Rec)` table, RFC 0026) need their definitions too.
+        let const_types: Vec<CType> = self.consts.values().map(|c| c.ty.clone()).collect();
+        for t in &const_types {
+            self.collect_types_from_type(t);
+        }
         for decl in &c_file.type_defs {
             if let CDecl::Struct { fields, .. } = decl {
                 for field in fields {
@@ -4166,6 +4182,7 @@ impl Lower {
                     None => CExpr::InitList(elems.iter().map(|e| rec(e, &elem_ty)).collect()),
                 }
             }
+            ast::ConstExpr::Embed(e) => self.embed_slice(e, &ty),
         }
     }
 
@@ -5311,6 +5328,73 @@ impl Lower {
     /// literal, one per occurrence. The slice may be stored through
     /// (`at(s, i) = v`), which a C string literal must not be; writes
     /// persist, as in any static storage.
+    /// The slice of the `embed(...)` constant `e` of type `ty`
+    /// (`slice(T)`), its table decoded into a static array (RFC 0026).
+    fn embed_slice(&self, e: &ast::EmbedRef, ty: &CType) -> CExpr {
+        let elem = match ty {
+            CType::Slice(inner) => (**inner).clone(),
+            _ => CType::UInt8,
+        };
+        let scalar = |t: &CType| {
+            use crate::embed::Scalar;
+            let (bytes, signed) = match t {
+                CType::UInt8 => (1, false),
+                CType::Int8 => (1, true),
+                CType::UInt16 => (2, false),
+                CType::Int16 => (2, true),
+                CType::UInt32 => (4, false),
+                CType::Int32 => (4, true),
+                CType::UInt64 => (8, false),
+                CType::Int64 => (8, true),
+                _ => return None,
+            };
+            Some(Scalar { bytes, signed })
+        };
+        let (scalars, record) = match &elem {
+            CType::Named(n) => (
+                self.struct_fields
+                    .get(n)
+                    .map(|fields| fields.iter().map(|(_, t)| scalar(t)).collect())
+                    .unwrap_or(None)
+                    .unwrap_or_default(),
+                true,
+            ),
+            t => (scalar(t).into_iter().collect::<Vec<_>>(), false),
+        };
+        let size = crate::embed::element_size(&scalars);
+        let data: std::sync::Arc<[u8]> = e
+            .data
+            .as_ref()
+            .map(|d| d.bytes.clone())
+            .unwrap_or_else(|| std::sync::Arc::from(Vec::new()));
+        let count = data.len().checked_div(size).unwrap_or(0);
+        let key = (e.name.clone(), Self::c_type_to_name(&elem));
+        let mut tables = self.tables.borrow_mut();
+        let name = match tables.1.get(&key) {
+            Some(n) => n.clone(),
+            None => {
+                let name = format!("fc_embed_{}", tables.0.len());
+                tables.0.push(CTable {
+                    name: name.clone(),
+                    elem: elem.clone(),
+                    scalars,
+                    record,
+                    data,
+                    count,
+                });
+                tables.1.insert(key, name.clone());
+                name
+            }
+        };
+        CExpr::Compound {
+            ty: CType::Slice(Box::new(elem)),
+            fields: vec![
+                ("data".to_string(), CExpr::Ident(name)),
+                ("len".to_string(), CExpr::IntLit(count.to_string())),
+            ],
+        }
+    }
+
     fn bytes_slice(&self, value: &str) -> CExpr {
         let mut buffers = self.byte_buffers.borrow_mut();
         let name = format!("fc_bytes_{}", buffers.len());

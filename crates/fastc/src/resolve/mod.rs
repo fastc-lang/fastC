@@ -1696,7 +1696,8 @@ impl<'a> Resolver<'a> {
             | ConstExpr::FloatLit(_)
             | ConstExpr::BoolLit(_)
             | ConstExpr::CStr(_)
-            | ConstExpr::Bytes(_) => {}
+            | ConstExpr::Bytes(_)
+            | ConstExpr::Embed(_) => {}
 
             ConstExpr::Ident(name) => {
                 // Const expressions can reference other constants

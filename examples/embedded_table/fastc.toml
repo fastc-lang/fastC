@@ -1,0 +1,9 @@
+[package]
+name = "embedded_table"
+version = "0.1.0"
+
+# Data files included at compile time (RFC 0026). Their hashes are in
+# fastc.lock; a changed file fails the build until `fastc lock --force`.
+[embed]
+ascii_class = "data/ascii_class.bin"
+wide = "data/wide.bin"

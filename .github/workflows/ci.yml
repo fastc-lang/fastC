@@ -330,7 +330,7 @@ jobs:
 
       - name: Generated C compiles (accepted => valid C)
         if: env.QUEUE_SKIP != 'true'
-        run: cargo test --locked --no-fail-fast -p fastc --test accepted_emits_valid_c --test c_names_audit
+        run: cargo test --locked --no-fail-fast -p fastc --test accepted_emits_valid_c --test c_names_audit --test embedded_tables
 
       - name: Stdlib runtime tests
         if: env.QUEUE_SKIP != 'true'

@@ -68,6 +68,7 @@ nav:
     - Pointers: language/pointers.md
     - Arrays & Slices: language/arrays-slices.md
     - Text (UTF-8, UTF-16, code points): language/text.md
+    - Embedded data tables: language/embedded-data.md
     - Unsafe Code: language/unsafe.md
     - Annotations: language/annotations.md
     - Capabilities: language/capabilities.md

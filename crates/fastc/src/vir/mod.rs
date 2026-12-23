@@ -1269,10 +1269,11 @@ fn collect_consts(
     slices: &mut std::collections::HashMap<String, i128>,
 ) {
     let table = crate::consteval::Table::new(items);
-    collect_consts_in(items, path, &table, out, slices);
+    collect_consts_in(items, items, path, &table, out, slices);
 }
 
 fn collect_consts_in(
+    root: &[crate::ast::Item],
     items: &[crate::ast::Item],
     path: &mut Vec<String>,
     table: &crate::consteval::Table,
@@ -1289,13 +1290,20 @@ fn collect_consts_in(
                 } else {
                     format!("{}::{}", path.join("::"), c.name)
                 };
-                if let TypeExpr::Slice(_) = c.ty {
+                if let TypeExpr::Slice(elem) = &c.ty {
                     let mut v = &c.value;
                     while let ConstExpr::Paren(inner) = v {
                         v = inner;
                     }
                     if let ConstExpr::Bytes(b) = v {
                         slices.insert(name, b.len() as i128);
+                    } else if let ConstExpr::Embed(e) = v
+                        && let Some(d) = &e.data
+                        && let Some(size) = crate::embed::element_size_in(elem, root)
+                        && size > 0
+                    {
+                        // An embedded table's length is known (RFC 0026).
+                        slices.insert(name, (d.bytes.len() / size) as i128);
                     }
                     continue;
                 }
@@ -1324,7 +1332,7 @@ fn collect_consts_in(
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
                     path.push(m.name.clone());
-                    collect_consts_in(body, path, table, out, slices);
+                    collect_consts_in(root, body, path, table, out, slices);
                     path.pop();
                 }
             }

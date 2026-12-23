@@ -1693,6 +1693,14 @@ fn expand_modules_in(
                 .map_err(|e| e.relocate(&files))?;
         }
     }
+    // `embed("name")` constants (RFC 0026): read each declared data file,
+    // check its size and its hash against fastc.lock.
+    if crate::embed::uses_embed(ast) {
+        time_pass("embed", || {
+            crate::embed::resolve(ast, project_root.as_deref(), source)
+                .map_err(|e| e.relocate(&files))
+        })?;
+    }
     Ok(files)
 }
 

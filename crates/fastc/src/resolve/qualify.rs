@@ -420,7 +420,8 @@ impl Apply<'_> {
             | ConstExpr::BoolLit(_)
             | ConstExpr::Ident(_)
             | ConstExpr::CStr(_)
-            | ConstExpr::Bytes(_) => {}
+            | ConstExpr::Bytes(_)
+            | ConstExpr::Embed(_) => {}
         }
     }
 

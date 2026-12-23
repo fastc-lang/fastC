@@ -314,7 +314,8 @@ impl Scan {
             | ConstExpr::FloatLit(_)
             | ConstExpr::BoolLit(_)
             | ConstExpr::CStr(_)
-            | ConstExpr::Bytes(_) => {}
+            | ConstExpr::Bytes(_)
+            | ConstExpr::Embed(_) => {}
         }
     }
 

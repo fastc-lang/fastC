@@ -2053,6 +2053,11 @@ impl Formatter {
                 }
                 self.write("]");
             }
+            ConstExpr::Embed(e) => {
+                self.write("embed(\"");
+                self.write(&escape_string(&e.name));
+                self.write("\")");
+            }
         }
     }
 

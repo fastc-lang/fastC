@@ -9,7 +9,10 @@
 //! every build (`fastc_runtime.h`) as a component with its own hash.
 //! When the project has approved specifications (`specs.lock`, #62), the
 //! lock's SHA-256 is recorded too, so the SBOM pins which version of the
-//! specs the build was checked against.
+//! specs the build was checked against. Since 1.6 (RFC 0026) every data
+//! file the program embeds (`[embed]` in `fastc.toml`) is a `data`
+//! component (SPDX: a `FILE` package) with its SHA-256 and size, and
+//! whether `fastc.lock` records that hash.
 //!
 //! Two formats:
 //!
@@ -63,6 +66,9 @@ pub struct Bom {
     /// whose source is present, by package name: see
     /// [`crate::caps_report::trust_counts`].
     pub assumptions: std::collections::BTreeMap<String, std::collections::BTreeMap<String, usize>>,
+    /// Embedded data files (RFC 0026), with their current hashes, sorted
+    /// by name, and whether `fastc.lock` records each hash.
+    pub data: Vec<(crate::deps::LockedEmbed, bool)>,
     /// Seconds since the epoch.
     pub timestamp: u64,
 }
@@ -182,8 +188,18 @@ pub fn collect(root: &Path) -> Result<Bom, String> {
             assumptions.insert(name, c);
         }
     }
+    let data = crate::embed::load_all(root, &manifest)?
+        .into_iter()
+        .map(|e| {
+            let locked = lock
+                .get_embed(&e.name)
+                .is_some_and(|l| l.sha256.eq_ignore_ascii_case(&e.sha256));
+            (e, locked)
+        })
+        .collect();
     Ok(Bom {
         assumptions,
+        data,
         name: manifest.package.name.clone(),
         version: manifest.package.version.clone(),
         library: manifest.package.project_type == crate::deps::ProjectType::Library,
@@ -258,6 +274,11 @@ fn root_ref(b: &Bom) -> String {
 
 const RUNTIME_REF: &str = "fastc-runtime";
 
+/// The `bom-ref` of an embedded data file.
+fn data_ref(name: &str) -> String {
+    format!("fastc-embed-{}", name)
+}
+
 impl Bom {
     /// Git dependencies without a recorded sha256.
     pub fn unpinned(&self) -> Vec<&str> {
@@ -324,8 +345,23 @@ impl Bom {
             "description": "C runtime header embedded by the fastC compiler in every build",
             "hashes": [{"alg": "SHA-256", "content": self.runtime_sha256}],
         }));
+        for (e, locked) in &self.data {
+            components.push(serde_json::json!({
+                "type": "data",
+                "bom-ref": data_ref(&e.name),
+                "name": e.path,
+                "description": format!("embedded data `{}` (fastc.toml [embed])", e.name),
+                "hashes": [{"alg": "SHA-256", "content": e.sha256}],
+                "properties": [
+                    {"name": "fastc:embed", "value": e.name},
+                    {"name": "fastc:size", "value": e.size.to_string()},
+                    {"name": "fastc:locked", "value": locked.to_string()},
+                ],
+            }));
+        }
         let mut depends: Vec<String> = self.components.iter().map(purl).collect();
         depends.push(RUNTIME_REF.to_string());
+        depends.extend(self.data.iter().map(|(e, _)| data_ref(&e.name)));
         let mut properties =
             vec![serde_json::json!({"name": "fastc:compiler-version", "value": self.compiler})];
         if let Some(h) = &self.provenance_sha256 {
@@ -348,6 +384,9 @@ impl Bom {
             dependencies.push(serde_json::json!({"ref": purl(c)}));
         }
         dependencies.push(serde_json::json!({"ref": RUNTIME_REF}));
+        for (e, _) in &self.data {
+            dependencies.push(serde_json::json!({"ref": data_ref(&e.name)}));
+        }
         let doc = serde_json::json!({
             "bomFormat": "CycloneDX",
             "specVersion": "1.5",
@@ -503,6 +542,36 @@ impl Bom {
             "relationshipType": "DEPENDS_ON",
             "relatedSpdxElement": "SPDXRef-fastc-runtime",
         }));
+        for (e, locked) in &self.data {
+            let data_id = id(&format!("data-{}", e.name)).replace("Package", "Data");
+            packages.push(serde_json::json!({
+                "name": e.path,
+                "SPDXID": data_id,
+                "downloadLocation": "NOASSERTION",
+                "filesAnalyzed": false,
+                "licenseConcluded": "NOASSERTION",
+                "licenseDeclared": "NOASSERTION",
+                "copyrightText": "NOASSERTION",
+                "primaryPackagePurpose": "FILE",
+                "checksums": [{"algorithm": "SHA256", "checksumValue": e.sha256}],
+                "comment": format!(
+                    "Embedded data `{}` (fastc.toml [embed]), {} bytes, included in the build \
+                     at compile time; {}.",
+                    e.name,
+                    e.size,
+                    if *locked {
+                        "fastc.lock records this hash"
+                    } else {
+                        "fastc.lock does not record this hash yet"
+                    }
+                ),
+            }));
+            relationships.push(serde_json::json!({
+                "spdxElementId": root_id,
+                "relationshipType": "CONTAINS",
+                "relatedSpdxElement": data_id,
+            }));
+        }
         // A stable namespace: the same inputs give the same document.
         let body = serde_json::json!([packages, relationships]).to_string();
         let digest = hex(&crate::db::sha256(body.as_bytes()));

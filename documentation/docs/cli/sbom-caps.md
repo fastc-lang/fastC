@@ -37,7 +37,13 @@ directory:
   `fastc:assumptions:unsafe_blocks` and `fastc:assumptions:unsafe_fns`
   (on the component, and in the metadata for the project), and a
   sentence in each SPDX package's comment. The full ledger, which needs
-  the proofs, is [`fastc assumptions`](assumptions.md).
+  the proofs, is [`fastc assumptions`](assumptions.md);
+- since 1.6 (unreleased, [RFC 0026](../language/embedded-data.md)), every
+  data file the program embeds (`[embed]` in `fastc.toml`): a CycloneDX
+  component of type `data` named by its path, with its SHA-256 and the
+  properties `fastc:embed` (its key), `fastc:size` and `fastc:locked`
+  (whether `fastc.lock` records that hash), and in SPDX a `FILE` package
+  with a `SHA256` checksum that the root package `CONTAINS`.
 
 | Option | Description |
 |--------|-------------|

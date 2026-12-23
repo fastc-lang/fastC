@@ -311,6 +311,50 @@ pub enum ConstExpr {
         elems: Vec<ConstExpr>,
         count: Option<Box<ConstExpr>>,
     },
+    /// `embed("name")` (since 1.6, RFC 0026): the data file `fastc.toml`
+    /// declares as `[embed] name = "..."`, as a `slice(T)` constant.
+    Embed(EmbedRef),
+}
+
+/// An `embed("name")` initializer. The parser records the name; loading
+/// the program inside its project ([`crate::embed::resolve`]) reads the
+/// file, checks its size and its hash against `fastc.lock`, and fills
+/// `data`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbedRef {
+    /// The `[embed]` key in `fastc.toml`.
+    pub name: String,
+    /// The file's contents, once loaded.
+    pub data: Option<EmbedData>,
+}
+
+/// The contents of an embedded data file.
+#[derive(Clone)]
+pub struct EmbedData {
+    /// The file, relative to the project root, with `/` separators.
+    pub path: String,
+    /// SHA-256 of the contents, lowercase hex.
+    pub sha256: String,
+    /// The contents. Shared: every copy of the AST points at one buffer.
+    pub bytes: std::sync::Arc<[u8]>,
+}
+
+/// The bytes are not printed: a table can be megabytes.
+impl std::fmt::Debug for EmbedData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbedData")
+            .field("path", &self.path)
+            .field("sha256", &self.sha256)
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// Two loads are the same data when their hashes agree.
+impl PartialEq for EmbedData {
+    fn eq(&self, other: &Self) -> bool {
+        self.sha256 == other.sha256 && self.bytes.len() == other.bytes.len()
+    }
 }
 
 impl Expr {

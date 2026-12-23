@@ -203,6 +203,9 @@ impl Emitter {
         {
             self.emit_byte_buffer(b);
         }
+        for t in file.tables.iter().filter(|t| in_consts.contains(&t.name)) {
+            self.emit_table(t);
+        }
         for c in &file.consts {
             self.emit_const(c);
         }
@@ -270,6 +273,14 @@ impl Emitter {
             .filter(|b| buffers_used.contains(&b.name))
         {
             self.emit_byte_buffer(b);
+            any_const = true;
+        }
+        for t in file
+            .tables
+            .iter()
+            .filter(|t| buffers_used.contains(&t.name))
+        {
+            self.emit_table(t);
             any_const = true;
         }
         for c in file.consts.iter().filter(|c| used.contains(&c.name)) {
@@ -459,6 +470,46 @@ impl Emitter {
             b.name,
             self.expr_to_string(&CExpr::StringLit(b.value.clone()))
         ));
+    }
+
+    /// `static T name[N] = { ... };`: an `embed(...)` table, decoded from
+    /// the file's little-endian elements (RFC 0026). Eight values per
+    /// line; an empty table is a zeroed one-element array (C has no empty
+    /// arrays) whose slice has length 0.
+    fn emit_table(&mut self, t: &crate::lower::CTable) {
+        if t.count == 0 {
+            self.line(&format!(
+                "static {};",
+                self.declare(&CType::Array(Box::new(t.elem.clone()), 1), &t.name)
+            ));
+            return;
+        }
+        self.line(&format!(
+            "static {} = {{",
+            self.declare(&CType::Array(Box::new(t.elem.clone()), t.count), &t.name)
+        ));
+        let size = crate::embed::element_size(&t.scalars);
+        let per_line = if t.record { 4 } else { 8 };
+        let mut line = String::new();
+        for (i, chunk) in t.data.chunks_exact(size).take(t.count).enumerate() {
+            let mut at = 0;
+            let mut vals = Vec::with_capacity(t.scalars.len());
+            for s in &t.scalars {
+                vals.push(s.c_literal(&chunk[at..at + s.bytes]));
+                at += s.bytes;
+            }
+            if t.record {
+                line.push_str(&format!("{{{}}}, ", vals.join(", ")));
+            } else {
+                line.push_str(&vals[0]);
+                line.push_str(", ");
+            }
+            if (i + 1) % per_line == 0 || i + 1 == t.count {
+                self.line(&format!("    {}", line.trim_end()));
+                line.clear();
+            }
+        }
+        self.line("};");
     }
 
     fn emit_const(&mut self, c: &CConst) {

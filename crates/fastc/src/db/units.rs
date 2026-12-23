@@ -29,7 +29,8 @@
 //!   misleading-contract lints of `fastc check`. Keyed by `u`'s bytes, the
 //!   function interfaces of `deps(u)`, the rest-of-interface of *every*
 //!   unit (types, impls and constants are looked up program-wide, some by
-//!   bare name), the project's specs and manifest, the compiler and the
+//!   bare name), the project's specs and manifest and the embedded data
+//!   files it declares (RFC 0026), the compiler and the
 //!   check configuration.
 //!
 //! ## Eliding bodies
@@ -907,7 +908,8 @@ impl Session {
     }
 
     /// The program-wide part of every key: the rest-of-interface of every
-    /// unit, the module tree, the project's spec files and manifest.
+    /// unit, the module tree, the project's spec files and manifest, and
+    /// its embedded data files.
     fn global_key(&self) -> String {
         let mut text = String::new();
         for u in self.units.iter().filter(|u| !u.prelude) {
@@ -928,6 +930,21 @@ impl Session {
         }
         let manifest = std::fs::read(self.root.join("fastc.toml")).unwrap_or_default();
         text.push_str(&format!("manifest {}\n", hash_hex(&manifest)));
+        // Embedded data files (RFC 0026): verification reads a table's
+        // length and the C holds its bytes, but no unit's text changes
+        // with the file.
+        if let Ok(m) = crate::deps::Manifest::load(&self.root.join("fastc.toml"))
+            && !m.embed.is_empty()
+        {
+            match crate::embed::load_all(&self.root, &m) {
+                Ok(entries) => {
+                    for e in entries {
+                        text.push_str(&format!("embed {}\0{}\0{}\n", e.name, e.path, e.sha256));
+                    }
+                }
+                Err(why) => text.push_str(&format!("embed error {}\n", why)),
+            }
+        }
         hash_hex(text.as_bytes())
     }
 
