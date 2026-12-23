@@ -953,10 +953,14 @@ impl Confirm<'_> {
         }
         let lw = self.program.fns.get(function)?;
         let f = &lw.vir;
-        if f.params
-            .iter()
-            .any(|p| matches!(p.var.ty, crate::vir::Ty::Elems(_)))
-        {
+        // Slices and floats (RFC 0020) have no small candidate values here:
+        // no confirming run.
+        if f.params.iter().any(|p| {
+            matches!(
+                p.var.ty,
+                crate::vir::Ty::Elems(_) | crate::vir::Ty::Float(_)
+            )
+        }) {
             return None;
         }
         let fns = self
@@ -985,7 +989,7 @@ impl Confirm<'_> {
                         }
                     }
                 }
-                crate::vir::Ty::Elems(_) => {}
+                crate::vir::Ty::Elems(_) | crate::vir::Ty::Float(_) => {}
             }
             out
         };
