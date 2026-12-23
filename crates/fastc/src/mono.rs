@@ -1393,6 +1393,7 @@ fn signature_of(f: &FnDecl) -> FnDecl {
         verify: f.verify,
         implements: None,
         examples: Vec::new(),
+        decreases: None,
     }
 }
 
