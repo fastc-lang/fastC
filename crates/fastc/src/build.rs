@@ -441,10 +441,7 @@ impl BuildContext {
             // hand-computed hashes).
             if let crate::deps::Dependency::Git { sha256, .. } = dep {
                 let manifest_hash = sha256.clone();
-                let locked_hash = self
-                    .lockfile
-                    .get_package(name)
-                    .and_then(|p| p.sha256.clone());
+                let locked_hash = self.locked(name, dep).and_then(|p| p.sha256.clone());
                 let expected = match (manifest_hash.as_ref(), locked_hash.as_ref()) {
                     (Some(m), Some(l)) => {
                         if m.trim().eq_ignore_ascii_case(l.trim()) {
@@ -504,16 +501,23 @@ impl BuildContext {
             }
 
             // Get source + resolved commit for lockfile
-            let (source, resolved) = match dep {
-                crate::deps::Dependency::Git { git, version, .. } => {
-                    let resolved = crate::deps::Fetcher::head_commit(&path).ok();
+            let (source, resolved, subdir) = match dep {
+                crate::deps::Dependency::Git {
+                    git,
+                    version,
+                    subdir,
+                    ..
+                } => {
+                    let subdir = normalized_subdir(subdir);
+                    let checkout = crate::deps::Fetcher::checkout_root(&path, subdir.as_deref());
+                    let resolved = crate::deps::Fetcher::head_commit(&checkout).ok();
                     let source = resolved
                         .as_ref()
                         .map(|commit| format!("git+{}?rev={}", git, commit))
                         .unwrap_or_else(|| Self::source_from_git_spec(git, version));
-                    (source, resolved)
+                    (source, resolved, subdir)
                 }
-                crate::deps::Dependency::Path { path } => (format!("path+{}", path), None),
+                crate::deps::Dependency::Path { path } => (format!("path+{}", path), None, None),
             };
 
             let version = read_dependency_version(&path).unwrap_or_else(|| "0.0.0".to_string());
@@ -521,10 +525,7 @@ impl BuildContext {
             // Preserve any sha256 already on the lockfile entry; if
             // we just verified one, reuse that. If neither, leave
             // None and let `fastc lock` fill it in later.
-            let prior_locked = self
-                .lockfile
-                .get_package(name)
-                .and_then(|p| p.sha256.clone());
+            let prior_locked = self.locked(name, dep).and_then(|p| p.sha256.clone());
             let sha256 = match dep {
                 crate::deps::Dependency::Git { sha256, .. } => sha256.clone().or(prior_locked),
                 _ => None,
@@ -536,6 +537,7 @@ impl BuildContext {
                 version,
                 source,
                 resolved,
+                subdir,
                 sha256,
                 dependencies: vec![],
             });
@@ -591,10 +593,7 @@ impl BuildContext {
             // If the lockfile already records a hash and `force` is
             // not set, verify the computed value matches and move on
             // — this is the "trust the recorded hash" path.
-            let prior = self
-                .lockfile
-                .get_package(name)
-                .and_then(|p| p.sha256.clone());
+            let prior = self.locked(name, dep).and_then(|p| p.sha256.clone());
             if let Some(prev) = prior.as_ref() {
                 if !force && prev.trim().eq_ignore_ascii_case(computed.trim()) {
                     eprintln!("  unchanged: {}", short_hash(&computed));
@@ -613,10 +612,18 @@ impl BuildContext {
 
             // Get source + resolved commit for lockfile bookkeeping
             // (same shape as fetch_dependencies).
-            let crate::deps::Dependency::Git { git, version, .. } = dep else {
+            let crate::deps::Dependency::Git {
+                git,
+                version,
+                subdir,
+                ..
+            } = dep
+            else {
                 unreachable!("filtered above");
             };
-            let resolved = crate::deps::Fetcher::head_commit(&path).ok();
+            let subdir = normalized_subdir(subdir);
+            let checkout = crate::deps::Fetcher::checkout_root(&path, subdir.as_deref());
+            let resolved = crate::deps::Fetcher::head_commit(&checkout).ok();
             let source = resolved
                 .as_ref()
                 .map(|commit| format!("git+{}?rev={}", git, commit))
@@ -628,6 +635,7 @@ impl BuildContext {
                 version: version_str,
                 source,
                 resolved,
+                subdir,
                 sha256: Some(computed.clone()),
                 dependencies: vec![],
             });
@@ -644,16 +652,30 @@ impl BuildContext {
         Ok(())
     }
 
+    /// The lockfile entry of dependency `name`, unless it records a
+    /// different package: a git dependency whose `subdir` changed is
+    /// another package of the repository, so its recorded commit and hash
+    /// no longer apply.
+    fn locked(&self, name: &str, dep: &crate::deps::Dependency) -> Option<&LockedPackage> {
+        let locked = self.lockfile.get_package(name)?;
+        if let crate::deps::Dependency::Git { subdir, .. } = dep
+            && normalized_subdir(subdir) != normalized_subdir(&locked.subdir)
+        {
+            return None;
+        }
+        Some(locked)
+    }
+
     fn dependency_for_fetch(
         &self,
         name: &str,
         dep: &crate::deps::Dependency,
     ) -> crate::deps::Dependency {
-        let crate::deps::Dependency::Git { git, .. } = dep else {
+        let crate::deps::Dependency::Git { git, subdir, .. } = dep else {
             return dep.clone();
         };
 
-        let Some(locked) = self.lockfile.get_package(name) else {
+        let Some(locked) = self.locked(name, dep) else {
             return dep.clone();
         };
         if !locked.source.starts_with(&format!("git+{}", git)) {
@@ -672,6 +694,7 @@ impl BuildContext {
                     rev: Some(rev),
                     ..Default::default()
                 },
+                subdir: subdir.clone(),
                 sha256: None,
                 sigstore: None,
             }
@@ -698,18 +721,16 @@ impl BuildContext {
     pub fn dependency_dirs(&self) -> Vec<(String, std::path::PathBuf)> {
         let mut dirs = Vec::new();
         for (name, dep) in &self.manifest.dependencies {
-            if let crate::deps::Dependency::Git { git, version, .. } = dep {
-                let version_str = if let Some(tag) = &version.tag {
-                    format!("tag-{}", tag)
-                } else if let Some(branch) = &version.branch {
-                    format!("branch-{}", branch)
-                } else if let Some(rev) = &version.rev {
-                    format!("rev-{}", rev)
-                } else {
-                    "default".to_string()
-                };
-
-                let dep_path = self.fetcher.cache().dep_path(name, git, &version_str);
+            if let crate::deps::Dependency::Git {
+                git,
+                version,
+                subdir,
+                ..
+            } = dep
+            {
+                let dep_path = self
+                    .fetcher
+                    .package_dir(name, git, version, subdir.as_deref());
                 if dep_path.exists() {
                     dirs.push((name.clone(), dep_path));
                 }
@@ -1358,18 +1379,16 @@ impl BuildContext {
 
         for (name, dep) in &self.manifest.dependencies {
             // Try to find the cached path
-            if let crate::deps::Dependency::Git { git, version, .. } = dep {
-                let version_str = if let Some(tag) = &version.tag {
-                    format!("tag-{}", tag)
-                } else if let Some(branch) = &version.branch {
-                    format!("branch-{}", branch)
-                } else if let Some(rev) = &version.rev {
-                    format!("rev-{}", rev)
-                } else {
-                    "default".to_string()
-                };
-
-                let dep_path = self.fetcher.cache().dep_path(name, git, &version_str);
+            if let crate::deps::Dependency::Git {
+                git,
+                version,
+                subdir,
+                ..
+            } = dep
+            {
+                let dep_path = self
+                    .fetcher
+                    .package_dir(name, git, version, subdir.as_deref());
                 if dep_path.exists() {
                     // Add src/ subdirectory if it exists
                     let src_path = dep_path.join("src");
@@ -1636,6 +1655,14 @@ pub fn is_valid_include_dir(dir: &str, from_dependency: bool) -> bool {
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
     }
     true
+}
+
+/// A git dependency's `subdir` without a trailing `/`, as the lockfile
+/// and the dependency cache record it.
+fn normalized_subdir(subdir: &Option<String>) -> Option<String> {
+    subdir
+        .as_deref()
+        .map(|s| s.trim_end_matches('/').to_string())
 }
 
 fn parse_rev_from_source(source: &str) -> Option<String> {

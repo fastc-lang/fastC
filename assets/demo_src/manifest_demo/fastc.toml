@@ -3,12 +3,13 @@ name = "fastc-core-consumer"
 version = "0.1.0"
 fastc-version = "1.0"
 
-# The planned vendored form. The fastc-core-* repos (and their v0.1.0
-# tags) contain no code yet; today cli, log, json, toml, http and
-# time::now come from the fastC v1.0 prelude. See fastC#65.
+# The vendored form. Each fastc-core package is a directory of one
+# repository, fastc-lang/fastc-core; `fastc add --path packages/<name>`
+# pins its commit and the sha256 of that directory. They are facades over
+# the prelude (cli, log, json, toml, http and time), see fastC#65.
 [dependencies]
-fastc-core-cli  = { git = "https://github.com/fastc-lang/fastc-core-cli",  rev = "v0.1.0" }
-fastc-core-log  = { git = "https://github.com/fastc-lang/fastc-core-log",  rev = "v0.1.0" }
-fastc-core-json = { git = "https://github.com/fastc-lang/fastc-core-json", rev = "v0.1.0" }
-fastc-core-http = { git = "https://github.com/fastc-lang/fastc-core-http", rev = "v0.1.0" }
-fastc-core-time = { git = "https://github.com/fastc-lang/fastc-core-time", rev = "v0.1.0" }
+fastc-core-cli  = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/cli",  rev = "<commit>" }
+fastc-core-log  = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/log",  rev = "<commit>" }
+fastc-core-json = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/json", rev = "<commit>" }
+fastc-core-http = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/http", rev = "<commit>" }
+fastc-core-time = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/time", rev = "<commit>" }

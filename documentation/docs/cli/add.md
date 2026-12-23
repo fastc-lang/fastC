@@ -18,13 +18,14 @@ fastc add <URL> [OPTIONS]
 
 | Argument | Description |
 |----------|-------------|
-| `<URL>` | Git URL to fetch (e.g. `https://github.com/fastc-lang/fastc-core-cli` or `git@github.com:org/repo`) |
+| `<URL>` | Git URL to fetch (e.g. `https://github.com/fastc-lang/fastc-core` or `git@github.com:org/repo`). `<URL>#<dir>` names a package in directory `<dir>` of the repository, like `--path <dir>`. |
 
 ## Options
 
 | Option | Description |
 |--------|-------------|
-| `--rev <REV>` | Pin to a specific git commit or tag. If omitted, the resolved HEAD of the default branch is recorded. |
+| `--path <DIR>` | The package's directory inside the repository, for a repository that holds several packages (alias `--subdir`). See [Packages in a subdirectory](#packages-in-a-subdirectory). |
+| `--rev <REV>` | Pin to a specific git commit. If omitted, the resolved HEAD of the default branch is recorded. |
 | `--name <NAME>` | Override the dep entry name in `fastc.toml`. Defaults to the dep's own `[package].name` value. The entry name is the module name you import, with `-` read as `_`. |
 | `--yes` | Skip the interactive confirmation prompt. Useful for CI and scripted setups; do not use as a default. |
 | `-h, --help` | Print help |
@@ -37,11 +38,14 @@ fastc add <URL> [OPTIONS]
    `~/Library/Caches/fastc/` (macOS) or `~/.cache/fastc/` (Linux). If a
    `--rev` is supplied, that commit is checked out. Otherwise the resolved
    HEAD is recorded as the rev.
-2. **Probe the manifest.** The dep itself must ship a `fastc.toml`. `fastc
+   With `--path <dir>` the package is that directory of the checkout.
+2. **Probe the manifest.** The dep itself must ship a `fastc.toml` (in
+   the package directory, with `--path`). `fastc
    add` reads the dep's `[package].name` and `[package].version` so the
    recorded entry reflects what the dep calls itself.
 3. **Compute the content hash.** Walks the fetched tree (sans `.git/`),
-   hashes the contents, and prints the lowercase hex sha256.
+   hashes the contents, and prints the lowercase hex sha256. With
+   `--path`, only the package directory is hashed.
 4. **Scan the capability surface.** Greps the dep's `.fc` files for
    `ref(Cap*)` and `mref(Cap*)` positions. The set of `Cap*` types it
    references is the capability surface — what the dep can do once you've
@@ -55,27 +59,33 @@ fastc add <URL> [OPTIONS]
    program. An entry that is not a plain library name makes `fastc add`
    refuse. Skipped under `--yes`.
 6. **Write `fastc.toml`.** Appends the new entry under `[dependencies]`
-   with `git`, `rev`, and `sha256` fields populated.
+   with `git`, `rev`, and `sha256` fields populated (and `subdir`, with
+   `--path`).
 7. **Update `fastc.lock`.** Runs the equivalent of `fastc lock` so the
    new dep — and every existing dep — ends up anchored against the cached
    tree.
 
 ## Worked Example
 
+The fastC standard library packages live in one repository,
+[fastc-lang/fastc-core](https://github.com/fastc-lang/fastc-core), one
+package per directory. Add the SQLite bindings:
+
 ```bash
-fastc add https://github.com/fastc-lang/fastc-core-sqlite --rev <commit>
+fastc add https://github.com/fastc-lang/fastc-core --path packages/sqlite --rev <commit>
 ```
 
 Console output (abridged):
 
 ```
-Adding dependency from https://github.com/fastc-lang/fastc-core-sqlite
-  fetched to /home/you/.cache/fastc/deps/__probe/...
+Adding dependency from https://github.com/fastc-lang/fastc-core (directory packages/sqlite)
+  fetched to /home/you/.cache/fastc/deps/__probe/.../packages/sqlite
 
   package: fastc-core-sqlite 0.2.0
-  git:     https://github.com/fastc-lang/fastc-core-sqlite
+  git:     https://github.com/fastc-lang/fastc-core
+  subdir:  packages/sqlite
   rev:     <commit>
-  sha256:  6bb613e622ce2414f5d7e578b5494e5d92ea753c293352808a1108df9b34c126
+  sha256:  <sha256 of packages/sqlite>
   caps:    CapFsRead, CapFsWrite, Caps
   links:   sqlite3
 
@@ -84,7 +94,7 @@ Add `fastc-core-sqlite` to fastc.toml? [y/N] y
 Updated /home/you/proj/fastc.toml
 Import it with `mod fastc_core_sqlite;`
 Locking dependency: fastc-core-sqlite
-  sha256: 6bb613e622ce2414f5d7e578b5494e5d92ea753c293352808a1108df9b34c126
+  sha256: <sha256 of packages/sqlite>
 Updated fastc.lock
 ```
 
@@ -96,7 +106,7 @@ After `fastc add`, the `[dependencies]` table looks like:
 
 ```toml
 [dependencies]
-fastc-core-sqlite = { git = "https://github.com/fastc-lang/fastc-core-sqlite", rev = "<commit>", sha256 = "6bb613e622ce2414f5d7e578b5494e5d92ea753c293352808a1108df9b34c126" }
+fastc-core-sqlite = { git = "https://github.com/fastc-lang/fastc-core", subdir = "packages/sqlite", rev = "<commit>", sha256 = "<sha256 of packages/sqlite>" }
 ```
 
 And `fastc.lock` gains a matching entry:
@@ -105,9 +115,10 @@ And `fastc.lock` gains a matching entry:
 [[package]]
 name = "fastc-core-sqlite"
 version = "0.2.0"
-source = "git+https://github.com/fastc-lang/fastc-core-sqlite?rev=<commit>"
+source = "git+https://github.com/fastc-lang/fastc-core?rev=<commit>"
 resolved = "<commit>"
-sha256 = "6bb613e622ce2414f5d7e578b5494e5d92ea753c293352808a1108df9b34c126"
+subdir = "packages/sqlite"
+sha256 = "<sha256 of packages/sqlite>"
 ```
 
 Import the dependency by its entry name, with `-` read as `_`:
@@ -121,6 +132,43 @@ fastC 1.3 does not map `-` to `_`; there, pass `--name` with a name
 that is a valid identifier (`--name sqlite`, then `mod sqlite;`). A name
 that matches a prelude module (`json`, `log`, ...) is a redefinition
 error.
+
+## Packages in a subdirectory
+
+A repository can hold several packages, one per directory, as
+`fastc-core` does. Name the package's directory with `--path`, or put it
+after `#` in the URL; the two forms are the same:
+
+```bash
+fastc add https://github.com/fastc-lang/fastc-core --path packages/json
+fastc add https://github.com/fastc-lang/fastc-core#packages/json
+```
+
+- The directory must be a relative path inside the repository
+  (`packages/json`): no leading `/`, no `.` or `..` components, no `\`,
+  `#` or `:`. It must contain a `fastc.toml` at the fetched commit, and it
+  may not be a symbolic link that leads outside the checkout.
+- `fastc.toml` records it as `subdir = "packages/json"` next to `git`
+  and `rev`, and `fastc.lock` as `subdir` next to `resolved`. `rev` and
+  `resolved` are the repository's commit.
+- `sha256` is the hash of that directory only (the same walk as for a
+  whole repository, rooted at the directory), so a change to another
+  package of the repository does not change it, and
+  [`fastc lock`](lock.md) reports a change to this one.
+- Each package of a repository is fetched into its own checkout in the
+  cache; `fastc build`, `fastc lock`, `fastc sbom` and `fastc caps` use
+  the package directory. In the SBOM the directory is the package URL's
+  subpath (`...?vcs_url=git+<url>@<commit>#packages/json`) and the SPDX
+  download location's (`git+<url>@<commit>#packages/json`).
+- Changing a dependency's `subdir` makes it another package: its lock
+  entry no longer applies and is replaced on the next `fastc lock`.
+- A `git` dependency written with `path = "..."` is rejected: `path` is
+  for local path dependencies; write `subdir`.
+
+Adding a package from a subdirectory needs fastC main (unreleased,
+milestone 2.0); fastC 1.5 and earlier have no `--path`. With them, clone
+the repository and use a path dependency on the package's directory,
+for example `fastc-core-json = { path = "../fastc-core/packages/json" }`.
 
 ## Naming a Dep Differently
 
@@ -138,7 +186,7 @@ upstream `fastc-core-cli` slot free.
 For CI and scripted bootstraps, pass `--yes`:
 
 ```bash
-fastc add https://github.com/fastc-lang/fastc-core-cli --rev v0.1.0 --yes
+fastc add https://github.com/fastc-lang/fastc-core --path packages/cli --rev <commit> --yes
 ```
 
 The capability summary is still printed to stderr — it's recorded in the CI
@@ -153,6 +201,9 @@ log even when no human is at the prompt — but no input is required.
   can't declare a name, version, or capability surface, so there's nothing
   honest to record.
 - The git fetch itself fails (network, auth, bad URL).
+- `--path` (or the `#<dir>` part of the URL) is not a relative path
+  inside the repository, does not exist at the fetched commit, has no
+  `fastc.toml`, or the two forms name different directories.
 
 It does **not** refuse on missing sigstore bundles or high-impact
 capabilities — those are flagged but ultimately your call. The strict

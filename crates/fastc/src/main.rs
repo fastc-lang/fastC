@@ -712,9 +712,23 @@ enum Commands {
     /// `ref(CapFsRead)` / `ref(CapNetConnect)` / etc. in its public
     /// surface — `fastc add` extracts that set and shows it to the
     /// user *before* the dep ever runs in a build.
+    ///
+    /// A package in a subdirectory of a repository (such as the
+    /// standard-library packages, one per directory of
+    /// `fastc-lang/fastc-core`) is added with `--path <dir>` or a URL
+    /// fragment: `fastc add https://github.com/fastc-lang/fastc-core#packages/json`.
+    /// The lockfile records the repository's commit, the subdirectory and
+    /// the content hash of that subtree only.
     Add {
-        /// Git URL to add (e.g. `https://github.com/fastc-lang/fastc-http`).
+        /// Git URL to add (e.g. `https://github.com/fastc-lang/fastc-core`).
+        /// `<url>#<dir>` names a package in directory `<dir>` of the
+        /// repository, like `--path <dir>`.
         url: String,
+        /// The package's directory inside the repository, for a
+        /// repository that holds several packages (e.g. `packages/json`).
+        /// Recorded as `subdir` in fastc.toml and fastc.lock.
+        #[arg(long, visible_alias = "subdir", value_name = "DIR")]
+        path: Option<String>,
         /// Pin to a specific git commit. If omitted, `fastc add` uses
         /// the resolved HEAD of the default branch and records it.
         #[arg(long)]
@@ -2374,11 +2388,12 @@ fn real_main() -> Result<()> {
 
         Commands::Add {
             url,
+            path,
             rev,
             name,
             yes,
         } => {
-            run_add(&url, rev.as_deref(), name.as_deref(), yes)?;
+            run_add(&url, path.as_deref(), rev.as_deref(), name.as_deref(), yes)?;
         }
 
         Commands::Bench {
@@ -5562,6 +5577,33 @@ fn plan_cc_invocation(
     })
 }
 
+/// Split `fastc add`'s URL and `--path` into the repository URL and the
+/// package's subdirectory: `<url>#<dir>` and `--path <dir>` both name
+/// one (and must agree when both are given). The subdirectory is checked
+/// with [`fastc::deps::validate_subdir`].
+fn split_add_source(url: &str, path: Option<&str>) -> Result<(String, Option<String>)> {
+    let (repo, fragment) = match url.split_once('#') {
+        Some((repo, frag)) => (repo, Some(frag)),
+        None => (url, None),
+    };
+    let subdir = match (fragment, path) {
+        (Some(f), Some(p)) if f.trim_end_matches('/') != p.trim_end_matches('/') => {
+            return Err(miette::miette!(
+                "the URL names directory `{}` (after `#`) but --path names `{}`; give one",
+                f,
+                p
+            ));
+        }
+        (Some(f), _) => Some(f),
+        (None, p) => p,
+    };
+    let subdir = subdir
+        .map(fastc::deps::validate_subdir)
+        .transpose()
+        .map_err(|e| miette::miette!("{}", e))?;
+    Ok((repo.to_string(), subdir))
+}
+
 /// Implements `fastc add <url>` — fetches a candidate dependency,
 /// surfaces its capability surface, prompts the user, and appends
 /// the entry to `fastc.toml` + records the content hash in
@@ -5573,9 +5615,18 @@ fn plan_cc_invocation(
 /// runs (and remember: fastC dep code cannot run at install time
 /// because there is no build.rs equivalent — the worst a malicious
 /// dep can do is be incorrect after you import it).
-fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool) -> Result<()> {
+fn run_add(
+    url: &str,
+    path: Option<&str>,
+    rev: Option<&str>,
+    name_override: Option<&str>,
+    yes: bool,
+) -> Result<()> {
     use fastc::deps::{Cache, Dependency, Fetcher, GitVersion, Manifest};
     use std::io::Write;
+
+    let (url, subdir) = split_add_source(url, path)?;
+    let url = url.as_str();
 
     let cwd = std::env::current_dir().into_diagnostic()?;
     let manifest_path = Manifest::find(&cwd)
@@ -5585,7 +5636,10 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| cwd.clone());
 
-    eprintln!("Adding dependency from {}", url);
+    match &subdir {
+        Some(sub) => eprintln!("Adding dependency from {} (directory {})", url, sub),
+        None => eprintln!("Adding dependency from {}", url),
+    }
 
     // 1. Fetch into the shared cache.
     let cache =
@@ -5599,6 +5653,7 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
     let probe_dep = Dependency::Git {
         git: url.to_string(),
         version: probe_version,
+        subdir: subdir.clone(),
         sha256: None,
         sigstore: None,
     };
@@ -5609,11 +5664,12 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
 
     let resolved_rev = match rev {
         Some(r) => r.to_string(),
-        None => Fetcher::head_commit(&path)
+        None => Fetcher::head_commit(&Fetcher::checkout_root(&path, subdir.as_deref()))
             .map_err(|e| miette::miette!("couldn't resolve HEAD commit: {}", e))?,
     };
 
-    // 2. Compute content hash.
+    // 2. Compute content hash (of the package's subtree only, for a
+    //    package in a subdirectory).
     let sha = fastc::deps::hash_tree(&path)
         .map_err(|e| miette::miette!("hashing dep tree failed: {}", e))?;
 
@@ -5641,6 +5697,9 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
         dep_mf.package.name, dep_mf.package.version
     );
     eprintln!("  git:     {}", url);
+    if let Some(sub) = &subdir {
+        eprintln!("  subdir:  {}", sub);
+    }
     eprintln!("  rev:     {}", resolved_rev);
     eprintln!("  sha256:  {}", sha);
     eprintln!("  caps:    {}", format_capabilities(&caps));
@@ -5701,8 +5760,15 @@ fn run_add(url: &str, rev: Option<&str>, name_override: Option<&str>, yes: bool)
     }
 
     // 7. Append to fastc.toml.
-    append_dep_to_manifest(&manifest_path, &dep_name, url, &resolved_rev, &sha)
-        .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
+    append_dep_to_manifest(
+        &manifest_path,
+        &dep_name,
+        url,
+        subdir.as_deref(),
+        &resolved_rev,
+        &sha,
+    )
+    .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
     eprintln!("Updated {}", manifest_path.display());
     eprintln!(
         "Import it with `mod {};`",
@@ -5812,13 +5878,17 @@ fn append_dep_to_manifest(
     path: &std::path::Path,
     name: &str,
     url: &str,
+    subdir: Option<&str>,
     rev: &str,
     sha256: &str,
 ) -> std::io::Result<()> {
     let existing = std::fs::read_to_string(path)?;
+    let subdir = subdir
+        .map(|s| format!(", subdir = \"{}\"", s))
+        .unwrap_or_default();
     let entry = format!(
-        "{} = {{ git = \"{}\", rev = \"{}\", sha256 = \"{}\" }}\n",
-        name, url, rev, sha256
+        "{} = {{ git = \"{}\"{}, rev = \"{}\", sha256 = \"{}\" }}\n",
+        name, url, subdir, rev, sha256
     );
 
     let mut out = String::new();

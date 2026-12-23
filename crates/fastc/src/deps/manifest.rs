@@ -276,6 +276,15 @@ pub enum Dependency {
         git: String,
         #[serde(flatten)]
         version: GitVersion,
+        /// The package's directory inside the repository, for a
+        /// repository that holds several packages (such as
+        /// `fastc-lang/fastc-core`, one package per `packages/<name>/`).
+        /// A relative POSIX path without `.` or `..` components; see
+        /// [`validate_subdir`]. The package is that directory: its
+        /// `fastc.toml`, its sources and its content hash (`sha256` hashes
+        /// that subtree only, not the rest of the repository).
+        #[serde(default)]
+        subdir: Option<String>,
         /// SHA-256 of the dependency's resolved git tree (`git
         /// archive` of the locked rev). Optional in the manifest;
         /// the lockfile (`fastc.lock`) records it once resolved.
@@ -302,6 +311,57 @@ pub struct GitVersion {
     pub tag: Option<String>,
     pub branch: Option<String>,
     pub rev: Option<String>,
+}
+
+impl GitVersion {
+    /// The version as part of a dependency-cache key: `tag-<t>`,
+    /// `branch-<b>`, `rev-<r>` or `default`.
+    pub fn cache_key(&self) -> String {
+        if let Some(tag) = &self.tag {
+            format!("tag-{}", tag)
+        } else if let Some(branch) = &self.branch {
+            format!("branch-{}", branch)
+        } else if let Some(rev) = &self.rev {
+            format!("rev-{}", rev)
+        } else {
+            "default".to_string()
+        }
+    }
+}
+
+/// Check a git dependency's `subdir`: a non-empty relative POSIX path
+/// (`packages/json`) whose components are neither empty, `.` nor `..`,
+/// without a backslash, a `#`, a `:` or a control character, so it can
+/// only name a directory inside the repository's checkout. Returns the
+/// path without a trailing `/`.
+pub fn validate_subdir(subdir: &str) -> Result<String, String> {
+    let trimmed = subdir.strip_suffix('/').unwrap_or(subdir);
+    let bad = |why: &str| {
+        Err(format!(
+            "`subdir = \"{}\"` {}; write a relative path inside the repository \
+             such as \"packages/json\"",
+            subdir, why
+        ))
+    };
+    if trimmed.is_empty() {
+        return bad("is empty");
+    }
+    if trimmed.starts_with('/') {
+        return bad("is absolute");
+    }
+    if let Some(c) = trimmed
+        .chars()
+        .find(|c| matches!(c, '\\' | '#' | ':') || c.is_control())
+    {
+        return bad(&format!("contains {:?}", c));
+    }
+    if trimmed
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return bad("has an empty, `.` or `..` component");
+    }
+    Ok(trimmed.to_string())
 }
 
 impl Dependency {
@@ -359,6 +419,12 @@ impl Manifest {
             path: path.to_path_buf(),
             error: e.to_string(),
         })?;
+        manifest
+            .check_dependency_shapes(&content)
+            .map_err(|error| ManifestError::Parse {
+                path: path.to_path_buf(),
+                error,
+            })?;
         manifest.check_compiler_version(path, crate::VERSION)?;
         if let Some(size) = manifest.cache.max_size.as_deref() {
             crate::cache_admin::parse_size(size).map_err(|e| ManifestError::Parse {
@@ -367,6 +433,46 @@ impl Manifest {
             })?;
         }
         Ok(manifest)
+    }
+
+    /// Reject dependency entries that parse but cannot mean what they
+    /// say: a `subdir` that could leave the repository (see
+    /// [`validate_subdir`]), and `path` next to `git` (a git dependency
+    /// that lives in a subdirectory names it with `subdir`; `path` is for
+    /// local path dependencies, and the untagged parse would otherwise
+    /// drop it silently). `content` is the manifest's text.
+    pub fn check_dependency_shapes(&self, content: &str) -> Result<(), String> {
+        let mut names: Vec<&String> = self.dependencies.keys().collect();
+        names.sort();
+        for name in names {
+            if let Dependency::Git {
+                subdir: Some(sub), ..
+            } = &self.dependencies[name]
+            {
+                validate_subdir(sub).map_err(|e| format!("dependency '{}': {}", name, e))?;
+            }
+        }
+        let Ok(raw) = content.parse::<toml::Table>() else {
+            return Ok(());
+        };
+        if let Some(deps) = raw.get("dependencies").and_then(|d| d.as_table()) {
+            let mut names: Vec<&String> = deps.keys().collect();
+            names.sort();
+            for name in names {
+                if let Some(entry) = deps[name].as_table()
+                    && entry.contains_key("git")
+                    && entry.contains_key("path")
+                {
+                    return Err(format!(
+                        "dependency '{}' has both `git` and `path`; for a package in a \
+                         subdirectory of a git repository write `subdir = \"...\"` \
+                         (`path` is for local path dependencies)",
+                        name
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Fail if `[package] fastc = "<req>"` excludes `compiler_version`.

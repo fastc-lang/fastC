@@ -30,9 +30,17 @@ impl Fetcher {
     /// Fetch a dependency if not already cached
     ///
     /// Returns the path to the fetched dependency
+    /// Returns the path to the fetched dependency: the package directory,
+    /// which for a dependency with a `subdir` is that directory of the
+    /// checkout.
     pub fn fetch(&self, name: &str, dep: &Dependency) -> Result<std::path::PathBuf, FetchError> {
         match dep {
-            Dependency::Git { git, version, .. } => self.fetch_git(name, git, version),
+            Dependency::Git {
+                git,
+                version,
+                subdir,
+                ..
+            } => self.fetch_git(name, git, version, subdir.as_deref()),
             Dependency::Path { path } => {
                 // Local paths don't need fetching
                 let path = std::path::PathBuf::from(path);
@@ -44,30 +52,105 @@ impl Fetcher {
         }
     }
 
+    /// The cache key of a git dependency's checkout: the version, and
+    /// the subdirectory when there is one (two packages of one
+    /// repository get separate checkouts, so each is hashed and pinned on
+    /// its own).
+    fn checkout_key(version: &GitVersion, subdir: Option<&str>) -> String {
+        match subdir {
+            Some(sub) => format!("{}#{}", version.cache_key(), sub.trim_end_matches('/')),
+            None => version.cache_key(),
+        }
+    }
+
+    /// Where a git dependency is (or would be) in the cache: the package
+    /// directory, `<checkout>/<subdir>` for a dependency with a `subdir`.
+    /// Does not fetch.
+    pub fn package_dir(
+        &self,
+        name: &str,
+        url: &str,
+        version: &GitVersion,
+        subdir: Option<&str>,
+    ) -> std::path::PathBuf {
+        let root = self
+            .cache
+            .dep_path(name, url, &Self::checkout_key(version, subdir));
+        match subdir {
+            Some(sub) => root.join(sub.trim_end_matches('/')),
+            None => root,
+        }
+    }
+
     /// Fetch a Git dependency
     fn fetch_git(
         &self,
         name: &str,
         url: &str,
         version: &GitVersion,
+        subdir: Option<&str>,
     ) -> Result<std::path::PathBuf, FetchError> {
-        let version_str = self.version_string(version);
-        let dest = self.cache.dep_path(name, url, &version_str);
+        let subdir = subdir
+            .map(super::manifest::validate_subdir)
+            .transpose()
+            .map_err(FetchError::Subdir)?;
+        let subdir = subdir.as_deref();
+        let key = Self::checkout_key(version, subdir);
+        let dest = self.cache.dep_path(name, url, &key);
+        let package = self.package_dir(name, url, version, subdir);
 
         // Check if already cached
-        if self.cache.is_cached(name, url, &version_str) {
-            return Ok(dest);
+        if package.join("fastc.toml").exists() {
+            return Self::checked_package_dir(&dest, &package, subdir);
         }
 
         // Ensure parent directory exists
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| FetchError::Io(e.to_string()))?;
         }
+        // A checkout without the package (an interrupted clone, or a
+        // subdirectory missing at this version) is cloned again.
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest).map_err(|e| FetchError::Io(e.to_string()))?;
+        }
 
         // Clone the repository
         self.clone_repo(url, &dest, version)?;
 
-        Ok(dest)
+        Self::checked_package_dir(&dest, &package, subdir)
+    }
+
+    /// `package`, after checking that it is a directory inside the
+    /// checkout `root` (a symbolic link in the repository cannot point
+    /// the package outside it) that holds a `fastc.toml`.
+    fn checked_package_dir(
+        root: &Path,
+        package: &Path,
+        subdir: Option<&str>,
+    ) -> Result<std::path::PathBuf, FetchError> {
+        let Some(sub) = subdir else {
+            return Ok(package.to_path_buf());
+        };
+        let (Ok(real_root), Ok(real_package)) = (root.canonicalize(), package.canonicalize())
+        else {
+            return Err(FetchError::Subdir(format!(
+                "the repository has no directory `{}` at this version",
+                sub
+            )));
+        };
+        if !real_package.starts_with(&real_root) || !real_package.is_dir() {
+            return Err(FetchError::Subdir(format!(
+                "`{}` is not a directory inside the repository",
+                sub
+            )));
+        }
+        if !package.join("fastc.toml").exists() {
+            return Err(FetchError::Subdir(format!(
+                "`{}` has no fastc.toml: it is not a package",
+                sub
+            )));
+        }
+        Ok(package.to_path_buf())
     }
 
     /// Clone a Git repository
@@ -143,16 +226,9 @@ impl Fetcher {
     }
 
     /// Convert version specifier to a string for caching
+    #[cfg(test)]
     fn version_string(&self, version: &GitVersion) -> String {
-        if let Some(tag) = &version.tag {
-            format!("tag-{}", tag)
-        } else if let Some(branch) = &version.branch {
-            format!("branch-{}", branch)
-        } else if let Some(rev) = &version.rev {
-            format!("rev-{}", rev)
-        } else {
-            "default".to_string()
-        }
+        version.cache_key()
     }
 
     /// Get the cache being used
@@ -160,7 +236,20 @@ impl Fetcher {
         &self.cache
     }
 
-    /// Read the current HEAD commit hash for a fetched dependency.
+    /// The checkout a package directory returned by [`Fetcher::fetch`] is
+    /// in: `package` itself, or for a dependency with a `subdir` the
+    /// directory that many levels up.
+    pub fn checkout_root(package: &Path, subdir: Option<&str>) -> std::path::PathBuf {
+        let depth = subdir.map_or(0, |s| s.trim_end_matches('/').split('/').count());
+        package
+            .ancestors()
+            .nth(depth)
+            .unwrap_or(package)
+            .to_path_buf()
+    }
+
+    /// Read the current HEAD commit hash for a fetched dependency, whose
+    /// checkout is at `path` (see [`Fetcher::checkout_root`]).
     pub fn head_commit(path: &Path) -> Result<String, FetchError> {
         let repo = Repository::open(path).map_err(|e| FetchError::Git(e.to_string()))?;
         let head = repo.head().map_err(|e| FetchError::Git(e.to_string()))?;
@@ -180,6 +269,9 @@ pub enum FetchError {
     Io(String),
     /// Path dependency not found
     PathNotFound(std::path::PathBuf),
+    /// A git dependency's `subdir` is invalid or is not a package at the
+    /// fetched version.
+    Subdir(String),
 }
 
 impl std::fmt::Display for FetchError {
@@ -190,6 +282,7 @@ impl std::fmt::Display for FetchError {
             FetchError::PathNotFound(path) => {
                 write!(f, "path dependency not found: {}", path.display())
             }
+            FetchError::Subdir(msg) => write!(f, "subdir: {}", msg),
         }
     }
 }
