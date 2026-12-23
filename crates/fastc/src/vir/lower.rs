@@ -186,7 +186,7 @@ pub(crate) fn places_of(params: &[TypeExpr], ctx: Option<&Ctx<'_>>) -> Vec<Place
         let (TypeExpr::Ref(inner) | TypeExpr::Mref(inner)) = ty else {
             continue;
         };
-        if let Some(t) = Ty::of(inner) {
+        if let Some(t) = place_ty(inner) {
             out.push(Place {
                 param: i,
                 field: None,
@@ -198,7 +198,7 @@ pub(crate) fn places_of(params: &[TypeExpr], ctx: Option<&Ctx<'_>>) -> Vec<Place
             continue;
         };
         for (f, fty) in ctx.and_then(|c| c.structs.get(n)).into_iter().flatten() {
-            if let Some(t) = Ty::of(fty) {
+            if let Some(t) = place_ty(fty) {
                 out.push(Place {
                     param: i,
                     field: Some(f.clone()),
@@ -215,6 +215,13 @@ pub(crate) fn places_of(params: &[TypeExpr], ctx: Option<&Ctx<'_>>) -> Vec<Place
         }
     }
     out
+}
+
+/// The VIR type of a place of type `ty`: an integer or `bool`. Floats,
+/// which VIR models since 1.6 (RFC 0020), are not places (yet): a float
+/// behind a reference stays unmodelled.
+fn place_ty(ty: &TypeExpr) -> Option<Ty> {
+    Ty::of(ty).filter(|t| matches!(t, Ty::Int(_) | Ty::Bool))
 }
 
 /// Could a value of type `ty` reach memory that overlaps a `target` (the
