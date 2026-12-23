@@ -267,6 +267,45 @@ fn places_that_may_change_elsewhere_are_not_assumed() {
     let r = same(g);
     deref(r).x = 5;
 }",
+        // Written in a `match` arm (RFC 0011).
+        "fn f(g: mref(P), v: u32) {
+    let k: K = K_A(v);
+    match k {
+        K_A(n) => { deref(g).x = n; }
+        K_B => {}
+    }
+}",
+        // Lent to a callee in a `match` arm.
+        "fn f(g: mref(P), v: u32) {
+    let k: K = K_A(v);
+    match k {
+        K_A(n) => { poke(addrm(deref(g).x)); }
+        K_B => {}
+    }
+}",
+        // Written through an arm's binder: a pointer into a field, carried
+        // in a payload.
+        "fn f(g: mref(P)) {
+    let m: M = M_F(addrm(deref(g).x));
+    match m {
+        M_F(q) => { deref(q) = 5; }
+        _ => {}
+    }
+}",
+        // The parameter itself, carried in a payload and bound again.
+        "fn f(g: mref(P)) {
+    match M_R(g) {
+        M_R(r) => { deref(r).x = 5; }
+        _ => {}
+    }
+}",
+        // An enum parameter whose payload may point into `g`.
+        "fn f(g: mref(P), m: M) {
+    match m {
+        M_F(q) => { deref(q) = 5; }
+        _ => {}
+    }
+}",
     ];
     for case in cases {
         let src = format!(
@@ -283,6 +322,10 @@ fn same(p: mref(P)) -> mref(P) {{
     return p;
 }}
 
+enum K {{ A(u32), B, }}
+
+enum M {{ R(mref(P)), F(mref(u32)), N, }}
+
 @requires(deref(g).x == 1)
 @ensures(deref(g).x == 1)
 {case}
@@ -296,6 +339,39 @@ fn main() -> i32 {{
         let o = of(&r, "f", ObligationKind::Ensures)[0];
         assert!(word(o) != "proven", "proven:\n{src}");
     }
+}
+
+/// The places stay tracked through a `match` (RFC 0011): an arm that
+/// writes another field keeps `x`, so the cases above are not proven
+/// for want of tracking.
+#[test]
+fn places_are_tracked_through_match_arms() {
+    if !z3() {
+        return;
+    }
+    let src = "struct P {
+    x: u32,
+    y: u32,
+}
+
+enum K { A(u32), B, }
+
+@requires(deref(g).x == 1)
+@ensures(deref(g).x == 1)
+fn kept(g: mref(P), v: u32) {
+    let k: K = K_A(v);
+    match k {
+        K_A(n) => { deref(g).y = n; }
+        K_B => {}
+    }
+}
+
+fn main() -> i32 {
+    return 0;
+}
+";
+    let r = report(src);
+    expect(&r, "kept", ObligationKind::Ensures, "proven", src);
 }
 
 #[test]
@@ -338,6 +414,71 @@ fn main() -> i32 {
     );
     expect(&r, "shown", ObligationKind::Ensures, "proven", src);
     modelled(src, "lent").unwrap();
+}
+
+/// A local or a binder lent mutably inside a `match` arm (RFC 0011) holds
+/// what the callee left, on that arm.
+#[test]
+fn a_local_lent_in_a_match_arm_is_forgotten() {
+    if !z3() {
+        return;
+    }
+    let src = "enum K { A(i32), B, }
+
+fn inc(p: mref(i32)) {
+    deref(p) = 7;
+}
+
+@ensures(result == 5)
+fn lent_in_arm(k: K) -> i32 {
+    let x: i32 = 5;
+    match k {
+        K_A(n) => { inc(addrm(x)); }
+        K_B => {}
+    }
+    return x;
+}
+
+@ensures(result == 5)
+fn read_in_arm(k: K) -> i32 {
+    let x: i32 = 5;
+    match k {
+        K_A(n) => { discard(n); }
+        K_B => {}
+    }
+    return x;
+}
+
+@ensures(result != 7)
+fn binder_lent(k: K) -> i32 {
+    match k {
+        K_A(n) => {
+            if n == 7 {
+                return 0;
+            }
+            inc(addrm(n));
+            return n;
+        }
+        K_B => { return 0; }
+    }
+}
+
+fn main() -> i32 {
+    return 0;
+}
+";
+    let r = report(src);
+    assert_ne!(
+        word(of(&r, "lent_in_arm", ObligationKind::Ensures)[0]),
+        "proven",
+        "{src}"
+    );
+    expect(&r, "read_in_arm", ObligationKind::Ensures, "proven", src);
+    assert_ne!(
+        word(of(&r, "binder_lent", ObligationKind::Ensures)[0]),
+        "proven",
+        "{src}"
+    );
 }
 
 #[test]
