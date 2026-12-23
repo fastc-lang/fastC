@@ -2,13 +2,15 @@
 - Untrusted and validated types (since 1.6 (unreleased), RFC 0025, #314):
   `untrusted(T)` marks data a peer controls, and `@validator` marks the
   functions that may read it. In safe fastC, no condition, `switch`,
-  `if let`, operator, index, cast to a trusted type, method call, call
-  that takes the plain type, generic instantiation or store into a
-  trusted place runs on untrusted data outside a validator: each is a
+  `match`, `if let`, `is(e, E_V)`, operator, index, cast to a trusted
+  type, method call, call that takes the plain type, generic
+  instantiation or store into a trusted place (a struct field or an enum
+  payload) runs on untrusted data outside a validator: each is a
   compile error that names the validators that accept the value, or
   shows how to declare one. Untrusted data can be copied, passed on,
-  projected (a field or element is untrusted too) and measured (`.len`
-  is trusted). A validator takes untrusted input, returns trusted output
+  projected (a field or element is untrusted too, and so is a `match`
+  binder of an enum payload declared `untrusted(T)`) and measured
+  (`.len` is trusted). A validator takes untrusted input, returns trusted output
   and says what valid means with an `@ensures` (or a refined return
   type), proven or checked at each return like any contract (at V3,
   proven); a spec file can declare one, and every implementation

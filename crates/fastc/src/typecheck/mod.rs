@@ -2280,12 +2280,19 @@ impl<'a> TypeChecker<'a> {
         if self.sealed.contains(name) || !seen.insert(name.clone()) {
             return false;
         }
-        let Some(decl) = self.struct_decls.get(name) else {
+        // An enum payload is a field too (RFC 0011): `E_W(mref(i32))`.
+        let tys: Vec<&TypeExpr> = if let Some(decl) = self.struct_decls.get(name) {
+            decl.fields.iter().map(|f| &f.ty).collect()
+        } else if let Some(decl) = self.enum_decls.get(name) {
+            decl.variants
+                .iter()
+                .flat_map(|v| v.fields.iter().flatten())
+                .collect()
+        } else {
             return false;
         };
-        decl.fields.iter().any(|f| {
-            crate::untrusted::has_writable_pointer(&f.ty) || self.holds_mref_field_in(&f.ty, seen)
-        })
+        tys.into_iter()
+            .any(|t| crate::untrusted::has_writable_pointer(t) || self.holds_mref_field_in(t, seen))
     }
 
     /// [`Self::types_compatible`] below the top of a type, where

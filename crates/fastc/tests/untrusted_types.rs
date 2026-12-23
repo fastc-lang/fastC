@@ -296,6 +296,179 @@ fn every_path_from_untrusted_data_to_a_decision_is_refused() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// Sum types (RFC 0011) don't launder untrusted data: which arm of a
+/// `match` runs, and what `is` says, are decisions on the value, like a
+/// `switch`; a payload declared `untrusted(T)` is untrusted like a struct
+/// field, and so is a binder bound from it.
+#[test]
+fn sum_types_do_not_launder_untrusted_data() {
+    const MSG: &str = "enum Msg { Open(u32), Close, }\n";
+    const RAW: &str = "enum Raw { Open(untrusted(u32)), Close, }\n";
+    let cases: &[(&str, String, &str)] = &[
+        (
+            "a match on an untrusted enum",
+            format!(
+                "{MSG}fn f(m: untrusted(Msg)) -> u32 {{ match m {{ Msg_Open(t) => {{ return 1; }} \
+                 Msg_Close => {{ return 0; }} }} }}"
+            ),
+            "untrusted data used as a `match` value: `m` has type `untrusted(Msg)`",
+        ),
+        (
+            "a match through an untrusted reference",
+            format!(
+                "{MSG}fn f(m: untrusted(ref(Msg))) -> u32 {{ match m {{ Msg_Open(t) => {{ return 1; }} \
+                 Msg_Close => {{ return 0; }} }} }}"
+            ),
+            "untrusted data used as a `match` value",
+        ),
+        (
+            "a match through a reference to untrusted data",
+            format!(
+                "{MSG}fn f(m: ref(untrusted(Msg))) -> u32 {{ match m {{ Msg_Open(t) => {{ return 1; }} \
+                 Msg_Close => {{ return 0; }} }} }}"
+            ),
+            "untrusted data used as a `match` value",
+        ),
+        (
+            "a match through an mref to untrusted data",
+            format!(
+                "{MSG}fn f(m: mref(untrusted(Msg))) -> u32 {{ match m {{ Msg_Open(t) => {{ return 1; }} \
+                 Msg_Close => {{ return 0; }} }} }}"
+            ),
+            "untrusted data used as a `match` value",
+        ),
+        (
+            "an if let with a variant pattern",
+            format!(
+                "{MSG}fn f(m: untrusted(Msg)) -> u32 {{ if let Msg_Open(t) = m {{ return 1; }} return 0; }}"
+            ),
+            "untrusted data used as the value of an `if let`",
+        ),
+        (
+            "a match with opt patterns",
+            "fn f(m: untrusted(opt(u32))) -> u32 { match m { some(v) => { return 1; } \
+             none => { return 0; } } }"
+                .to_string(),
+            "untrusted data used as the value of an `if let`",
+        ),
+        (
+            "is as a value",
+            format!("{MSG}fn f(m: untrusted(Msg)) -> bool {{ return is(m, Msg_Open); }}"),
+            "untrusted data used as the value of `is`: `m` has type `untrusted(Msg)`",
+        ),
+        (
+            "is as a condition",
+            format!(
+                "{MSG}fn f(m: untrusted(Msg)) -> u32 {{ if (is(m, Msg_Close)) {{ return 1; }} return 0; }}"
+            ),
+            "untrusted data used as the value of `is`",
+        ),
+        (
+            "is in a precondition",
+            format!(
+                "{MSG}@requires(is(m, Msg_Open))\nfn f(m: untrusted(Msg)) -> u32 {{ return 0; }}"
+            ),
+            "untrusted data used as the value of `is`",
+        ),
+        (
+            "a binder of an untrusted payload, compared",
+            format!(
+                "{RAW}fn f(m: Raw) -> u32 {{ match m {{ Raw_Open(t) => {{ if (t < 3) {{ return 1; }} \
+                 return 0; }} Raw_Close => {{ return 0; }} }} }}"
+            ),
+            "untrusted data used as an operand of `<`: `t` has type `untrusted(u32)`",
+        ),
+        (
+            "a binder of an untrusted payload, returned as trusted",
+            format!(
+                "{RAW}fn f(m: Raw) -> u32 {{ match m {{ Raw_Open(t) => {{ return t; }} \
+                 Raw_Close => {{ return 0; }} }} }}"
+            ),
+            "untrusted data can't be used where `u32` is expected",
+        ),
+        (
+            "a binder of an if let on an untrusted payload",
+            format!(
+                "{RAW}fn f(m: Raw) -> u32 {{ if let Raw_Open(t) = m {{ let x: u32 = t; return x; }} \
+                 return 0; }}"
+            ),
+            "untrusted data can't be used where `u32` is expected",
+        ),
+        (
+            "untrusted data stored into a trusted payload",
+            format!("{MSG}fn f(m: untrusted(u32)) -> Msg {{ return Msg_Open(m); }}"),
+            "untrusted data can't be used where `u32` is expected",
+        ),
+        (
+            "a trusted enum holding an mref passed as untrusted",
+            "enum Slot { W(mref(u32)), N, }\n\
+             fn w(s: untrusted(Slot)) -> void { } \
+             fn f() -> u32 { let x: u32 = 0; w(Slot_W(addrm(x))); return x; }"
+                .to_string(),
+            "`Slot` can't be used as `untrusted(Slot)`",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, src, want) in cases {
+        let got = rejected(src);
+        if !squash(&got).contains(&squash(want)) {
+            failures.push(format!("{}: want `{}`, got:\n{}", what, want, got));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+
+    let allowed: &[(&str, String)] = &[
+        (
+            "an untrusted payload built, matched and passed on",
+            format!(
+                "{RAW}fn f(m: untrusted(u32)) -> untrusted(u32) {{ let r: Raw = Raw_Open(m); \
+                 match r {{ Raw_Open(t) => {{ return t; }} Raw_Close => {{ return 0; }} }} }}"
+            ),
+        ),
+        (
+            "trusted data in an untrusted payload",
+            format!("{RAW}fn f() -> Raw {{ let n: u32 = 7; return Raw_Open(n); }}"),
+        ),
+        (
+            "which variant of a trusted enum with an untrusted payload",
+            format!("{RAW}fn f(r: Raw) -> bool {{ return is(r, Raw_Close); }}"),
+        ),
+        (
+            "a validator matches untrusted input",
+            format!(
+                "{MSG}@validator\n@ensures(result < 64)\n\
+                 fn tab(m: untrusted(Msg)) -> u32 {{ match m {{ Msg_Open(t) => {{ \
+                 if (t < 64) {{ return t; }} return 0; }} Msg_Close => {{ return 0; }} }} }}"
+            ),
+        ),
+        (
+            "a validator reads an untrusted payload",
+            format!(
+                "{RAW}@validator\n@ensures(result < 64)\n\
+                 fn tab(m: untrusted(Raw)) -> u32 {{ if (is(m, Raw_Close)) {{ return 0; }} \
+                 if let Raw_Open(t) = m {{ if (t < 64) {{ return t; }} }} return 0; }}"
+            ),
+        ),
+    ];
+    for (what, src) in allowed {
+        let src = with_prelude(src);
+        if let Err(e) = fastc::compile(&src, "untrusted_test.fc") {
+            panic!("{} was rejected:\n{}", what, render(&e));
+        }
+    }
+
+    // A payload's `untrusted` has no run-time representation either.
+    let tagged = fastc::compile(
+        "enum Raw { Open(untrusted(u32)), Close, }\n\
+         fn f(r: Raw) -> untrusted(u32) { match r { Raw_Open(t) => { return t; } Raw_Close => { return 0; } } }\n\
+         fn main() -> i32 { return cast(i32, peer::assume_valid(f(Raw_Open(3)))); }",
+        "t.fc",
+    )
+    .unwrap();
+    assert!(tagged.contains("Raw_Open"), "{}", tagged);
+    assert!(!tagged.contains("untrusted"), "{}", tagged);
+}
+
 /// The diagnostic names the validator that accepts the value, and how to
 /// declare one when none does.
 #[test]

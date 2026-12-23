@@ -9,18 +9,19 @@
 //! - copied, moved and stored where `untrusted(T)` is expected;
 //! - passed to a parameter of type `untrusted(T)` (a `T` may be passed
 //!   there too: trusted data can always be treated as untrusted);
-//! - projected: a field of an untrusted struct, an element of an untrusted
+//! - projected: a field of an untrusted struct (or a `match` binder of a
+//!   payload declared `untrusted(T)`), an element of an untrusted
 //!   slice or array (at a trusted index), the target of an untrusted
 //!   reference, each of them untrusted again;
 //! - measured: the `.len` of an untrusted slice or `Vec` is the size of
 //!   the buffer the runtime filled, so it is trusted.
 //!
 //! Anything else is an error that names the validators that accept the
-//! value: a condition, a `switch`, an `if let`, an operand of an operator
-//! (so no comparison, no arithmetic), an index, a cast to a trusted type,
-//! a call to a function that takes `T`, a generic call (inside, a `T`
-//! could be compared or used as an index), a return as `T` and a store
-//! into a trusted place.
+//! value: a condition, a `switch`, a `match` or `if let` (and `is`), an
+//! operand of an operator (so no comparison, no arithmetic), an index, a
+//! cast to a trusted type, a call to a function that takes `T`, a generic
+//! call (inside, a `T` could be compared or used as an index), a return as
+//! `T` and a store into a trusted place (an enum payload too).
 //!
 //! A **validator** is a function marked `@validator` that takes at least
 //! one untrusted parameter and returns a trusted type. Inside it,
@@ -369,7 +370,13 @@ fn erase_items(items: &mut [Item]) {
                 }
             }
             Item::TypeAlias(a) => erase_in(&mut a.ty),
-            Item::Enum(_) | Item::Opaque(_) | Item::Use(_) => {}
+            // A payload may be `untrusted(T)`, like a struct field (RFC 0011).
+            Item::Enum(e) => e
+                .variants
+                .iter_mut()
+                .flat_map(|v| v.fields.iter_mut().flatten())
+                .for_each(erase_in),
+            Item::Opaque(_) | Item::Use(_) => {}
         }
     }
 }
@@ -485,6 +492,14 @@ fn erase_stmt(s: &mut Stmt) {
             }
             if let Some(d) = default {
                 d.iter_mut().for_each(erase_stmt);
+            }
+        }
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            erase_expr(scrutinee);
+            for arm in arms {
+                erase_block(&mut arm.body);
             }
         }
         Stmt::Return { value, .. } => {
