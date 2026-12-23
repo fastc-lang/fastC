@@ -23,7 +23,7 @@ These are commitments. Proposals that cross them will be declined.
 - **No code execution at build time.** No build scripts, procedural macros, compile-time evaluation of user code or install hooks. A dependency is data.
 - **No ambient authority.** I/O requires a capability passed as an argument. There will be no "just this once" global escape outside `extern`/`unsafe`.
 - **No silent weakening of guarantees.** A contract that cannot be proven keeps its runtime check. Optimisations never remove a check that has not been proven. A soundness bug is a release-blocking bug.
-- **Not a theorem prover.** No dependent types and no user-written proof scripts. Verification is automatic, or it falls back to runtime checks. Projects that need machine-checked proofs of arbitrary mathematics should use Lean, F* or Dafny, or Anthropic's Rattle.
+- **Not a theorem prover.** No dependent types and no user-written proof scripts. Verification is automatic, or it falls back to runtime checks. Projects that need machine-checked proofs of arbitrary mathematics should use Lean, F* or Dafny, or Anthropic's Rattle. The compiler's own correctness proof (2.0, below) is written by its maintainers in a proof assistant; fastC users never write or read proofs.
 - **No garbage collector and no mandatory runtime.** Output is portable C11, and binaries stay small.
 - **No central package registry.** Dependencies are git sources pinned by content hash.
 - **Not a large language.** Every feature must pay for itself in what an agent can generate correctly and what a reviewer can check. Expressiveness alone is not a reason.
@@ -41,20 +41,25 @@ When proposals conflict, these decide, in this order:
 
 ## Where it is going
 
-**1.x: verification arrives, additively.** Each minor adds verification capability without breaking 1.x programs:
+**Everything below ships before 2.0. After 2.0 the roadmap broadens.** Work that was once filed as research with no commitment (proof certificates, capability effects, specification-preserving search, the RL environment) is now scheduled in 1.7 and 1.8. Each minor stays additive under [VERSIONING.md](VERSIONING.md); the grammar freeze and the V3 default wait for 2.0.
 
-- `fastc prove` with stable obligation IDs, bit-precise integer reasoning, counterexamples and repair suggestions checked by Z3
-- verification levels: V1 runtime, V2 static plus runtime (the default), V3 opt-in: every contract, assertion, invariant, refinement and call-site obligation proven or the build fails (since 1.6, unreleased, every overflow, bounds, division and shift check too, so no runtime trap is left in V3 code; RFC 0014)
-- path-sensitive verification of branching code
-- refinement types (`type Port = u16 where self > 0`), loop invariants and ghost code
-- specification files with many interchangeable implementations, and detection of specification weakening in review
-- incremental proof caching, an agent skill, and a public benchmark of cost per verified function
+**1.0 to 1.5: verification arrived, additively.** `fastc prove` with stable obligation IDs, bit-precise integers, counterexamples and repair suggestions; verification levels V0 to V3; path-sensitive verification; refinement types, loop invariants and ghost code; specification files with spec-weakening detection and signed approvals; proven `@panics(never)` and spec examples; escape analysis and move semantics; proof caching, an agent skill and published soundness nets.
 
-**2.0: verification by default.** The one planned breaking change: release builds require every obligation to be proven (V3), with an explicit, visible opt-out per project or per function. 2.0 ships when the 1.x features make that practical for ordinary code, with a migration guide and tooling, per [VERSIONING.md](VERSIONING.md).
+**1.6: the syntax settles.** Compact function bodies (RFC 0010, #236, merged), bounded quantifiers in contracts (#89, merged), sum types and `match` (#243), and the 2.0 stability RFC (#244) that fixes the grammar, the canonical `fmt` form and the reserved keywords. On the trust side: an assumptions ledger in every verdict (#183), proof bundles with `fastc recheck` (#184) and a cvc5 solver portfolio (#90), all merged. V3 also proves every overflow, bounds, division and shift check, so no runtime trap is left in V3 code (RFC 0014, #245, merged). The fastc-core-csv package (#74, merged).
 
-**Research, with no commitment:** a persistent compiler service, specification-preserving search for faster implementations, independently checkable proof certificates, capability effect tracking (`@forbid(net)`), and the use of fastC as a reinforcement-learning environment.
+**1.7: trust.** Independently checkable proof certificates (V4, #34); an independent check of the emitted C with ACSL and Frama-C (#104); capability effects (#35) and attenuated capabilities (#103); generated verifier mutants (#222); reference implementations as specifications (#189); measured specification quality (#105); `fastc optimise`, specification-preserving search (#32); and fastC as a reinforcement-learning environment (#33).
 
-Live status is on the [milestones](https://github.com/fastc-lang/fastC/milestones). The guarantees and known limitations of the current release are in [THREAT_MODEL.md](THREAT_MODEL.md); what each kind of proof establishes, and its status, is summarised in [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/).
+**1.8: self-hosting and ecosystem.** The full compiler written in fastC, with a reproducible bootstrap: stage 1 builds stage 2, and stage 2 reproduces itself (#233). The ecosystem around it: a reviewed package index and `fastc search` (#100, #101), fastc-core at V3 and at the curation bar (#27, #9), the VS Code extension (#4), an enterprise readiness checklist (#10), published agent benchmarks and comparisons (#97, #98, #64, #188), the template repository (#102), and a public walkthrough of an agent writing fastC that a reviewer checks by reading signatures (#6).
+
+**2.0: a verified compiler, and verification by default.**
+
+- **A fully verified compiler (#234).** The goal is a machine-checked theorem of semantic preservation: for every program the compiler accepts, the behaviour of the emitted code is one that the source program's formal semantics allows, and every obligation reported as proven holds at run time. The proof is meant to cover the front end, each compiler pass and the verifier itself, and to reach machine code through the verified backend of [CakeML](https://cakeml.org) by way of its low-level language Pancake (proven in HOL4 down to machine-code bytes for x86-64, AArch64, RISC-V and ARMv7; BSD-licensed), so its correctness theorem composes with fastC's. The first target is a verified core (integers and control flow), which then grows to the whole language. gcc, clang and MSVC remain supported as a fast path that is not verified, and is labelled that way. What stays trusted (the HOL4 kernel, the CakeML/Pancake backend's stated assumptions, the operating system and hardware) will be written down in [THREAT_MODEL.md](THREAT_MODEL.md). **This is a goal in progress, not a property of any current release.** Until the end-to-end theorem is checked, fastC does not call its compiler verified, and each stage is described only as far as it is proven.
+- **Grammar freeze** under the 1.6 stability RFC: after 2.0, the syntax changes only additively.
+- **V3 by default for release builds (#50).** The one planned breaking change in the language: release builds require every obligation to be proven, with an explicit, visible opt-out per project or per function, a migration guide and tooling.
+- **Incremental builds at scale (#231),** so that V3 by default stays fast on large projects.
+- **Native parallel agentic development (#232)** with agentvfs and grite: many agents working on one project at once, with forks, task claims, shared caches and the spec gate enforced by policy.
+
+2.0 ships when all of this is done. Live status is on the [milestones](https://github.com/fastc-lang/fastC/milestones) and in [docs/roadmap.md](docs/roadmap.md). The guarantees and known limitations of the current release are in [THREAT_MODEL.md](THREAT_MODEL.md); what each kind of proof establishes, and its status, is summarised in [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/).
 
 ## How decisions are made
 
