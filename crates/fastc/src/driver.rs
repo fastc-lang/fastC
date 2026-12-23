@@ -601,7 +601,7 @@ pub fn verify_with_policy(
         Vec::new(),
         false,
         None,
-        false,
+        Emission::ReportOnly,
     )
     .map(|(_, _, report)| report)
 }
@@ -671,11 +671,18 @@ fn run_pipeline(
         dep_dirs,
         enforce_v3,
         tests,
-        true,
+        Emission::Normal,
     )
 }
 
-/// [`run_pipeline`]; with `want_c` false, the C is returned empty and
+#[derive(PartialEq)]
+enum Emission {
+    ReportOnly,
+    Normal,
+    KeepChecks,
+}
+
+/// [`run_pipeline`]; with `Emission::ReportOnly`, the C is returned empty and
 /// is not generated at all unless the report needs it: lowering is what
 /// finds the trap sites a `@panics(never)` function must prove
 /// unreachable (#179) and the traps a V3 function's C keeps (RFC 0014),
@@ -691,7 +698,7 @@ fn run_pipeline_for(
     dep_dirs: Vec<(String, std::path::PathBuf)>,
     enforce_v3: bool,
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
-    want_c: bool,
+    emission: Emission,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let analyzed = analyze(
         source,
@@ -713,7 +720,7 @@ fn run_pipeline_for(
         policy,
         enforce_v3,
         tests,
-        want_c,
+        emission,
     )
 }
 
@@ -727,7 +734,7 @@ fn finish_pipeline(
     policy: &VerifyPolicy,
     enforce_v3: bool,
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
-    want_c: bool,
+    emission: Emission,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let (mono_ast, discharge_report, refinements, files) = analyzed;
     if enforce_v3 {
@@ -745,17 +752,28 @@ fn finish_pipeline(
         || crate::verify::declared_levels(&mono_ast)
             .values()
             .any(|l| *l == VerifyLevel::V3);
-    if !want_c && tests.is_none() && !v3 && !crate::verify::needs_proofs(&mono_ast) {
+    if emission == Emission::ReportOnly
+        && tests.is_none()
+        && !v3
+        && !crate::verify::needs_proofs(&mono_ast)
+    {
         return Ok((String::new(), None, discharge_report));
     }
     let error_files = files.clone();
-    let (c_ast, trap_facts) = time_pass("lower", || {
+    // V3 and @panics(never) inspect the ordinary lowered body. Retain
+    // guards only in a second pass so they cannot change either verdict.
+    let retained = (emission == Emission::KeepChecks).then(|| refinements.clone());
+    let prepare_lowerer = |report, refinements, files| {
         let mut lowerer = Lower::new();
-        lowerer.set_discharge(discharge_report.clone());
+        lowerer.set_discharge(report);
         lowerer.set_refinements(refinements, emit_header);
         lowerer.set_verify_level(policy.level);
         lowerer.set_source(source, filename);
         lowerer.set_files(files);
+        lowerer
+    };
+    let (mut c_ast, trap_facts) = time_pass("lower", || {
+        let mut lowerer = prepare_lowerer(discharge_report.clone(), refinements, files);
         let c = lowerer.lower(&mono_ast);
         if let Some(tests) = tests {
             *tests = (lowerer.take_tests(), error_files.clone());
@@ -793,6 +811,11 @@ fn finish_pipeline(
         }
     }
 
+    if let Some(refinements) = retained {
+        let mut lowerer = prepare_lowerer(discharge_report.clone(), refinements, error_files);
+        lowerer.keep_checks = true;
+        c_ast = time_pass("lower_kept_checks", || lowerer.lower(&mono_ast));
+    }
     let (c_code, header) = time_pass("emit", || {
         let mut emitter = Emitter::new();
         let c_code = emitter.emit(&c_ast);
@@ -873,7 +896,7 @@ pub(crate) fn compile_order(
         &policy,
         true,
         Some(&mut found),
-        true,
+        Emission::Normal,
     )?;
     Ok(test_program(code, report, found, source, filename))
 }
@@ -1264,7 +1287,27 @@ pub fn compile_project_verified(
     discharge_config: &crate::discharge::DischargeConfig,
     policy: &VerifyPolicy,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
-    let out = run_pipeline(
+    compile_project_for_build(
+        source,
+        filename,
+        emit_header,
+        dep_dirs,
+        discharge_config,
+        policy,
+        false,
+    )
+}
+
+pub(crate) fn compile_project_for_build(
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    keep_checks: bool,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    run_pipeline_for(
         source,
         filename,
         emit_header,
@@ -1274,8 +1317,12 @@ pub fn compile_project_verified(
         dep_dirs,
         true,
         None,
-    )?;
-    Ok(out)
+        if keep_checks {
+            Emission::KeepChecks
+        } else {
+            Emission::Normal
+        },
+    )
 }
 
 /// Load every `mod name;` of `ast` when `filename` is inside a project

@@ -93,6 +93,12 @@ Each solver's answers are cached under that solver's identity (version and binar
 
 **No build-time code.** `fastc.toml` is declarative. `fastc build` and `fastc fetch` never execute code from a dependency. Dependencies are pinned by sha256 in `fastc.lock`.
 
+### Release hardening (unreleased)
+
+When fastC invokes a C compiler for a release build, it requests platform-specific mitigations such as stack protection, position-independent executables and full RELRO on Linux. These are best effort. Support depends on the target, compiler, linker and runtime. fastC warns when it drops a failing option, tcc receives no extra flags, and `[build] hardening = false` disables these requests.
+
+For defence in depth, `fastc build --keep-checks` or `[build] kept_checks = true` retains proven guards in emitted C. The V3 residual-trap rule and `@panics(never)` verdict still apply to the ordinary lowering before those guards are restored. C optimization can remove guards. Neither setting changes the proof or extends it to the native binary. See [build options](documentation/docs/cli/build-run.md).
+
 ## Trusted computing base
 
 A guarantee is only as strong as the components it relies on. All of the following are trusted and none is formally verified:

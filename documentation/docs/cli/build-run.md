@@ -17,6 +17,7 @@ fastc build [OPTIONS]
 | Option | Description |
 |--------|-------------|
 | `--release` | Build with optimizations, at the `[verification] release` level (V2 by default; set `release = "V3"` to require proofs). Since 1.6 a release build fails while any function in `src/` is marked [`@stub`](../language/annotations.md#stub) |
+| `--keep-checks` | Keep proven runtime checks in generated C at the selected verification level |
 | `--level <LEVEL>` | Verification level `V0`..`V3`, overriding `[verification]`. See [verification levels](prove.md#verification-levels) |
 | `--prove-rlimit <N>` | Z3 resource limit per proof obligation, overriding `[verification] prove_rlimit` (default 10000000). Deterministic: decides every verdict. Also on `fastc run` |
 | `--prove-rlimit-max <N>` | Ceiling of adaptive effort (since 1.6): an `unknown` obligation is retried at 4x and 16x the limit up to it, overriding `[verification] prove_rlimit_max` (default 16 x the limit). Also on `fastc run` |
@@ -32,6 +33,30 @@ fastc build [OPTIONS]
 | `--reproducible` | Embed only basenames in `#line` directives, so the C is byte-identical across checkout directories |
 | `--bundle <DIR>` | Since 1.6 (unreleased): write a proof bundle of the build's verdict (every SMT query, its answer, the solver, a hashed manifest) to `DIR`, for [`fastc recheck`](recheck.md). Skips the build cache |
 | `-h, --help` | Print help |
+
+### Release hardening (unreleased)
+
+`fastc build --release --cc` prints the C command and requests hardening by default.
+A plain `--release` build still stops after generating C unless you select a C compilation option.
+
+| Toolchain | Extra release flags |
+|---|---|
+| GCC or Clang on Linux | `-fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -pie -Wl,-z,relro,-z,now -fstack-clash-protection` and `-fcf-protection` on x86 |
+| GCC or Clang on macOS | `-fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -pie` and `-fcf-protection` on Intel |
+| MSVC or clang-cl | `/GS /guard:cf /link /DYNAMICBASE /HIGHENTROPYVA /CETCOMPAT` |
+| tcc | None |
+
+If the hardened command fails but the ordinary release command succeeds, fastC retries groups of flags and warns about any it skips. A compiler can also silently ignore flags. Check the final binary if you depend on a particular mitigation.
+
+The two settings below are independent. This example disables extra compiler flags while keeping release optimization (`-O2` or `/O2`) and asks fastC to emit proven checks in every build.
+
+```toml
+[build]
+hardening = false
+kept_checks = true
+```
+
+For one build, use `fastc build --release --cc --keep-checks`. By default V2 and V3 remove proven guards. Keeping them restores checks such as contract failures and overflow traps in the C. Verification still uses the ordinary lowered program, including for V3 and `@panics(never)`. V0 still skips user contracts. The C optimizer may remove redundant checks.
 
 ### Examples
 
