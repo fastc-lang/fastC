@@ -140,7 +140,8 @@ overlap, a field taken as disjoint from its struct). `src/fault.rs` lists all of
 | 7 (2026-12-22, 1.6) | 3 new faults in `@stub` (#268): a deferred claim that hides a failing callee, a stub passing V3, a stub in a release build | 3 | 0 | `tests/stubs.rs`, golden diagnostics, adversarial cases 146 and 147 |
 | 8 (2026-12-22, 1.6) | 7 new faults for floats (#322, RFC 0020): `==` as identity of values, a trapping division or a float-to-integer conversion taken never to trap, a NaN's bits fixed, rounding toward zero, a fresh constant shared across a quantifier's indexes, `x == x` a tautology for floats | 7 | 0 | adversarial cases 235-241, `tests/ieee_floats.rs` |
 | 10 (2026-12-22, 1.6) | 6 new faults in vector and string views and their contract reads (#270, RFC 0017; two can only cost proofs), incl. a slice or any `mref` taken as disjoint from a view, and a reassigned `ref(Vec)` parameter keeping its entry length, a real gap of #245 that corpus case 133 found | 6 | 0 | `tests/specs_over_data.rs`, the new vector differential (`tests/vector_differential.rs`, 20 programs per run), corpus cases 132-137 |
-| **Now** | **110** | **105** (95%) | 5 | every fault that can change a verdict is caught |
+| 11 (2026-12-22, 1.6) | 8 new faults in stateful code (#271): places behind reference parameters (always tracked, lent places or a stored-over struct kept, none at all), lent locals kept, and four that can only cost proofs (addresses through `deref`, lent locals, nested call arguments) | 8 | 0 | `tests/v3_stateful.rs`, the new place differential (`tests/place_differential.rs`, 20 programs per run), corpus cases 140-145 |
+| **Now** | **118** | **113** (95%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:

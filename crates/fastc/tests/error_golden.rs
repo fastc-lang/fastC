@@ -498,6 +498,16 @@ fn test_error_reserved_param_bytes() {
     );
 }
 
+/// #271: a body the verifier does not model fails V3 with how to
+/// restructure it (here: pass the address straight to the call).
+#[test]
+fn test_error_v3_address_in_local() {
+    test_error_snapshot(
+        "v3_address_in_local",
+        include_str!("errors/v3_address_in_local.fc"),
+    );
+}
+
 #[test]
 fn test_error_float_is_nan_int() {
     // `is_nan` takes a float (RFC 0020).

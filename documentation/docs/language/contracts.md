@@ -461,6 +461,66 @@ Whole-program callee inference is a v2.x follow-up; for now the
 call-site report flags those as `runtime` with a hint pointing at
 the parameter.
 
+## Stateful functions
+
+*Since 1.6 ([#271](https://github.com/fastc-lang/fastC/issues/271)).*
+A clause can read the memory behind a reference parameter: the pointee
+`deref(n)` of an `mref(u32)`, a field `deref(g).tokens` (or
+`g.tokens`) of a struct, a `Vec` field's length `deref(s).data.len`. The
+verifier tracks them through the body, binds them at call sites and
+assumes a callee's `@ensures` about them after the call, so the
+functions that change a module's state can carry proven contracts:
+
+<!-- doc-test: verdicts -->
+```fastc
+struct Guard {
+    tokens: u32,
+    failures: u32,
+}
+
+@requires(deref(g).tokens <= 10)
+@ensures(deref(g).tokens < 10)
+fn take(g: mref(Guard)) -> bool {
+    if deref(g).tokens == 0 {
+        return false;
+    }
+    deref(g).tokens = deref(g).tokens - 1;
+    return true;
+}
+
+@requires(deref(g).tokens <= 10)
+@ensures(deref(g).tokens < 10)
+fn take_two(g: mref(Guard)) -> bool {
+    if !take(g) {
+        return false;
+    }
+    return take(g);
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+```text
+take requires[0] runtime
+take ensures[0] proven interval
+take_two requires[0] runtime
+take_two ensures[0] proven interval
+take_two::call0->take call_site[0] proven interval
+take_two::call1->take call_site[0] proven interval
+```
+
+An `@ensures` reads them at the `return`; `@requires`, on entry. Past
+the `@requires` a parameter's state is tracked only when nothing else can
+change it: no `unsafe` code, no second parameter that may point at the
+same struct (or into it), the parameter not reassigned, and used only as
+`deref(g)`, a field, or passed straight to a call that does not return a
+reference. Otherwise an `@ensures` over it stays a runtime check. A call
+that gets the struct mutably (`g`, `addrm(deref(g))`, `addrm(deref(g).f)`)
+forgets what it may change, except what the callee's `@ensures` say. See
+[VIR: places](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md#places-behind-reference-parameters-271-since-16-unreleased).
+
 ## Contracts that mislead
 
 *Since 1.4.* A contract can verify and still say much less than it appears to. A tautology is proven by the syntactic tier. An `@ensures` that the return type already implies is proven by Z3 without looking at the body. Every `@ensures` of a function whose `@requires` can never hold is proven vacuously. None of this is unsound, which is why fastC warns about it rather than rejecting it. The person who owns the contract decides what it should say.

@@ -1,0 +1,15 @@
+fn peek(p: ref(i32)) -> i32 {
+    return deref(p);
+}
+
+@verify(V3)
+fn bump(x: i32) -> i32 {
+    let y: i32 = x;
+    let p: ref(i32) = addr(y);
+    let r: i32 = peek(p);
+    return r + 1;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -18,9 +18,17 @@
 //!   their width and signed ones trap if they don't fit. That conversion
 //!   uses the type lowering infers for the left operand, so, as for the
 //!   overflow check, arithmetic where that differs is refused.
-//! - **No aliasing.** A function that takes the address of anything
-//!   (`addr` / `addrm`) is not modelled, so a call can never change a
-//!   local behind VIR's back.
+//! - **No aliasing.** A function that takes the address of a variable
+//!   VIR models (`addr` / `addrm`) is not modelled, so a call can never
+//!   change a local behind VIR's back, unless (#271) the address goes
+//!   straight to a call that can't return it: then an `addrm` havocs the
+//!   local after the call.
+//! - **Places** (#271). The pointee of a `ref` / `mref` parameter of an
+//!   integer or `bool`, the integer and `bool` fields (and container
+//!   lengths) of a user struct behind one, are variables, read, written,
+//!   bound at call sites and havocked when lent mutably, past the
+//!   `@requires` only when nothing else can change them
+//!   (`places_tracked`).
 //! - **Names.** Lowering to C tracks variable types in a flat map, so a
 //!   local name reused at another type could give an overflow check the
 //!   wrong type. A body that declares a name twice at different types (or
@@ -137,6 +145,9 @@ pub(crate) fn harmless_address(e: &ast::Expr, types: Option<&FnTypes>) -> bool {
     let Some(types) = types else {
         return false;
     };
+    // Fields, and (#271) memory behind a reference: `addr(deref(s).data)`
+    // with `s: mref(Store)` points at the caller's memory, for which VIR
+    // keeps no variable (the reference itself, `s`, is not modelled).
     let mut root = operand.as_ref();
     loop {
         match root {
@@ -146,9 +157,10 @@ pub(crate) fn harmless_address(e: &ast::Expr, types: Option<&FnTypes>) -> bool {
             // pointer reaches the referenced value, which is not a local
             // VIR keeps a variable for. The reference itself is the root.
             ast::Expr::Deref { operand, .. }
-                if types
-                    .get(operand)
-                    .is_some_and(|t| matches!(t, TypeExpr::Ref(_) | TypeExpr::Mref(_))) =>
+                if !crate::fault::active("vir-address-through-deref-refused")
+                    && types
+                        .get(operand)
+                        .is_some_and(|t| matches!(t, TypeExpr::Ref(_) | TypeExpr::Mref(_))) =>
             {
                 root = operand
             }
@@ -328,6 +340,239 @@ pub fn views_stable(f: &FnDecl, types: &FnTypes) -> bool {
     !rawm
 }
 
+/// A place behind a reference parameter that VIR models (#271): the
+/// pointee of a `ref(T)` / `mref(T)` of an integer or `bool`
+/// (`deref(n)`), or an integer or `bool` field of a user struct behind
+/// one (`deref(g).tokens`, `g.tokens`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// The parameter's position.
+    pub param: usize,
+    /// The field, or `None` for the pointee itself.
+    pub field: Option<String>,
+    pub ty: Ty,
+}
+
+/// The places of a function with parameter types `params`, in the
+/// canonical order a call binds them in (parameter, then field
+/// declaration order). The `k`-th is the function's VIR parameter at
+/// position `params.len() + k`.
+pub(crate) fn places_of(params: &[TypeExpr], ctx: Option<&Ctx<'_>>) -> Vec<Place> {
+    let mut out = Vec::new();
+    if crate::fault::active("lower-places-off") {
+        return out;
+    }
+    for (i, ty) in params.iter().enumerate() {
+        let (TypeExpr::Ref(inner) | TypeExpr::Mref(inner)) = ty else {
+            continue;
+        };
+        if let Some(t) = place_ty(inner) {
+            out.push(Place {
+                param: i,
+                field: None,
+                ty: t,
+            });
+            continue;
+        }
+        let TypeExpr::Named(n) = inner.as_ref() else {
+            continue;
+        };
+        for (f, fty) in ctx.and_then(|c| c.structs.get(n)).into_iter().flatten() {
+            if let Some(t) = place_ty(fty) {
+                out.push(Place {
+                    param: i,
+                    field: Some(f.clone()),
+                    ty: t,
+                });
+            } else if has_len_field(fty, ctx.map(|c| &c.prelude)) {
+                // A `Vec` / `Deque` field: its length, `deref(s).data.len`.
+                out.push(Place {
+                    param: i,
+                    field: Some(format!("{}.len", f)),
+                    ty: Ty::Int(IntTy::USIZE),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The VIR type of a place of type `ty`: an integer or `bool`. Floats,
+/// which VIR models since 1.6 (RFC 0020), are not places (yet): a float
+/// behind a reference stays unmodelled.
+fn place_ty(ty: &TypeExpr) -> Option<Ty> {
+    Ty::of(ty).filter(|t| matches!(t, Ty::Int(_) | Ty::Bool))
+}
+
+/// Could a value of type `ty` reach memory that overlaps a `target` (the
+/// type a reference parameter points to), and so alias that parameter's
+/// places (#271)? It can through a reference, slice or `own` whose
+/// pointee overlaps a `target` (is one, holds one by value, or is held by
+/// one: a pointer into a field), through any reference it can follow
+/// from there, and through a raw pointer or a function pointer (anything).
+/// Two distinct objects overlap only if one holds the other, so a
+/// `mref(Store)` can't reach a `Guard` just because both hold a `u32`.
+fn may_alias(ty: &TypeExpr, target: &TypeExpr, ctx: Option<&Ctx<'_>>, depth: usize) -> bool {
+    if depth > 8 {
+        return true;
+    }
+    let deeper = |t: &TypeExpr| may_alias(t, target, ctx, depth + 1);
+    let known =
+        |n: &str| ctx.is_some_and(|c| c.structs.contains_key(n) || c.prelude.all.contains(n));
+    let overlaps = |p: &TypeExpr| -> bool {
+        if let TypeExpr::Named(n) = p
+            && !known(n)
+        {
+            return true;
+        }
+        p == target || contains_type(p, target, ctx, 0) || contains_type(target, p, ctx, 0)
+    };
+    match ty {
+        TypeExpr::Ref(t) | TypeExpr::Mref(t) | TypeExpr::Own(t) | TypeExpr::Slice(t) => {
+            overlaps(t) || deeper(t)
+        }
+        TypeExpr::Raw(_) | TypeExpr::Rawm(_) | TypeExpr::Fn { .. } => true,
+        TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => deeper(t),
+        TypeExpr::Res(a, b) => deeper(a) || deeper(b),
+        TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
+        // The references a struct holds; the prelude's containers own
+        // their buffers (safe code holds no reference to an element), so
+        // only their type arguments can hold references.
+        TypeExpr::Named(n) => match ctx.and_then(|c| c.structs.get(n)) {
+            Some(fields) => fields.iter().any(|(_, f)| deeper(f)),
+            None => !ctx.is_some_and(|c| c.prelude.all.contains(n)),
+        },
+        TypeExpr::NamedGeneric(_, args) => args.iter().any(deeper),
+    }
+}
+
+/// Does a value of type `outer` hold a `inner` by value (itself, or in a
+/// field, an array element or a payload)? A reference to an `inner` may
+/// then point into an `outer`.
+fn contains_type(outer: &TypeExpr, inner: &TypeExpr, ctx: Option<&Ctx<'_>>, depth: usize) -> bool {
+    if outer == inner {
+        return true;
+    }
+    if depth > 8 {
+        return true;
+    }
+    match outer {
+        TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => contains_type(t, inner, ctx, depth + 1),
+        TypeExpr::Res(a, b) => {
+            contains_type(a, inner, ctx, depth + 1) || contains_type(b, inner, ctx, depth + 1)
+        }
+        TypeExpr::Named(n) => ctx.and_then(|c| c.structs.get(n)).is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|(_, f)| contains_type(f, inner, ctx, depth + 1))
+        }),
+        _ => false,
+    }
+}
+
+/// Is the parameter at `index` a reference whose places (#271) keep their
+/// meaning through the whole body, so they can be tracked past its
+/// `@requires`? Its memory may change only through itself: the function
+/// has no `unsafe` code, the parameter is never reassigned or shadowed,
+/// no other parameter may alias it ([`may_alias`]), and it appears only
+/// as `deref(p)`, a field `p.f` / `deref(p).f`, or (directly, or its
+/// memory behind `addr` / `addrm`) as an argument of a call whose result
+/// can hold no reference. A call that gets it mutably havocs its places.
+fn places_tracked(f: &FnDecl, index: usize, ctx: Option<&Ctx<'_>>, types: &FnTypes) -> bool {
+    if crate::fault::active("lower-places-always-tracked") {
+        return true;
+    }
+    let p = &f.params[index];
+    let (TypeExpr::Ref(target) | TypeExpr::Mref(target)) = &p.ty else {
+        return false;
+    };
+    if f.is_unsafe {
+        return false;
+    }
+    let mut unsafe_block = false;
+    for_each_stmt_in_block(&f.body, &mut |s| {
+        unsafe_block |= matches!(s, AStmt::Unsafe { .. });
+    });
+    if unsafe_block {
+        return false;
+    }
+    if f.params
+        .iter()
+        .enumerate()
+        .any(|(j, q)| j != index && may_alias(&q.ty, target, ctx, 0))
+    {
+        return false;
+    }
+    let scan = scan(f, Some(types));
+    if scan.assigned.contains(&p.name.as_str())
+        || scan.names[f.params.len()..].contains(&p.name.as_str())
+    {
+        return false;
+    }
+    let mut exprs = Vec::new();
+    exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
+    exprs.iter().all(|e| uses_ok(e, &p.name, types, false))
+}
+
+/// Does `e` use the reference parameter `name` only in the ways
+/// [`places_tracked`] allows? `direct`: `e` is an argument of a call that
+/// can't return a reference.
+fn uses_ok(e: &ast::Expr, name: &str, types: &FnTypes, direct: bool) -> bool {
+    use ast::Expr as E;
+    let is_name = |x: &ast::Expr| matches!(strip_parens(x), E::Ident { name: n, .. } if n == name);
+    // `deref(p)`, `deref(p).f`, `p.f`: reads (or, as an assignment's
+    // target, writes) of its places.
+    let place_root = |x: &ast::Expr| -> bool {
+        match strip_parens(x) {
+            E::Deref { operand, .. } => is_name(operand),
+            E::Field { base, .. } => {
+                is_name(base)
+                    || matches!(strip_parens(base), E::Deref { operand, .. } if is_name(operand))
+            }
+            _ => false,
+        }
+    };
+    match strip_parens(e) {
+        x if is_name(x) => direct,
+        x if place_root(x) => true,
+        E::Addr { operand, .. } | E::AddrM { operand, .. } => {
+            // Its memory, lent to a call; anything else is checked below.
+            let mut root = operand.as_ref();
+            while let E::Field { base, .. } | E::Paren { inner: base, .. } = root {
+                root = base;
+            }
+            let lent = match strip_parens(root) {
+                E::Deref { operand, .. } => is_name(operand),
+                r => is_name(r),
+            };
+            if lent {
+                direct
+            } else {
+                uses_ok(operand, name, types, false)
+            }
+        }
+        E::Call { args, .. } => {
+            let plain = types.get(e).is_some_and(|t| !holds_reference(t));
+            args.iter().all(|a| uses_ok(a, name, types, plain))
+                && strip_call_children(e)
+                    .iter()
+                    .all(|c| uses_ok(c, name, types, false))
+        }
+        other => other
+            .children()
+            .iter()
+            .all(|c| uses_ok(c, name, types, false)),
+    }
+}
+
+/// The sub-expressions of a call other than its arguments (its callee).
+fn strip_call_children(e: &ast::Expr) -> Vec<&ast::Expr> {
+    match e {
+        ast::Expr::Call { callee, .. } => vec![callee.as_ref()],
+        _ => Vec::new(),
+    }
+}
+
 /// The binding of a parameter or `result` of type `ty` held in `var_name`
 /// (with [`super::VARIANT_SUFFIX`] for an `opt` / `res`, and
 /// [`super::LEN_SUFFIX`] and [`super::ELEMS_SUFFIX`] for a slice). A
@@ -449,6 +694,9 @@ pub struct Lowerer<'a> {
     /// unknown value after every call that receives a mutable route and
     /// every store through a pointer (since 1.6, #245).
     container_cur: HashMap<String, Var>,
+    /// The places behind reference parameters VIR tracks (#271), by
+    /// parameter and field (`None`: the pointee).
+    places: HashMap<(String, Option<String>), Var>,
 }
 
 /// Is `ty` a prelude struct with a `len: usize` field (`Vec[T]`,
@@ -990,6 +1238,26 @@ pub fn lower_function_in(
         }
     }
 
+    // The places behind reference parameters (#271): VIR parameters after
+    // the declared ones, in [`places_of`] order, which calls bind.
+    let param_types: Vec<TypeExpr> = f.params.iter().map(|p| p.ty.clone()).collect();
+    for (k, pl) in places_of(&param_types, ctx).into_iter().enumerate() {
+        let pname = &f.params[pl.param].name;
+        let var = Var {
+            name: super::place_symbol(pname, pl.field.as_deref()),
+            ty: pl.ty,
+        };
+        if !symbols.insert(var.name.clone()) {
+            return unmodelled("two parameters share an SMT name");
+        }
+        params.push(super::Param {
+            source: super::place_source(pname, pl.field.as_deref()),
+            index: f.params.len() + k,
+            var: var.clone(),
+        });
+        lw.places.insert((pname.clone(), pl.field), var);
+    }
+
     // An `opt` / `res` result is modelled by its variant (#137), a slice
     // by its length (#155).
     let result = match param_binding(
@@ -1032,6 +1300,16 @@ pub fn lower_function_in(
             *b = Binding::Opaque;
         }
     }
+    // Past the `@requires`, a parameter's places are kept only where
+    // nothing but the parameter itself can change them (#271).
+    let untracked: Vec<String> = f
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !places_tracked(f, *i, ctx, types))
+        .map(|(_, p)| p.name.clone())
+        .collect();
+    lw.places.retain(|(p, _), _| !untracked.contains(p));
     let ensures = f
         .ensures
         .iter()
@@ -1316,10 +1594,36 @@ fn scan<'s>(f: &'s FnDecl, types: Option<&FnTypes>) -> Scan<'s> {
     exprs_in_block(&f.body, &mut exprs, &mut names);
     let mut assigned = Vec::new();
     let mut takes_address = false;
+    // `f(addr(x))` / `f(addrm(x))` of a local VIR models, directly as a call
+    // argument (#271): the callee may write `x` (an `addrm`), which the call
+    // then havocs, but can't keep the address past the call (escape
+    // analysis, RFC 0007) unless its result can hold a reference.
+    let mut call_args: HashSet<ast::Span> = HashSet::new();
+    let mut passed_mut = Vec::new();
+    for e in &exprs {
+        visit(e, &mut |x| {
+            if let ast::Expr::Call { args, .. } = x
+                && types
+                    .and_then(|t| t.get(x))
+                    .is_some_and(|t| !holds_reference(t))
+            {
+                for a in args {
+                    if let Some((name, mutable)) = address_of_local(a) {
+                        call_args.insert(strip_parens(a).span());
+                        if mutable {
+                            passed_mut.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        });
+    }
     for e in &exprs {
         visit(e, &mut |x| {
             if matches!(x, ast::Expr::Addr { .. } | ast::Expr::AddrM { .. })
                 && !harmless_address(x, types)
+                && (crate::fault::active("lower-call-arg-address-refused")
+                    || !call_args.contains(&x.span()))
             {
                 takes_address = true;
             }
@@ -1334,11 +1638,42 @@ fn scan<'s>(f: &'s FnDecl, types: Option<&FnTypes>) -> Scan<'s> {
             }
         }
     });
+    // A local lent by `addrm` counts as assigned (by the callee).
+    for n in passed_mut {
+        if let Some(d) = names.iter().find(|d| **d == n) {
+            assigned.push(*d);
+        }
+    }
     Scan {
         names,
         assigned,
         takes_address,
         binders,
+    }
+}
+
+/// `x` and whether it is `addrm`, for `addr(x)` / `addrm(x)` of a plain
+/// name.
+fn address_of_local(e: &ast::Expr) -> Option<(&str, bool)> {
+    let (operand, mutable) = match strip_parens(e) {
+        ast::Expr::Addr { operand, .. } => (operand, false),
+        ast::Expr::AddrM { operand, .. } => (operand, true),
+        _ => return None,
+    };
+    match strip_parens(operand) {
+        ast::Expr::Ident { name, .. } => Some((name, mutable)),
+        _ => None,
+    }
+}
+
+/// Can a value of type `ty` hold a reference, pointer or slice (a struct
+/// may)? A call returning one could hand back an address it was given.
+fn holds_reference(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
+        TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => holds_reference(t),
+        TypeExpr::Res(a, b) => holds_reference(a) || holds_reference(b),
+        _ => true,
     }
 }
 
@@ -1791,6 +2126,158 @@ impl<'a> Lowerer<'a> {
             entry_clause: false,
             container_cur: HashMap::new(),
             tags: std::cell::Cell::new(false),
+            places: HashMap::new(),
+        }
+    }
+
+    /// The place (#271) `e` names: `deref(p)`, `deref(p).f` or `p.f` of a
+    /// reference parameter whose places are in scope.
+    fn place_of(&self, e: &ast::Expr) -> Option<Var> {
+        let name_of = |x: &ast::Expr| match strip_parens(x) {
+            ast::Expr::Ident { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        let key = match strip_parens(e) {
+            ast::Expr::Deref { operand, .. } => (name_of(operand)?, None),
+            ast::Expr::Field { base, field, .. } => {
+                let root = match strip_parens(base) {
+                    ast::Expr::Deref { operand, .. } => operand.as_ref(),
+                    b => b,
+                };
+                match (name_of(root), strip_parens(root)) {
+                    (Some(n), _) => (n, Some(field.clone())),
+                    // `deref(s).data.len`: a container field's length.
+                    (
+                        None,
+                        ast::Expr::Field {
+                            base: inner,
+                            field: f,
+                            ..
+                        },
+                    ) if field == "len" => {
+                        let r = match strip_parens(inner) {
+                            ast::Expr::Deref { operand, .. } => operand.as_ref(),
+                            b => b,
+                        };
+                        (name_of(r)?, Some(format!("{}.len", f)))
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        // A local of the same name hides the parameter.
+        if self.scopes[1..].iter().any(|s| s.contains_key(&key.0)) {
+            return None;
+        }
+        self.places.get(&key).cloned()
+    }
+
+    /// The caller's value of the callee place `field` (or pointee) behind
+    /// the argument `a` (#271): the caller's own place for `p`,
+    /// `addr(deref(p))`, `addrm(deref(p))` (or `addr(deref(p).f)` for a
+    /// pointee), or a local `x` for `addr(x)` / `addrm(x)`.
+    fn place_arg(&self, a: &ast::Expr, field: Option<&str>, ty: Ty) -> Option<Expr> {
+        let deref_of = |x: &ast::Expr| ast::Expr::Deref {
+            operand: Box::new(x.clone()),
+            span: 0..0,
+        };
+        let pointee = match strip_parens(a) {
+            ast::Expr::Ident { .. } => deref_of(a),
+            ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } => {
+                (**operand).clone()
+            }
+            _ => return None,
+        };
+        let v = match field {
+            Some(f) => self.place_of(&ast::Expr::Field {
+                base: Box::new(pointee),
+                field: f.to_string(),
+                span: 0..0,
+            })?,
+            None => match self.place_of(&pointee) {
+                Some(v) => v,
+                None => match strip_parens(&pointee) {
+                    ast::Expr::Ident { name, .. } => match self.lookup(name)? {
+                        Binding::Val(v) => v.clone(),
+                        _ => return None,
+                    },
+                    _ => return None,
+                },
+            },
+        };
+        (v.ty == ty).then_some(Expr::Var(v))
+    }
+
+    /// The places a call argument lets the callee write (#271): every
+    /// place of `p` for `p` itself (an `mref`) or `addrm(deref(p))`, the
+    /// place `f` for `addrm(deref(p).f)` / `addrm(p.f)`.
+    fn places_lent(&self, a: &ast::Expr) -> Vec<Var> {
+        let all = |p: &str| -> Vec<Var> {
+            let mut v: Vec<(&Option<String>, &Var)> = self
+                .places
+                .iter()
+                .filter(|((q, _), _)| q == p)
+                .map(|((_, f), v)| (f, v))
+                .collect();
+            v.sort_by(|x, y| x.0.cmp(y.0));
+            v.into_iter().map(|(_, v)| v.clone()).collect()
+        };
+        match strip_parens(a) {
+            ast::Expr::Ident { name, .. }
+                if self
+                    .types
+                    .get(a)
+                    .is_some_and(|t| matches!(t, TypeExpr::Mref(_))) =>
+            {
+                all(name)
+            }
+            ast::Expr::AddrM { operand, .. } => match strip_parens(operand) {
+                ast::Expr::Deref { operand: d, .. } => match strip_parens(d) {
+                    ast::Expr::Ident { name, .. } => all(name),
+                    _ => Vec::new(),
+                },
+                place @ ast::Expr::Field { .. } => {
+                    if let Some(v) = self.place_of(place) {
+                        return vec![v];
+                    }
+                    // The first field on the way down (`data` in
+                    // `deref(s).data` or `deref(s).data.x`): the places
+                    // under it.
+                    let mut path = Vec::new();
+                    let mut root = place;
+                    while let ast::Expr::Field { base, field, .. } = strip_parens(root) {
+                        path.push(field.clone());
+                        root = base;
+                    }
+                    let name = match strip_parens(root) {
+                        ast::Expr::Deref { operand: d, .. } => match strip_parens(d) {
+                            ast::Expr::Ident { name, .. } => name.clone(),
+                            _ => return Vec::new(),
+                        },
+                        ast::Expr::Ident { name, .. } => name.clone(),
+                        _ => return Vec::new(),
+                    };
+                    let Some(first) = path.last().cloned() else {
+                        return Vec::new();
+                    };
+                    let prefix = format!("{}.", first);
+                    let mut v: Vec<(String, Var)> = self
+                        .places
+                        .iter()
+                        .filter(|((q, f), _)| {
+                            q == &name
+                                && f.as_deref()
+                                    .is_some_and(|f| f == first || f.starts_with(&prefix))
+                        })
+                        .map(|((_, f), v)| (f.clone().unwrap_or_default(), v.clone()))
+                        .collect();
+                    v.sort_by(|a, b| a.0.cmp(&b.0));
+                    v.into_iter().map(|(_, v)| v).collect()
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
         }
     }
 
@@ -1818,6 +2305,17 @@ impl<'a> Lowerer<'a> {
             if let Some(v) = self.local_lens.get(name.as_str()) {
                 return Some(v.clone());
             }
+        }
+        // A container field behind a reference parameter (#271):
+        // `addr(deref(s).data)`, `deref(s).data`.
+        if let ast::Expr::Field { .. } = local
+            && let Some(v) = self.place_of(&ast::Expr::Field {
+                base: Box::new(local.clone()),
+                field: "len".to_string(),
+                span: 0..0,
+            })
+        {
+            return Some(v);
         }
         let ast::Expr::Ident { name, .. } = base else {
             return None;
@@ -2297,6 +2795,10 @@ impl<'a> Lowerer<'a> {
                 Ok(())
             }
             AStmt::Assign { lhs, rhs, .. } => {
+                // A write to a tracked place (#271): `deref(g).n = e`.
+                if let Some(var) = self.place_of(lhs) {
+                    return self.assign(&var, rhs, out);
+                }
                 let ast::Expr::Ident { name, .. } = lhs else {
                     return self.store(lhs, rhs, out);
                 };
@@ -3135,7 +3637,24 @@ impl<'a> Lowerer<'a> {
             return Ok(Some(d));
         }
         let mut vargs = Vec::with_capacity(args.len());
+        // Locals passed by `addrm(x)` (#271): the callee may write them.
+        let mut written: Vec<Binding> = Vec::new();
         for a in args {
+            // `addr(x)` / `addrm(x)` of a local VIR models, which the scan
+            // allowed only directly as an argument of a call that can't
+            // return the address: the callee reads (and, through `addrm`,
+            // may write) `x`; nothing else can.
+            if let Some((name, mutable)) = address_of_local(a)
+                && let Some(b @ (Binding::Val(_) | Binding::Tag(_) | Binding::Slice(..))) =
+                    self.lookup(name).cloned()
+                && !self.types.get(e).is_some_and(holds_reference)
+            {
+                if mutable {
+                    written.push(b);
+                }
+                vargs.push(None);
+                continue;
+            }
             let lowered = match self.types.get(a) {
                 Some(t) if self.ty_of(t).is_some() => self.expr(a).ok(),
                 // An `opt` / `res` argument: its variant (#137).
@@ -3167,7 +3686,39 @@ impl<'a> Lowerer<'a> {
             match lowered {
                 Some(v) => vargs.push(Some(v)),
                 None if self.inert(a) => vargs.push(None),
-                None => return Err("a call argument is not modelled".into()),
+                // A call (or a struct literal with calls) whose value VIR
+                // does not model, `f(str::make())` (#271): evaluated here,
+                // in argument order, for its calls and checks; the callee
+                // gets an unknown value.
+                None if !crate::fault::active("lower-nested-call-args-refused")
+                    && !self.types.get(a).is_some_and(|t| {
+                        Ty::of(t).is_some()
+                            || is_tagged(t)
+                            || is_slice(t)
+                            || is_ref_container(t, self.ctx.map(|c| &c.prelude))
+                    })
+                    && matches!(
+                        strip_parens(a),
+                        ast::Expr::Call { .. } | ast::Expr::StructLit { .. }
+                    ) =>
+                {
+                    let mut stmts = Vec::new();
+                    self.effect(a, &mut stmts).map_err(|why| {
+                        format!(
+                            "a call argument is not modelled: `{}` ({})",
+                            crate::fmt::expr_to_source(a),
+                            why
+                        )
+                    })?;
+                    self.lifted.as_mut().expect("lifting").extend(stmts);
+                    vargs.push(None);
+                }
+                None => {
+                    return Err(format!(
+                        "a call argument is not modelled: `{}`",
+                        crate::fmt::expr_to_source(a)
+                    ));
+                }
             }
         }
         let ret = self.types.get(e).and_then(|t| match self.ty_of(t) {
@@ -3223,6 +3774,18 @@ impl<'a> Lowerer<'a> {
         // `@requires`, a call-site goal) as usual, then its value, exact,
         // so a model through it is a real run.
         let reads = self.prelude_read(&callee, args, &vargs);
+        // The callee's places (#271), after its declared parameters: the
+        // caller's own places (or locals) the arguments point to. Not
+        // captured: a `@requires` reads them at the call, an `@ensures`
+        // after it.
+        if let Some(ptys) = self.ctx.and_then(|c| c.param_types.get(&key)) {
+            for pl in places_of(ptys, self.ctx) {
+                let v = args
+                    .get(pl.param)
+                    .and_then(|a| self.place_arg(a, pl.field.as_deref(), pl.ty));
+                vargs.push(v);
+            }
+        }
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
             site: span.clone(),
             callee,
@@ -3256,6 +3819,64 @@ impl<'a> Lowerer<'a> {
             _ => None,
         };
         self.lifted.as_mut().expect("lifting").extend(after);
+        // Places lent mutably (#271): whatever the callee left there (the
+        // destination, if one of them, gets the call's result).
+        if !crate::fault::active("lower-lent-places-kept") {
+            let mut lent: Vec<Var> = Vec::new();
+            let mut lens: Vec<(&ast::Expr, Var)> = Vec::new();
+            for a in args {
+                // A container field's length lent by `addrm(deref(s).data)`:
+                // what the `vec::` function does to it, as for a local.
+                let field_len = match strip_parens(a) {
+                    ast::Expr::AddrM { operand, .. }
+                        if matches!(strip_parens(operand), ast::Expr::Field { .. }) =>
+                    {
+                        self.container_len_of(a)
+                    }
+                    _ => None,
+                };
+                for v in self.places_lent(a) {
+                    if field_len.as_ref() == Some(&v) {
+                        lens.push((a, v));
+                    } else if !lent.contains(&v) && dest.as_ref().is_none_or(|d| d.name != v.name) {
+                        lent.push(v);
+                    }
+                }
+            }
+            for v in lent {
+                self.lifted.as_mut().expect("lifting").push(Stmt::Call {
+                    site: span.start..span.start,
+                    callee: "<written through a reference>".to_string(),
+                    args: Vec::new(),
+                    elems: Vec::new(),
+                    dest: Some(v),
+                });
+            }
+            for (a, len) in lens {
+                let mut stmts = Vec::new();
+                self.len_after_call(&key, direct, &len, &vargs, args, a, span.start, &mut stmts);
+                self.lifted.as_mut().expect("lifting").extend(stmts);
+            }
+        }
+        // Locals lent by `addrm` (#271): whatever the callee left in them.
+        if !crate::fault::active("lower-lent-locals-kept") {
+            for b in written {
+                let vars = match b {
+                    Binding::Val(v) | Binding::Tag(v) => vec![v],
+                    Binding::Slice(len, elems) => std::iter::once(len).chain(elems).collect(),
+                    _ => Vec::new(),
+                };
+                for v in vars {
+                    self.lifted.as_mut().expect("lifting").push(Stmt::Call {
+                        site: span.start..span.start,
+                        callee: "<written through addrm>".to_string(),
+                        args: Vec::new(),
+                        elems: Vec::new(),
+                        dest: Some(v),
+                    });
+                }
+            }
+        }
         // A tracked local `Vec` lent mutably to the callee: its new length.
         for a in args {
             let lent = match strip_parens(a) {
@@ -3568,6 +4189,8 @@ impl<'a> Lowerer<'a> {
             // looks the field up in the struct's declaration, which has
             // the type the checker gave it.
             E::Field { base, .. } if self.is_place(base) => self.types.get(e).and_then(Ty::of),
+            // Lowering types `deref(p)` by `p`'s pointee (#271).
+            E::Deref { .. } if self.place_of(e).is_some() => self.place_of(e).map(|v| v.ty),
             // A direct call: lowering reads the callee's declared return
             // type (only for a plain name, not `m.f` field syntax).
             E::Call { callee, .. } => match callee.as_ref() {
@@ -3758,6 +4381,10 @@ impl<'a> Lowerer<'a> {
                 Expr::Var(v.ok_or("call result has no modelled type")?)
             }
             E::At { base, index, span } => self.index_read(e, base, index, span)?,
+            // A place behind a reference parameter (#271): its variable.
+            E::Deref { .. } | E::Field { .. } if self.place_of(e).is_some() => {
+                Expr::Var(self.place_of(e).expect("a place"))
+            }
             // A container parameter's length (since 1.6, #245).
             E::Field { base, field, .. }
                 if field == "len" && self.container_len_of(base).is_some() =>
@@ -4278,6 +4905,21 @@ impl<'a> Lowerer<'a> {
         self.havoc_elems(None, at, out);
         // A store through a pointer may replace a container (#245).
         self.havoc_lens(at, out);
+        let pseudo = ast::Expr::AddrM {
+            operand: Box::new(strip_parens(lhs).clone()),
+            span: 0..0,
+        };
+        if !crate::fault::active("lower-place-stores-kept") {
+            for v in self.places_lent(&pseudo) {
+                out.push(Stmt::Call {
+                    site: at..at,
+                    callee: "<stored over>".to_string(),
+                    args: Vec::new(),
+                    elems: Vec::new(),
+                    dest: Some(v),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -4608,9 +5250,18 @@ fn instantiate_ensures(
 /// checked there was checked with the conversion gcc and clang define
 /// (it wraps), which is how VIR evaluates it.
 pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures> {
+    // A `void` function's `@ensures` say something only about the places
+    // behind its reference parameters (#271).
+    let about_places = vir.ensures.iter().any(|c| {
+        c.as_ref().is_ok_and(|c| {
+            vir.params.iter().any(|p| {
+                p.var.name.contains(super::PLACE_MARK) && super::vc::mentions(c, &p.var.name)
+            })
+        })
+    });
     if !f.generics.is_empty()
         || f.is_unsafe
-        || !vir.returns_value
+        || !(vir.returns_value || about_places)
         || (!vir.params_stable && !crate::fault::active("lower-callee-ensures-unstable"))
     {
         return None;

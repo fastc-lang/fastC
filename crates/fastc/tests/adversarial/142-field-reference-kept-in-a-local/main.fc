@@ -1,0 +1,15 @@
+// A reference to the field, kept in a local and written through.
+struct P {
+    x: u32,
+}
+
+@requires(deref(g).x == 1)
+@ensures(deref(g).x == 1)
+fn f(g: mref(P)) {
+    let r = addrm(deref(g).x);
+    deref(r) = 5;
+}
+
+fn main() -> i32 {
+    return 0;
+}

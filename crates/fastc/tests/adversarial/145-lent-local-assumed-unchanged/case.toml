@@ -1,0 +1,9 @@
+attack = "Lend a local to a callee by `addrm`, hoping its value before the call holds after it."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#271"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

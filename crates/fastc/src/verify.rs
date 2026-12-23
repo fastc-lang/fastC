@@ -948,6 +948,9 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
                 the syntactic tier cannot prove"
             .to_string();
     }
+    if let Some(s) = unmodelled_body_suggestion(ob) {
+        return s;
+    }
     if let Some(s) = runtime_trap_suggestion(ob) {
         return s;
     }
@@ -1009,6 +1012,52 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
               simplify it, or lower this function's level"
             .to_string(),
     }
+}
+
+/// How to restructure a body the verifier does not model (#271), from the
+/// reason the obligation gives: `None` when its body is modelled or the
+/// reason has no known rewrite.
+fn unmodelled_body_suggestion(ob: &ContractObligation) -> Option<String> {
+    let Status::Runtime { reason } = &ob.status else {
+        return None;
+    };
+    let why = reason.split("body is not modelled (").nth(1)?;
+    Some(format!(
+        "the verifier does not model `{}`'s body, so nothing in it is proven: {} (see \
+         docs/vir.md, \"What is not modelled\")",
+        owner(ob),
+        restructure(why)?
+    ))
+}
+
+/// How to restructure a body the verifier does not model, from why it
+/// does not (#271).
+fn restructure(why: &str) -> Option<&'static str> {
+    Some(if why.starts_with("`switch` is not modelled") {
+        "rewrite the `switch` as an `if` / `else if` chain"
+    } else if why.starts_with("`defer` is not modelled") {
+        "release what the `defer` releases explicitly before each `return`"
+    } else if why.starts_with("`unsafe` blocks are not modelled") {
+        "move the `unsafe` block into a small helper function (with a contract on its \
+         result) and call it"
+    } else if why.contains("takes the address") {
+        "pass `addr(x)` / `addrm(x)` straight to the call that uses it (not through a \
+         local), to a function that does not return a reference; or keep the value in a \
+         struct and pass the struct"
+    } else if why.contains("is declared more than once") {
+        "give each declaration its own name (the same name may be declared again only at \
+         the same type, and not by an `if let`)"
+    } else if why.contains("a call argument is not modelled") {
+        "bind the argument to a local first (`let a = ...;`), then pass the local"
+    } else if why.contains("call on the right of") {
+        "bind the call to a local before the `&&` / `||`"
+    } else if why.contains("loop condition") {
+        "compute the condition into a local before the loop and at the end of its body"
+    } else if why.contains("narrowing cast to a signed type") {
+        "guard the value (`if x <= MAX`) before the cast, or keep it unsigned"
+    } else {
+        return None;
+    })
 }
 
 /// The tail of every suggestion about a runtime trap at V3.
@@ -1090,11 +1139,23 @@ pub fn residual_gate(
                     format!("not proven at V3: {}", r.describe()),
                     clamp_span(&r.span, source),
                     source,
-                    format!(
-                        "make the body one the verifier models, so each check is proven, or \
-                         remove what traps. {}",
-                        RUNTIME_TRAP_TAIL
-                    ),
+                    match r
+                        .reason
+                        .split("does not model this body (")
+                        .nth(1)
+                        .and_then(restructure)
+                    {
+                        Some(fix) => format!(
+                            "make the body one the verifier models: {}; then each check is \
+                             proven, or remove what traps. {}",
+                            fix, RUNTIME_TRAP_TAIL
+                        ),
+                        None => format!(
+                            "make the body one the verifier models, so each check is proven, \
+                             or remove what traps. {}",
+                            RUNTIME_TRAP_TAIL
+                        ),
+                    },
                 )
             })
             .collect(),

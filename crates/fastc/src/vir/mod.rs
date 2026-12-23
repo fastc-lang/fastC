@@ -892,6 +892,14 @@ pub struct Ctx<'a> {
     /// pointer outside the prelude's own containers, no function value,
     /// no type VIR can't see. See [`collect_alias_covered`].
     pub alias_covered: std::collections::HashSet<String>,
+    /// The fields of every user struct that is not generic, by every
+    /// name a parameter type may spell it (`Guard`, `guard::Guard`): what
+    /// a place behind a reference parameter can be (#271).
+    pub structs: std::collections::HashMap<String, Vec<(String, crate::ast::TypeExpr)>>,
+    /// The parameter types of every function that is not generic, by
+    /// mangled name: a call binds the callee's places to the caller's
+    /// (#271, `lower::places_of`).
+    pub param_types: std::collections::HashMap<String, Vec<crate::ast::TypeExpr>>,
 }
 
 /// The types the prelude declares, as far as VIR needs them (#245).
@@ -925,9 +933,30 @@ impl<'a> Ctx<'a> {
             prelude: Default::default(),
             alias_covered: Default::default(),
             enums: Default::default(),
+            structs: Default::default(),
+            param_types: Default::default(),
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
         ctx.alias_covered = collect_alias_covered(&file.items);
+        collect_structs(&file.items, &mut Vec::new(), &mut ctx.structs);
+        // Inside a module its structs are spelled bare (`Guard`): also
+        // known by that name when no other module has one so named.
+        let mut bare: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for k in ctx.structs.keys().filter(|k| k.contains("::")) {
+            let b = k.rsplit("::").next().unwrap_or(k).to_string();
+            bare.entry(b).or_default().push(k.clone());
+        }
+        for (b, full) in bare {
+            if ctx.structs.contains_key(&b) {
+                // A top-level struct of that name too: a bare spelling is
+                // ambiguous, so it names neither (no places, no fields).
+                ctx.structs.remove(&b);
+            } else if let [only] = full.as_slice() {
+                let fields = ctx.structs[only].clone();
+                ctx.structs.insert(b, fields);
+            }
+        }
+        collect_param_types(&file.items, &mut Vec::new(), &mut ctx.param_types);
         collect_consts(
             &file.items,
             &mut Vec::new(),
@@ -1243,6 +1272,72 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
     covered
 }
 
+/// User structs that are not generic, with their fields (#271), by their
+/// name, their path (`guard::Guard`) and their mangled path.
+fn collect_structs(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashMap<String, Vec<(String, crate::ast::TypeExpr)>>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Struct(s)
+                if s.generics.is_empty() && s.span.start < crate::diag::files::PRELUDE_BASE =>
+            {
+                let fields: Vec<(String, crate::ast::TypeExpr)> = s
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.clone()))
+                    .collect();
+                let mut p = path.clone();
+                p.push(s.name.clone());
+                out.insert(p.join("::"), fields.clone());
+                out.insert(p.join("__"), fields.clone());
+                if path.is_empty() {
+                    out.insert(s.name.clone(), fields);
+                }
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_structs(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The parameter types of every function that is not generic, by
+/// mangled name (#271).
+fn collect_param_types(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashMap<String, Vec<crate::ast::TypeExpr>>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Fn(f) if f.generics.is_empty() => {
+                let mut p = path.clone();
+                p.push(f.name.clone());
+                out.insert(
+                    p.join("__"),
+                    f.params.iter().map(|p| p.ty.clone()).collect(),
+                );
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_param_types(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The functions [`lower::is_len_accessor`] recognises, by mangled name.
 fn collect_len_accessors(
     items: &[crate::ast::Item],
@@ -1451,6 +1546,30 @@ pub const LEN_SUFFIX: &str = "/len";
 /// local or `result` (since 1.6, RFC 0012), a [`Ty::Elems`]. Like
 /// [`LEN_SUFFIX`], it can't collide with a sanitized source name.
 pub const ELEMS_SUFFIX: &str = "/elems";
+
+/// Marks the SMT symbol of a place behind a reference parameter (#271):
+/// `p.g/@tokens` for `deref(g).tokens`, `p.n/@` for `deref(n)`. A
+/// counterexample names it as the source does.
+pub const PLACE_MARK: &str = "/@";
+
+/// The SMT symbol of the place `field` (or the pointee, `None`) behind the
+/// reference parameter `param` (#271).
+pub fn place_symbol(param: &str, field: Option<&str>) -> String {
+    format!(
+        "{}{}{}",
+        param_symbol(param),
+        PLACE_MARK,
+        field.map(sanitize).unwrap_or_default()
+    )
+}
+
+/// How the source writes that place: `deref(g).tokens`, `deref(n)`.
+pub fn place_source(param: &str, field: Option<&str>) -> String {
+    match field {
+        Some(f) => format!("deref({}).{}", param, f),
+        None => format!("deref({})", param),
+    }
+}
 
 /// How a counterexample names the variable `symbol`, written `source` in
 /// the program: `o is some/ok` for the variant of an `opt` / `res`, and
