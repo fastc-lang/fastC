@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::ast::{Block, ElseBranch, Expr, File, FnDecl, ForInit, Item, Span, Stmt};
+use crate::ast::{Block, ElseBranch, Expr, File, FnDecl, ForInit, Item, PatternKind, Span, Stmt};
 use crate::diag::CompileError;
 
 /// What a function claims.
@@ -291,6 +291,22 @@ fn locals(f: &FnDecl) -> HashSet<&str> {
                 out.insert(n);
             }
         }
+        // A `match` arm's binders (RFC 0011).
+        Stmt::Match { arms, .. } => {
+            for arm in arms {
+                match &arm.pattern.kind {
+                    PatternKind::Variant {
+                        binders: Some(bs), ..
+                    } => out.extend(bs.iter().map(String::as_str)),
+                    PatternKind::Tag {
+                        binder: Some(b), ..
+                    } => {
+                        out.insert(b);
+                    }
+                    _ => {}
+                }
+            }
+        }
         _ => {}
     });
     out
@@ -391,6 +407,15 @@ fn stmt<'a>(s: &'a Stmt, in_loop: bool, out: &mut Vec<(&'a Expr, bool)>) {
         | Stmt::Assert { cond: e, .. } => out.push((e, in_loop)),
         Stmt::Defer { body, .. } | Stmt::Unsafe { body, .. } | Stmt::Block(body) => {
             exprs(body, in_loop, out)
+        }
+        // `match` (RFC 0011): the scrutinee, then every arm.
+        Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            out.push((scrutinee, in_loop));
+            for arm in arms {
+                exprs(&arm.body, in_loop, out);
+            }
         }
         _ => {}
     }

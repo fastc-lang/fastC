@@ -136,6 +136,60 @@ fn main() -> i32 {
 "#;
     let e = build(pointer).expect_err("a call through a pointer");
     assert!(e.contains("function pointer"), "{}", e);
+
+    // A `match` arm (RFC 0011) is walked like any other block.
+    let in_match = r#"
+enum Op { Push(i32), Skip, }
+
+@alloc(none)
+fn step(v: mref(Vec[i32]), op: Op) -> void {
+    match op {
+        Op_Push(x) => {
+            vec::push(v, x);
+        }
+        Op_Skip => {
+        }
+    }
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    step(addrm(v), Op_Push(1));
+    vec::release(addrm(v));
+    return 0;
+}
+"#;
+    let e = build(in_match).expect_err("allocation in a match arm");
+    assert!(e.contains("is @alloc(none)"), "{}", e);
+
+    // A payload binder that holds a function is called indirectly.
+    let binder = r#"
+enum Act { Run(fn(i32) -> i32), Stop, }
+
+fn id(x: i32) -> i32 {
+    return x;
+}
+
+@alloc(none)
+fn act(a: Act) -> i32 {
+    match a {
+        Act_Run(f) => {
+            return f(0);
+        }
+        Act_Stop => {
+            return 0;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return act(Act_Run(id));
+}
+"#;
+    match build(binder) {
+        Err(e) => assert!(e.contains("function pointer"), "{}", e),
+        Ok(_) => panic!("a call through a match binder passed @alloc(none)"),
+    }
 }
 
 #[test]
