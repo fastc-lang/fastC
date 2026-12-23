@@ -60,6 +60,8 @@ fn main() -> i32 {
 | `Vec[T]` | Growable array | `vec::new(seed)`, `vec::push(addrm(v), x)` |
 | `arr(T, N)` | Fixed-size array | `[1, 2, 3]`, `[0; 64]` (since 1.6); `const T: arr(u8, 2) = ['a', 'b'];` is a read-only table |
 | `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), `at(a, lo..hi)` of an array or slice (since 1.6), a parameter, FFI; length `s.len`, element `at(s, i)` |
+| `unicode::CodePoint` | Unicode scalar value (refined `u32`, since 1.6) | a literal, or a value guarded by `unicode::is_scalar(c)`; decode with `utf8::decode_at(s, i)` / `utf16::decode_at(s, i)` (and `len_at` for the step) |
+| `unicode::Str16`, `unicode::Latin1` | UTF-16 (WTF-16) / one-byte strings (since 1.6) | `str16::from_str(addr(s))`, `latin1::from_str(addr(s))` (an `opt`); release with `str16::dispose` / `latin1::dispose` |
 | `opt(T)` | Optional | `some(x)`, `none(T)` |
 | `res(T, E)` | Result | `ok(x)`, `err(e)` (the other side comes from the declared type) |
 

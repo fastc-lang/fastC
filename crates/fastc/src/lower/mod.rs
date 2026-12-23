@@ -80,6 +80,11 @@ pub struct Lower {
     /// removed? False at V1 (runtime contracts only).
     current_elides_proven: bool,
     pub(crate) keep_checks: bool,
+    /// The function being lowered is a prelude function proven when fastC
+    /// is built (`@verify(V3)` in the prelude, RFC 0021): every safety and
+    /// contract check in it but its `@requires` is left out
+    /// ([`crate::prelude::is_proven_by_build`]), unless `keep_checks`.
+    current_proven_by_build: bool,
     /// Does the function being lowered check contracts, `@assert` and
     /// `@invariant` at all? False at V0.
     current_checks_contracts: bool,
@@ -213,6 +218,7 @@ impl Lower {
             test_names: HashMap::new(),
             current_elides_proven: true,
             keep_checks: false,
+            current_proven_by_build: false,
             current_checks_contracts: true,
             source_text: None,
             source_file: None,
@@ -266,6 +272,9 @@ impl Lower {
     /// Did discharge prove the obligation of `kind` at `span` in the
     /// current function, and may its check go?
     fn proven_at(&self, kind: crate::discharge::ObligationKind, span: &ast::Span) -> bool {
+        if self.current_proven_by_build && kind != crate::discharge::ObligationKind::Requires {
+            return true;
+        }
         self.current_elides_proven
             && self
                 .discharge
@@ -400,6 +409,9 @@ impl Lower {
         span: &ast::Span,
         detail: Option<String>,
     ) -> bool {
+        if self.current_proven_by_build && self.spec_depth == 0 && !self.in_unsafe {
+            return true;
+        }
         let Some(detail) = detail else {
             return false;
         };
@@ -688,6 +700,9 @@ impl Lower {
         kind: crate::discharge::ObligationKind,
         index: usize,
     ) -> bool {
+        if self.current_proven_by_build && kind != crate::discharge::ObligationKind::Requires {
+            return true;
+        }
         self.current_elides_proven
             && self
                 .discharge
@@ -1936,6 +1951,11 @@ impl Lower {
         let prev_ret = self.current_return_type.take();
         let prev_fn_name = std::mem::take(&mut self.current_fn_name);
         let prev_elides = self.current_elides_proven;
+        let prev_proven_by_build = self.current_proven_by_build;
+        // `--keep-checks` keeps their checks too, like every proven one
+        // (#335).
+        self.current_proven_by_build =
+            crate::prelude::is_proven_by_build(fn_decl) && !self.keep_checks;
         let mut level = fn_decl
             .verify
             .map_or(self.verify_level, |v| v.max(self.verify_level));
@@ -2011,6 +2031,8 @@ impl Lower {
             never: matches!(fn_decl.panics, Some(ast::PanicsAnnot::Never)),
             elides_proven: level.elides_proven(),
             entry_checks: !fn_decl.requires.is_empty(),
+            // Proven, whether or not `--keep-checks` kept its checks.
+            proven_by_build: crate::prelude::is_proven_by_build(fn_decl),
             // Tests stay at V2 unless they declare a level (#190), as in
             // `verify::cap_test_levels`.
             program_level: (fn_decl.span.start < crate::diag::files::PRELUDE_BASE).then(|| {
@@ -2094,6 +2116,7 @@ impl Lower {
             body = array_param_copies;
         }
         self.current_elides_proven = prev_elides;
+        self.current_proven_by_build = prev_proven_by_build;
         self.current_checks_contracts = prev_checks;
         self.keep_ghosts = prev_ghosts;
 

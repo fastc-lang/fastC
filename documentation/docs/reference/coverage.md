@@ -192,6 +192,9 @@ its functions with their signatures and contracts ([Doc](../cli/doc.md)).
 | `uuid` | `CapRand` (for `v4`) | [fastc-core](../language/fastc-core.md#uuid) | none | 1.1 |
 | `crypto` | `CapRand` (for `random_bytes`) | [fastc-core](../language/fastc-core.md#crypto-primitives) | none | 1.2 |
 | `regex` | none | [fastc-core](../language/fastc-core.md#regex) | none | 1.2 |
+| `unicode` (`CodePoint`, `Str16`, `Latin1`) | none | [Text](../language/text.md#code-points) | `examples/text_demo.fc` | 1.6 (unreleased) |
+| `utf8`, `utf16` | none | [Text](../language/text.md#decoding-and-encoding) | `examples/text_demo.fc` | 1.6 (unreleased) |
+| `str16`, `latin1` | none | [Text](../language/text.md#16-bit-and-one-byte-strings) | `examples/text_demo.fc` | 1.6 (unreleased) |
 
 ## Command line
 
