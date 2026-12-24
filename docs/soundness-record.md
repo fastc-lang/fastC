@@ -67,13 +67,18 @@ finding a bug already there, before a release).
 | 32 | [#308](https://github.com/fastc-lang/fastC/issues/308) B.3, [#322](https://github.com/fastc-lang/fastC/issues/322) | The syntactic tier took `x == x` (and `x <= x`, `x >= x`) for a tautology whatever `x`'s type: `@ensures(result == result)` on an `f64` was "proven" and its check removed, although it is false for a NaN (and MC003 reported it as a tautology). Since 1.6 only names of a non-float type count, and the SMT tier models floats (RFC 0020). | F | syntactic tier | 1.0 | 1.6 | user (rbrowse's specs) |
 | 33 | [#322](https://github.com/fastc-lang/fastC/issues/322) | `cast(i32, x)` of a float that doesn't fit (or a NaN) was a plain C conversion: undefined behaviour in safe code. Since 1.6 it traps, and the check is an obligation (RFC 0020). | U | lowering to C | 0.1 | 1.6 | review |
 | 34 | [#336](https://github.com/fastc-lang/fastC/issues/336) | Signed `+ - *`, negation, division and shifts inside an `unsafe` block were emitted unchecked, with no `-fwrapv`: overflow there was undefined behaviour, which the documentation of `unsafe` did not say. They are now checked as in safe code. | U | lowering to C | 0.1 | 1.6 | review |
-| 35 | [#383](https://github.com/fastc-lang/fastC/issues/383) | In a `match` arm, a binder named like a local `Vec` whose length was tracked took the outer vector's length: `vec::get(addr(v), 3)` on an empty payload `v` was "proven" and aborted at run time. A local shadowed by a binder is no longer tracked (test `sum_types::a_binder_shadowing_a_tracked_vector_is_another_vector`, corpus case `match-binder-shadows-a-tracked-vector`). Never released. | F | lowering to VIR | 1.6 (unreleased: #241 with #273's local `Vec` lengths) | 1.6 (#287, before release) | integration |
+| 35 | [#383](https://github.com/fastc-lang/fastC/issues/383) | In a `match` arm, a binder named like a local `Vec` whose length was tracked took the outer vector's length: `vec::get(addr(v), 3)` on an empty payload `v` was "proven" and aborted at run time. A local shadowed by a binder is no longer tracked (test `sum_types::a_binder_shadowing_a_tracked_vector_is_another_vector`, corpus case `match-binder-shadows-a-tracked-vector`). Never released. | F | lowering to VIR | 1.6 (unreleased: [#241](https://github.com/fastc-lang/fastC/pull/241)'s `match` binders, for [#243](https://github.com/fastc-lang/fastC/issues/243), with [#273](https://github.com/fastc-lang/fastC/pull/273)'s local `Vec` lengths) | 1.6 ([#287](https://github.com/fastc-lang/fastC/pull/287) for [#270](https://github.com/fastc-lang/fastC/issues/270), before release) | integration |
+| 36 | [#287](https://github.com/fastc-lang/fastC/pull/287) | A `ref(Vec)` parameter the body reassigns (`v = w;`) kept its entry length past the `@requires`: `@ensures(v.len == 1)` was "proven" although `v` then named a vector of length 2. A reassigned or shadowed container parameter's length is now known only in the `@requires` (corpus case `133-view-parameter-reassigned`, fault `lower-rebound-container-len-kept`, also caught by `specs_over_data::a_writable_view_is_not_stable`). Never released. | F | lowering to VIR | 1.6 (unreleased: [#258](https://github.com/fastc-lang/fastC/pull/258)'s container lengths, for [#245](https://github.com/fastc-lang/fastC/issues/245)) | 1.6 ([#287](https://github.com/fastc-lang/fastC/pull/287) for [#270](https://github.com/fastc-lang/fastC/issues/270), before release) | corpus (case 133, written for #270 while rebasing it onto #258) |
+| 37 | [#412](https://github.com/fastc-lang/fastC/pull/412) | The obligation records of [#303](https://github.com/fastc-lang/fastC/pull/303) (RFC 0015 phase 2) did not carry what the allocation pass (#295), the termination pass (#294) and monomorphization read from a body. `fastc prove` with a module proven from its record lost its allocation assumptions, its termination verdicts and obligations, and the obligations of the generic instances its body makes, so an `@alloc(none)`, `@alloc(bounded)` or `@terminates` claim that does not hold was reported as holding. A record now carries them, and does not hold when a recorded callee changes kind or a recursive cycle changes (`module_queries::alloc_claims_fail_the_same_from_records`, `termination_claims_fail_the_same_from_records`, `generic_instances_of_records_are_proven`). `fastc build` never proved from records. Never released. | G | proof records | 1.6 (unreleased: [#303](https://github.com/fastc-lang/fastC/pull/303)'s records) | 1.6 ([#412](https://github.com/fastc-lang/fastC/pull/412), before release) | integration (CI's incremental-equals-clean check) |
 
-Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 two: #32, a
-shape the syntactic tier took for a tautology without asking the type,
-and #35, where two 1.6 changes (`match` binders and local vector
-lengths) met on main before a release; it was found while rebasing a
-third change onto them.
+Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 three: #32, a
+shape the syntactic tier took for a tautology without asking the type;
+#35, where two 1.6 changes (`match` binders and local vector lengths)
+met on main before a release, found while rebasing a third change onto
+them; and #36, a gap in 1.6's container lengths that a corpus case for
+another 1.6 change found before a release. #37, also never released, let
+`fastc prove` report allocation and termination claims as holding from
+incomplete proof records.
 Every **F** so far was in how the verifier encodes values or what it
 assumes; every **U** in how lowering emits C.
 
@@ -86,7 +91,7 @@ assumes; every **U** in how lowering emits C.
 | 1.1 | 0 | 0 | 3 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
-| 1.6 | 1 | 0 | 0 | 0 |
+| 1.6 | 2 | 0 | 1 | 0 |
 
 (#147, which only lost proofs, is not counted.)
 
@@ -95,10 +100,10 @@ assumes; every **U** in how lowering emits C.
 | review | 21 |
 | harness | 5 |
 | tutorial | 3 |
-| corpus | 3 |
+| corpus | 4 |
 | VIR evaluator | 1 |
 | user | 1 |
-| integration | 1 |
+| integration | 2 |
 
 Since it was added in 1.3, the harness has found five bugs, four of
 which broke a guarantee (#146, #148, #149, the `bytes` store). Bugs it
@@ -162,7 +167,7 @@ second line of defence behind another check:
 | Fault | Why no program can tell it apart |
 |---|---|
 | `lower-narrow-cview-ignored` | VIR's model of lowering's type inference agrees with the typechecker on every expression VIR lowers, so the refusal it guards never fires. |
-| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so VIR refuses it in a clause and, since 1.6 (#247), gives an out-of-range value an unknown result in a body. |
+| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so since 1.6 VIR requires the value to fit in a clause (#288) and gives an out-of-range value an unknown result in a body (#247). |
 | `elim-detail-ignored` | A proven check's detail (`type i32`, `len 4`, `slice s`) always matches lowering's view, because VIR refuses arithmetic whose C type would differ. |
 | `elim-in-spec` | VIR places safety checks only in body code, so no proven check has a span inside a specification. |
 | `elim-duplicate-span` | No two obligations of one function share a kind and a non-empty span. |

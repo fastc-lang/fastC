@@ -2426,6 +2426,10 @@ struct Stats {
     runs: AtomicUsize,
     checked_failures: AtomicUsize,
     replayed: AtomicUsize,
+    /// Of those, counterexamples that ran cleanly where a contract
+    /// clause converts to a narrower signed type ([`narrowing_in_clauses`]):
+    /// not compared.
+    replays_narrowing: AtomicUsize,
     ub: AtomicUsize,
     /// Programs with functions at V3 (those whose obligations were all
     /// proven), which ran a V3 build too.
@@ -2462,6 +2466,73 @@ struct Env {
     /// Compare V1 with the VIR reference evaluator (#187).
     vir_eval: bool,
     dir: PathBuf,
+}
+
+/// Does a VC of `f` require a conversion to a narrower signed type to fit?
+/// VIR lowers one as such only in a contract clause (in code an
+/// out-of-range value is unknown, #247): there a goal must show the value
+/// fits, and an assumption (a callee's `@ensures` after a call, an earlier
+/// `@assert`) does too, since undefined behaviour is never assumed away
+/// (`vir::vc`). C leaves the conversion to the implementation, and every
+/// compiler fastC supports wraps, so a V1 check of the clause passes. A
+/// counterexample of any goal of `f` (or of a call-site goal over a
+/// callee's `@requires`) may then be an input where only such a
+/// conversion is out of range, and run cleanly: program 276 of 300 at the
+/// CI seed, `@assert(cast(i8, cast(u32, y)) == y)` with `y = -126`.
+fn narrowing_in_clauses(f: &fastc::vir::Function) -> bool {
+    use fastc::vir::{CheckGoal, Expr, Stmt};
+    fn expr(e: &Expr) -> bool {
+        let mut found = false;
+        fastc::vir::walk(e, &mut |x| {
+            if let Expr::Cast(_, from, to) = x {
+                let fits = to.signed && to.bits > from.bits
+                    || (to.signed == from.signed && to.bits >= from.bits);
+                found |= to.signed && !fits;
+            }
+        });
+        found
+    }
+    fn block(b: &[Stmt]) -> bool {
+        b.iter().any(|s| match s {
+            // A narrowing conversion in code (#247): a fresh value that
+            // equals the conversion when it fits, `!fits || v == cast(..)`,
+            // whose conversion is read only when it fits.
+            Stmt::Assume(Expr::Or(not_fits, eq))
+                if matches!(**not_fits, Expr::Not(_))
+                    && matches!(&**eq, Expr::Cmp(_, v, c)
+                        if matches!(**v, Expr::Var(_)) && matches!(**c, Expr::Cast(..))) =>
+            {
+                false
+            }
+            Stmt::Assign { value: e, .. }
+            | Stmt::Ghost { value: e, .. }
+            | Stmt::Eval(e)
+            | Stmt::Assume(e)
+            | Stmt::Assert { cond: e, .. }
+            | Stmt::Return(Some(e)) => expr(e),
+            Stmt::Call { args, elems, .. } => args.iter().chain(elems).flatten().any(expr),
+            Stmt::If { cond, then_, else_ } => expr(cond) || block(then_) || block(else_),
+            Stmt::Loop(l) => {
+                l.invariants.iter().any(|(_, i)| i.as_ref().is_ok_and(expr))
+                    || l.havoc.iter().any(|(_, f)| f.as_ref().is_some_and(expr))
+                    || expr(&l.cond)
+                    || block(&l.body)
+                    || block(&l.step)
+            }
+            Stmt::Check { goal, .. } => match goal {
+                CheckGoal::Op(e) => expr(e),
+                CheckGoal::InRange { index, len, .. } => expr(index) || expr(len),
+                CheckGoal::SubRange { lo, hi, len, .. } => expr(lo) || expr(hi) || expr(len),
+                CheckGoal::Unproven(_) => false,
+            },
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => false,
+        })
+    }
+    let clause = |c: &Result<Expr, String>| c.as_ref().is_ok_and(expr);
+    f.requires.iter().any(clause)
+        || f.ensures.iter().any(clause)
+        || f.param_facts.iter().any(expr)
+        || f.body.as_ref().is_ok_and(|b| block(b))
 }
 
 /// Check one program; problems found, as text.
@@ -2912,9 +2983,26 @@ fn check_program(env: &Env, stats: &Stats, index: usize, seed: u64) -> Vec<Strin
             }
         }
     }
+    // The functions whose VCs require a clause's narrowing conversion to
+    // fit, which the C doesn't check.
+    let narrowing: BTreeSet<String> = if replays.is_empty() {
+        BTreeSet::new()
+    } else {
+        fastc::vir_program(&p.src, "diff.fc", VerifyLevel::V1)
+            .unwrap_or_else(|e| panic!("vir_program rejected program {}: {:?}", index, e))
+            .iter()
+            .filter(|f| narrowing_in_clauses(f))
+            .map(|f| f.name.clone())
+            .collect()
+    };
     for (i, ob) in replays {
         stats.replayed.fetch_add(1, Ordering::Relaxed);
         if matches!(out1[i], Outcome::Ok(_)) {
+            let (owner, callee) = call_edge(ob).unwrap_or((ob.function.as_str(), ""));
+            if narrowing.contains(owner) || narrowing.contains(callee) {
+                stats.replays_narrowing.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             let (k, args) = &cases[i];
             problems.push(header(&format!(
                 "the counterexample of {} runs cleanly: {}({:?})",
@@ -3228,7 +3316,8 @@ fn proven_obligations_never_fail_at_runtime() {
     eprintln!(
         "soundness: {} programs ({} with a V3 build), {} obligations ({} proven, {} by intervals, \
          {} disproved, {} call sites counted), {} safety checks removed ({} slice bounds, {} shifts), \
-         {} runs, {} contract failures checked, {} counterexamples replayed, {} UB reports; \
+         {} runs, {} contract failures checked, {} counterexamples replayed ({} through a \
+         narrowing conversion in a clause), {} UB reports; \
          {} runs under {} other compiler/optimisation builds; {} inputs compared with the VIR \
          evaluator ({} undecided)",
         g(&stats.programs),
@@ -3244,6 +3333,7 @@ fn proven_obligations_never_fail_at_runtime() {
         g(&stats.runs),
         g(&stats.checked_failures),
         g(&stats.replayed),
+        g(&stats.replays_narrowing),
         g(&stats.ub),
         g(&stats.cross_runs),
         env.builds.len() - 1,
@@ -3357,6 +3447,41 @@ fn proven_never_panics_functions_never_trap() {
             "the mode is vacuous: no generated function was proven never to panic and run"
         );
     }
+}
+
+/// Program 276 of 300 at the CI seed, minimised: the counterexamples of
+/// `f`'s goals include inputs where only the clause's `cast(i8, ..)` is
+/// out of range (`y = -126`), which the C wraps, so they run cleanly.
+/// [`narrowing_in_clauses`] marks `f`, whose counterexamples are then not
+/// replayed, and not `g`, whose conversions always fit, nor `h`, whose
+/// narrowing conversion is in code (an unknown value when out of range,
+/// #247), not in a clause.
+#[test]
+fn narrowing_conversions_in_clauses_are_found() {
+    let src = "@ensures(result != 0)\n\
+               fn f(y: i8, z: i8) -> usize {\n\
+               if (!((y / z) >= cast(i8, 6))) {\n\
+               @assert(((z / cast(i8, 2)) * cast(i8, 2)) <= z);\n\
+               }\n\
+               @assert(cast(i8, cast(u32, y)) == y);\n\
+               return cast(usize, y);\n\
+               }\n\
+               fn g(y: i8) -> i64 {\n\
+               @assert(cast(i64, cast(i32, y)) == cast(i64, y));\n\
+               return cast(i64, y);\n\
+               }\n\
+               fn h(y: i8) -> i8 {\n\
+               let t: i8 = cast(i8, cast(u32, y));\n\
+               return t;\n\
+               }\n\
+               fn main() -> i32 { return 0; }\n";
+    let fns = fastc::vir_program(src, "diff.fc", VerifyLevel::V1).expect("lowers");
+    let marked: Vec<&str> = fns
+        .iter()
+        .filter(|f| narrowing_in_clauses(f))
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(marked, ["f"]);
 }
 
 /// The generator itself: every program it writes is accepted (no Z3 or C

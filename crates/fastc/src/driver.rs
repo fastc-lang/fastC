@@ -124,6 +124,9 @@ pub fn inferred_lets(
 /// refinements, resolve, typecheck and monomorphization as `compile`
 /// runs them, then lowering to VIR with the callee `@ensures` each call
 /// may assume. For the VIR reference evaluator ([`crate::vir::eval`]).
+/// After them come the prelude functions they call whose `@requires` the
+/// C checks on entry, as [`crate::vir::eval::contract_stub`]s, so that the
+/// evaluator checks those preconditions too.
 pub fn vir_program(
     source: &str,
     filename: &str,
@@ -153,6 +156,7 @@ pub fn vir_program(
             Some(&refinements),
             level,
             &|name| crate::prelude::is_prelude_fn(&names.0, &names.1, name),
+            true,
         ))
     };
     crate::diag::files::with_files(&files, lowered).map_err(|e: CompileError| e.relocate(&files))
@@ -194,6 +198,7 @@ pub fn compile_pancake(
             Some(&refinements),
             level,
             &is_prelude,
+            false,
         );
         let decls: std::collections::HashMap<String, &crate::ast::FnDecl> =
             crate::pancake::fn_decls(&mono.items)
