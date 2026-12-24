@@ -31,6 +31,7 @@ Inductive expr :=
   | ENot (a : expr)
   | ENeg (a : expr) (t : ity)
   | EArith (op : arith_op) (a b : expr) (t : ity)
+  | EWrap (op : arith_op) (a b : expr) (t : ity)
   | ECmp (op : cmp_op) (a b : expr)
   | EAnd (a b : expr)
   | EOr (a b : expr)

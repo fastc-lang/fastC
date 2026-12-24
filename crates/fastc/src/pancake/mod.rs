@@ -776,7 +776,8 @@ impl<'a, 'p> FnEmit<'a, 'p> {
             }
             Expr::Arith(op, a, b, t) => self.arith(*op, a, b, *t),
             // Wrapping unsigned `+ - *` (RFC 0033): the word operation,
-            // masked to the type's width.
+            // masked to the type's width, on atoms a pure expression
+            // (`compile_pure` of `EWrap`, formal-hol4/pancake).
             Expr::Wrap(op, a, b, t) => {
                 let x = self.expr(a);
                 let x = self.atom(x);

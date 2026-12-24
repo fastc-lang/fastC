@@ -6,7 +6,7 @@ The verified compiler itself is built in HOL4, through Pancake and the CakeML ba
 
 | File | What it holds |
 |---|---|
-| `theories/Ints.v` | The integer model: `iN` / `uN` / `usize` at a target width `W` (32 or 64), wrap, trap and range facts |
+| `theories/Ints.v` | The integer model: `iN` / `uN` / `usize` at a target width `W` (32 or 64), wrap, trap and range facts; checked `+ - * / %` and wrapping `+ - *` (RFC 0033) |
 | `theories/Syntax.v` | VIR's syntax, one constructor per variant of `crates/fastc/src/vir/mod.rs` |
 | `theories/Semantics.v` | Expression evaluation (a function) and a big-step semantics of statements, loops, calls and contracts (relations) |
 | `theories/TypeSafety.v` | A well-typed expression traps or gives a value of its type, at both widths of `usize` |

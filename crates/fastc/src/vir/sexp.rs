@@ -16,7 +16,8 @@
 //! CLAUSE  := EXPR | none                      (none: not lowered)
 //! TY      := bool | ITY      ITY := usize | (i N) | (u N)
 //! EXPR    := (bool B) | (int K ITY) | (var NAME TY) | (not E) | (neg E ITY)
-//!          | (arith add|sub|mul|div|rem E E ITY) | (cmp eq|ne|lt|le|gt|ge E E)
+//!          | (arith add|sub|mul|div|rem E E ITY) | (wrap add|sub|mul E E ITY)
+//!          | (cmp eq|ne|lt|le|gt|ge E E)
 //!          | (and E E) | (or E E) | (cast E ITY ITY)
 //!          | (bit and|or|xor|shl|shr E E ITY) | (bitnot E ITY)
 //! STMT    := (assign NAME E) | (call NAME (ARG*) none|(NAME TY)) | (eval E)
@@ -33,10 +34,10 @@
 //! read them.
 //!
 //! The formal semantics has no slice elements, no quantifiers (RFC 0012),
-//! no floats (RFC 0020), no calls inlined into contracts (RFC 0023) and
-//! no wrapping operations (RFC 0033) yet, and doesn't relate an enum's
-//! tag (RFC 0011, a `u32` in VIR) to the enum. A function that reads or
-//! writes elements, has a quantifier, a float, a wrapping operation or an
+//! no floats (RFC 0020) and no calls inlined into contracts (RFC 0023)
+//! yet, and doesn't relate an enum's tag (RFC 0011, a `u32` in VIR) to
+//! the enum. (It has wrapping operations, RFC 0033: `EWrap`.) A function
+//! that reads or writes elements, has a quantifier, a float or an
 //! inlined call in a clause, models a tag (`match`, `is`, a constructor,
 //! a value of an enum with payloads), or calls such a function, is in
 //! [`beyond_the_semantics`]
@@ -90,9 +91,9 @@ pub fn beyond_the_semantics(fns: &[Function]) -> BTreeSet<String> {
     }
 }
 
-/// An element read or write, a quantifier, a float (RFC 0020), a call
-/// inlined into a contract (RFC 0023) or a wrapping operation (RFC 0033),
-/// in `e`: something the formal semantics doesn't have.
+/// An element read or write, a quantifier, a float (RFC 0020) or a call
+/// inlined into a contract (RFC 0023), in `e`: something the formal
+/// semantics doesn't have.
 fn has_elements(e: &Expr) -> bool {
     let mut found = false;
     super::walk(e, &mut |x| {
@@ -107,7 +108,6 @@ fn has_elements(e: &Expr) -> bool {
                 | Expr::Let { .. }
                 | Expr::Ite { .. }
                 | Expr::Guard { .. }
-                | Expr::Wrap(..)
         ) || matches!(x.ty(), Ty::Elems(_) | Ty::Float(_));
     });
     found
@@ -478,10 +478,11 @@ fn expr(out: &mut String, e: &Expr) {
             out.push(')');
         }
         Expr::Arith(op, a, b, t) | Expr::Wrap(op, a, b, t) => {
-            if matches!(e, Expr::Wrap(..)) {
-                // Never run: a function with one is beyond the semantics.
-                out.push_str("(wrap ");
-            }
+            let form = if matches!(e, Expr::Wrap(..)) {
+                "wrap"
+            } else {
+                "arith"
+            };
             let op = match op {
                 ArithOp::Add => "add",
                 ArithOp::Sub => "sub",
@@ -489,16 +490,13 @@ fn expr(out: &mut String, e: &Expr) {
                 ArithOp::Div => "div",
                 ArithOp::Rem => "rem",
             };
-            let _ = write!(out, "(arith {} ", op);
+            let _ = write!(out, "({} {} ", form, op);
             expr(out, a);
             out.push(' ');
             expr(out, b);
             out.push(' ');
             int_ty(out, *t);
             out.push(')');
-            if matches!(e, Expr::Wrap(..)) {
-                out.push(')');
-            }
         }
         Expr::Cmp(op, a, b) => {
             let op = match op {
@@ -627,6 +625,30 @@ mod tests {
             assert!(depth >= 0);
         }
         assert_eq!((depth, in_str), (0, false));
+    }
+
+    /// Wrapping arithmetic (RFC 0033) is in the formal semantics (`EWrap`):
+    /// an `@overflow(wrap)` function is written in full and run, its
+    /// unsigned `+ - *` as `wrap` forms and its signed ones as `arith`.
+    #[test]
+    fn wrapping_arithmetic_is_written_and_run() {
+        let src = "@overflow(wrap)\n@ensures(result == ((x * y) + 1))\n\
+                   fn h(x: u32, y: u32, z: i32) -> u32 {\n\
+                     let d: u32 = x - y;\n\
+                     discard(d);\n\
+                     let s: i32 = z + 1;\n\
+                     discard(s);\n\
+                     return (x * y) + 1;\n\
+                   }\n\
+                   fn main() -> i32 { return 0; }\n";
+        let fns = crate::vir_program(src, "sexp.fc", VerifyLevel::V1).expect("compiles");
+        let beyond = super::beyond_the_semantics(&fns);
+        assert!(!beyond.contains("h"), "{:?}", beyond);
+        let s = super::program(&fns);
+        for form in ["(wrap sub", "(wrap mul", "(wrap add", "(arith add"] {
+            assert!(s.contains(form), "missing `{}` in\n{}", form, s);
+        }
+        assert!(!s.contains("(wrap (arith"), "{}", s);
     }
 
     /// Slice elements and quantifiers (RFC 0012) aren't in the formal

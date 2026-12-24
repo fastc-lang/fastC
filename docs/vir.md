@@ -1188,8 +1188,9 @@ value, so a clause that reads it is unknown, or a trap if its other side
 traps first. Before #234, `result` was left unbound. Since 1.6 (RFC 0033)
 both the Rocq and the HOL4 semantics (`formal-hol4/`) trap on unsigned
 `+ - *` that doesn't fit and on unsigned `-x` of anything but 0, as the
-evaluator does; they have no wrapping operation yet, so a function with
-one (`@overflow(wrap)`) is not run by the formal differential tests.
+evaluator does, and both have the wrapping operation (`EWrap`, modulo
+2^N, never a trap), so a function with one (`@overflow(wrap)`) is run by
+the formal differential tests like any other.
 
 ## Suggestions
 

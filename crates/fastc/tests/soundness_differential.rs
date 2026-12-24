@@ -3720,7 +3720,7 @@ fn evaluator_agrees_with_vir_eval(bin: &std::ffi::OsStr, what: &str, programs: u
     }
     eprintln!(
         "{}: {} runs over {} programs, {} decided by both, {} disagreements; \
-         {} functions with slice elements, quantifiers or wrapping arithmetic not run",
+         {} functions with slice elements or quantifiers not run",
         what,
         runs,
         programs,

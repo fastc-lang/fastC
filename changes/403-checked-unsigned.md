@@ -38,6 +38,12 @@
   for `u8` .. `u64`, `usize` and `i8` .. `i64` (RFC 0033): the result
   modulo 2^N (two's complement for the signed ones), never a trap, with
   an `@ensures` that states it exactly; proven when fastC is built.
+- The formal semantics of VIR (Rocq, `formal/`, and HOL4,
+  `formal-hol4/`) has the wrapping operations (`EWrap`), so the formal
+  differential tests run `@overflow(wrap)` functions too. The HOL4 proof
+  of the Pancake translation of pure expressions (#234, M2b) covers
+  wrapping unsigned `+ - *`; a checked one traps, so it is translated
+  with statements, like a signed one.
 
 - The prelude functions documented as trap-free (`str::push_u64`,
   `push_i64`, `push_hex_u64`, `push_str`, `push_padded`, `from_i64`; the

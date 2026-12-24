@@ -113,6 +113,20 @@ Definition arith_def:
         else fit w t (if op = Div then x quot y else x rem y)
 End
 
+(* Wrapping + - * at type t (RFC 0033): the exact result wrapped to t,
+   never a trap. VIR builds them at unsigned types only, for the
+   arithmetic of an @overflow(wrap) function (vir::Expr::Wrap). It never
+   builds a wrapping / or %; those are arith's, which is what they would
+   be (an unsigned quotient or remainder fits its type). *)
+Definition wrapping_def:
+  wrapping w op x y t =
+    case op of
+      Add => IOk (wrap w t (x + y))
+    | Sub => IOk (wrap w t (x - y))
+    | Mul => IOk (wrap w t (x * y))
+    | _ => arith w op x y t
+End
+
 (* The bits of x at t's width, as an unsigned number. *)
 Definition bits_of_def:
   bits_of w t x = x % modulus w t
@@ -229,6 +243,12 @@ Proof
   Cases_on `op` >> rw[arith_def] >> metis_tac[fit_in_range, checked_in_range]
 QED
 
+Theorem wrapping_in_range:
+  wf_width w /\ wf_ity t /\ wrapping w op x y t = IOk r ==> in_range w t r
+Proof
+  Cases_on `op` >> rw[wrapping_def] >> metis_tac[wrap_in_range, arith_in_range]
+QED
+
 Theorem neg_in_range:
   wf_width w /\ wf_ity t /\ in_range w t x /\ neg w x t = IOk r ==>
   in_range w t r
@@ -322,6 +342,10 @@ Theorem eval_rs_examples:
   arith 64 Mul 100 3 <| bits := 8; signed := F; size := F |> = ITrap /\
   arith 64 Mul 85 3 <| bits := 8; signed := F; size := F |> = IOk 255 /\
   arith 64 Sub 2 3 <| bits := 64; signed := F; size := T |> = ITrap /\
+  wrapping 64 Mul 100 3 <| bits := 8; signed := F; size := F |> = IOk 44 /\
+  wrapping 64 Mul 9223372036854775808 6 <| bits := 64; signed := F; size := F |> = IOk 0 /\
+  wrapping 64 Sub 2 3 <| bits := 64; signed := F; size := T |> = IOk 18446744073709551615 /\
+  wrapping 32 Sub 2 3 <| bits := 64; signed := F; size := T |> = IOk 4294967295 /\
   neg 64 5 <| bits := 8; signed := F; size := F |> = ITrap /\
   neg 64 0 <| bits := 8; signed := F; size := F |> = IOk 0 /\
   arith 64 Add 2147483647 1 <| bits := 32; signed := T; size := F |> = ITrap /\

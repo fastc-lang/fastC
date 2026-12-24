@@ -88,6 +88,19 @@ Definition arith (W : Z) (op : arith_op) (x y : Z) (t : ity) : ires :=
       else fit W t (match op with Div => Z.quot x y | _ => Z.rem x y end)
   end.
 
+(** Wrapping [+ - *] at type [t] (RFC 0033): the exact result wrapped to
+    [t], never a trap.  VIR builds them at unsigned types only, for the
+    arithmetic of an [@overflow(wrap)] function ([vir::Expr::Wrap]).  It
+    never builds a wrapping [/] or [%]; those are [arith]'s, which is what
+    they would be (an unsigned quotient or remainder fits its type). *)
+Definition wrapping (W : Z) (op : arith_op) (x y : Z) (t : ity) : ires :=
+  match op with
+  | Add => IOk (wrap W t (x + y))
+  | Sub => IOk (wrap W t (x - y))
+  | Mul => IOk (wrap W t (x * y))
+  | Div | Rem => arith W op x y t
+  end.
+
 (** The bits of [x] at [t]'s width, as an unsigned number. *)
 Definition bits_of (W : Z) (t : ity) (x : Z) : Z := x mod modulus W t.
 
@@ -221,6 +234,14 @@ Proof.
   destruct op; try (eapply checked_in_range; eassumption).
   - destruct (_ || _); [discriminate|eapply fit_in_range; eassumption].
   - destruct (_ || _); [discriminate|eapply fit_in_range; eassumption].
+Qed.
+
+Lemma wrapping_in_range : forall W op x y t r, wf_width W -> wf_ity t ->
+  wrapping W op x y t = IOk r -> in_range W t r.
+Proof.
+  unfold wrapping; intros W op x y t r HW Ht H.
+  destruct op; try (eapply arith_in_range; eassumption);
+    inversion H; subst; apply wrap_in_range; assumption.
 Qed.
 
 Lemma neg_in_range : forall W x t r, wf_width W -> wf_ity t ->
