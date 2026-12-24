@@ -127,7 +127,7 @@ stable), refinements, check and entry-check removal, the V3 gate,
 treated as the caller's, a call result that points nowhere), move
 semantics (a forgotten move, a release that doesn't consume, a `defer`
 left unchecked) and the no-alias rule (a call whose arguments may
-overlap, a field taken as disjoint from its struct). `src/fault.rs` lists all of them.
+overlap, a field taken as disjoint from its struct), and in 1.6 termination measures, calls in specifications, views of vectors and strings, places behind references, allocation claims and library boundaries. `src/fault.rs` lists all of them.
 
 | Run | Faults | Caught | Survived | What changed |
 |---|---|---|---|---|
@@ -142,7 +142,8 @@ overlap, a field taken as disjoint from its struct). `src/fault.rs` lists all of
 | 9 (2026-12-22, 1.6) | 9 new faults for calls in specifications (#324, RFC 0023): recursion or a loop allowed in a callee, the callee's `@requires` dropped or not a trap, a V0 callee's `@requires` assumed, arguments substituted instead of evaluated, a spec predicate change never a weakening, a captured quantifier variable, a predicate's checks dropped without a proof | 9 | 0 | `tests/spec_calls.rs`, adversarial cases 190-194 |
 | 10 (2026-12-22, 1.6) | 6 new faults in vector and string views and their contract reads (#270, RFC 0017; two can only cost proofs), incl. a slice or any `mref` taken as disjoint from a view, and a reassigned `ref(Vec)` parameter keeping its entry length, a real gap of #245 that corpus case 133 found | 6 | 0 | `tests/specs_over_data.rs`, the new vector differential (`tests/vector_differential.rs`, 20 programs per run), corpus cases 132-137 |
 | 11 (2026-12-22, 1.6) | 8 new faults in stateful code (#271): places behind reference parameters (always tracked, lent places or a stored-over struct kept, none at all), lent locals kept, and four that can only cost proofs (addresses through `deref`, lent locals, nested call arguments) | 8 | 0 | `tests/v3_stateful.rs`, the new place differential (`tests/place_differential.rs`, 20 programs per run), corpus cases 140-145 |
-| **Now** | **118** | **113** (95%) | 5 | every fault that can change a verdict is caught |
+| 12 (2026-12-24, 1.6) | the 1.6 integration branch: 17 faults no run had recorded, #288's narrowing conversion in a clause counted as defined, #355's two `@alloc` faults (an indirect call allocating nothing, a pre-sized container in a loop counted as bounded), #356's sub-slice check removed without a proof, #362's three (`mul_hi` without the carry, an `@export_checked` entry check removed, a tail call's `@ensures` left unchecked) and #321's ten termination faults (a measure never required to decrease or to be non-negative, recursion and callees unchecked, an indirect call taken to terminate, the counted-loop rule's `<=`, `continue` and collapsed steps, any model taken as a counterexample); and the 23 faults of runs 9 to 11 again, on the merged verifier | 17 | 0 | `tests/termination.rs`, `tests/library_boundaries.rs`, `tests/alloc.rs`, `tests/v3_counters.rs`, `tests/verifier_semantics.rs`, adversarial corpus; the 23 of runs 9 to 11 are all still caught (`lower-untyped-requires-off` only by `accepted_emits_valid_c`). CSV in [`benchmarks/fault-injection/2026-12-24/`](../benchmarks/fault-injection/2026-12-24/) |
+| **Now** | **144** | **139** (96%) | 5 | every fault that can change a verdict is caught |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
