@@ -711,6 +711,47 @@ fn main() -> i32 {
     }
 }
 
+/// A spec file with an opaque type (RFC 0017, #287) and a constant or a
+/// predicate (RFC 0023, #371): the file is type-checked as fastC source
+/// with a struct standing in for the opaque type (integration of #287
+/// with #371).
+#[test]
+fn spec_predicates_work_beside_opaque_types() {
+    let fcs = r#"type Store;
+
+const LIMIT: u32 = 64;
+
+pred small(n: u32) = n < LIMIT;
+
+@requires(small(n))
+@ensures(small(result))
+spec fn keep(s: ref(Store), n: u32) -> u32;
+"#;
+    let main = r#"struct Table {
+    count: u32,
+}
+
+@implements(m::keep)
+fn keep(s: ref(Table), n: u32) -> u32 {
+    discard(s);
+    return n;
+}
+
+fn main() -> i32 {
+    let t = Table { count: 0 };
+    return cast(i32, keep(addr(t), 3)) - 3;
+}
+"#;
+    let p = project(&[("specs/m.fcs", fcs), ("src/main.fc", main)]);
+    let o = fastc(p.path(), &["check", "src/main.fc"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // A predicate's argument of the wrong type is still caught.
+    let bad = fcs.replace("@requires(small(n))", "@requires(small(s))");
+    let p = project(&[("specs/m.fcs", &bad), ("src/main.fc", main)]);
+    let o = fastc(p.path(), &["check", "src/main.fc"]);
+    assert!(!o.status.success(), "accepted:\n{}", text(&o));
+}
+
 /// Editing a predicate re-proves the functions whose clauses call it.
 #[test]
 fn the_proof_cache_keys_on_inlined_callees() {

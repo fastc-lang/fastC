@@ -430,7 +430,15 @@ fn validate_names(sf: &SpecFile) -> Result<(), CompileError> {
     }
     let mut fmt = crate::fmt::Formatter::new();
     fmt.format_file(&File { items });
-    let text = fmt.finish();
+    // An opaque type (RFC 0017) is a struct of the implementation's: one
+    // with a field stands in for it, and the expanded signatures spell it
+    // by its name. A clause can't read its fields (`opaque_reads`).
+    let mut text: String = sf
+        .aliases()
+        .filter(|a| a.is_opaque())
+        .map(|a| format!("struct {} {{\n    opaque_spec_type: u8,\n}}\n\n", a.name))
+        .collect();
+    text.push_str(&fmt.finish().replace(OPAQUE_PREFIX, ""));
     if let Err(e) = crate::type_table(&text, "<spec>.fc") {
         return Err(CompileError::type_error_with_hint(
             format!("in {}: {}", sf.path, first_message(&e)),

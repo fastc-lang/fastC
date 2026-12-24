@@ -453,9 +453,9 @@ impl Formatter {
             }
             self.write("pred ");
             self.write(&decl.name);
-            self.write("(");
+            // `format_params` writes the parentheses (RFC 0022 layout).
             self.format_params(&decl.params, false, 3);
-            self.write(") = ");
+            self.write(" = ");
             self.format_expr(value);
             self.write(";");
             self.newline();
