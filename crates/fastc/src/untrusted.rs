@@ -521,8 +521,8 @@ fn erase_expr(e: &mut Expr) {
         | Expr::SizeOf { ty, .. }
         | Expr::None { ty, .. }
         | Expr::Null { ty, .. }
-        | Expr::FloatFn {
-            op: crate::ast::FloatFn::BitCast(ty),
+        | Expr::IntFn {
+            op: crate::ast::IntFn::BitCast(ty),
             ..
         } => erase_in(ty),
         Expr::Closure {

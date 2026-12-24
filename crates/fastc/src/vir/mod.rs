@@ -315,6 +315,10 @@ pub enum Expr {
     Or(Box<Expr>, Box<Expr>),
     /// Integer conversion `from -> to`.
     Cast(Box<Expr>, IntTy, IntTy),
+    /// `bit_cast(T, x)` between integer types of one width (RFC 0024): the
+    /// same bits read as `to`. Unlike a [`Expr::Cast`] to a signed type,
+    /// always defined.
+    BitCast(Box<Expr>, IntTy, IntTy),
     /// A bitwise operator or a shift at its type's width (#163).
     Bit(BitOp, Box<Expr>, Box<Expr>, IntTy),
     /// `~x` at its type's width (#163).
@@ -386,6 +390,7 @@ impl Expr {
             | Expr::Neg(_, t)
             | Expr::Arith(_, _, _, t)
             | Expr::Cast(_, _, t)
+            | Expr::BitCast(_, _, t)
             | Expr::Bit(_, _, _, t)
             | Expr::BitNot(_, t) => Ty::Int(*t),
             Expr::Var(v) => v.ty,
@@ -746,6 +751,7 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
         Expr::And(a, b) => Expr::And(go(a), go(b)),
         Expr::Or(a, b) => Expr::Or(go(a), go(b)),
         Expr::Cast(a, f, t) => Expr::Cast(go(a), *f, *t),
+        Expr::BitCast(a, f, t) => Expr::BitCast(go(a), *f, *t),
         Expr::Bit(op, a, b, t) => Expr::Bit(*op, go(a), go(b), *t),
         Expr::BitNot(a, t) => Expr::BitNot(go(a), *t),
         Expr::Float(..) => e.clone(),
@@ -810,6 +816,7 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Not(a)
         | Expr::Neg(a, _)
         | Expr::Cast(a, _, _)
+        | Expr::BitCast(a, _, _)
         | Expr::BitNot(a, _)
         | Expr::FNeg(a, _)
         | Expr::FCast(a, _, _)

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`bit_cast` from `u64` to `i32` changes the width (64 bits to 32)", span: 109..125, src: "// RFC 0024: bit_cast keeps every bit, so both types have one width.\nfn low_bits(x: u64) -> i32 {\n    return bit_cast(i32, x);\n}\n\nfn main() -> i32 {\n    return low_bits(cast(u64, 7));\n}\n", hint: Some("bit_cast keeps every bit, so both types have one width: bit_cast(i64, x) for the same bits, or cast(i32, x) to convert the value"), file: None }

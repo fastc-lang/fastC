@@ -126,6 +126,7 @@ fn_annotation   ::= "@requires" "(" expr ")"
                   | "@implements" "(" IDENT "::" IDENT { "::" IDENT } ")"
                                                          (* since 1.4 *)
                   | "@noalloc"
+                  | "@export_checked"                     (* since 1.6, RFC 0024 *)
                   | "@nodiverg"
                   | "@pure"
                   | "@stub"                              (* since 1.6 *)
@@ -250,6 +251,7 @@ statement       ::= let_stmt
                   | expr_stmt
                   | discard_stmt
                   | return_stmt
+                  | become_stmt                                  (* since 1.6, RFC 0024 *)
                   | if_stmt
                   | if_let_stmt
                   | match_stmt                                   (* since 1.6 *)
@@ -271,6 +273,8 @@ assign_op       ::= "=" | "+=" | "-=" | "*=" | "/=" | "%="
 expr_stmt       ::= expr ";"
 discard_stmt    ::= "discard" "(" expr ")" ";"
 return_stmt     ::= "return" [ expr ] ";"
+become_stmt     ::= "become" path "(" [ expr { "," expr } ] ")" ";"
+                    (* a guaranteed tail call to a fastC function *)
 
 if_stmt         ::= "if" condition block [ "else" ( block | if_stmt | if_let_stmt ) ]
 condition       ::= "(" expr ")"
@@ -388,6 +392,8 @@ builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
                   | "is_err" "(" expr ")"          (* since 1.3 *)
                   | "unwrap_or" "(" expr "," expr ")"   (* since 1.3 *)
                   | "is" "(" expr "," path ")"        (* since 1.6: does e hold variant path? *)
+                  | "bit_cast" "(" type "," expr ")"    (* since 1.6, RFC 0024 *)
+                  | "mul_hi" "(" expr "," expr ")"      (* since 1.6, RFC 0024 *)
                   | quantifier                                          (* since 1.6 *)
 
 quantifier      ::= ( "forall" | "exists" ) "(" IDENT "in" expr ".." expr "," expr ")"
@@ -424,6 +430,14 @@ literal, and none in a contract clause. `at(s, lo..hi)` (since 1.6) is the
 `lo` and `hi` are `usize`, and it traps unless `lo <= hi <= len`, like an
 index, unless the verifier proves it. See
 [Arrays and Slices](../language/arrays-slices.md).
+
+`bit_cast(T, x)` reads the bits of the integer `x` as the integer type
+`T` of the same width; `mul_hi(a, b)` is the high half of the exact
+double-width product of two unsigned integers of one type (since 1.6,
+[RFC 0024](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0024-library-boundaries.md);
+see [Expressions](../language/expressions.md#integer-building-blocks)).
+`become f(args);` returns `f(args)` reusing the caller's frame (see
+[Functions](../language/functions.md#guaranteed-tail-calls-become)).
 
 A method call `x.m(args)` is a field access followed by a call. A bare
 string literal is not an expression: wrap it in `cstr(...)` or
@@ -536,6 +550,7 @@ void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize
 ref mref raw rawm own untrusted slice arr opt res
 addr addrm deref at cast sizeof cstr bytes discard
 none some ok err is_some is_none is_ok is_err unwrap_or unwrap_checked
+become bit_cast mul_hi
 unwrap unwrap_err to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked
 true false
 ```
@@ -569,6 +584,7 @@ Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 ```text
 @requires @ensures @verify @implements @example @assert @invariant
 @noalloc @nodiverg @pure @stub @test @mem @panics @purity @complexity @repr
+@export_checked
 ```
 
 ## See Also

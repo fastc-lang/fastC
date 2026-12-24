@@ -1,0 +1,9 @@
+// RFC 0020 and RFC 0024: one bit_cast; a float's bits are an unsigned
+// integer of its size, never a signed one.
+fn float_bits(x: f64) -> i64 {
+    return bit_cast(i64, x);
+}
+
+fn main() -> i32 {
+    return cast(i32, float_bits(1.5) % 2);
+}

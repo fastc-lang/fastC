@@ -241,6 +241,11 @@ impl ControlFlowRule {
                 self.collect_calls_from_expr(value, known_fns, calls);
                 self.collect_calls_from_expr(default, known_fns, calls);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.collect_calls_from_expr(a, known_fns, calls);
+                }
+            }
             Expr::Some { value, .. }
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }

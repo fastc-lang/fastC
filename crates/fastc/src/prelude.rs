@@ -472,6 +472,251 @@ mod math {
         return x;
     }
 
+    // Saturating arithmetic (RFC 0024, #325): the exact result when it
+    // fits the type, else the nearest bound. Never traps. Each function's
+    // @ensures states the result exactly, so a caller's proofs can use it;
+    // tests/library_boundaries.rs proves every body against them at V3.
+
+    /// `a + b`, or 255 (the largest `u8`) when the sum doesn't fit.
+    @ensures((a > (cast(u8, 255) - b)) || (result == (a + b)))
+    @ensures((a <= (cast(u8, 255) - b)) || (result == 255))
+    pub fn add_sat_u8(a: u8, b: u8) -> u8 {
+        if (a > (cast(u8, 255) - b)) {
+            return cast(u8, 255);
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or 0 when `b` is larger.
+    @ensures((a < b) || (result == (a - b)))
+    @ensures((a >= b) || (result == 0))
+    pub fn sub_sat_u8(a: u8, b: u8) -> u8 {
+        if (a < b) {
+            return cast(u8, 0);
+        }
+        return (a - b);
+    }
+
+    /// `a * b`, or 255 (the largest `u8`) when the product doesn't fit.
+    @ensures(((b != 0) && (a > (cast(u8, 255) / b))) || (result == (a * b)))
+    @ensures(!((b != 0) && (a > (cast(u8, 255) / b))) || (result == 255))
+    pub fn mul_sat_u8(a: u8, b: u8) -> u8 {
+        if ((b != cast(u8, 0)) && (a > (cast(u8, 255) / b))) {
+            return cast(u8, 255);
+        }
+        return (a * b);
+    }
+
+    /// `a + b`, or 65535 (the largest `u16`) when the sum doesn't fit.
+    @ensures((a > (cast(u16, 65535) - b)) || (result == (a + b)))
+    @ensures((a <= (cast(u16, 65535) - b)) || (result == 65535))
+    pub fn add_sat_u16(a: u16, b: u16) -> u16 {
+        if (a > (cast(u16, 65535) - b)) {
+            return cast(u16, 65535);
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or 0 when `b` is larger.
+    @ensures((a < b) || (result == (a - b)))
+    @ensures((a >= b) || (result == 0))
+    pub fn sub_sat_u16(a: u16, b: u16) -> u16 {
+        if (a < b) {
+            return cast(u16, 0);
+        }
+        return (a - b);
+    }
+
+    /// `a * b`, or 65535 (the largest `u16`) when the product doesn't fit.
+    @ensures(((b != 0) && (a > (cast(u16, 65535) / b))) || (result == (a * b)))
+    @ensures(!((b != 0) && (a > (cast(u16, 65535) / b))) || (result == 65535))
+    pub fn mul_sat_u16(a: u16, b: u16) -> u16 {
+        if ((b != cast(u16, 0)) && (a > (cast(u16, 65535) / b))) {
+            return cast(u16, 65535);
+        }
+        return (a * b);
+    }
+
+    /// `a + b`, or 4294967295 (the largest `u32`) when the sum doesn't fit.
+    @ensures((a > (cast(u32, 4294967295) - b)) || (result == (a + b)))
+    @ensures((a <= (cast(u32, 4294967295) - b)) || (result == 4294967295))
+    pub fn add_sat_u32(a: u32, b: u32) -> u32 {
+        if (a > (cast(u32, 4294967295) - b)) {
+            return cast(u32, 4294967295);
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or 0 when `b` is larger.
+    @ensures((a < b) || (result == (a - b)))
+    @ensures((a >= b) || (result == 0))
+    pub fn sub_sat_u32(a: u32, b: u32) -> u32 {
+        if (a < b) {
+            return cast(u32, 0);
+        }
+        return (a - b);
+    }
+
+    /// `a * b`, or 4294967295 (the largest `u32`) when the product doesn't fit.
+    @ensures(((b != 0) && (a > (cast(u32, 4294967295) / b))) || (result == (a * b)))
+    @ensures(!((b != 0) && (a > (cast(u32, 4294967295) / b))) || (result == 4294967295))
+    pub fn mul_sat_u32(a: u32, b: u32) -> u32 {
+        if ((b != cast(u32, 0)) && (a > (cast(u32, 4294967295) / b))) {
+            return cast(u32, 4294967295);
+        }
+        return (a * b);
+    }
+
+    /// `a + b`, or 18446744073709551615 (the largest `u64`) when the sum doesn't fit.
+    @ensures((a > (cast(u64, 18446744073709551615) - b)) || (result == (a + b)))
+    @ensures((a <= (cast(u64, 18446744073709551615) - b)) || (result == 18446744073709551615))
+    pub fn add_sat_u64(a: u64, b: u64) -> u64 {
+        if (a > (cast(u64, 18446744073709551615) - b)) {
+            return cast(u64, 18446744073709551615);
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or 0 when `b` is larger.
+    @ensures((a < b) || (result == (a - b)))
+    @ensures((a >= b) || (result == 0))
+    pub fn sub_sat_u64(a: u64, b: u64) -> u64 {
+        if (a < b) {
+            return cast(u64, 0);
+        }
+        return (a - b);
+    }
+
+    /// `a * b`, or 18446744073709551615 (the largest `u64`) when the product doesn't fit.
+    @ensures(((b != 0) && (a > (cast(u64, 18446744073709551615) / b))) || (result == (a * b)))
+    @ensures(!((b != 0) && (a > (cast(u64, 18446744073709551615) / b))) || (result == 18446744073709551615))
+    pub fn mul_sat_u64(a: u64, b: u64) -> u64 {
+        if ((b != cast(u64, 0)) && (a > (cast(u64, 18446744073709551615) / b))) {
+            return cast(u64, 18446744073709551615);
+        }
+        return (a * b);
+    }
+
+    /// `a + b`, or the nearest of -128 and 127 when the sum doesn't fit
+    /// `i8`.
+    @ensures(!((b > 0) && (a > (cast(i8, 127) - b))) || (result == 127))
+    @ensures(!((b < 0) && (a < ((cast(i8, -127) - b) - 1))) || (result == (cast(i8, -127) - cast(i8, 1))))
+    @ensures((((b > 0) && (a > (cast(i8, 127) - b))) || ((b < 0) && (a < ((cast(i8, -127) - b) - 1)))) || (result == (a + b)))
+    pub fn add_sat_i8(a: i8, b: i8) -> i8 {
+        if ((b > cast(i8, 0)) && (a > (cast(i8, 127) - b))) {
+            return cast(i8, 127);
+        }
+        if ((b < cast(i8, 0)) && (a < ((cast(i8, -127) - b) - cast(i8, 1)))) {
+            return (cast(i8, -127) - cast(i8, 1));
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or the nearest of -128 and 127 when the difference
+    /// doesn't fit `i8`.
+    @ensures(!((b < 0) && (a > (cast(i8, 127) + b))) || (result == 127))
+    @ensures(!((b > 0) && (a < ((cast(i8, -127) + b) - 1))) || (result == (cast(i8, -127) - cast(i8, 1))))
+    @ensures((((b < 0) && (a > (cast(i8, 127) + b))) || ((b > 0) && (a < ((cast(i8, -127) + b) - 1)))) || (result == (a - b)))
+    pub fn sub_sat_i8(a: i8, b: i8) -> i8 {
+        if ((b < cast(i8, 0)) && (a > (cast(i8, 127) + b))) {
+            return cast(i8, 127);
+        }
+        if ((b > cast(i8, 0)) && (a < ((cast(i8, -127) + b) - cast(i8, 1)))) {
+            return (cast(i8, -127) - cast(i8, 1));
+        }
+        return (a - b);
+    }
+
+    /// `a + b`, or the nearest of -32768 and 32767 when the sum doesn't fit
+    /// `i16`.
+    @ensures(!((b > 0) && (a > (cast(i16, 32767) - b))) || (result == 32767))
+    @ensures(!((b < 0) && (a < ((cast(i16, -32767) - b) - 1))) || (result == (cast(i16, -32767) - cast(i16, 1))))
+    @ensures((((b > 0) && (a > (cast(i16, 32767) - b))) || ((b < 0) && (a < ((cast(i16, -32767) - b) - 1)))) || (result == (a + b)))
+    pub fn add_sat_i16(a: i16, b: i16) -> i16 {
+        if ((b > cast(i16, 0)) && (a > (cast(i16, 32767) - b))) {
+            return cast(i16, 32767);
+        }
+        if ((b < cast(i16, 0)) && (a < ((cast(i16, -32767) - b) - cast(i16, 1)))) {
+            return (cast(i16, -32767) - cast(i16, 1));
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or the nearest of -32768 and 32767 when the difference
+    /// doesn't fit `i16`.
+    @ensures(!((b < 0) && (a > (cast(i16, 32767) + b))) || (result == 32767))
+    @ensures(!((b > 0) && (a < ((cast(i16, -32767) + b) - 1))) || (result == (cast(i16, -32767) - cast(i16, 1))))
+    @ensures((((b < 0) && (a > (cast(i16, 32767) + b))) || ((b > 0) && (a < ((cast(i16, -32767) + b) - 1)))) || (result == (a - b)))
+    pub fn sub_sat_i16(a: i16, b: i16) -> i16 {
+        if ((b < cast(i16, 0)) && (a > (cast(i16, 32767) + b))) {
+            return cast(i16, 32767);
+        }
+        if ((b > cast(i16, 0)) && (a < ((cast(i16, -32767) + b) - cast(i16, 1)))) {
+            return (cast(i16, -32767) - cast(i16, 1));
+        }
+        return (a - b);
+    }
+
+    /// `a + b`, or the nearest of -2147483648 and 2147483647 when the sum doesn't fit
+    /// `i32`.
+    @ensures(!((b > 0) && (a > (cast(i32, 2147483647) - b))) || (result == 2147483647))
+    @ensures(!((b < 0) && (a < ((cast(i32, -2147483647) - b) - 1))) || (result == (cast(i32, -2147483647) - cast(i32, 1))))
+    @ensures((((b > 0) && (a > (cast(i32, 2147483647) - b))) || ((b < 0) && (a < ((cast(i32, -2147483647) - b) - 1)))) || (result == (a + b)))
+    pub fn add_sat_i32(a: i32, b: i32) -> i32 {
+        if ((b > cast(i32, 0)) && (a > (cast(i32, 2147483647) - b))) {
+            return cast(i32, 2147483647);
+        }
+        if ((b < cast(i32, 0)) && (a < ((cast(i32, -2147483647) - b) - cast(i32, 1)))) {
+            return (cast(i32, -2147483647) - cast(i32, 1));
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or the nearest of -2147483648 and 2147483647 when the difference
+    /// doesn't fit `i32`.
+    @ensures(!((b < 0) && (a > (cast(i32, 2147483647) + b))) || (result == 2147483647))
+    @ensures(!((b > 0) && (a < ((cast(i32, -2147483647) + b) - 1))) || (result == (cast(i32, -2147483647) - cast(i32, 1))))
+    @ensures((((b < 0) && (a > (cast(i32, 2147483647) + b))) || ((b > 0) && (a < ((cast(i32, -2147483647) + b) - 1)))) || (result == (a - b)))
+    pub fn sub_sat_i32(a: i32, b: i32) -> i32 {
+        if ((b < cast(i32, 0)) && (a > (cast(i32, 2147483647) + b))) {
+            return cast(i32, 2147483647);
+        }
+        if ((b > cast(i32, 0)) && (a < ((cast(i32, -2147483647) + b) - cast(i32, 1)))) {
+            return (cast(i32, -2147483647) - cast(i32, 1));
+        }
+        return (a - b);
+    }
+
+    /// `a + b`, or the nearest of -9223372036854775808 and 9223372036854775807 when the sum doesn't fit
+    /// `i64`.
+    @ensures(!((b > 0) && (a > (cast(i64, 9223372036854775807) - b))) || (result == 9223372036854775807))
+    @ensures(!((b < 0) && (a < ((cast(i64, -9223372036854775807) - b) - 1))) || (result == (cast(i64, -9223372036854775807) - cast(i64, 1))))
+    @ensures((((b > 0) && (a > (cast(i64, 9223372036854775807) - b))) || ((b < 0) && (a < ((cast(i64, -9223372036854775807) - b) - 1)))) || (result == (a + b)))
+    pub fn add_sat_i64(a: i64, b: i64) -> i64 {
+        if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
+            return cast(i64, 9223372036854775807);
+        }
+        if ((b < cast(i64, 0)) && (a < ((cast(i64, -9223372036854775807) - b) - cast(i64, 1)))) {
+            return (cast(i64, -9223372036854775807) - cast(i64, 1));
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or the nearest of -9223372036854775808 and 9223372036854775807 when the difference
+    /// doesn't fit `i64`.
+    @ensures(!((b < 0) && (a > (cast(i64, 9223372036854775807) + b))) || (result == 9223372036854775807))
+    @ensures(!((b > 0) && (a < ((cast(i64, -9223372036854775807) + b) - 1))) || (result == (cast(i64, -9223372036854775807) - cast(i64, 1))))
+    @ensures((((b < 0) && (a > (cast(i64, 9223372036854775807) + b))) || ((b > 0) && (a < ((cast(i64, -9223372036854775807) + b) - 1)))) || (result == (a - b)))
+    pub fn sub_sat_i64(a: i64, b: i64) -> i64 {
+        if ((b < cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) + b))) {
+            return cast(i64, 9223372036854775807);
+        }
+        if ((b > cast(i64, 0)) && (a < ((cast(i64, -9223372036854775807) + b) - cast(i64, 1)))) {
+            return (cast(i64, -9223372036854775807) - cast(i64, 1));
+        }
+        return (a - b);
+    }
+
     // Bounded-generic helpers built on the prelude `Ord` trait. These work
     // for every numeric primitive automatically.
     pub fn min[T: Ord](a: T, b: T) -> T {

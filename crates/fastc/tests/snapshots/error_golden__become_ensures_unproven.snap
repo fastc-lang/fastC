@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Verification { message: "`climb` uses `become`, so its @ensures(result > n) must be proven: it is not proven (no tier matched)", span: 92..102, src: "// RFC 0024: an @ensures can't be checked at a tail call, so it must be\n// proven.\n@ensures(result > n)\nfn climb(n: u32, acc: u32) -> u32 {\n    if (acc >= n) {\n        return acc;\n    }\n    become climb(n, acc + 1);\n}\n\nfn main() -> i32 {\n    return cast(i32, climb(5, 0));\n}\n", hint: Some("the check would run after the tail call returns, in a frame `become` has already given up. Prove the clause (install Z3 and add the @requires or @invariant it needs), drop it, or use `return` instead of `become`"), file: None }

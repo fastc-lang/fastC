@@ -382,8 +382,8 @@ fn evident_type(e: &Expr, env: &Env) -> Option<TypeExpr> {
             op: UnaryOp::Not, ..
         }
         | Expr::Is { .. } => TypeExpr::Primitive(P::Bool),
-        Expr::FloatFn {
-            op: crate::ast::FloatFn::BitCast(ty),
+        Expr::IntFn {
+            op: crate::ast::IntFn::BitCast(ty),
             ..
         } => ty.clone(),
         Expr::FloatFn { .. } => TypeExpr::Primitive(P::Bool),

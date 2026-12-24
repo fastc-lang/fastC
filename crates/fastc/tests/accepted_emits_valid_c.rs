@@ -401,6 +401,50 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/container_at_in_code.fc",
         "golden diagnostic (#270): `at` on a vector outside a contract clause",
     ),
+    (
+        "crates/fastc/tests/errors/export_checked_no_requires.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/export_checked_generic.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/export_checked_not_pub.fc",
+        "error-golden fixture (RFC 0024 with #307)",
+    ),
+    (
+        "crates/fastc/tests/errors/bit_cast_width.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/bit_cast_float.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/mul_hi_signed.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_not_call.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_signature.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_addr_local.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_pending_defer.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_ensures_unproven.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.
@@ -524,6 +568,63 @@ fn main() -> i32 {
     }
     let ch: u32 = '\u{1F600}';
     return ((at(a, 0) + at(a, 1) + at(a, 2)) - 6) + cast(i32, ch - 128512);
+}
+"#,
+    ),
+    (
+        // RFC 0024: `mul_hi` and `bit_cast` at every width, the saturating
+        // functions, a self tail call (a jump, so every compiler builds
+        // it) and an `@export_checked` entry point with its header
+        // comment. A tail call to another function needs `musttail`,
+        // which MSVC and GCC before 15 lack; tests/library_boundaries.rs
+        // covers it.
+        "library_boundaries.fc",
+        r#"
+@export_checked
+@requires(len <= 1048576)
+pub fn decode(len: usize) -> usize {
+    return len % 7;
+}
+@requires(n <= 1000000)
+fn count(n: u32, acc: u64) -> u64 {
+    if (n == 0) {
+        return acc;
+    }
+    become count(n - 1, acc + 1);
+}
+fn tick(n: u32) -> void {
+    if (n == 0) {
+        return;
+    }
+    become tick(n - 1);
+}
+fn main() -> i32 {
+    let a: u8 = mul_hi(cast(u8, 200), cast(u8, 200));
+    let b: u16 = mul_hi(cast(u16, 60000), cast(u16, 60000));
+    let c: u32 = mul_hi(cast(u32, 4000000000), cast(u32, 4000000000));
+    let d: u64 = mul_hi(cast(u64, 18446744073709551615), cast(u64, 3));
+    let e: i8 = bit_cast(i8, cast(u8, 255));
+    let f: i16 = bit_cast(i16, cast(u16, 65535));
+    let g: i32 = bit_cast(i32, cast(u32, 4294967295));
+    let h: i64 = bit_cast(i64, cast(u64, 18446744073709551615));
+    let i: u64 = bit_cast(u64, h);
+    let j: u32 = math::add_sat_u32(c, c);
+    let k: i64 = math::sub_sat_i64(h, cast(i64, 9223372036854775807));
+    let l: u8 = math::mul_sat_u8(a, a);
+    tick(1000);
+    if (count(1000, cast(u64, 0)) != cast(u64, 1000)) {
+        return 1;
+    }
+    if ((cast(i16, e) != f) || (g != cast(i32, -1))) {
+        return 2;
+    }
+    discard(b);
+    discard(d);
+    discard(i);
+    discard(j);
+    discard(k);
+    discard(l);
+    return cast(i32, decode(3));
 }
 "#,
     ),

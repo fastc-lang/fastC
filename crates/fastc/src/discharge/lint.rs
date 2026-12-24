@@ -821,6 +821,7 @@ fn direct_children<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
             out.push(callee);
             out.extend(args.iter());
         }
+        Expr::IntFn { args, .. } => out.extend(args.iter()),
         Expr::StructLit { fields, .. } => out.extend(fields.iter().map(|f| &f.value)),
         _ => {}
     }
@@ -893,6 +894,7 @@ fn wrapping_ops(e: &crate::vir::Expr, guards: &mut Vec<crate::vir::Expr>, out: &
         V::Not(a)
         | V::Neg(a, _)
         | V::Cast(a, _, _)
+        | V::BitCast(a, _, _)
         | V::BitNot(a, _)
         | V::FNeg(a, _)
         | V::FCast(a, _, _)
@@ -943,6 +945,7 @@ fn wrap_tests(e: &crate::vir::Expr, out: &mut Vec<crate::vir::Expr>) {
         V::Not(a)
         | V::Neg(a, _)
         | V::Cast(a, _, _)
+        | V::BitCast(a, _, _)
         | V::BitNot(a, _)
         | V::FNeg(a, _)
         | V::FCast(a, _, _)

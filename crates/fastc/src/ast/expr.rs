@@ -136,10 +136,9 @@ pub enum Expr {
         default: Box<Expr>,
         span: Span,
     },
-    /// A float builtin (RFC 0020): `is_nan(x)`, `is_finite(x)`,
-    /// `signbit(x)` (each a `bool`, usable in contracts) and
-    /// `bit_cast(T, x)` (the same bits as another type: `f64` / `f64ieee`
-    /// and `u64`, `f32` / `f32ieee` and `u32`).
+    /// A float builtin (RFC 0020): `is_nan(x)`, `is_finite(x)` and
+    /// `signbit(x)`, each a `bool`, usable in contracts. (`bit_cast` on a
+    /// float is an [`Expr::IntFn`].)
     FloatFn {
         op: FloatFn,
         value: Box<Expr>,
@@ -161,6 +160,13 @@ pub enum Expr {
         base: Box<Expr>,
         lo: Box<Expr>,
         hi: Box<Expr>,
+        span: Span,
+    },
+    /// An integer builtin (RFC 0024): `bit_cast(T, x)` (one argument) and
+    /// `mul_hi(a, b)` (two). Usable in code and in contracts.
+    IntFn {
+        op: IntFn,
+        args: Vec<Expr>,
         span: Span,
     },
     /// Struct literal: Name { field: value, ... }
@@ -207,8 +213,6 @@ pub enum FloatFn {
     /// `signbit(x)`: the sign bit of `x` is set (`-0.0`, negative values,
     /// `-inf`, and NaNs whose sign bit is set).
     Signbit,
-    /// `bit_cast(T, x)`: the bits of `x` read as a `T` of the same size.
-    BitCast(TypeExpr),
 }
 
 impl FloatFn {
@@ -218,7 +222,31 @@ impl FloatFn {
             FloatFn::IsNan => "is_nan",
             FloatFn::IsFinite => "is_finite",
             FloatFn::Signbit => "signbit",
-            FloatFn::BitCast(_) => "bit_cast",
+        }
+    }
+}
+
+/// The integer builtins of RFC 0024.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IntFn {
+    /// `bit_cast(T, x)`: the bits of `x` read as `T`, a type of the same
+    /// width: between integers (two's complement, e.g. `u32` <-> `i32`,
+    /// RFC 0024) or between a float and the unsigned integer of its bits
+    /// (`f64` / `f64ieee` <-> `u64`, `f32` / `f32ieee` <-> `u32`, RFC
+    /// 0020). One form for both: the type checker tells them apart.
+    BitCast(TypeExpr),
+    /// `mul_hi(a, b)`: the high half of the exact double-width product of
+    /// two unsigned integers of one type (`u8` .. `u64`). With `a * b`
+    /// (the low half, which wraps) it gives the full product.
+    MulHi,
+}
+
+impl IntFn {
+    /// The keyword the builtin is written with.
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            IntFn::BitCast(_) => "bit_cast",
+            IntFn::MulHi => "mul_hi",
         }
     }
 }
@@ -386,6 +414,7 @@ impl Expr {
             | Expr::IsVariant { span, .. }
             | Expr::UnwrapOr { span, .. }
             | Expr::FloatFn { span, .. }
+            | Expr::IntFn { span, .. }
             | Expr::StructLit { span, .. }
             | Expr::ArrayLit { span, .. }
             | Expr::SubSlice { span, .. }
@@ -431,6 +460,7 @@ impl Expr {
             | Expr::IsVariant { value, .. }
             | Expr::FloatFn { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
+            Expr::IntFn { args, .. } => args.iter().collect(),
             Expr::StructLit { fields, .. } => fields.iter().map(|f| &f.value).collect(),
             Expr::ArrayLit { elems, .. } => elems.iter().collect(),
             Expr::SubSlice { base, lo, hi, .. } => vec![base, lo, hi],
@@ -581,6 +611,11 @@ impl Expr {
                     span: span.clone(),
                 }
             }
+            Expr::IntFn { op, args, span } => Expr::IntFn {
+                op: op.clone(),
+                args: args.iter().map(|a| *g(a)).collect(),
+                span: span.clone(),
+            },
             Expr::StructLit { name, fields, span } => Expr::StructLit {
                 name: name.clone(),
                 fields: fields
@@ -646,6 +681,7 @@ impl Expr {
             | Expr::IsVariant { value, .. }
             | Expr::FloatFn { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
+            Expr::IntFn { args, .. } => args.iter_mut().collect(),
             Expr::StructLit { fields, .. } => fields.iter_mut().map(|f| &mut f.value).collect(),
             Expr::ArrayLit { elems, .. } => elems.iter_mut().collect(),
             Expr::SubSlice { base, lo, hi, .. } => vec![base, lo, hi],

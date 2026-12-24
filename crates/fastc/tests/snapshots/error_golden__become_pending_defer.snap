@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`become` with a pending `defer`", span: 175..195, src: "// RFC 0024: a pending defer would run after the callee returns.\nfn drain(n: u32) -> u32 {\n    if (n == 0) {\n        return 0;\n    }\n    defer {\n        discard(n);\n    }\n    become drain(n - 1);\n}\n\nfn main() -> i32 {\n    return cast(i32, drain(3));\n}\n", hint: Some("a deferred block would have to run after the callee returns, in a frame a tail call has already given up; run the cleanup before `become`, or use `return`"), file: None }

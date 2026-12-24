@@ -1,0 +1,13 @@
+// RFC 0024: the frame is gone when the callee runs.
+fn read(p: ref(u32), n: u32) -> u32 {
+    if (n == 0) {
+        return deref(p);
+    }
+    let local: u32 = n;
+    become read(addr(local), n - 1);
+}
+
+fn main() -> i32 {
+    let x: u32 = 5;
+    return cast(i32, read(addr(x), 2));
+}

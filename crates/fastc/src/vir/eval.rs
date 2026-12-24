@@ -640,7 +640,9 @@ impl<'a> Evaluator<'a> {
             }
             Expr::And(a, b) => Value::Bool(self.truth(a, env)? && self.truth(b, env)?),
             Expr::Or(a, b) => Value::Bool(self.truth(a, env)? || self.truth(b, env)?),
-            Expr::Cast(a, _, to) => Value::Int(wrap(self.int(a, env)?, *to)),
+            Expr::Cast(a, _, to) | Expr::BitCast(a, _, to) => {
+                Value::Int(wrap(self.int(a, env)?, *to))
+            }
             Expr::Bit(op, a, b, t) => {
                 let (x, y) = (self.int(a, env)?, self.int(b, env)?);
                 Value::Int(bit(*op, x, y, *t)?)

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`become` passes an address in this function's frame", span: 180..191, src: "// RFC 0024: the frame is gone when the callee runs.\nfn read(p: ref(u32), n: u32) -> u32 {\n    if (n == 0) {\n        return deref(p);\n    }\n    let local: u32 = n;\n    become read(addr(local), n - 1);\n}\n\nfn main() -> i32 {\n    let x: u32 = 5;\n    return cast(i32, read(addr(x), 2));\n}\n", hint: Some("the frame is gone when the callee runs, so the address would dangle; pass the value, or a reference the caller gave you (a parameter)"), file: None }

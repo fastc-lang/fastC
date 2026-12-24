@@ -1,0 +1,12 @@
+// Every call in this program proves the precondition, so without
+// @export_checked its entry check would go (#87). A host calling from C
+// is not in this program.
+@export_checked
+@requires(len <= 4096)
+pub fn decode(len: usize) -> usize {
+    return len % 3;
+}
+
+fn main() -> i32 {
+    return cast(i32, decode(10));
+}

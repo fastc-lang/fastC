@@ -372,6 +372,14 @@ pub fn render_fn(
             .map(|a| format!("`@{}`", a))
             .collect();
         let _ = writeln!(s, "\n**annotations:** {}", anns.join(", "));
+        if decl.is_export_checked() {
+            let _ = writeln!(
+                s,
+                "\n**checked entry point:** every `@requires` is checked on entry at every \
+                 level, even where callers prove it, so a host calling from C or Rust can't \
+                 violate one silently (RFC 0024)"
+            );
+        }
     }
     if let Some(imp) = &decl.implements {
         match spec {

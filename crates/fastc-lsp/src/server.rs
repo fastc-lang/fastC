@@ -656,6 +656,11 @@ impl FastcLanguageServer {
             ),
             ("return", "Return statement", "return ${1:value};"),
             (
+                "become",
+                "Guaranteed tail call",
+                "become ${1:f}(${2:args});",
+            ),
+            (
                 "struct",
                 "Struct declaration",
                 "struct ${1:Name} {\n    $0\n}",
@@ -1772,6 +1777,10 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
         "case" => Some("**case**\n\nCase label in switch statement"),
         "default" => Some("**default**\n\nDefault case in switch statement"),
         "return" => Some("**return**\n\nReturn from function"),
+        "become" => Some(
+            "**become f(args);**\n\nGuaranteed tail call (RFC 0024): returns `f(args)` \
+             without growing the stack",
+        ),
         "break" => Some("**break**\n\nBreak out of loop"),
         "continue" => Some("**continue**\n\nContinue to next loop iteration"),
         "defer" => Some("**defer**\n\nDefer execution until scope exit"),
@@ -1787,6 +1796,14 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
              checked `lo <= hi <= len`",
         ),
         "cast" => Some("**cast(T, x)**\n\nCast x to type T"),
+        "bit_cast" => Some(
+            "**bit_cast(T, x)**\n\nThe bits of the integer x read as the integer type T of \
+             the same width (RFC 0024)",
+        ),
+        "mul_hi" => Some(
+            "**mul_hi(a, b)**\n\nHigh half of the exact double-width product of two \
+             unsigned integers; `a * b` is the low half (RFC 0024)",
+        ),
         "cstr" => Some("**cstr(\"...\")**\n\nC string literal (null-terminated)"),
         "bytes" => Some("**bytes(\"...\")**\n\nByte slice literal"),
         "none" => Some("**none(T)**\n\nEmpty optional of type T"),

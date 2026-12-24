@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`become finish(..)` in `step`: the two functions have different signatures", span: 176..195, src: "// RFC 0024: a tail call to another function needs the same signature.\nfn finish(n: u64) -> u64 {\n    return n;\n}\n\nfn step(n: u32, acc: u64) -> u64 {\n    if (n == 0) {\n        become finish(acc);\n    }\n    return step(n - 1, acc + cast(u64, n));\n}\n\nfn main() -> i32 {\n    return cast(i32, step(3, cast(u64, 0)));\n}\n", hint: Some("a tail call to another function reuses the caller's frame, so both take and return the same types (C's musttail requires it): `step` is `fn(u32, u64) -> u64`, `finish` is `fn(u64) -> u64`. Give them one signature, or use `return`"), file: None }

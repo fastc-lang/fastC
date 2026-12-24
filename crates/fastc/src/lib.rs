@@ -69,6 +69,7 @@ pub mod specfile;
 pub mod specgate;
 pub mod stack;
 pub mod stdlib_doc;
+pub mod tailcall;
 pub mod targets;
 pub mod termination;
 pub mod testrun;

@@ -673,6 +673,11 @@ impl Parser<'_> {
                     self.advance();
                     out.push("validator".to_string());
                 }
+                // RFC 0024: keep every `@requires` entry check.
+                Token::AtExportChecked => {
+                    self.advance();
+                    out.push(crate::ast::EXPORT_CHECKED.to_string());
+                }
                 _ => break,
             }
         }
@@ -1530,6 +1535,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtTerminates
             | Token::AtDecreases
             | Token::AtValidator
+            | Token::AtExportChecked
             | Token::AtMem
             | Token::AtPanics
             | Token::AtPurity

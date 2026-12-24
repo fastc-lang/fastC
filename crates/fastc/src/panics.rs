@@ -196,7 +196,7 @@ impl CFacts {
                     self.expr(e);
                 }
             }
-            CStmt::Expr(e) => self.expr(e),
+            CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => self.expr(e),
             CStmt::Block(b) => self.scan(b),
             CStmt::Switch {
                 expr,

@@ -371,15 +371,24 @@ impl TypeChecker<'_> {
                 span,
                 ..
             } => self.quant_ty(*kind, var, lo, hi, body, span, clause),
-            // A float builtin (RFC 0020): its operand by the clause rules;
-            // an integer literal in `bit_cast(f64, 0x...)` takes the type
-            // of the float's bits.
-            Expr::FloatFn { op, value, span } => {
-                let t = self.contract_ty(value, clause);
-                let target = super::floats::bits_of_target(op)
+            // `bit_cast(T, x)` (RFC 0024, RFC 0020): its operand by the
+            // clause rules, a literal taking the type of `T`'s bits.
+            Expr::IntFn {
+                op: crate::ast::IntFn::BitCast(target),
+                args,
+                span,
+            } => {
+                let t = self.contract_ty(&args[0], clause);
+                let lit = Self::bit_cast_literal_ty(target)
                     .map(TypeExpr::Primitive)
                     .unwrap_or(I32);
-                let t = self.settle(value, t, &target, clause);
+                let t = self.settle(&args[0], t, &lit, clause);
+                self.bit_cast_from(target, &t, &args[0], span)
+            }
+            // A float builtin (RFC 0020): its operand by the clause rules.
+            Expr::FloatFn { op, value, span } => {
+                let t = self.contract_ty(value, clause);
+                let t = self.settle(value, t, &I32, clause);
                 self.float_fn_type(op, value, &t, span)
             }
             // Fields, casts, `at(...)`, ...: the body's rules apply

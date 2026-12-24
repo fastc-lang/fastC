@@ -351,6 +351,12 @@ impl An<'_> {
                     Val::Int(range)
                 }
             }
+            // The same bits as `to`: the value when it is one of `to`'s.
+            Expr::BitCast(a, _, to) => {
+                let a = int(self.eval(a, env, mode)?)?;
+                let range = full(*to, self.w32);
+                Val::Int(if a.within(range) { a } else { range })
+            }
             Expr::Bit(op, a, b, t) => {
                 let a = int(self.eval(a, env, mode)?)?;
                 let b = int(self.eval(b, env, mode)?)?;
@@ -1223,7 +1229,7 @@ impl Mentions {
                 self.expr(a);
                 self.expr(b);
             }
-            Expr::Cast(a, from, to) => {
+            Expr::Cast(a, from, to) | Expr::BitCast(a, from, to) => {
                 self.int(*from);
                 self.int(*to);
                 self.expr(a);

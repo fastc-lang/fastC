@@ -21,6 +21,7 @@ impl Parser<'_> {
             Token::For => self.parse_for_stmt(),
             Token::Switch => self.parse_switch_stmt(),
             Token::Return => self.parse_return_stmt(),
+            Token::Become => self.parse_become_stmt(),
             Token::Break => {
                 self.advance();
                 self.consume(&Token::Semi, "expected ';' after 'break'")?;
@@ -928,6 +929,32 @@ impl Parser<'_> {
         Ok(Stmt::Return {
             value,
             span: start..end,
+            tail: false,
+        })
+    }
+
+    /// `become f(args);` (RFC 0024): a guaranteed tail call. Whether the
+    /// value is a direct call the compiler can make a tail call is checked
+    /// by the type checker, which knows the callee.
+    fn parse_become_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let start = self.current_span().start;
+        self.consume(&Token::Become, "expected 'become'")?;
+        if self.check(&Token::Semi) {
+            return Err(CompileError::parse_with_hint(
+                "expected a call after 'become'",
+                self.current_span(),
+                self.source,
+                "`become f(args);` returns the result of the call `f(args)` without growing the \
+                 stack; a plain `return;` ends a void function",
+            ));
+        }
+        let value = self.parse_expr()?;
+        self.consume(&Token::Semi, "expected ';'")?;
+        let end = self.previous_span().end;
+        Ok(Stmt::Return {
+            value: Some(value),
+            span: start..end,
+            tail: true,
         })
     }
 
@@ -1108,6 +1135,7 @@ fn is_declaration_annotation(t: &Token) -> bool {
             | Token::AtAlloc
             | Token::AtTerminates
             | Token::AtValidator
+            | Token::AtExportChecked
             | Token::AtPure
             | Token::AtStub
             | Token::AtTest

@@ -1,0 +1,9 @@
+attack = "Treat `bit_cast` to a signed type as if it kept the value, and prove the result non-negative."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#325"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "as_signed", clause = "ensures", status = "disproved" }]

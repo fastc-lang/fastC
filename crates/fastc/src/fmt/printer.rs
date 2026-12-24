@@ -9,10 +9,10 @@
 use super::layout::{AttrClause, AttrKind, Layout, LitValue};
 use crate::ast::{
     BigO, BinOp, Block, Case, ConstDecl, ConstExpr, Decreases, ElseBranch, EnumDecl, Expr,
-    ExternBlock, ExternItem, Field, FieldInit, File, FloatFn, FnDecl, FnProto, ForInit, ForStep,
-    ImplBlock, Item, LetPattern, ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType,
-    PurityLevel, Repr, Span, Stmt, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam,
-    UnaryOp, UseDecl, UseItems, Variant,
+    ExternBlock, ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock,
+    Item, LetPattern, ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr,
+    Span, Stmt, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl,
+    UseItems, Variant,
 };
 
 /// Formatter for FastC source code
@@ -1567,9 +1567,9 @@ impl Formatter {
 
                 self.line("}");
             }
-            Stmt::Return { value, .. } => {
+            Stmt::Return { value, tail, .. } => {
                 self.write_indent();
-                self.write("return");
+                self.write(if *tail { "become" } else { "return" });
                 if let Some(val) = value {
                     self.write(" ");
                     self.format_expr(val);
@@ -1959,10 +1959,6 @@ impl Formatter {
             Expr::FloatFn { op, value, .. } => {
                 self.write(op.keyword());
                 self.write("(");
-                if let FloatFn::BitCast(ty) = op {
-                    self.format_type(ty);
-                    self.write(", ");
-                }
                 self.format_expr(value);
                 self.write(")");
             }
@@ -1971,6 +1967,21 @@ impl Formatter {
                 self.format_expr(value);
                 self.write(", ");
                 self.format_expr(default);
+                self.write(")");
+            }
+            Expr::IntFn { op, args, .. } => {
+                self.write(op.keyword());
+                self.write("(");
+                if let crate::ast::IntFn::BitCast(ty) = op {
+                    self.format_type(ty);
+                    self.write(", ");
+                }
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        self.write(", ");
+                    }
+                    self.format_expr(a);
+                }
                 self.write(")");
             }
             Expr::StructLit { name, fields, .. } => {
@@ -2162,6 +2173,7 @@ fn flag_name(name: &str) -> Option<&'static str> {
         "pure" => Some("pure"),
         "stub" => Some("stub"),
         "validator" => Some("validator"),
+        "export_checked" => Some("export_checked"),
         _ => None,
     }
 }

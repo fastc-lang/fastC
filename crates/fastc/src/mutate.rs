@@ -1246,6 +1246,11 @@ impl Generator<'_> {
                 self.expr(value);
                 self.expr(default);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
             // `addr(x)` / `addrm(x)` need a place; a field's base is one too.
             Expr::Addr { .. } | Expr::AddrM { .. } | Expr::Field { .. } => {}
             Expr::Call { args, .. } => {

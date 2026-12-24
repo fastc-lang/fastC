@@ -107,7 +107,9 @@ fn stmt_reads(stmt: &CStmt, name: &str) -> bool {
                 || step.as_ref().is_some_and(|e| expr_reads(e, name))
                 || body.iter().any(|s| stmt_reads(s, name))
         }
-        CStmt::Return(Some(e)) | CStmt::Expr(e) => expr_reads(e, name),
+        CStmt::Return(Some(e)) | CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => {
+            expr_reads(e, name)
+        }
         CStmt::Block(body) => body.iter().any(|s| stmt_reads(s, name)),
         CStmt::Switch {
             expr,

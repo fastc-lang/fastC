@@ -21,6 +21,10 @@ pub struct CFile {
     /// / slice structs. A header guards their definitions, so a C file can
     /// include the headers of several fastC libraries (#307).
     pub shared_types: std::collections::BTreeSet<String>,
+    /// A guaranteed tail call to another function was lowered (RFC 0024):
+    /// the C needs `__attribute__((musttail))`, and fails with `#error` on
+    /// a compiler that has none.
+    pub needs_musttail: bool,
 }
 
 impl CFile {
@@ -35,6 +39,7 @@ impl CFile {
             fn_protos: Vec::new(),
             fn_defs: Vec::new(),
             shared_types: std::collections::BTreeSet::new(),
+            needs_musttail: false,
         }
     }
 }
@@ -154,6 +159,10 @@ pub struct CFnDef {
     /// private one, a lifted closure) is `static`, so two fastC libraries
     /// linked into one program never collide.
     pub exported: bool,
+    /// The preconditions an `@export_checked` function (RFC 0024) checks
+    /// on entry, as fastC source, for the comment above its prototype in
+    /// the generated header. Empty for every other function.
+    pub checked_entry: Vec<String>,
 }
 
 /// C function parameter
@@ -232,6 +241,14 @@ pub enum CStmt {
     Block(Vec<CStmt>),
     Goto(String),
     Label(String),
+    /// `become f(args);` to another function (RFC 0024): `return f(args);`
+    /// marked `FC_MUSTTAIL` (`__attribute__((musttail))`), so the callee
+    /// reuses this frame. `void` when the functions return nothing (C
+    /// Wpedantic objects to `return` of a void call, so it is silenced).
+    TailCall {
+        call: CExpr,
+        void: bool,
+    },
     Switch {
         expr: CExpr,
         cases: Vec<(CExpr, Vec<CStmt>)>,

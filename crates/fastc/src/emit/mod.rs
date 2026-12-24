@@ -218,6 +218,7 @@ impl Emitter {
         fn_defs.sort_by_key(|f| &f.name);
 
         for def in &fn_defs {
+            self.emit_checked_entry_doc(def);
             self.emit_fn_forward_decl(def);
         }
 
@@ -242,6 +243,17 @@ impl Emitter {
             self.line(&format!("#include {}", inc));
         }
         self.blank();
+        if file.needs_musttail {
+            // `become` to another function (RFC 0024) is a guaranteed tail
+            // call; a compiler that can't make one must not build this.
+            self.line("#ifndef FC_MUSTTAIL");
+            self.line(
+                "#error \"fastC: `become` to another function needs a C compiler with \
+                 __attribute__((musttail)) (Clang 13 or later, GCC 15 or later)\"",
+            );
+            self.line("#endif");
+            self.blank();
+        }
         let after_includes = self.output.len();
 
         // A function nothing calls (a private helper, say) is `static`:
@@ -555,6 +567,24 @@ impl Emitter {
         self.line(&format!("{decl};"));
     }
 
+    /// The comment above an `@export_checked` function's prototype in a
+    /// header (RFC 0024): what the host must meet, and what happens when
+    /// it does not.
+    fn emit_checked_entry_doc(&mut self, def: &CFnDef) {
+        if def.checked_entry.is_empty() {
+            return;
+        }
+        self.line("/* Checked entry point (fastC @export_checked). The caller must meet");
+        self.line(" * every precondition below. Each is checked on entry in every build,");
+        self.line(" * at every verification level; a call that violates one does not run");
+        self.line(" * the function: it prints the clause to stderr and aborts the process.");
+        for clause in &def.checked_entry {
+            // A clause can't end the comment early.
+            self.line(&format!(" *   @requires({})", clause.replace("*/", "* /")));
+        }
+        self.line(" */");
+    }
+
     fn emit_fn_forward_decl(&mut self, def: &CFnDef) {
         let params = if def.params.is_empty() {
             "void".to_string()
@@ -769,6 +799,19 @@ impl Emitter {
             }
             CStmt::Goto(label) => {
                 self.line(&format!("goto {};", label));
+            }
+            CStmt::TailCall { call, void } => {
+                let call = self.expr_to_string(call);
+                if *void {
+                    // C Wpedantic objects to `return` of a void call, the
+                    // only form `musttail` takes.
+                    self.line("_Pragma(\"GCC diagnostic push\")");
+                    self.line("_Pragma(\"GCC diagnostic ignored \\\"-Wpedantic\\\"\")");
+                    self.line(&format!("FC_MUSTTAIL return {};", call));
+                    self.line("_Pragma(\"GCC diagnostic pop\")");
+                } else {
+                    self.line(&format!("FC_MUSTTAIL return {};", call));
+                }
             }
             CStmt::Label(label) => {
                 // Labels are outdented
@@ -1417,7 +1460,9 @@ fn collect_used_idents(file: &CFile) -> std::collections::HashSet<String> {
                     walk_stmt(s, acc);
                 }
             }
-            CStmt::Return(Some(e)) | CStmt::Expr(e) => walk_expr(e, acc),
+            CStmt::Return(Some(e)) | CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => {
+                walk_expr(e, acc)
+            }
             CStmt::Block(body) => {
                 for s in body {
                     walk_stmt(s, acc);

@@ -425,6 +425,27 @@ operations, which are IEEE 754 with rounding to nearest. The interval
 tier proves nothing that evaluates a float, and the formal semantics has
 no floats: a function with one is outlined there.
 
+### Integer builtins and tail calls (RFC 0024, since 1.6 (unreleased))
+
+Only `bit_cast` adds a construct to the IR:
+
+- `bit_cast(T, x)` between integer types of one width is `BitCast`: the
+  identity on the bitvector, always defined (a `cast` to a signed type
+  must fit), and the bits reinterpreted in `vir::eval`. Between a float
+  and the integer of its bits it is `Bits` / `FromBits` (above).
+- `mul_hi(a, b)` for unsigned `a`, `b` of `N <= 32` bits is
+  `cast(N, (cast(2N, a) * cast(2N, b)) >> N)`: the product fits `2N`
+  bits, so the unsigned `*` never wraps. For 64 bits it is assembled from
+  four `32 x 32 -> 64`-bit partial products and their carries
+  (`vir::lower::mul_hi`), none of which wraps either. So the SMT
+  encoding, the interval tier, the reference evaluator and the formal
+  semantics model it with what they already have.
+- `become f(args)` is lowered exactly as `return f(args)`: a call (with
+  its call-site obligations and assumed `@ensures`) and a `return` of
+  its result. The C reuses the frame; that changes no value VIR models.
+  Since a `become` runs no `@ensures` check, a function that uses one
+  must have its `@ensures` proven (`crate::tailcall::ensures_gate`).
+
 ### `opt` and `res` (#137, since 1.3)
 
 An `opt(T)` / `res(T, E)` parameter, local or `result` is modelled by its

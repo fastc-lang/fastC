@@ -1081,6 +1081,11 @@ impl Walker<'_> {
                 self.value(value, m);
                 self.value(default, m);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.value(a, m);
+                }
+            }
             Expr::StructLit { fields, .. } => {
                 for f in fields {
                     self.value(&f.value, m);

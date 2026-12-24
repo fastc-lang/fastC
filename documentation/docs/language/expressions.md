@@ -223,6 +223,62 @@ discard(n);
 discard(f);
 ```
 
+## Integer building blocks
+
+Since 1.6 (unreleased) (RFC 0024). Three things that are easy to get wrong
+by hand:
+
+- `mul_hi(a, b)`: the high half of the exact double-width product of two
+  unsigned integers of one type (`u8` to `u64`). `a * b` (which wraps)
+  is the low half, so the two give the full product: a 128-bit product of
+  two `u64` values without a 128-bit type.
+- `bit_cast(T, x)`: the bits of the integer `x` read as the integer type
+  `T` of the same width (`i32` and `u32`, ...), in two's complement.
+  `cast(i32, x)` of a `u32` above `i32`'s maximum is
+  implementation-defined in C; `bit_cast` is exact. A literal `x` takes
+  the type of `T`'s width and the other signedness. The same `bit_cast`
+  reads a float's bits and back: `f64` / `f64ieee` and `u64`, `f32` /
+  `f32ieee` and `u32` (RFC 0020); the types decide which it is.
+- `math::add_sat_<T>(a, b)` and `math::sub_sat_<T>(a, b)` for every
+  fixed-width integer type, and `math::mul_sat_<T>(a, b)` for the
+  unsigned ones: the exact result when it fits, else the nearest bound.
+  Their `@ensures` state the result exactly, so a caller's proofs can use
+  them.
+
+All of them never trap, and `mul_hi` and `bit_cast` can be used in
+contracts; the verifier models them exactly.
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+use io::put_char;
+
+fn show(n: i32) -> void {
+    print_int(n);
+    put_char(10);
+}
+
+fn main() -> i32 {
+    let a: u64 = 18446744073709551615;
+    let hi: u64 = mul_hi(a, 3);           // 2: (2^64 - 1) * 3 = 2 * 2^64 + (2^64 - 3)
+    let lo: u64 = a * 3;                  // 2^64 - 3, wrapped
+    let s: i32 = bit_cast(i32, 4294967295);
+    let total: u32 = math::add_sat_u32(4000000000, 4000000000);
+    show(cast(i32, hi));
+    show(cast(i32, lo % 10));
+    show(s);
+    show(cast(i32, total / 1000000));
+    return 0;
+}
+```
+
+```text
+2
+3
+-1
+4294
+```
+
 ## Structs, fields and calls
 
 A struct literal names every field: `Point { x: 1, y: 2 }`. Fields are
