@@ -4,5 +4,5 @@ expression: render_diags(&diags)
 ---
 2:9-2:20 error [fastc::verify::v3] not proven at V3: PO-0bd2da439b fn `pin` ensures `result == 1`: disproved (counterexample result=0 x=0)
 help: strengthen @requires to exclude the counterexample, or weaken @ensures to what the body computes
-9:9-9:20 error [fastc::verify::v3] not proven at V3: PO-9bc8a50ed8 fn `count` ensures `result == n`: runtime (the model is a loop state the invariants allow, which may not be reachable; strengthen the @invariant clauses (solver model: loop.i=2147352576 n=131071 result=2147352576); the runtime check stays)
+9:9-9:20 error [fastc::verify::v3] not proven at V3: PO-9bc8a50ed8 fn `count` ensures `result == n`: runtime (the model is a loop state the invariants allow, which may not be reachable; strengthen the @invariant clauses (solver model: ..); the runtime check stays)
 help: the clause or its function is outside what fastC can prove today (integer, boolean and float code; loops need @invariant clauses; see docs/vir.md); simplify it, or lower this function's level

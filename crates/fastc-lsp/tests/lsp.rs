@@ -350,11 +350,25 @@ fn render_diags(diags: &[Value]) -> String {
                 d["range"]["end"]["character"],
                 sev(&d["severity"]),
                 d["code"].as_str().unwrap_or(""),
-                d["message"].as_str().unwrap_or("")
+                without_solver_model(d["message"].as_str().unwrap_or(""))
             )
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The solver model a runtime check's reason carries differs between Z3
+/// releases, so snapshots show `(solver model: ..)` in its place.
+fn without_solver_model(message: &str) -> String {
+    const KEY: &str = "(solver model: ";
+    let Some(start) = message.find(KEY) else {
+        return message.to_string();
+    };
+    let body = start + KEY.len();
+    let end = message[body..]
+        .find(')')
+        .map_or(message.len(), |i| body + i);
+    format!("{}{}..{}", &message[..start], KEY, &message[end..])
 }
 
 fn hover_text(h: &Value) -> String {
