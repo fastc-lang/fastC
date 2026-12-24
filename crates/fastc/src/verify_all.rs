@@ -488,6 +488,7 @@ fn obligation_item(o: &Value) -> Value {
         "solver_model",
         "suggestion",
         "reason",
+        "help",
         "effort",
         "expensive",
     ] {

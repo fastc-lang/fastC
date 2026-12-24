@@ -92,7 +92,7 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v10";
+const FORMAT: &str = "fastc-fn-proof-v11";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
@@ -532,7 +532,13 @@ fn record(ob: &ContractObligation, fn_start: usize) -> serde_json::Value {
             None,
             None,
         ),
-        Status::Runtime { reason } => ("runtime", None, Some(reason), None),
+        // A retained check keeps its solver evidence (`solver_model`).
+        Status::Runtime { reason } => (
+            "runtime",
+            None,
+            Some(reason),
+            Some(&ob.runtime_model).filter(|m| !m.is_empty()),
+        ),
         Status::Unknown { reason, .. } => ("unknown", None, Some(reason), None),
         Status::Disproved { reason, model } => ("disproved", None, Some(reason), Some(model)),
     };
@@ -640,6 +646,7 @@ pub(super) fn apply(records: &[serde_json::Value], obs: &mut [&mut ContractOblig
             return false;
         }
         let reason = r["reason"].as_str().unwrap_or("").to_string();
+        let mut runtime_model = BTreeMap::new();
         let status = match r["status"].as_str() {
             Some("proven") => Status::Proven {
                 tier: match r["tier"].as_str() {
@@ -649,7 +656,17 @@ pub(super) fn apply(records: &[serde_json::Value], obs: &mut [&mut ContractOblig
                     _ => return false,
                 },
             },
-            Some("runtime") => Status::Runtime { reason },
+            Some("runtime") => {
+                let model = match &r["model"] {
+                    serde_json::Value::Null => BTreeMap::new(),
+                    m => match serde_json::from_value::<BTreeMap<String, String>>(m.clone()) {
+                        Ok(m) => m,
+                        Err(_) => return false,
+                    },
+                };
+                runtime_model = model;
+                Status::Runtime { reason }
+            }
             Some("unknown") => Status::Unknown {
                 reason,
                 timed_out: false,
@@ -684,10 +701,13 @@ pub(super) fn apply(records: &[serde_json::Value], obs: &mut [&mut ContractOblig
                 Err(_) => return false,
             },
         };
-        decoded.push((status, suggestion, level, solvers, effort));
+        decoded.push((status, runtime_model, suggestion, level, solvers, effort));
     }
-    for (ob, (status, suggestion, level, solvers, effort)) in obs.iter_mut().zip(decoded) {
+    for (ob, (status, runtime_model, suggestion, level, solvers, effort)) in
+        obs.iter_mut().zip(decoded)
+    {
         ob.status = status;
+        ob.runtime_model = runtime_model;
         ob.suggestion = suggestion;
         ob.level = level;
         ob.solvers = solvers;
