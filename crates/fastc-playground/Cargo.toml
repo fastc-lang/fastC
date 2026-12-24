@@ -23,9 +23,9 @@ path = "src/main.rs"
 fastc = { version = "1.5.0", path = "../fastc" }
 
 # Web framework
-axum = { version = "0.7", features = ["ws", "macros"] }
+axum = { version = "0.8", features = ["ws", "macros"] }
 tokio = { version = "1", features = ["full"] }
-tower-http = { version = "0.5", features = ["cors", "fs", "limit"] }
+tower-http = { version = "0.7", features = ["cors", "fs", "limit"] }
 
 # WebSocket
 futures = "0.3"
