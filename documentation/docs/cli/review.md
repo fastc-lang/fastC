@@ -222,7 +222,7 @@ With `--since`, the section lists only the spec items added or changed since the
 
 Since 1.4, each function also has `trust` (`unsafe_blocks`, `calls_extern`, `reaches_extern`, `reaches_unsafe`), its `change` has `externs_added`, and the top level has `externs` (each `{name, abi, signature}`; with `--since`, only the new ones).
 
-Since 1.5, a function with examples has `examples` (as in [`fastc prove`](prove.md#panics-never-and-example)), and a `@panics(never)` function has `panics` (`{function, status, blocking, assumes}`). A change flag can also be `example-removed`, `panics-removed` (breaking) or `example-added`, `panics-added`. The verdict lines count an unproven `@panics(never)` or a failing example at every level.
+Since 1.5, a function with examples has `examples` (as in [`fastc prove`](prove.md#panicsnever-and-example)), and a `@panics(never)` function has `panics` (`{function, status, blocking, assumes}`). A change flag can also be `example-removed`, `panics-removed` (breaking) or `example-added`, `panics-added`. The verdict lines count an unproven `@panics(never)` or a failing example at every level.
 
 Since 1.6, the top level has `assumptions` (each `{kind, function, subject, detail, via?}`, as in [`fastc assumptions`](assumptions.md)) and `trusted` (each `{component, detail}`).
 

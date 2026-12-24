@@ -119,7 +119,7 @@ example to its guide page.
 | `is_ok`, `is_err` | [Expressions](grammar.md#expressions) | [Results](../language/results.md#is_ok-is_err-and-unwrap_or) | `examples/res_example.fc` | 1.3 |
 | `is(e, E_V)` | [Expressions](grammar.md#expressions) | [Structs and Enums](../language/structs-enums.md#is) | `examples/sum_types.fc` | 1.6 |
 | `result` in `@ensures` | [Function annotations](grammar.md#function-annotations) | [Contracts](../language/contracts.md) | `examples/ensures_demo.fc` | 1.0 |
-| Bounded quantifiers `forall(i in lo..hi, p)`, `exists(i in lo..hi, p)` in specifications | [Expressions](grammar.md#expressions) | [Contracts](../language/contracts.md#bounded-quantifiers), [Cookbook](../language/contracts-cookbook.md#20-every-element-forall-and-exists) | `examples/quantifiers.fc` | 1.6 |
+| Bounded quantifiers `forall(i in lo..hi, p)`, `exists(i in lo..hi, p)` in specifications | [Expressions](grammar.md#expressions) | [Contracts](../language/contracts.md#bounded-quantifiers), [Cookbook](../language/contracts-cookbook.md#22-every-element-forall-and-exists) | `examples/quantifiers.fc` | 1.6 |
 | Named predicates `pred name(p: T) = e;`, and calls to them and to pure functions in specifications | [Items](grammar.md#items) | [Contracts](../language/contracts.md#calls-in-contracts) | `examples/spec_calls_demo.fc` | 1.6 |
 | `const` and `pred` in spec files | [Spec files](grammar.md#spec-files-fcs) | [Spec files](../language/spec-files.md#constants-and-predicates) | | 1.6 |
 | Reserved: `unwrap`, `unwrap_err`, `to_raw`, `to_rawm`, `from_raw*` | [Keywords](grammar.md#keywords) | Reserved, no syntax; a parse error with a hint since 1.4 ([#174](https://github.com/fastc-lang/fastC/issues/174)) | none | n/a |
@@ -151,7 +151,7 @@ example to its guide page.
 | `@noalloc` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#noalloc) | `examples/noalloc_demo.fc` | 1.0 |
 | `@pure`, `@nodiverg` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#pure-and-nodiverg) | `examples/annotations_demo.fc` | 1.0 |
 | `@purity(...)` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#puritypure-effect-io) | none | 1.0 |
-| `@panics(...)` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#panicsnever-always-on-expr) | none | 1.0 |
+| `@panics(...)` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#panicsnever-no_explicit-always-on-expr) | none | 1.0 |
 | `@mem(arena = a)` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#memarena-ident) | none | 1.0 |
 | `@complexity(O(...))` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#complexityoshape) | none | 1.0 |
 | `@test` | [Function annotations](grammar.md#function-annotations) | [Annotations](../language/annotations.md#test) | none | 1.0 |
