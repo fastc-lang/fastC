@@ -2071,6 +2071,12 @@ impl<'a> Resolver<'a> {
                  (or `v.len`)"
                     .to_string(),
             )
+        } else if name == "result" {
+            Some(
+                "`result` names the return value only inside `@ensures(...)`; in the body, \
+                 `return` the value"
+                    .to_string(),
+            )
         } else if name == "assert" {
             // C's `assert(x)` (an agent's test, benchmarks/agent-tasks-hard)
             // was answered with "did you mean 'hashset'?".

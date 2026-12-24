@@ -57,6 +57,7 @@ use super::table::FnTypes;
 /// the owner) a later use is still safe.
 pub(crate) const RELEASES: &[&str] = &[
     "vec__release",
+    "vec__dispose",
     "vec__release_with",
     "hashmap__release_map",
     "hashmap__release_map_with",

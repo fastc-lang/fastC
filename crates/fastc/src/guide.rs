@@ -154,13 +154,79 @@ pub fn install_skill(dir: &Path) -> std::io::Result<()> {
 }
 
 /// The one-line pointer printed after the first compile error of a run,
-/// and the `hint` field of agent-facing JSON error reports.
+/// and the `hint` field of agent-facing JSON error reports, when no topic
+/// fits the error better ([`hint_for`]).
 pub const ERROR_HINT: &str = "new to fastC? `fastc guide` prints the rules and the loop on one page \
      (`fastc guide syntax`, `fastc guide errors`)";
+
+/// The guide topic to read for a failure, from its text: the skill keeps
+/// only the core rules, and each failure names the section that explains
+/// it (#281, round 4).
+pub fn hint_for(text: &str) -> String {
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    // `fastc verify` names the step that failed: only a proof failure is
+    // about proving, and a failed build or run is about the code.
+    if has(&["verify: failed at build", "verify: failed at run"]) {
+        return "read `fastc guide errors` (symptom, cause and fix for the common failures)"
+            .to_string();
+    }
+    if text.contains("verify: failed at test") {
+        return "read `fastc guide tests` (tests and `@assert`)".to_string();
+    }
+    let (topic, what) = if has(&["verify: failed at prove"])
+        || has(&[
+            "not proven at V3",
+            "V3 blocked",
+            "disproved",
+            "invariant",
+            "call_site",
+            "overflow `",
+            "bounds `",
+            "div_by_zero",
+        ]) {
+        (
+            "loop",
+            "proving: guards, `@invariant` bounds on indexes, counting, what V3 requires",
+        )
+    } else if has(&["Cap", "capabilit", "caps::init"]) {
+        ("caps", "capability parameters and `caps::init()`")
+    } else if has(&["no standard library", "undefined name", "unknown function"]) {
+        (
+            "stdlib",
+            "finding standard-library names (`fastc doc <module>` lists one per line)",
+        )
+    } else if has(&["@requires", "@ensures", "contract", "refinement"]) {
+        ("contracts", "contracts, refinements and spec strength")
+    } else if has(&["test ", "tests:", "@assert"]) {
+        ("tests", "tests and `@assert`")
+    } else if has(&["type mismatch", "expected", "Parse error", "chained binary"]) {
+        ("syntax", "the full rules and a compiling example")
+    } else {
+        return ERROR_HINT.to_string();
+    };
+    format!("read `fastc guide {topic}` ({what})")
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_name_their_topic() {
+        assert!(hint_for("not proven at V3: PO-1 fn `f` overflow `a + b`").contains("guide loop"));
+        assert!(hint_for("'exists' takes 2 arguments: ref(CapFsRead)").contains("guide caps"));
+        assert!(
+            hint_for("no standard library module, function or type named `wrapping`")
+                .contains("guide stdlib")
+        );
+        assert!(hint_for("type mismatch: expected `u64`, got `u32`").contains("guide syntax"));
+        assert_eq!(hint_for("something else"), ERROR_HINT);
+        // Every topic named exists.
+        let names = topic_names();
+        for t in ["loop", "caps", "stdlib", "contracts", "tests", "syntax"] {
+            assert!(names.iter().any(|n| n == t), "{t}");
+        }
+    }
 
     #[test]
     fn every_documented_topic_exists() {

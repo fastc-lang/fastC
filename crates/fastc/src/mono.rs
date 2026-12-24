@@ -1915,6 +1915,9 @@ fn approx_expr_type(
         Expr::BoolLit { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
         Expr::Cast { ty, .. } => substitute(ty, subst),
         Expr::SizeOf { .. } => TypeExpr::Primitive(PrimitiveType::Usize),
+        // `vec::from_slice(bytes("abc"))` binds `T` from the literal.
+        Expr::Bytes { .. } => TypeExpr::Slice(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
+        Expr::CStr { .. } => TypeExpr::Raw(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
         Expr::Paren { inner, .. } => approx_expr_type(inner, subst, env, structs, fns),
         Expr::Addr { operand, .. } => {
             // Mirror typecheck: addr(x) has type ref(typeof x). Without

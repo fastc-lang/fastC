@@ -1485,8 +1485,9 @@ fn main() -> Result<()> {
     match worker.join() {
         Ok(Err(report)) if is_compile_error(&report) => {
             // A compile error points at the guide (since 1.6).
-            eprintln!("Error: {report:?}");
-            eprintln!("hint: {}", fastc::guide::ERROR_HINT);
+            let text = format!("{report:?}");
+            eprintln!("Error: {text}");
+            eprintln!("hint: {}", fastc::guide::hint_for(&text));
             std::process::exit(1);
         }
         Ok(result) => result,
@@ -2277,16 +2278,18 @@ fn real_main() -> Result<()> {
                 CliCheckFormat::Json => {
                     let mut v = fastc::verify_all::render_json(&report);
                     if !report.ok {
+                        let hint = fastc::guide::hint_for(&fastc::verify_all::render_text(&report));
                         v.as_object_mut()
                             .expect("object")
-                            .insert("hint".into(), fastc::guide::ERROR_HINT.into());
+                            .insert("hint".into(), hint.into());
                     }
                     println!("{}", serde_json::to_string(&v).into_diagnostic()?);
                 }
                 CliCheckFormat::Text => {
-                    print!("{}", fastc::verify_all::render_text(&report));
+                    let text = fastc::verify_all::render_text(&report);
+                    print!("{}", text);
                     if !report.ok {
-                        eprintln!("hint: {}", fastc::guide::ERROR_HINT);
+                        eprintln!("hint: {}", fastc::guide::hint_for(&text));
                     }
                 }
             }

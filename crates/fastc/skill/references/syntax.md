@@ -537,7 +537,10 @@ Call functions qualified (`deque::len(addr(d))`): several modules share
 names such as `len`. Text: `str::push_str`, `str::push_i64`,
 `str::push_u64`, `str::push_hex_u64`; parse with `str::parse_i64` /
 `str::parse_u64` (they return `res(T, ParseIntError)`); no format strings.
-Collections: `Vec[T]`, `HashMap[K, V]`, `HashSet[T]`, `Deque[T]`. Files and
+Collections: `Vec[T]`, `HashMap[K, V]`, `HashSet[T]`, `Deque[T]`;
+`vec::from_slice(bytes("ab"))` copies a slice into a `Vec`. Unsigned
+arithmetic wraps, signed traps: `math::checked_add_u64`, `checked_mul_u64`,
+`checked_add_i64`, `checked_mul_i64` return an `opt`. Files and
 processes: prefer `fs::read_bytes_res`, `fs::read_to_str_res`,
 `fs::stat_res`, `proc::run_res`: the error comes back in the `res`. Free
 an owner once, after its last use: `vec::release(addrm(v))`,
