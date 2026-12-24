@@ -1156,6 +1156,30 @@ fn analyses_see_generic_payloads() {
         ),
         "used as a `match` value",
     );
+    // `[v; N]` copies `v`: not an enum value that owns memory, generic or
+    // not (before, any enum value was taken to own nothing).
+    rejected(
+        "repeat_owning_enum",
+        "enum N { Given(Str), Anon, }\n\
+         fn main() -> i32 { let s: Str = str::from_cstr(cstr(\"x\")); \
+         let xs: arr(N, 2) = [N_Given(s); 2]; discard(xs); return 0; }\n",
+        "`[v; N]` copies `v`",
+    );
+    rejected(
+        "repeat_owning_instance",
+        &format!(
+            "{MAYBE}fn main() -> i32 {{ let s: Str = str::from_cstr(cstr(\"x\")); \
+             let xs: arr(Maybe[Str], 2) = [Maybe_Just(s); 2]; discard(xs); return 0; }}\n"
+        ),
+        "`[v; N]` copies `v`",
+    );
+    accepted(
+        "repeat_copyable_instance",
+        &format!(
+            "{MAYBE}fn main() -> i32 {{ let xs: arr(Maybe[i32], 2) = [Maybe_Just(1); 2]; \
+             discard(xs); return 0; }}\n"
+        ),
+    );
     rejected(
         "view_rides_out_in_a_payload",
         "enum Carry[T] { Value(T), View(slice(u8)), }\n\

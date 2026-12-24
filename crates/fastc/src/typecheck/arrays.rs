@@ -147,7 +147,19 @@ impl TypeChecker<'_> {
             | TypeExpr::Void => false,
             TypeExpr::Arr(t, _) | TypeExpr::Opt(t) => self.owns_resources(t),
             TypeExpr::Res(a, b) => self.owns_resources(a) || self.owns_resources(b),
-            TypeExpr::Named(n) if self.enum_decls.contains_key(n) => false,
+            // An enum owns what its payloads own (RFC 0011): `[E_V(s); 2]`
+            // with a `Str` payload would make two owners of one buffer.
+            // A generic enum's payloads are read at its type arguments.
+            TypeExpr::Named(n) | TypeExpr::NamedGeneric(n, _)
+                if self.enum_decls.contains_key(n) =>
+            {
+                let info = super::moves::OwnInfo {
+                    structs: &self.struct_decls,
+                    drops: &self.drop_types,
+                    enums: &self.enum_decls,
+                };
+                info.own(ty, &self.current_generics) != super::moves::Own::No
+            }
             // A struct, a generic instance (`Vec[T]`), an `mref`: not
             // copied by `[v; N]`.
             _ => true,

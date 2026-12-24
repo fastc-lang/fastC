@@ -1,0 +1,11 @@
+enum Name {
+    Given(Str),
+    Anonymous,
+}
+
+fn main() -> i32 {
+    let s: Str = str::from_cstr(cstr("ada"));
+    let names: arr(Name, 2) = [Name_Given(s); 2];
+    discard(names);
+    return 0;
+}

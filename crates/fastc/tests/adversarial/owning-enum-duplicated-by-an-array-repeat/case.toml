@@ -1,0 +1,9 @@
+attack = "Duplicate a value of an enum whose payload owns a `Str` with `[v; N]` (any enum value was taken to own nothing), so two array elements own the same buffer; a generic instance (`Maybe[Str]`) the same way."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#292", "#243", "#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["`[v; N]` copies `v`"]
