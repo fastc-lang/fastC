@@ -224,7 +224,7 @@ fn opt_and_res_patterns() {
 
 /// A struct can't contain itself by value either (#425): through a
 /// field, `opt`, `res`, an array, `untrusted`, another struct, an enum
-/// payload or a generic instance. A pointer, a reference, a slice or a
+/// payload or a generic struct or enum instance. A pointer, a reference, a slice or a
 /// `Vec` breaks the cycle.
 #[test]
 fn struct_self_containment() {
@@ -285,6 +285,18 @@ fn struct_self_containment() {
             "mod m { pub struct L { v: i32, next: opt(L), } }\n",
             "struct `L` contains itself by value",
         ),
+        // A generic enum instance holds what its payloads hold at its
+        // type arguments (RFC 0011, since 1.6).
+        (
+            "generic_enum_instance",
+            "enum Maybe[T] { Nothing, Just(T), }\nstruct L { next: Maybe[L], }\n",
+            "field `next: Maybe[L]`",
+        ),
+        (
+            "generic_self_in_generic_enum",
+            "enum Maybe[T] { Nothing, Just(T), }\nstruct L[T] { v: T, next: Maybe[L[T]], }\n",
+            "field `next: Maybe[L[T]]`",
+        ),
     ];
     // The JSON diagnostics: the text form wraps long messages.
     let dir = tempfile::tempdir().unwrap();
@@ -315,6 +327,10 @@ fn struct_self_containment() {
         (
             "generic_other",
             "struct W[T] { x: T, }\nstruct L { w: W[i32], more: Vec[L], }\n",
+        ),
+        (
+            "generic_enum_of_vec",
+            "enum Maybe[T] { Nothing, Just(T), }\nstruct L { kids: Maybe[Vec[L]], }\n",
         ),
     ] {
         accepted(name, &format!("{decls}{MAIN}"));
