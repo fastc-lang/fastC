@@ -153,7 +153,7 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
     "level": "V2",
     "level_source": "built-in default, no fastc.toml",
     "passes": true,
-    "rule": "At V3 every obligation other than a `requires` clause must be `proven` (a `requires` keeps its entry check), and so must every safety check (overflow, division, shift, bounds) and every call into the prelude: no runtime trap may remain in V3 code. `runtime` and `disproved` block, so does `unknown` unless allow_unknown is true, and so does a V3 function whose generated C still traps (`residual_trap`). allow_runtime_checks accepts unproven safety checks, prelude calls and residual traps, and lists them under runtime_checks_allowed. Below V3 only functions marked @verify(V3) are held to that.",
+    "rule": "At V3 every obligation other than a `requires` clause must be `proven` (a `requires` keeps its entry check), and so must every safety check (overflow, division, shift, bounds) and every call into the prelude: no runtime trap may remain in V3 code. `runtime` and `disproved` block, so does `unknown` unless allow_unknown is true (an `unknown` whose query left out a `requires` the verifier can't encode always blocks), and so does a V3 function whose generated C still traps (`residual_trap`). allow_runtime_checks accepts unproven safety checks, prelude calls and residual traps, and lists them under runtime_checks_allowed. Below V3 only functions marked @verify(V3) are held to that.",
     "trusted": [
       {
         "component": "compiler",

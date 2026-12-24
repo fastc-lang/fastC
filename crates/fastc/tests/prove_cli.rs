@@ -466,3 +466,217 @@ fn brittleness_requires_a_solver_and_positive_count() {
         }
     }
 }
+
+/// #386: `@requires` clauses the verifier can't encode (a field of a
+/// struct passed by value), and goals that would assume them.
+const UNENCODED: &str = r#"struct P {
+    x: i32,
+    y: i32,
+}
+
+@requires(p.x > 0)
+@ensures(result > 0)
+fn get(p: P) -> i32 {
+    return p.x;
+}
+
+@requires((n > 0) && (p.x > 0))
+@ensures(result > 0)
+fn first(p: P, n: i32) -> i32 {
+    return n;
+}
+
+@requires((n > 0) && (p.x > 0))
+@ensures(result > n)
+fn wrong(p: P, n: i32) -> i32 {
+    return n;
+}
+
+@requires(n > 0)
+fn pos(n: i32) -> i32 {
+    return n;
+}
+
+@requires((n > 0) && (p.x > 0))
+fn caller(p: P, n: i32) -> i32 {
+    return pos(n);
+}
+
+@requires((n > 0) && (p.x > 0))
+fn looped(p: P, n: i32) -> i32 {
+    let i: i32 = n;
+    @invariant(i > 0)
+    while (i < 100) {
+        i = i + 1;
+    }
+    return i;
+}
+
+@requires((n > 0) && (p.x > 0))
+fn asserted(p: P, n: i32) -> i32 {
+    @assert(n > 0);
+    return n;
+}
+
+@requires(n > 0)
+@ensures(result > n)
+fn plain(n: i32) -> i32 {
+    return n;
+}
+
+@requires(p.x > 0)
+@ensures(result > 0)
+fn by_ref(p: ref(P)) -> i32 {
+    return p.x;
+}
+
+@requires(p.x > 0)
+@ensures(result > 1)
+fn by_ref_wrong(p: ref(P)) -> i32 {
+    return p.x;
+}
+
+fn main() -> i32 {
+    let q: P = P { x: 1, y: 0 };
+    return get(q) - 1;
+}
+"#;
+
+/// The obligation of `function` (display name) and `clause` in a JSON report.
+fn obligation<'a>(v: &'a serde_json::Value, function: &str, clause: &str) -> &'a serde_json::Value {
+    v["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| {
+            o["clause"] == clause
+                && (o["function"] == function
+                    || o["function"]
+                        .as_str()
+                        .is_some_and(|f| f.starts_with(&format!("{function}::"))))
+        })
+        .unwrap_or_else(|| panic!("no {clause} of {function} in {v:#}"))
+}
+
+#[test]
+fn a_goal_checked_without_an_unencoded_requires_is_never_disproved() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = write_src("unencoded.fc", UNENCODED);
+    let (code, out) = fastc(&["prove", src.to_str().unwrap(), "--output-format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+
+    // The issue's example: not disproved (and not proven: the field is
+    // not modelled), and the JSON names the clause left out.
+    let get = obligation(&v, "get", "ensures");
+    assert_ne!(get["status"], "disproved", "{get:#}");
+    assert_ne!(get["status"], "proven", "{get:#}");
+    assert_eq!(
+        get["unencoded_assumptions"][0]["goal"], "p.x > 0",
+        "{get:#}"
+    );
+    assert_eq!(get["unencoded_assumptions"][0]["clause"], "requires");
+    assert_eq!(get["unencoded_assumptions"][0]["index"], 0);
+    assert!(get.get("counterexample").is_none(), "{get:#}");
+
+    // Z3 finds `n = 0`, which the precondition excludes: unknown, naming
+    // the clause, with no counterexample and no suggested `@requires`
+    // (`n > 0` is already in the clause left out).
+    for (function, clause) in [
+        ("first", "ensures"),
+        ("caller", "call_site"),
+        ("looped", "invariant_entry"),
+        ("asserted", "assert"),
+    ] {
+        let o = obligation(&v, function, clause);
+        assert_eq!(o["status"], "unknown", "{o:#}");
+        let reason = o["reason"].as_str().unwrap();
+        assert!(reason.starts_with("not disproved: "), "{reason}");
+        assert!(
+            reason.contains("@requires((n > 0) && (p.x > 0)) is not modelled (a struct field (`.x`) in a clause)"),
+            "{reason}"
+        );
+        assert_eq!(
+            o["unencoded_assumptions"][0]["goal"], "(n > 0) && (p.x > 0)",
+            "{o:#}"
+        );
+        assert!(o.get("counterexample").is_none(), "{o:#}");
+        assert!(o.get("suggestion").is_none(), "{o:#}");
+    }
+    // A genuinely wrong `@ensures` is still never proven.
+    let wrong = obligation(&v, "wrong", "ensures");
+    assert_eq!(wrong["status"], "unknown", "{wrong:#}");
+    // Without an unencoded clause, a wrong `@ensures` is still disproved.
+    let plain = obligation(&v, "plain", "ensures");
+    assert_eq!(plain["status"], "disproved", "{plain:#}");
+    assert!(plain.get("unencoded_assumptions").is_none(), "{plain:#}");
+    // A field behind a `ref` is modelled: proven when right, disproved
+    // when wrong.
+    assert_eq!(obligation(&v, "by_ref", "ensures")["status"], "proven");
+    let by_ref_wrong = obligation(&v, "by_ref_wrong", "ensures");
+    assert_eq!(by_ref_wrong["status"], "disproved", "{by_ref_wrong:#}");
+    assert_eq!(by_ref_wrong["counterexample"]["result"], 1);
+    // The `@requires` obligations themselves assume nothing.
+    assert!(
+        obligation(&v, "first", "requires")
+            .get("unencoded_assumptions")
+            .is_none()
+    );
+    // Only `plain` and `by_ref_wrong` are disproved.
+    assert_eq!(v["disproved"], 2, "{v:#}");
+    assert_eq!(code, 1);
+
+    // The text names the clause too.
+    let (_, text) = fastc(&["prove", src.to_str().unwrap()]);
+    let line = text
+        .lines()
+        .find(|l| l.contains(" first ") && l.contains("ensures"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        line.contains("unknown: @requires((n > 0) && (p.x > 0)) is not modelled"),
+        "{line}"
+    );
+}
+
+#[test]
+fn an_unencoded_requires_never_lets_v3_pass() {
+    // Not disproved is not proven: the V3 gate blocks such a goal even
+    // with `allow_unknown` and `allow_runtime_checks`, as it blocked the
+    // disproved goal before (#386).
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("fastc_prove_unencoded_")
+        .tempdir()
+        .unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("fastc.toml"),
+        "[package]\nname = \"u\"\nversion = \"0.1.0\"\n\n[verification]\ndefault = \"V3\"\n\
+         allow_unknown = true\nallow_runtime_checks = true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/main.fc"),
+        "struct P {\n    x: i32,\n    y: i32,\n}\n\n@requires((n > 0) && (p.x > 0))\n\
+         @ensures(result > 0)\nfn first(p: P, n: i32) -> i32 {\n    return n;\n}\n\n\
+         fn main() -> i32 {\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let (code, out) = fastc_in(root, &["prove", "--output-format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let first = obligation(&v, "first", "ensures");
+    assert_eq!(first["status"], "unknown", "{first:#}");
+    assert_eq!(v["verdict"]["passes"], false, "{:#}", v["verdict"]);
+    let blocking = v["verdict"]["blocking"].to_string();
+    assert!(
+        blocking.contains(first["id"].as_str().unwrap()),
+        "{blocking}"
+    );
+    assert_ne!(code, 0, "V3 fails");
+}

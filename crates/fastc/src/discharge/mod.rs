@@ -251,10 +251,111 @@ pub enum Status {
 /// ([`Status::is_disagreement`]).
 pub const DISAGREEMENT: &str = "solver disagreement";
 
+/// The start of the reason of an obligation Z3 found a model for while
+/// one of its function's `@requires` was left out of the query, because
+/// the verifier can't encode it (#386). The model may be an input that
+/// precondition excludes, so the obligation is `unknown`, never
+/// `disproved`; it keeps its runtime check and, like the disproved
+/// obligation it would otherwise be, blocks V3 whatever `allow_unknown`
+/// and `allow_runtime_checks` say ([`Status::is_unencoded_assumption`]).
+pub const UNENCODED_ASSUMPTION: &str = "not disproved";
+
 impl Status {
     /// Did the solvers disagree on this obligation (#90)?
     pub fn is_disagreement(&self) -> bool {
         matches!(self, Status::Unknown { reason, .. } if reason.starts_with(DISAGREEMENT))
+    }
+
+    /// Is this obligation `unknown` because Z3's model ignored a
+    /// `@requires` the verifier can't encode (#386)?
+    pub fn is_unencoded_assumption(&self) -> bool {
+        matches!(self, Status::Unknown { reason, .. } if reason.starts_with(UNENCODED_ASSUMPTION))
+    }
+}
+
+/// A `@requires` clause the verifier can't encode (#386), so no query
+/// assumes it: the function's other goals are checked without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnencodedRequires {
+    /// Zero-based index in the function's `@requires` list.
+    pub index: usize,
+    /// The clause, as fastC source.
+    pub clause: String,
+    /// Why it can't be encoded.
+    pub reason: String,
+}
+
+impl UnencodedRequires {
+    /// `@requires(p.x > 0) is not modelled (a struct field (`.x`) in a
+    /// clause)`: the clause and the first part of the reason.
+    pub fn label(&self) -> String {
+        let why = self.reason.split(": ").next().unwrap_or(&self.reason);
+        format!("@requires({}) is not modelled ({})", self.clause, why)
+    }
+
+    fn json(&self) -> String {
+        format!(
+            "{{\"clause\": \"requires\", \"index\": {}, \"goal\": \"{}\", \"reason\": \"{}\"}}",
+            self.index,
+            json_escape(&self.clause),
+            json_escape(&self.reason)
+        )
+    }
+}
+
+/// The `@requires` of `lw` the verifier can't encode (#386).
+fn unencoded_requires(lw: &Lowered<'_>) -> Vec<UnencodedRequires> {
+    lw.vir
+        .requires
+        .iter()
+        .zip(&lw.decl.requires)
+        .enumerate()
+        .filter_map(|(index, (r, clause))| {
+            r.as_ref().err().map(|why| UnencodedRequires {
+                index,
+                clause: crate::fmt::expr_to_source(clause),
+                reason: why.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The status of an obligation Z3 disproved without the `@requires` in
+/// `missing` (#386): `unknown`, naming them.
+fn unencoded_status(missing: &[UnencodedRequires]) -> Status {
+    let labels: Vec<String> = missing.iter().map(UnencodedRequires::label).collect();
+    Status::Unknown {
+        reason: format!(
+            "{}: Z3 found a model, but {}, so the query left it out and the model may be an \
+             input the precondition excludes. The runtime check stays. Restate the clause \
+             over what the verifier models (integer and bool parameters, `.len`, fields \
+             behind a `ref`) to have it assumed",
+            UNENCODED_ASSUMPTION,
+            labels.join(", ")
+        ),
+        timed_out: false,
+    }
+}
+
+/// Never report an obligation disproved when its query left out one of
+/// its function's `@requires` (#386): every goal of a function assumes
+/// its `@requires`, except the `@requires` obligations themselves.
+/// Applied to the finished lists, so a status restored from a cache is
+/// treated the same as a fresh one.
+fn qualify_unencoded<'a>(
+    obs: impl Iterator<Item = &'a mut ContractObligation>,
+    unencoded: &std::collections::BTreeMap<String, Vec<UnencodedRequires>>,
+) {
+    for ob in obs {
+        if ob.kind == ObligationKind::Requires || !matches!(ob.status, Status::Disproved { .. }) {
+            continue;
+        }
+        if let Some(missing) = unencoded.get(&crate::verify::owner(ob)) {
+            ob.status = unencoded_status(missing);
+            // A precondition derived from the model may be one the
+            // function already has, in the clause left out.
+            ob.suggestion = None;
+        }
     }
 }
 
@@ -634,6 +735,11 @@ pub struct DischargeReport {
     /// `@ensures` hold by proof, though their obligations are not in this
     /// report. Set by the compiler driver.
     pub proven_by_build: std::collections::BTreeSet<String>,
+    /// The `@requires` clauses the verifier can't encode (#386), by
+    /// mangled function name: the function's goals were checked without
+    /// them. Listed on each of its unproven obligations as
+    /// `unencoded_assumptions`.
+    pub unencoded_requires: std::collections::BTreeMap<String, Vec<UnencodedRequires>>,
 }
 
 /// Which solvers decided a report's SMT verdicts (#90).
@@ -800,6 +906,29 @@ impl DischargeReport {
 
     /// Is the entry check of `function`'s `@requires[index]` removed
     /// because every call site proves it (#87)?
+    /// The `@requires` of `ob`'s function its query left out because the
+    /// verifier can't encode them (#386). Empty for a `@requires`
+    /// obligation, which assumes none.
+    pub fn unencoded_for(&self, ob: &ContractObligation) -> &[UnencodedRequires] {
+        if ob.kind == ObligationKind::Requires {
+            return &[];
+        }
+        self.unencoded_requires
+            .get(&crate::verify::owner(ob))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// `, "unencoded_assumptions": [..]` for an unproven obligation whose
+    /// query left out a `@requires` (#386), else nothing.
+    fn unencoded_json(&self, ob: &ContractObligation) -> String {
+        let missing = self.unencoded_for(ob);
+        if missing.is_empty() || matches!(ob.status, Status::Proven { .. }) {
+            return String::new();
+        }
+        let items: Vec<String> = missing.iter().map(UnencodedRequires::json).collect();
+        format!(", \"unencoded_assumptions\": [{}]", items.join(", "))
+    }
+
     pub fn entry_check_removed(&self, function: &str, index: usize) -> bool {
         self.entry_checks_removed
             .contains(&(function.to_string(), index))
@@ -957,6 +1086,7 @@ impl DischargeReport {
             if !reason.is_empty() {
                 s.push_str(&format!(", \"reason\": \"{}\"", reason));
             }
+            s.push_str(&self.unencoded_json(o));
             if let Some(effort) = o.effort {
                 s.push_str(&format!(
                     ", \"effort\": {{\"rlimit\": {}, \"base\": {}}}",
@@ -1016,11 +1146,12 @@ impl DischargeReport {
             if self.solver.is_some() && !o.solvers.is_empty() {
                 s.push_str(&format!(", \"solvers\": {}", answers_json(&o.solvers)));
             }
-            if o.status.is_disagreement()
+            if (o.status.is_disagreement() || o.status.is_unencoded_assumption())
                 && let Status::Unknown { reason, .. } = &o.status
             {
                 s.push_str(&format!(", \"reason\": \"{}\"", json_escape(reason)));
             }
+            s.push_str(&self.unencoded_json(o));
             s.push('}');
             if i + 1 < self.checks.len() {
                 s.push(',');
@@ -2005,6 +2136,24 @@ fn discharge_program_for(
             smt.as_ref().filter(|_| cfg.lint_smt),
         )
     };
+    // #386: a goal checked without a `@requires` the verifier can't
+    // encode is never reported disproved.
+    let unencoded_requires: std::collections::BTreeMap<String, Vec<UnencodedRequires>> = program
+        .order
+        .iter()
+        .filter(|n| !skip(n))
+        .filter_map(|name| {
+            let missing = unencoded_requires(&program.fns[name]);
+            (!missing.is_empty()).then(|| (name.clone(), missing))
+        })
+        .collect();
+    let mut termination = termination;
+    qualify_unencoded(
+        own.iter_mut()
+            .chain(safety.iter_mut())
+            .chain(termination.iter_mut()),
+        &unencoded_requires,
+    );
     DischargeReport {
         stack: Default::default(),
         obligations: own,
@@ -2025,6 +2174,7 @@ fn discharge_program_for(
             .filter(|b| b.solver() != Solver::Z3)
             .map(SolverReport::of),
         stubs,
+        unencoded_requires,
     }
 }
 
@@ -2341,7 +2491,10 @@ fn collect_for_fn(
             effort: None,
         };
         run_pipeline(&mut ob, cfg, smt);
+        // Not when a `@requires` is left out (#386): the obligation is
+        // not reported disproved, and the suggestion may be in that clause.
         if matches!(ob.status, Status::Disproved { .. })
+            && lw.vir.requires.iter().all(Result::is_ok)
             && let Some(backend) = smt
         {
             ob.suggestion = suggest::precondition(lw, i, cfg, backend);

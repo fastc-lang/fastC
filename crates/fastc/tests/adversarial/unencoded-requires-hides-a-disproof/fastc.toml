@@ -1,0 +1,8 @@
+[package]
+name = "p"
+version = "0.1.0"
+
+[verification]
+default = "V3"
+allow_unknown = true
+allow_runtime_checks = true

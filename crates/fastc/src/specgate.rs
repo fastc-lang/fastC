@@ -1932,6 +1932,11 @@ pub fn impl_check(
     let blocks = |o: &crate::discharge::ContractObligation| match &o.status {
         crate::discharge::Status::Proven { .. } => false,
         crate::discharge::Status::Disproved { .. } => true,
+        // Disproved but for a `@requires` the query left out (#386): not a
+        // failure below V3, and never accepted by `allow_unknown` at V3.
+        crate::discharge::Status::Unknown { .. } if o.status.is_unencoded_assumption() => {
+            level == VerifyLevel::V3
+        }
         crate::discharge::Status::Unknown { .. } => level == VerifyLevel::V3 && !allow_unknown,
         crate::discharge::Status::Runtime { .. } => level == VerifyLevel::V3,
     };

@@ -366,6 +366,10 @@ fn satisfies_v3(ob: &ContractObligation, policy: &VerifyPolicy) -> bool {
         // runtime check stays at entry, and in-program callers are
         // checked by the call-site obligations.
         _ if ob.kind == ObligationKind::Requires => true,
+        // Disproved but for a `@requires` the query left out (#386): it
+        // blocks like the disproved obligation it would otherwise be, so
+        // neither `allow_unknown` nor `allow_runtime_checks` lets it pass.
+        Status::Unknown { .. } if ob.status.is_unencoded_assumption() => false,
         // A call shown to violate a prelude precondition always fails.
         Status::Runtime { .. } | Status::Unknown { .. }
             if runtime_trap
@@ -825,7 +829,8 @@ pub fn verdict_json(
                  (a `requires` keeps its entry check), and so must every safety check \
                  (overflow, division, shift, bounds) and every call into the prelude: no \
                  runtime trap may remain in V3 code. `runtime` and `disproved` block, so \
-                 does `unknown` unless allow_unknown is true, and so does a V3 function \
+                 does `unknown` unless allow_unknown is true (an `unknown` whose query left \
+                 out a `requires` the verifier can't encode always blocks), and so does a V3 function \
                  whose generated C still traps (`residual_trap`). allow_runtime_checks \
                  accepts unproven safety checks, prelude calls and residual traps, and \
                  lists them under runtime_checks_allowed. Below V3 only functions marked \
@@ -905,7 +910,9 @@ pub fn describe(ob: &ContractObligation) -> String {
             let cx: Vec<String> = model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
             format!("disproved (counterexample {})", cx.join(" "))
         }
-        Status::Unknown { reason, .. } if ob.status.is_disagreement() => {
+        Status::Unknown { reason, .. }
+            if ob.status.is_disagreement() || ob.status.is_unencoded_assumption() =>
+        {
             format!("unknown ({})", reason)
         }
         Status::Unknown {
@@ -955,6 +962,13 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
         return s;
     }
     match (&ob.status, ob.kind) {
+        (s, _) if s.is_unencoded_assumption() => format!(
+            "the query left out a @requires of `{}` the verifier can't encode, so Z3's model \
+             may break it: restate that clause over integer and bool parameters, `.len` or \
+             fields behind a `ref`, so it is assumed and the goal can be decided (V3 needs \
+             a proof; `allow_unknown` does not accept this one)",
+            owner(ob)
+        ),
         (s, _) if s.is_disagreement() => "Z3 and cvc5 gave opposite answers on this query, \
              so one of them has a bug: nothing is proven from it. Please report it at \
              https://github.com/fastc-lang/fastC/issues with the saved query. Until then, \
