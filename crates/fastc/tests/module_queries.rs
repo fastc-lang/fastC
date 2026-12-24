@@ -914,3 +914,34 @@ fn generic_instances_of_records_are_proven() {
     assert_eq!(elided, 2);
     assert_eq!(again, first);
 }
+
+#[test]
+fn generic_enum_instances_of_records_are_proven() {
+    // `Maybe[T]` is a generic enum. Its instances and `keep`'s
+    // specialisations at `i64` and at `Maybe[bool]` (an instance as a type
+    // argument, recorded by its path `a::Maybe[bool]`) are asked for by
+    // `use_keep`'s body only: with `a` proven from its record (its body
+    // blank), they are still made, and the proof agrees with a clean one.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\n\nfn main() -> i32 {\n    return a::use_keep(4) % 7;\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "pub enum Maybe[T] {\n    Nothing,\n    Just(T),\n}\n\n@ensures(is(result, Maybe_Just))\nfn keep[T](x: T) -> Maybe[T] {\n    return Maybe_Just(x);\n}\n\npub fn use_keep(x: i32) -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), x);\n    vec::release(addrm(v));\n    let m: Maybe[i64] = keep(cast(i64, 2));\n    let n: Maybe[bool] = Maybe_Nothing;\n    if (is(n, Maybe_Just)) {\n        return 0;\n    }\n    let w: Maybe[Maybe[bool]] = keep(Maybe_Just(true));\n    if (!is(w, Maybe_Just)) {\n        return 1;\n    }\n    match m {\n        Maybe_Just(k) => {\n            return cast(i32, k) + x;\n        }\n        Maybe_Nothing => {\n            return x;\n        }\n    }\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("keep_i64"), "{first}");
+    assert!(first.contains("a__keep_a__Maybe_bool"), "{first}");
+
+    let (elided, again) = p.prove_agree();
+    assert_eq!(elided, 2, "{again}");
+    assert_eq!(again, first);
+    assert_eq!(p.build(), "ok");
+}

@@ -344,9 +344,41 @@ impl BlockerRec {
     }
 }
 
-/// Parse a stored type.
+/// Parse a stored type. A type declared in a module is named by its
+/// path (`a::Maybe[bool]`, a generic enum instance asked for by a body in
+/// `a`), which source does not spell, so `a :: Maybe` is read back as the
+/// one name `a::Maybe`.
 fn parse_type(src: &str) -> Option<crate::ast::TypeExpr> {
-    let tokens = crate::lexer::strip_comments(crate::lexer::Lexer::new(src).collect());
+    let mut tokens: Vec<Spanned<Token>> = Vec::new();
+    for t in crate::lexer::strip_comments(crate::lexer::Lexer::new(src).collect()) {
+        if let [
+            ..,
+            Spanned {
+                node: Token::Ident(_),
+                ..
+            },
+            Spanned {
+                node: Token::ColonColon,
+                ..
+            },
+        ] = tokens.as_slice()
+            && let Token::Ident(last) = &t.node
+        {
+            let sep = tokens.pop().expect("matched");
+            let head = tokens.last_mut().expect("matched");
+            if let Token::Ident(name) = &mut head.node
+                && head.span.end == sep.span.start
+                && sep.span.end == t.span.start
+            {
+                name.push_str("::");
+                name.push_str(last);
+                head.span.end = t.span.end;
+                continue;
+            }
+            tokens.push(sep);
+        }
+        tokens.push(t);
+    }
     crate::parser::Parser::new(&tokens, src, "<cache>")
         .parse_type()
         .ok()

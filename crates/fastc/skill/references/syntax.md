@@ -233,9 +233,9 @@ fn main() -> i32 {
 <!-- guide:enums -->
 ## Sum types and `match` (since 1.6)
 
-`use inventory::Event;` imports the enum type alone. Construct a variant with
-`inventory::Event_Added(4)`, or import it explicitly with
-`use inventory::{Event, Event_Added};` and write `Event_Added(4)`.
+`use inventory::Event;` imports the enum and its variants (since 1.6): write
+`Event_Added(4)`. Without importing the enum, name the variant by its path,
+`inventory::Event_Added(4)`.
 
 ```fastc
 enum Tok {
@@ -303,7 +303,6 @@ fn main() -> i32 {
   `Maybe_Nothing` needs a typed context (`let m: Maybe[i32] = Maybe_Nothing;`).
   Every parameter must appear in a payload; recursion is `Vec[Tree[T]]`
   inside `Tree[T]`, with the same parameters.
-- `use m::E;` (or `use m::{E}`) imports `E`'s variants too: write `E_V(1)`.
 
 | Write | Not |
 |---|---|

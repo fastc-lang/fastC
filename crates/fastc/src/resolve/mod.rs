@@ -35,6 +35,10 @@ pub struct Resolver<'a> {
     /// prelude included. Used to suggest `use io::println;` when a
     /// bare `println` is undefined.
     module_members: Vec<(String, String)>,
+    /// The enum each variant in `module_members` belongs to, keyed by
+    /// `(module path, variant name)`: an undefined `E_V` suggests
+    /// `use m::E;`, which imports the variants too (since 1.6).
+    module_variant_enums: HashMap<(String, String), String>,
     /// Path of the module being declared or resolved (empty at the root).
     module_path: Vec<String>,
     /// Declaring the items of an `extern "C"` block, whose names are C's
@@ -173,8 +177,14 @@ fn collect_pure_fns(items: &[Item], out: &mut HashSet<String>) {
     }
 }
 
-/// Collect `(module path, name)` for functions and enum variants inside a `mod`.
-fn collect_module_members(items: &[Item], path: Option<&str>, out: &mut Vec<(String, String)>) {
+/// Collect `(module path, name)` for functions and enum variants inside a `mod`,
+/// and the enum of each variant.
+fn collect_module_members(
+    items: &[Item],
+    path: Option<&str>,
+    out: &mut Vec<(String, String)>,
+    variant_enums: &mut HashMap<(String, String), String>,
+) {
     for item in items {
         match item {
             Item::Mod(m) => {
@@ -183,13 +193,15 @@ fn collect_module_members(items: &[Item], path: Option<&str>, out: &mut Vec<(Str
                     None => m.name.clone(),
                 };
                 if let Some(body) = &m.body {
-                    collect_module_members(body, Some(&nested), out);
+                    collect_module_members(body, Some(&nested), out, variant_enums);
                 }
             }
             Item::Enum(e) => {
                 if let Some(p) = path {
                     for v in &e.variants {
-                        out.push((p.to_string(), format!("{}_{}", e.name, v.name)));
+                        let variant = format!("{}_{}", e.name, v.name);
+                        variant_enums.insert((p.to_string(), variant.clone()), e.name.clone());
+                        out.push((p.to_string(), variant));
                     }
                 }
             }
@@ -214,6 +226,7 @@ impl<'a> Resolver<'a> {
             hoisted: 0,
             pure_fns: HashSet::new(),
             module_members: Vec::new(),
+            module_variant_enums: HashMap::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
             private_externs: HashMap::new(),
@@ -229,7 +242,12 @@ impl<'a> Resolver<'a> {
 
     /// Resolve names in a file
     pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
-        collect_module_members(&file.items, None, &mut self.module_members);
+        collect_module_members(
+            &file.items,
+            None,
+            &mut self.module_members,
+            &mut self.module_variant_enums,
+        );
         collect_pure_fns(&file.items, &mut self.pure_fns);
 
         // First pass: collect all top-level declarations
@@ -2203,6 +2221,16 @@ impl<'a> Resolver<'a> {
             .filter(|(_, f)| f == name)
             .map(|(m, f)| format!("{}::{}", m, f))
             .collect();
+        // A variant: importing its enum imports it (since 1.6, #292).
+        let variant_of = self
+            .module_members
+            .iter()
+            .filter(|(_, f)| f == name)
+            .find_map(|(m, f)| {
+                self.module_variant_enums
+                    .get(&(m.clone(), f.clone()))
+                    .map(|e| (m.clone(), e.clone()))
+            });
         let hint = if name == "NULL" {
             Some("write `null(raw(T))` for a null pointer to T, or `null(rawm(T))` for a mutable pointer".to_string())
         } else if let Some((module, item)) = name.rsplit_once("::") {
@@ -2249,6 +2277,21 @@ impl<'a> Resolver<'a> {
                  e.g. `null(rawm(FILE))`"
                     .to_string(),
             )
+        } else if let Some((module, enum_name)) = &variant_of {
+            let path = format!("{module}::{name}");
+            let mut h = format!(
+                "'{name}' is a variant of `{module}::{enum_name}`: import the enum with \
+                 `use {module}::{enum_name};` (it brings the variants), or write `{path}`"
+            );
+            let others: Vec<&str> = in_modules
+                .iter()
+                .filter(|m| **m != path)
+                .map(String::as_str)
+                .collect();
+            if !others.is_empty() {
+                h.push_str(&format!(" (also found: {})", others.join(", ")));
+            }
+            Some(h)
         } else if let Some(first) = in_modules.first() {
             let mut h = format!(
                 "'{}' is defined in a module: add `use {};` at the top of the file, \

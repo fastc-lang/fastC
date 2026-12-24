@@ -12,9 +12,10 @@ declare every required key.
 
 ## Basic module shapes
 
-`use inventory::Event;` imports the enum type alone. Construct a variant with
-`inventory::Event_Added(4)`, or import it explicitly with
-`use inventory::{Event, Event_Added};` and write `Event_Added(4)`.
+`use inventory::Event;` imports the enum and its variants (since 1.6), so
+`Event_Added(4)` works as in `inventory` itself. Without importing the enum,
+name the variant by its path, `inventory::Event_Added(4)`; see
+[Importing an enum imports its variants](structs-enums.md#importing-an-enum-imports-its-variants).
 
 An inline module body lives in the same file:
 
@@ -61,10 +62,6 @@ modules nested in it, and nowhere else. Calling it from outside, by path
 the module and suggests `pub fn`, and `use helper::*;` does not import
 it. Earlier versions accepted such calls. Methods in `impl` blocks are
 not affected.
-
-Since 1.6, `use m::Event;` (or `use m::{Event, ...}`) also imports the
-enum's variants, so `Event_Added(4)` works as in `m` itself; see
-[Importing an enum imports its variants](structs-enums.md#importing-an-enum-imports-its-variants).
 
 ## Module headers
 

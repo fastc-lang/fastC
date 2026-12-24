@@ -761,7 +761,13 @@ fn actionable_first_run_errors() {
     for (name, source) in [
         (
             "variant_import",
-            "mod inventory { enum Event { Added(i32), Empty, } } use inventory::Event; fn f() -> Event { return Event_Added(4); }",
+            "mod inventory { enum Event { Added(i32), Empty, } } fn f() { discard(Event_Added(4)); }",
+        ),
+        // `use inventory::Event;` imports the variants (since 1.6), so
+        // did-you-mean finds them.
+        (
+            "variant_typo",
+            "mod inventory { enum Event { Added(i32), Empty, } } use inventory::Event; fn f() { discard(Event_Addd(4)); }",
         ),
         (
             "shadow_module",
