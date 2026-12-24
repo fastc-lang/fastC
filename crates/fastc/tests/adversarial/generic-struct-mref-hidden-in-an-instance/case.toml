@@ -1,0 +1,9 @@
+attack = "Smuggle an `mref` past the no-alias rule inside a generic struct instance (`Box[mref(i32)]`), next to another reference to the same local."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#422", "#286"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["an `mref` is exclusive"]

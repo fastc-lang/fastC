@@ -1,0 +1,9 @@
+attack = "Pass a slice view of a vector to a function whose result is a generic struct instance with a slice field the type arguments do not show (`Holder[i32]`), keep the view in it, release the vector and read through the view (a heap use-after-free before #422)."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#422", "#287"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["a slice view of a vector can't be passed here"]

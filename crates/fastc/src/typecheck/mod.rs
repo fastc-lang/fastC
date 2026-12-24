@@ -434,10 +434,20 @@ impl<'a> TypeChecker<'a> {
         match item {
             Item::Fn(fn_decl) => self.check_fn(fn_decl),
             Item::Struct(struct_decl) => {
+                // Its type parameters are in scope in its fields.
+                let prev = std::mem::replace(
+                    &mut self.current_generics,
+                    struct_decl
+                        .generics
+                        .iter()
+                        .map(|g| g.name.clone())
+                        .collect(),
+                );
                 for field in &struct_decl.fields {
                     self.reject_void_value(&field.ty, "struct field", &field.span);
                     self.reject_array_types(&field.ty, &field.span);
                 }
+                self.current_generics = prev;
             }
             Item::Enum(enum_decl) => {
                 let name = if self.module_path.is_empty() {
@@ -601,8 +611,6 @@ impl<'a> TypeChecker<'a> {
             self.safety.enter_unsafe();
         }
 
-        // Set current return type
-        self.reject_array_return(&fn_decl.return_type, &fn_decl.span);
         // `main` returns the process exit status. Since `-> void` may be
         // left out (RFC 0010), `fn main() { .. }` is easy to write by
         // accident; it never produced valid C.
@@ -621,6 +629,9 @@ impl<'a> TypeChecker<'a> {
             &mut self.current_generics,
             fn_decl.generics.iter().map(|g| g.name.clone()).collect(),
         );
+        // The return type, with the type parameters in scope (a parameter
+        // named like a struct is not that struct).
+        self.reject_array_return(&fn_decl.return_type, &fn_decl.span);
         self.current_fn_return_type = Some(fn_decl.return_type.clone());
         self.omitted_return_type = fn_decl.name != "main"
             && matches!(fn_decl.return_type, TypeExpr::Void)
@@ -741,7 +752,10 @@ impl<'a> TypeChecker<'a> {
             let found = views::check_fn(
                 fn_decl,
                 self.types.function(&name),
-                &self.enum_decls,
+                &views::Decls {
+                    structs: &self.struct_decls,
+                    enums: &self.enum_decls,
+                },
                 self.source,
             );
             self.errors.extend(found);
@@ -2474,34 +2488,26 @@ impl<'a> TypeChecker<'a> {
             }
             _ => return false,
         };
-        // A generic enum is seen once per instantiation: `Opt2[Opt2[mref(i32)]]`
-        // holds an `mref` in its inner `Opt2`.
-        let key = match ty {
-            TypeExpr::NamedGeneric(_, args) if self.enum_decls.contains_key(name) => {
-                format!("{}{:?}", name, args)
-            }
-            _ => name.clone(),
+        // A generic struct or enum is seen once per instantiation:
+        // `Opt2[Opt2[mref(i32)]]` holds an `mref` in its inner `Opt2`.
+        let args: &[TypeExpr] = match ty {
+            TypeExpr::NamedGeneric(_, a) => a,
+            _ => &[],
         };
-        if self.sealed.contains(name) || !seen.insert(key) {
+        if self.sealed.contains(name) || !seen.insert(format!("{}{:?}", name, args)) {
             return false;
         }
         // An enum payload is a field too (RFC 0011): `E_W(mref(i32))`.
-        let tys: Vec<&TypeExpr> = if let Some(decl) = self.struct_decls.get(name) {
-            decl.fields.iter().map(|f| &f.ty).collect()
+        // Both are read at the type's arguments: `Box[Inner]` holds the
+        // `mref` of `Inner` in its field `v: T` (#422).
+        let tys: Vec<TypeExpr> = if let Some(decl) = self.struct_decls.get(name) {
+            field_types(decl, args)
         } else if let Some(decl) = self.enum_decls.get(name) {
-            // A generic enum's payloads at the type's arguments.
-            let args: &[TypeExpr] = match ty {
-                TypeExpr::NamedGeneric(_, a) => a,
-                _ => &[],
-            };
-            let payloads = payload_types(decl, args);
-            return payloads.iter().any(|t| {
-                crate::untrusted::has_writable_pointer(t) || self.holds_mref_field_in(t, seen)
-            });
+            payload_types(decl, args)
         } else {
             return false;
         };
-        tys.into_iter()
+        tys.iter()
             .any(|t| crate::untrusted::has_writable_pointer(t) || self.holds_mref_field_in(t, seen))
     }
 
@@ -2975,7 +2981,7 @@ impl<'a> TypeChecker<'a> {
     /// can't be returned, held by an `opt`/`res` or be a generic type
     /// argument (#153). Rejects such a type anywhere inside `ty`.
     fn reject_array_types(&mut self, ty: &TypeExpr, span: &Span) {
-        self.check_enum_type_args(ty, span);
+        self.check_type_args(ty, span);
         let is_arr = |t: &TypeExpr| matches!(t, TypeExpr::Arr(..));
         match ty {
             TypeExpr::Opt(t) if is_arr(t) => self.reject_array_payload("held by an `opt`", span),
@@ -3608,6 +3614,29 @@ pub(crate) fn substitute(ty: &TypeExpr, subst: &HashMap<String, TypeExpr>) -> Ty
         },
         TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => ty.clone(),
     }
+}
+
+/// Every field type of the struct `decl` at the type arguments `args`
+/// (none for a non-generic struct), in declaration order. The walkers
+/// that ask what a struct value holds (ownership, references, writable
+/// references, views, `untrusted`) read fields through this, so a generic
+/// struct's `T` is what the instantiation says (`Box[Str]` holds a
+/// `Str`), never the parameter's bare name (#422). The struct twin of
+/// [`payload_types`].
+pub(crate) fn field_types(decl: &StructDecl, args: &[TypeExpr]) -> Vec<TypeExpr> {
+    if decl.generics.is_empty() || crate::fault::active("struct-instance-fields-unsubstituted") {
+        return decl.fields.iter().map(|f| f.ty.clone()).collect();
+    }
+    let subst: HashMap<String, TypeExpr> = decl
+        .generics
+        .iter()
+        .zip(args)
+        .map(|(p, a)| (p.name.clone(), a.clone()))
+        .collect();
+    decl.fields
+        .iter()
+        .map(|f| substitute(&f.ty, &subst))
+        .collect()
 }
 
 /// `type_params[i] -> type_args[i]`.

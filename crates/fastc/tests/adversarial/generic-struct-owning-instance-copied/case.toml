@@ -1,0 +1,9 @@
+attack = "Copy a `Box[Str]` twice, hoping the ownership analysis reads the generic field `v: T` by its bare name and finds nothing to own (a double free)."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#422", "#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["after `a` was moved"]

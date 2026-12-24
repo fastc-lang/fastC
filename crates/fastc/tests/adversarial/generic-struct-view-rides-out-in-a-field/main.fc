@@ -1,0 +1,20 @@
+struct Holder[T] {
+    s: slice(u8),
+    n: T,
+}
+
+fn keep(s: slice(u8)) -> Holder[i32] {
+    return Holder { s: s, n: 0 };
+}
+
+fn grow(v: mref(Vec[u8])) -> i32 {
+    let h: Holder[i32] = keep(vec::as_bytes(v));
+    vec::release(v);
+    return cast(i32, at(h.s, 0));
+}
+
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 7);
+    return grow(addrm(v));
+}

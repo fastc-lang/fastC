@@ -1,0 +1,9 @@
+attack = "Pass a trusted `Box[Inner]`, where `Inner` holds an `mref` to a local, as `untrusted(Box[Inner])`, hoping the check reads the generic field `v: T` by its bare name and finds no mutable reference; the callee then stores peer data through it into the trusted local, which decides a branch."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#422", "#363"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["can't be used as `untrusted(Box[Inner])`"]

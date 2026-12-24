@@ -1,0 +1,13 @@
+// #422: a generic struct is written with one type per parameter; without
+// them it has no C type.
+struct Box[T] {
+    v: T,
+}
+
+fn first(b: Box) -> i32 {
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

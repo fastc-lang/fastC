@@ -1,0 +1,9 @@
+attack = "Write a generic struct without its type arguments (`b: Box`), which the checker let through to C that does not compile."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#422"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["`Box` needs type arguments: `Box[T]`"]

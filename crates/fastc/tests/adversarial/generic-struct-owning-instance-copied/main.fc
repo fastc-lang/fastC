@@ -1,0 +1,15 @@
+struct Box[T] {
+    v: T,
+}
+
+fn release(b: Box[Str]) -> void {
+    let s = b.v;
+    str::dispose(addrm(s));
+}
+
+fn main() -> i32 {
+    let a: Box[Str] = Box { v: str::from_cstr(cstr("ada")) };
+    release(a);
+    release(a);
+    return 0;
+}
