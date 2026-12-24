@@ -977,7 +977,7 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
              may break it: restate that clause over integer and bool parameters, `.len` or \
              fields behind a `ref`, so it is assumed and the goal can be decided (V3 needs \
              a proof; `allow_unknown` does not accept this one)",
-            owner(ob)
+            crate::prove::display_name(&owner(ob))
         ),
         (s, _) if s.is_disagreement() => "Z3 and cvc5 gave opposite answers on this query, \
              so one of them has a bug: nothing is proven from it. Please report it at \
