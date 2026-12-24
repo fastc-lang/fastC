@@ -31,6 +31,10 @@
 //! - a value VIR leaves unconstrained (an element read, an `opt` payload,
 //!   a call to a function without a modelled body) is unknown, and the
 //!   run is [`Outcome::Unknown`] as soon as anything reads it;
+//! - a prelude function with a `@requires` (`vec::get`: `i <
+//!   (deref(v)).len`) is in [`crate::vir_program`] as a
+//!   [`contract_stub`]: the call fails its precondition as the C does,
+//!   and otherwise returns an unknown value;
 //! - a slice's elements (RFC 0012) are known when the run is given them
 //!   ([`Evaluator::run_with_elems`]); an element read or write traps
 //!   outside `[0, len)`, and elements VIR forgets (after a call, or a
@@ -914,6 +918,66 @@ pub fn input(v: i128, ty: Ty) -> Value {
     }
 }
 
+/// `f` as the evaluator runs a function whose `@requires` the C checks
+/// on entry but whose body it does not run: a prelude function such as
+/// `vec::get`, whose body VIR doesn't model. The stub keeps the
+/// parameters, the refinement facts and the `@requires`, drops the
+/// `@ensures` (the caller assumes them itself) and returns a value VIR
+/// leaves free. A call to it fails its precondition as the C does;
+/// otherwise it returns an unknown value, as a call to a function the
+/// program doesn't have. Without the stub the evaluator also went on when
+/// the precondition was false (`vec::get` of an empty vector returned). A
+/// `@requires` VIR can't lower makes the call unknown. The formal
+/// semantics (`formal/theories/Exec.v`) runs the stub as it is.
+pub fn contract_stub(mut f: Function) -> Function {
+    let mut read = std::collections::HashSet::new();
+    for e in f
+        .requires
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .chain(&f.param_facts)
+    {
+        super::walk(e, &mut |x| {
+            if let Expr::Var(v) = x {
+                read.insert(v.name.clone());
+            }
+        });
+    }
+    // A vector's elements no clause reads: left out, so the stub (and
+    // whatever calls it) stays inside the formal semantics, which has no
+    // elements.
+    f.params
+        .retain(|p| !matches!(p.var.ty, Ty::Elems(_)) || read.contains(&p.var.name));
+    f.ensures.clear();
+    f.body = Ok(vec![Stmt::Return(None)]);
+    f.result_elems = None;
+    f.abstracted = None;
+    f.assumed.clear();
+    f.decreases = None;
+    f
+}
+
+/// The callees (by the name the evaluator looks them up by, `::` as
+/// `__`) of the calls in `body`, added to `out`.
+pub fn callees(body: &[Stmt], out: &mut std::collections::BTreeSet<String>) {
+    for s in body {
+        match s {
+            Stmt::Call { callee, .. } => {
+                out.insert(callee.replace("::", "__"));
+            }
+            Stmt::If { then_, else_, .. } => {
+                callees(then_, out);
+                callees(else_, out);
+            }
+            Stmt::Loop(l) => {
+                callees(&l.body, out);
+                callees(&l.step, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1065,6 +1129,44 @@ mod tests {
             ev.run_with_elems("past", &[int(2)], &[Some(vec![9, 2])]),
             Outcome::Contract(_)
         ));
+    }
+
+    /// A prelude function's `@requires` is checked where the C checks it,
+    /// on entry: `vec::get` past a tracked local vector's length fails it,
+    /// as at V1. The evaluator used to pass over the call (the differential
+    /// harness's program 114 of 150 at seed `0x005eed93`).
+    #[test]
+    fn prelude_preconditions_are_checked() {
+        let src = "fn f(x: u64, k: usize) -> u64 {\n\
+                   let w: Vec[u16] = vec::new(cast(u16, 0));\n\
+                   vec::push(addrm(w), cast(u16, 7));\n\
+                   let t: u16 = vec::get(addr(w), k);\n\
+                   vec::release(addrm(w));\n\
+                   return x;\n\
+                   }\n\
+                   fn main() -> i32 { return 0; }\n";
+        let fns = crate::vir_program(src, "eval.fc", VerifyLevel::V1).expect("compiles");
+        let stub = fns
+            .iter()
+            .find(|f| f.name.starts_with("vec__get"))
+            .expect("a stub for vec::get");
+        assert!(
+            stub.requires.iter().all(Result::is_ok),
+            "{:?}",
+            stub.requires
+        );
+        assert!(!fns.iter().any(|f| f.name.starts_with("vec__push")));
+        assert_eq!(
+            run(src, "f", &[5, 0]),
+            Outcome::Returned(Some(Value::Int(5)))
+        );
+        assert!(matches!(
+            run(src, "f", &[5, 1]),
+            Outcome::Contract(w) if w.starts_with("vec__get")
+        ));
+        // The stub reads no elements, so the formal semantics can run it.
+        let beyond = crate::vir::sexp::beyond_the_semantics(&fns);
+        assert!(!beyond.contains(&stub.name), "{:?}", beyond);
     }
 
     #[test]

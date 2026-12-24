@@ -2080,12 +2080,19 @@ fn inline_table(
 /// build at `base`. In declaration order, prelude and other `skip`ped
 /// functions included only when `skip` says no. For the VIR reference
 /// evaluator ([`crate::vir::eval`], #187).
+///
+/// With `contract_stubs`, each `skip`ped function the others call that
+/// has a `@requires` the C checks on entry follows them as a
+/// [`crate::vir::eval::contract_stub`]: its `@requires` and an unknown
+/// result, so the evaluator checks the precondition of a prelude call
+/// such as `vec::get` rather than passing over it.
 pub fn vir_functions(
     file: &File,
     types: Option<&crate::typecheck::TypeTable>,
     refinements: Option<&crate::refine::Refinements>,
     base: crate::verify::VerifyLevel,
     skip: &dyn Fn(&str) -> bool,
+    contract_stubs: bool,
 ) -> Vec<crate::vir::Function> {
     let mut ctx = crate::vir::Ctx::new(file, types, refinements);
     let mut program = Program {
@@ -2111,7 +2118,7 @@ pub fn vir_functions(
             crate::vir::lower::callee_ensures(lw.decl, &lw.vir).map(|c| (name.clone(), c))
         })
         .collect();
-    program
+    let mut fns: Vec<crate::vir::Function> = program
         .order
         .iter()
         .filter(|n| !skip(n))
@@ -2119,7 +2126,28 @@ pub fn vir_functions(
             let lw = &program.fns[name];
             crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx))
         })
-        .collect()
+        .collect();
+    if contract_stubs {
+        let mut called = std::collections::BTreeSet::new();
+        for f in &fns {
+            if let Ok(body) = &f.body {
+                crate::vir::eval::callees(body, &mut called);
+            }
+        }
+        for name in program
+            .order
+            .iter()
+            .filter(|n| skip(n) && called.contains(*n))
+        {
+            let lw = &program.fns[name];
+            if lw.decl.requires.is_empty() || !level_of(lw.decl).checks_contracts() {
+                continue;
+            }
+            let f = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+            fns.push(crate::vir::eval::contract_stub(f));
+        }
+    }
+    fns
 }
 
 /// Record, on every obligation whose query runs through `lw`'s modelled
