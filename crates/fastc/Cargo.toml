@@ -46,6 +46,8 @@ url = "2"
 
 # Configuration / manifest parsing
 toml = "0.8"
+# Edits fastc.toml in place, keeping comments and layout (`fastc add` re-pin).
+toml_edit = "0.22"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

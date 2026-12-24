@@ -6268,6 +6268,65 @@ fn run_add(
     }
     eprintln!();
 
+    // 6. The same source may already be a dependency (#411): then
+    //    report it, or re-pin that entry in place. A second entry
+    //    under the same key would make fastc.toml unparseable.
+    let current = Manifest::load(&manifest_path)
+        .map_err(|e| miette::miette!("cannot read {}: {}", manifest_path.display(), e))?;
+    let repin_key = match existing_dep(
+        &current,
+        &dep_name,
+        name_override.is_some(),
+        url,
+        subdir.as_deref(),
+        &resolved_rev,
+        &sha,
+    ) {
+        ExistingDep::New => None,
+        ExistingDep::Same { key } => {
+            eprintln!(
+                "`{}` is already a dependency at this rev and sha256. Nothing changed.",
+                key
+            );
+            note_other_name(&key, name_override);
+            return Ok(());
+        }
+        ExistingDep::NameTaken { source } => {
+            miette::bail!(
+                "fastc.toml already has a dependency named `{}`, from {}. \
+                Nothing changed. Choose another name with `--name <name>`, \
+                or remove the existing entry first.",
+                dep_name,
+                source
+            );
+        }
+        ExistingDep::Repin { key, changes } => {
+            eprintln!("`{}` is already a dependency, pinned differently:", key);
+            for (field, old, new) in &changes {
+                eprintln!("  {:<8} {} -> {}", format!("{field}:"), old, new);
+            }
+            eprintln!();
+            Some(key)
+        }
+        ExistingDep::Alongside { key } => {
+            eprintln!(
+                "  `{}` comes from the same source at another pin and stays as it is; \
+                this adds `{}` as a separate dependency.",
+                key, dep_name
+            );
+            eprintln!();
+            None
+        }
+        ExistingDep::Ambiguous { keys } => {
+            let keys: Vec<String> = keys.iter().map(|k| format!("`{k}`")).collect();
+            miette::bail!(
+                "{} all come from this source, pinned differently. Nothing changed. \
+                Say which one to update with `--name <name>`.",
+                keys.join(", ")
+            );
+        }
+    };
+
     if caps
         .iter()
         .any(|c| c == "CapNetConnect" || c == "CapProcSpawn" || c == "CapFsWrite")
@@ -6278,9 +6337,12 @@ fn run_add(
         );
     }
 
-    // 6. Prompt.
+    // 7. Prompt.
     if !yes {
-        eprint!("Add `{}` to fastc.toml? [y/N] ", dep_name);
+        match &repin_key {
+            Some(key) => eprint!("Update `{}` in fastc.toml? [y/N] ", key),
+            None => eprint!("Add `{}` to fastc.toml? [y/N] ", dep_name),
+        }
         let _ = std::io::stderr().flush();
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer).into_diagnostic()?;
@@ -6291,28 +6353,245 @@ fn run_add(
         }
     }
 
-    // 7. Append to fastc.toml.
-    append_dep_to_manifest(
-        &manifest_path,
-        &dep_name,
-        url,
-        subdir.as_deref(),
-        &resolved_rev,
-        &sha,
-    )
-    .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
+    // 8. Write fastc.toml: re-pin the existing entry, or append a new one.
+    let import_name = match &repin_key {
+        Some(key) => {
+            repin_dep_in_manifest(&manifest_path, key, &resolved_rev, &sha)
+                .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
+            key.as_str()
+        }
+        None => {
+            append_dep_to_manifest(
+                &manifest_path,
+                &dep_name,
+                url,
+                subdir.as_deref(),
+                &resolved_rev,
+                &sha,
+            )
+            .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
+            dep_name.as_str()
+        }
+    };
     eprintln!("Updated {}", manifest_path.display());
     eprintln!(
         "Import it with `mod {};`",
-        fastc::deps::dep_module_name(&dep_name)
+        fastc::deps::dep_module_name(import_name)
     );
 
-    // 8. Update the lockfile via BuildContext::lock_dependencies so
-    //    every dep (including the new one) ends up anchored.
+    // 9. Update the lockfile via BuildContext::lock_dependencies so
+    //    every dep (including the new one) ends up anchored. A locked
+    //    commit wins over the manifest's, so a re-pinned entry's old
+    //    lock record goes first.
+    if let Some(key) = &repin_key {
+        let lock_path = project_root.join("fastc.lock");
+        if lock_path.exists() {
+            let mut lock = fastc::deps::Lockfile::load(&lock_path)
+                .map_err(|e| miette::miette!("cannot read fastc.lock: {}", e))?;
+            lock.packages.retain(|p| &p.name != key);
+            lock.save(&lock_path)
+                .map_err(|e| miette::miette!("cannot write fastc.lock: {}", e))?;
+        }
+    }
     let mut ctx = fastc::BuildContext::new(&project_root).map_err(build_report)?;
     ctx.lock_dependencies(false).map_err(build_report)?;
 
     Ok(())
+}
+
+/// A pin field that a re-pin changes: `(field, old, new)`.
+type PinChange = (&'static str, String, String);
+
+/// What `fastc add` finds in fastc.toml for the dependency it is adding.
+#[derive(Debug, PartialEq)]
+enum ExistingDep {
+    /// Neither the name nor the source is in fastc.toml yet.
+    New,
+    /// The same source, pinned to the same commit (and hash): nothing to do.
+    Same { key: String },
+    /// The same source under `key`, pinned differently. `changes` lists
+    /// each pin field that differs as `(field, old, new)`.
+    Repin {
+        key: String,
+        changes: Vec<PinChange>,
+    },
+    /// The same source is already there under `key` at another pin, and
+    /// `--name` asked for a second, separate entry under a free name.
+    Alongside { key: String },
+    /// Several entries come from this source; `--name` must say which.
+    Ambiguous { keys: Vec<String> },
+    /// The name is taken by a dependency from another source.
+    NameTaken { source: String },
+}
+
+/// Compare a dependency about to be added (`name`, from `url` and
+/// `subdir`, at `rev` with tree hash `sha256`) with the dependencies
+/// already in `manifest`. A dependency's identity is its source, the
+/// repository URL plus the package directory, not its key, so the same
+/// source under another key is still found (#411). `explicit_name` is
+/// whether `name` came from `--name`: only then may the same source get
+/// a second entry, at another pin, under a new key.
+fn existing_dep(
+    manifest: &fastc::deps::Manifest,
+    name: &str,
+    explicit_name: bool,
+    url: &str,
+    subdir: Option<&str>,
+    rev: &str,
+    sha256: &str,
+) -> ExistingDep {
+    use fastc::deps::Dependency;
+    let mut keys: Vec<&String> = manifest.dependencies.keys().collect();
+    // The entry named `name` first, then the rest in a stable order.
+    keys.sort_by_key(|k| (k.as_str() != name, k.as_str()));
+    let mut matches: Vec<(String, Vec<PinChange>)> = Vec::new();
+    for key in keys {
+        let Dependency::Git {
+            git,
+            version,
+            subdir: dep_subdir,
+            sha256: dep_sha,
+            ..
+        } = &manifest.dependencies[key]
+        else {
+            continue;
+        };
+        let dep_subdir = dep_subdir
+            .as_deref()
+            .map(|s| fastc::deps::validate_subdir(s).unwrap_or_else(|_| s.to_string()));
+        if !same_git_source(git, url) || dep_subdir.as_deref() != subdir {
+            continue;
+        }
+        let none = || "(none)".to_string();
+        let mut changes = Vec::new();
+        if let Some(tag) = &version.tag {
+            changes.push(("tag", tag.clone(), "(removed)".to_string()));
+        }
+        if let Some(branch) = &version.branch {
+            changes.push(("branch", branch.clone(), "(removed)".to_string()));
+        }
+        if version.rev.as_deref() != Some(rev) {
+            changes.push((
+                "rev",
+                version.rev.clone().unwrap_or_else(none),
+                rev.to_string(),
+            ));
+        }
+        // An entry without a hash at the same rev is the same pin: the
+        // lockfile carries the hash.
+        if dep_sha.as_deref().is_some_and(|s| s != sha256) {
+            changes.push((
+                "sha256",
+                dep_sha.clone().unwrap_or_else(none),
+                sha256.to_string(),
+            ));
+        }
+        matches.push((key.clone(), changes));
+    }
+    // Already there at this pin, under whatever name.
+    if let Some((key, _)) = matches.iter().find(|(_, c)| c.is_empty()) {
+        return ExistingDep::Same { key: key.clone() };
+    }
+    // There at another pin: re-pin the entry that has this name, or the
+    // only entry from this source unless `--name` asked for a new one.
+    let first_key = matches.first().map(|(k, _)| k.clone());
+    let mut matches = matches.into_iter();
+    match (matches.next(), matches.next()) {
+        (Some((key, changes)), _) if key == name => {
+            return ExistingDep::Repin { key, changes };
+        }
+        (Some((key, changes)), None) if !explicit_name => {
+            return ExistingDep::Repin { key, changes };
+        }
+        (Some((first, _)), Some((second, _))) if !explicit_name => {
+            let mut keys = vec![first, second];
+            keys.extend(matches.map(|(k, _)| k));
+            return ExistingDep::Ambiguous { keys };
+        }
+        _ => {}
+    }
+    match manifest.dependencies.get(name) {
+        Some(Dependency::Git { git, subdir, .. }) => ExistingDep::NameTaken {
+            source: match subdir {
+                Some(sub) => format!("{} (directory {})", git, sub),
+                None => git.clone(),
+            },
+        },
+        Some(Dependency::Path { path }) => ExistingDep::NameTaken {
+            source: format!("path {}", path),
+        },
+        None => match first_key {
+            Some(key) => ExistingDep::Alongside { key },
+            None => ExistingDep::New,
+        },
+    }
+}
+
+/// Whether two git URLs name the same repository: equal up to trailing
+/// slashes and, for a remote URL, a trailing `.git`. Local paths and
+/// `file://` URLs compare exactly, since `repo` and `repo.git` can be
+/// two different directories.
+fn same_git_source(a: &str, b: &str) -> bool {
+    fn normalize(url: &str) -> &str {
+        let url = url.trim_end_matches('/');
+        let remote = if url.contains("://") {
+            !url.starts_with("file://")
+        } else {
+            // scp-like `git@host:owner/repo`
+            url.contains('@') && url.contains(':')
+        };
+        if remote {
+            url.strip_suffix(".git").unwrap_or(url)
+        } else {
+            url
+        }
+    }
+    normalize(a) == normalize(b)
+}
+
+/// After `fastc add` finds the dependency, at the same pin, under another
+/// key, say that it did not add it again under the `--name` it was given.
+fn note_other_name(key: &str, name_override: Option<&str>) {
+    if let Some(name) = name_override.filter(|n| *n != key) {
+        eprintln!(
+            "  (not adding it again as `{}`: rename the key in fastc.toml to change its name)",
+            name
+        );
+    }
+}
+
+/// Re-pin dependency `key` of fastc.toml to `rev` and `sha256` in place:
+/// set both, drop any `tag` or `branch`, and keep the rest of the file
+/// (comments, layout, other keys of the entry) as it was.
+fn repin_dep_in_manifest(
+    path: &std::path::Path,
+    key: &str,
+    rev: &str,
+    sha256: &str,
+) -> std::result::Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let entry = doc
+        .get_mut("dependencies")
+        .and_then(|deps| deps.get_mut(key))
+        .and_then(|dep| dep.as_table_like_mut())
+        .ok_or_else(|| format!("no `[dependencies]` entry `{key}`"))?;
+    entry.remove("tag");
+    entry.remove("branch");
+    for (field, value) in [("rev", rev), ("sha256", sha256)] {
+        match entry.get_mut(field).and_then(|item| item.as_value_mut()) {
+            // Replace the value, keeping the spacing around it.
+            Some(old) => {
+                let decor = old.decor().clone();
+                *old = toml_edit::Value::from(value);
+                *old.decor_mut() = decor;
+            }
+            None => {
+                entry.insert(field, toml_edit::value(value));
+            }
+        }
+    }
+    std::fs::write(path, doc.to_string()).map_err(|e| e.to_string())
 }
 
 /// Walk every `.fc` file under `root` and collect the set of `Cap*`
