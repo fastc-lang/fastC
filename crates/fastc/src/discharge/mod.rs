@@ -79,7 +79,7 @@ mod smt;
 mod spec;
 pub(crate) mod suggest;
 mod syntactic;
-mod termination;
+pub(crate) mod termination;
 pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 
 #[cfg(test)]

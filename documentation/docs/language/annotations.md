@@ -41,6 +41,7 @@ change and arrives in a minor release.
 | `@validator`                     | `@validator`                           | Yes       | Reads `untrusted(T)` input; needs an `@ensures` or refined return ([untrusted data](untrusted.md), 1.6). |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
 | `@export_checked`                | `@export_checked`                      | Yes       | Every `@requires` checked on entry, at every level (since 1.6, RFC 0024). |
+| `@overflow(wrap)`                | `@overflow(wrap)`                      | Yes       | Unsigned `+ - *` and `-x` in the function wrap modulo 2^N instead of trapping (since 1.6, RFC 0033). |
 
 `@requires`, `@ensures` and `@example` are covered in [Contracts](contracts.md),
 `@assert` and `@invariant` in
@@ -679,6 +680,62 @@ The header declares:
  *   @requires(len <= 1048576)
  */
 size_t checksum(size_t len);
+```
+
+## `@overflow(wrap)`
+
+Since 1.6 (unreleased) (RFC 0033, #403). Unsigned `+`, `-` and `*` (and
+unary `-`) trap when the exact result doesn't fit the type, like signed
+arithmetic: below 0 or above the maximum. A function that computes
+modulo 2^N on purpose (a hash, a checksum, a random-number generator,
+sequence-number arithmetic) says so.
+
+### Grammar
+
+```text
+@overflow(wrap)
+```
+
+`wrap` is the only mode: checked arithmetic is the default and has no
+annotation.
+
+### Semantics
+
+- In the function's body and in its contract clauses, unsigned `+ - *`
+  and `-x` (`u8` .. `u64`, `usize`) wrap modulo 2^N (a `usize` at the
+  target's width), never trap, and are not obligations. The verifier
+  models the wrapped value exactly, so a clause about it is proven or
+  disproved for what the C computes, and a caller that assumes the
+  function's `@ensures` assumes the wrapped value.
+- Signed arithmetic, division, shifts and every other check are
+  unchanged.
+- It applies to the function it is on, not to the functions it calls
+  nor to closures written in it.
+- Index and length arithmetic in the function wraps too: keep wrapping
+  functions small, with the hash or checksum step and little else.
+
+For one operation, `math::add_wrap_u32(a, b)` (and `sub_wrap` /
+`mul_wrap`, for `u8` .. `u64`, `usize` and `i8` .. `i64`) gives the same
+wrapped result in a function that is otherwise checked.
+
+### Example
+
+```fastc
+/// FNV-1a: multiplication modulo 2^64 is the point.
+@overflow(wrap)
+fn fnv1a(s: slice(u8)) -> u64 {
+    let h: u64 = cast(u64, 14695981039346656037);
+    let i: usize = cast(usize, 0);
+    while (i < s.len) {
+        h = ((h ^ cast(u64, at(s, i))) * cast(u64, 1099511628211));
+        i = (i + cast(usize, 1));
+    }
+    return h;
+}
+
+fn main() -> i32 {
+    return cast(i32, (fnv1a(bytes("fastc")) & cast(u64, 1)));
+}
 ```
 
 ## `@pure` and `@nodiverg`

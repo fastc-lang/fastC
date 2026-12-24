@@ -456,8 +456,8 @@ mod math {
         }
     }
 
-    /// `a + b`, or `none` when it doesn't fit a `u64` (unsigned arithmetic
-    /// otherwise wraps). Since 1.6.
+    /// `a + b`, or `none` when it doesn't fit a `u64` (where `+` would
+    /// trap). Since 1.6.
     pub fn checked_add_u64(a: u64, b: u64) -> opt(u64) {
         if (a > (cast(u64, 18446744073709551615) - b)) {
             return none(u64);
@@ -770,6 +770,268 @@ mod math {
             return (cast(i64, -9223372036854775807) - cast(i64, 1));
         }
         return (a - b);
+    }
+
+    // Wrapping arithmetic (RFC 0033, #403): since 1.6 unsigned `+ - *`
+    // trap on overflow like signed ones, so code that means to wrap (a
+    // hash, a checksum, a PRNG) says so: with these functions, or with
+    // `@overflow(wrap)` on the whole function, as their bodies do. Never
+    // trap, no obligation. Each @ensures states the result exactly (the
+    // clause wraps too), so a caller's proofs can use it.
+
+    /// `a + b` modulo 2^8: the sum, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a + b))
+    pub fn add_wrap_u8(a: u8, b: u8) -> u8 {
+        return (a + b);
+    }
+
+    /// `a - b` modulo 2^8: the difference, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a - b))
+    pub fn sub_wrap_u8(a: u8, b: u8) -> u8 {
+        return (a - b);
+    }
+
+    /// `a * b` modulo 2^8: the product, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a * b))
+    pub fn mul_wrap_u8(a: u8, b: u8) -> u8 {
+        return (a * b);
+    }
+
+    /// `a + b` modulo 2^16: the sum, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a + b))
+    pub fn add_wrap_u16(a: u16, b: u16) -> u16 {
+        return (a + b);
+    }
+
+    /// `a - b` modulo 2^16: the difference, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a - b))
+    pub fn sub_wrap_u16(a: u16, b: u16) -> u16 {
+        return (a - b);
+    }
+
+    /// `a * b` modulo 2^16: the product, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a * b))
+    pub fn mul_wrap_u16(a: u16, b: u16) -> u16 {
+        return (a * b);
+    }
+
+    /// `a + b` modulo 2^32: the sum, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a + b))
+    pub fn add_wrap_u32(a: u32, b: u32) -> u32 {
+        return (a + b);
+    }
+
+    /// `a - b` modulo 2^32: the difference, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a - b))
+    pub fn sub_wrap_u32(a: u32, b: u32) -> u32 {
+        return (a - b);
+    }
+
+    /// `a * b` modulo 2^32: the product, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a * b))
+    pub fn mul_wrap_u32(a: u32, b: u32) -> u32 {
+        return (a * b);
+    }
+
+    /// `a + b` modulo 2^64: the sum, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a + b))
+    pub fn add_wrap_u64(a: u64, b: u64) -> u64 {
+        return (a + b);
+    }
+
+    /// `a - b` modulo 2^64: the difference, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a - b))
+    pub fn sub_wrap_u64(a: u64, b: u64) -> u64 {
+        return (a - b);
+    }
+
+    /// `a * b` modulo 2^64: the product, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a * b))
+    pub fn mul_wrap_u64(a: u64, b: u64) -> u64 {
+        return (a * b);
+    }
+
+    /// `a + b` modulo 2^32 or 2^64 (the target's `usize` width): the sum, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a + b))
+    pub fn add_wrap_usize(a: usize, b: usize) -> usize {
+        return (a + b);
+    }
+
+    /// `a - b` modulo 2^32 or 2^64 (the target's `usize` width): the difference, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a - b))
+    pub fn sub_wrap_usize(a: usize, b: usize) -> usize {
+        return (a - b);
+    }
+
+    /// `a * b` modulo 2^32 or 2^64 (the target's `usize` width): the product, wrapped. Never traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (a * b))
+    pub fn mul_wrap_usize(a: usize, b: usize) -> usize {
+        return (a * b);
+    }
+
+    /// `a + b` wrapped to `i8` (two's complement, modulo 2^8). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i8, (bit_cast(u8, a) + bit_cast(u8, b))))
+    pub fn add_wrap_i8(a: i8, b: i8) -> i8 {
+        return bit_cast(i8, (bit_cast(u8, a) + bit_cast(u8, b)));
+    }
+
+    /// `a - b` wrapped to `i8` (two's complement, modulo 2^8). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i8, (bit_cast(u8, a) - bit_cast(u8, b))))
+    pub fn sub_wrap_i8(a: i8, b: i8) -> i8 {
+        return bit_cast(i8, (bit_cast(u8, a) - bit_cast(u8, b)));
+    }
+
+    /// `a * b` wrapped to `i8` (two's complement, modulo 2^8). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i8, (bit_cast(u8, a) * bit_cast(u8, b))))
+    pub fn mul_wrap_i8(a: i8, b: i8) -> i8 {
+        return bit_cast(i8, (bit_cast(u8, a) * bit_cast(u8, b)));
+    }
+
+    /// `a + b` wrapped to `i16` (two's complement, modulo 2^16). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i16, (bit_cast(u16, a) + bit_cast(u16, b))))
+    pub fn add_wrap_i16(a: i16, b: i16) -> i16 {
+        return bit_cast(i16, (bit_cast(u16, a) + bit_cast(u16, b)));
+    }
+
+    /// `a - b` wrapped to `i16` (two's complement, modulo 2^16). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i16, (bit_cast(u16, a) - bit_cast(u16, b))))
+    pub fn sub_wrap_i16(a: i16, b: i16) -> i16 {
+        return bit_cast(i16, (bit_cast(u16, a) - bit_cast(u16, b)));
+    }
+
+    /// `a * b` wrapped to `i16` (two's complement, modulo 2^16). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i16, (bit_cast(u16, a) * bit_cast(u16, b))))
+    pub fn mul_wrap_i16(a: i16, b: i16) -> i16 {
+        return bit_cast(i16, (bit_cast(u16, a) * bit_cast(u16, b)));
+    }
+
+    /// `a + b` wrapped to `i32` (two's complement, modulo 2^32). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i32, (bit_cast(u32, a) + bit_cast(u32, b))))
+    pub fn add_wrap_i32(a: i32, b: i32) -> i32 {
+        return bit_cast(i32, (bit_cast(u32, a) + bit_cast(u32, b)));
+    }
+
+    /// `a - b` wrapped to `i32` (two's complement, modulo 2^32). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i32, (bit_cast(u32, a) - bit_cast(u32, b))))
+    pub fn sub_wrap_i32(a: i32, b: i32) -> i32 {
+        return bit_cast(i32, (bit_cast(u32, a) - bit_cast(u32, b)));
+    }
+
+    /// `a * b` wrapped to `i32` (two's complement, modulo 2^32). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i32, (bit_cast(u32, a) * bit_cast(u32, b))))
+    pub fn mul_wrap_i32(a: i32, b: i32) -> i32 {
+        return bit_cast(i32, (bit_cast(u32, a) * bit_cast(u32, b)));
+    }
+
+    /// `a + b` wrapped to `i64` (two's complement, modulo 2^64). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i64, (bit_cast(u64, a) + bit_cast(u64, b))))
+    pub fn add_wrap_i64(a: i64, b: i64) -> i64 {
+        return bit_cast(i64, (bit_cast(u64, a) + bit_cast(u64, b)));
+    }
+
+    /// `a - b` wrapped to `i64` (two's complement, modulo 2^64). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i64, (bit_cast(u64, a) - bit_cast(u64, b))))
+    pub fn sub_wrap_i64(a: i64, b: i64) -> i64 {
+        return bit_cast(i64, (bit_cast(u64, a) - bit_cast(u64, b)));
+    }
+
+    /// `a * b` wrapped to `i64` (two's complement, modulo 2^64). Never
+    /// traps.
+    @overflow(wrap)
+    @verify(V3)
+    @panics(never)
+    @ensures(result == bit_cast(i64, (bit_cast(u64, a) * bit_cast(u64, b))))
+    pub fn mul_wrap_i64(a: i64, b: i64) -> i64 {
+        return bit_cast(i64, (bit_cast(u64, a) * bit_cast(u64, b)));
     }
 
     // Bounded-generic helpers built on the prelude `Ord` trait. These work
@@ -3364,7 +3626,10 @@ mod crypto {
     }
 
     /// Process the 64-byte block at `src[off..off + 64]` (FIPS 180-4
-    /// §6.2.2).
+    /// §6.2.2). The rounds add modulo 2^32, so the function wraps (RFC
+    /// 0033); its index arithmetic stays far below `usize`'s range
+    /// (`t < 80`, `off + 64 <= n`).
+    @overflow(wrap)
     fn compress(ctx: mref(Sha256), src: rawm(u8), off: usize) -> void {
         let h: rawm(u32) = (deref(ctx)).state.data;
         let k: rawm(u32) = (deref(ctx)).sched.data;
@@ -5831,7 +6096,7 @@ mod vec {
     pub fn try_reserve[T](v: mref(Vec[T]), extra: usize) -> res(usize, AllocError) {
         let cur: usize = (deref(v)).len;
         let cap_v: usize = (deref(v)).cap;
-        let max: usize = (cast(usize, 0) - cast(usize, 1));
+        let max: usize = (~cast(usize, 0));
         if (extra > (max - cur)) {
             return err(AllocError_CapacityOverflow);
         }
@@ -8177,7 +8442,7 @@ mod str {
     @terminates
     pub fn push_u64(s: mref(Str), n: u64) -> void {
         // Digits least significant first, then reverse them in place.
-        // Only constant divisors, so the generated C has no trap.
+        // Only constant divisors, so the generated C has no division check.
         let start: usize = (deref(s)).data.len;
         let rest: u64 = n;
         push_byte(s, (cast(u8, 48) + cast(u8, (rest % cast(u64, 10)))));
@@ -8206,10 +8471,10 @@ mod str {
     pub fn push_i64(s: mref(Str), n: i64) -> void {
         if (n < cast(i64, 0)) {
             push_byte(s, cast(u8, 45));   // '-'
-            // |n| in unsigned (wrapping) arithmetic: 0 - n as a u64 is
-            // exact for every negative n, the minimum included, where
-            // negating n itself would overflow.
-            push_u64(s, (cast(u64, 0) - cast(u64, n)));
+            // |n| in wrapping unsigned arithmetic (RFC 0033): 0 - n as a
+            // u64 is exact for every negative n, the minimum included,
+            // where negating n itself would overflow.
+            push_u64(s, math::sub_wrap_u64(cast(u64, 0), cast(u64, n)));
         } else {
             push_u64(s, cast(u64, n));
         }

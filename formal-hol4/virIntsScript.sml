@@ -71,11 +71,18 @@ Datatype:
   ires = IOk int | ITrap
 End
 
-(* A signed result traps when it doesn't fit; an unsigned one wraps. *)
+(* A signed result traps when it doesn't fit; an unsigned one wraps. This
+   is <<'s rule (and, where it can't matter, / and %'s). *)
 Definition fit_def:
   fit w t z =
     if t.signed then (if in_range w t z then IOk z else ITrap)
     else IOk (wrap w t z)
+End
+
+(* An exact result traps when it doesn't fit, signed or unsigned: the rule
+   of + - * (for unsigned types since 1.6, RFC 0033). *)
+Definition checked_def:
+  checked w t z = if in_range w t z then IOk z else ITrap
 End
 
 Datatype:
@@ -90,15 +97,17 @@ Datatype:
   cmp_op = Eq | Ne | Lt | Le | Gt | Ge
 End
 
-(* + - * / % at type t. Signed + - * trap on overflow; unsigned ones wrap;
-   / and % trap on a zero divisor and, signed, on MIN / -1 and MIN % -1.
+(* + - * / % at type t. + - * trap when the exact result doesn't fit,
+   signed or unsigned (unsigned since 1.6, RFC 0033: a result below 0
+   doesn't fit either); / and % trap on a zero divisor and, signed, on
+   MIN / -1 and MIN % -1.
    Division truncates toward zero, as in C (quot / rem). *)
 Definition arith_def:
   arith w op x y t =
     case op of
-      Add => fit w t (x + y)
-    | Sub => fit w t (x - y)
-    | Mul => fit w t (x * y)
+      Add => checked w t (x + y)
+    | Sub => checked w t (x - y)
+    | Mul => checked w t (x * y)
     | _ =>
         if y = 0 \/ (t.signed /\ x = min_of w t /\ y = -1) then ITrap
         else fit w t (if op = Div then x quot y else x rem y)
@@ -125,11 +134,12 @@ Definition bit_def:
         else fit w t (x * &(2 ** Num y))
 End
 
-(* Negation: signed traps at MIN, unsigned wraps. *)
+(* Negation: signed traps at MIN; unsigned is 0 - x, which traps unless x
+   is 0 (since 1.6, RFC 0033). *)
 Definition neg_def:
   neg w x t =
     if t.signed then (if x = min_of w t then ITrap else IOk (-x))
-    else IOk (wrap w t (-x))
+    else (if x = 0 then IOk 0 else ITrap)
 End
 
 (* ~x: exact for signed values (-x - 1); max - x for unsigned ones. *)
@@ -207,19 +217,24 @@ Proof
   rw[fit_def] >> gvs[] >> irule wrap_in_range >> simp[]
 QED
 
+Theorem checked_in_range:
+  checked w t z = IOk r ==> in_range w t r
+Proof
+  strip_tac >> Cases_on `in_range w t z` >> gvs[checked_def]
+QED
+
 Theorem arith_in_range:
   wf_width w /\ wf_ity t /\ arith w op x y t = IOk r ==> in_range w t r
 Proof
-  Cases_on `op` >> rw[arith_def] >> metis_tac[fit_in_range]
+  Cases_on `op` >> rw[arith_def] >> metis_tac[fit_in_range, checked_in_range]
 QED
 
 Theorem neg_in_range:
   wf_width w /\ wf_ity t /\ in_range w t x /\ neg w x t = IOk r ==>
   in_range w t r
 Proof
-  rw[neg_def] >> gvs[]
-  >- (gvs[in_range_def, min_of_def, max_of_def] >> intLib.ARITH_TAC) >>
-  irule wrap_in_range >> simp[]
+  rw[neg_def] >> gvs[] >>
+  gvs[in_range_def, min_of_def, max_of_def] >> intLib.ARITH_TAC
 QED
 
 Theorem bitnot_in_range:
@@ -304,7 +319,11 @@ Theorem eval_rs_examples:
   arith 64 Div (-7) 2 <| bits := 8; signed := T; size := F |> = IOk (-3) /\
   arith 64 Div (-128) (-1) <| bits := 8; signed := T; size := F |> = ITrap /\
   arith 64 Rem 1 0 <| bits := 8; signed := T; size := F |> = ITrap /\
-  arith 64 Mul 100 3 <| bits := 8; signed := F; size := F |> = IOk 44 /\
+  arith 64 Mul 100 3 <| bits := 8; signed := F; size := F |> = ITrap /\
+  arith 64 Mul 85 3 <| bits := 8; signed := F; size := F |> = IOk 255 /\
+  arith 64 Sub 2 3 <| bits := 64; signed := F; size := T |> = ITrap /\
+  neg 64 5 <| bits := 8; signed := F; size := F |> = ITrap /\
+  neg 64 0 <| bits := 8; signed := F; size := F |> = IOk 0 /\
   arith 64 Add 2147483647 1 <| bits := 32; signed := T; size := F |> = ITrap /\
   bit 64 Shr (-8) 1 <| bits := 8; signed := T; size := F |> = IOk (-4) /\
   bit 64 Shl 64 1 <| bits := 8; signed := T; size := F |> = ITrap /\

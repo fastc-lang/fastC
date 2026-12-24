@@ -214,6 +214,9 @@ fn win(start: u32) -> Win {
     return Win { next: start, bits: 0 };
 }
 
+// Sequence numbers are modulo 2^32: the window arithmetic wraps on
+// purpose (RFC 0033).
+@overflow(wrap)
 @ensures((result >= -2) && (result <= 1))
 fn offer(w: mref(Win), seq: u32) -> i32 {
     let d = seq - deref(w).next;
@@ -363,7 +366,8 @@ fn two() -> u8 {
     vec::clear(addrm(v));
     vec::push(addrm(v), 5);
     let b = vec::get(addr(v), 0);
-    return a + b;
+    // Elements are not modelled, so a sum of two could overflow `u8`.
+    return a ^ b;
 }
 
 fn after_pop() -> u8 {
@@ -411,4 +415,44 @@ fn main() -> i32 {
         "{:?}",
         site("after_unknown_call").status
     );
+}
+
+/// Arithmetic in a loop condition (`while (i + 1) < n`): the C checks it
+/// at the head of every iteration, so it is a goal there, on entry and at
+/// every back edge (#403). Proven, it leaves no check behind; a condition
+/// that can overflow on a later iteration is not proven.
+#[test]
+fn checks_in_a_loop_condition_are_goals_at_every_head() {
+    if !z3() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = r#"
+@ensures(result >= 0)
+fn pairs(v: ref(Vec[u64])) -> i64 {
+    let n: usize = vec::len(v);
+    let i: usize = 0;
+    @invariant(i <= n)
+    while (i + 1) < n {
+        i += 2;
+    }
+    return cast(i64, i);
+}
+
+fn doubles(n: usize) -> usize {
+    let i: usize = 0;
+    while (i * cast(usize, 2)) < n {
+        i += 1;
+    }
+    return i;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+"#;
+    let r = report(src);
+    assert_all_proven(&r, "pairs");
+    // `i * 2 < n` holds, yet `(i + 1) * 2` can overflow on the next round.
+    assert_some_unproven(&r, "doubles");
 }

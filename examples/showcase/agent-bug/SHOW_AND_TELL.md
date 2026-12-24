@@ -16,15 +16,15 @@ fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32 {
 }
 ```
 
-No capability parameter, so `caps.json` shows it can't do I/O. The contracts promise the payload `[offset, result)` is inside the buffer. The prover disagrees:
+No capability parameter, so `caps.json` shows it can't do I/O. The contracts promise the payload `[offset, result)` is inside the buffer. At V3 the prover refuses it:
 
 ```text
-PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=1 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
+PO-e384ec5f07 fn `payload_end` overflow `offset + len`: runtime (it may fire on some path that reaches it (for example buf_len=1 len=4294967295 offset=1), so it stays in)
 ```
 
-`1 + 4294967295` wraps to `0` and passes the bounds check. The same C compiles cleanly under `-Wall -Wextra -Werror`; on that input it segfaults, and ASan reports `heap-buffer-overflow ... READ of size 4294967295`.
+`1 + 4294967295` doesn't fit a `u32`. In fastC (since 1.6) the `+` traps instead of wrapping; in C it wraps to `0` and passes the bounds check. The same C compiles cleanly under `-Wall -Wextra -Werror`; on that input it segfaults, and ASan reports `heap-buffer-overflow ... READ of size 4294967295`.
 
-The suggested `@requires` is Z3-verified, but would push the check onto callers reading `len` off the wire. Fix the body instead:
+A `@requires` bounding `len` would push the check onto callers reading `len` off the wire. Fix the body instead:
 
 ```fastc
     if (len > (buf_len - offset)) {
@@ -53,4 +53,4 @@ examples/showcase/agent-bug/reproduce.sh
 
 Write-up with verbatim outputs: [examples/showcase/agent-bug](https://github.com/fastc-lang/fastC/tree/showcase/agent-bug-demo/examples/showcase/agent-bug).
 
-**Status:** this uses 1.x verification features (`fastc prove`, counterexamples, verified suggestions, V3), in review and landing after 1.0: [milestones](https://github.com/fastc-lang/fastC/milestones).
+**Status:** this uses 1.x verification features (`fastc prove`, counterexamples, V3) and, since 1.6, checked unsigned arithmetic (RFC 0033): [milestones](https://github.com/fastc-lang/fastC/milestones).

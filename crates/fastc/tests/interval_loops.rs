@@ -171,6 +171,8 @@ fn past(n: i32) -> i32 {
     return i;
 }
 
+// `i - 1` wraps here (RFC 0033), so `j < n` is a near miss.
+@overflow(wrap)
 fn down(n: usize) -> usize {
     let i: usize = n;
     while (i > cast(usize, 1)) {

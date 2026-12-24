@@ -33,12 +33,13 @@
 //! read them.
 //!
 //! The formal semantics has no slice elements, no quantifiers (RFC 0012),
-//! no floats (RFC 0020) and no calls inlined into contracts (RFC 0023)
-//! yet, and doesn't relate an enum's tag (RFC 0011, a `u32` in VIR) to the
-//! enum. A function that reads or writes elements, has a quantifier, a
-//! float or an inlined call in a clause, models a tag (`match`, `is`, a
-//! constructor, a value of an enum with payloads), or calls such a
-//! function, is in [`beyond_the_semantics`]
+//! no floats (RFC 0020), no calls inlined into contracts (RFC 0023) and
+//! no wrapping operations (RFC 0033) yet, and doesn't relate an enum's
+//! tag (RFC 0011, a `u32` in VIR) to the enum. A function that reads or
+//! writes elements, has a quantifier, a float, a wrapping operation or an
+//! inlined call in a clause, models a tag (`match`, `is`, a constructor,
+//! a value of an enum with payloads), or calls such a function, is in
+//! [`beyond_the_semantics`]
 //! and written with no clauses, body or facts: it must not be run. In the
 //! other functions the elements are invisible (never read), so their
 //! parameters, copies and havocs are left out.
@@ -89,9 +90,9 @@ pub fn beyond_the_semantics(fns: &[Function]) -> BTreeSet<String> {
     }
 }
 
-/// An element read or write, a quantifier, a float (RFC 0020) or a call
-/// inlined into a contract (RFC 0023), in `e`: something the formal
-/// semantics doesn't have.
+/// An element read or write, a quantifier, a float (RFC 0020), a call
+/// inlined into a contract (RFC 0023) or a wrapping operation (RFC 0033),
+/// in `e`: something the formal semantics doesn't have.
 fn has_elements(e: &Expr) -> bool {
     let mut found = false;
     super::walk(e, &mut |x| {
@@ -106,6 +107,7 @@ fn has_elements(e: &Expr) -> bool {
                 | Expr::Let { .. }
                 | Expr::Ite { .. }
                 | Expr::Guard { .. }
+                | Expr::Wrap(..)
         ) || matches!(x.ty(), Ty::Elems(_) | Ty::Float(_));
     });
     found
@@ -475,7 +477,11 @@ fn expr(out: &mut String, e: &Expr) {
             int_ty(out, *t);
             out.push(')');
         }
-        Expr::Arith(op, a, b, t) => {
+        Expr::Arith(op, a, b, t) | Expr::Wrap(op, a, b, t) => {
+            if matches!(e, Expr::Wrap(..)) {
+                // Never run: a function with one is beyond the semantics.
+                out.push_str("(wrap ");
+            }
             let op = match op {
                 ArithOp::Add => "add",
                 ArithOp::Sub => "sub",
@@ -490,6 +496,9 @@ fn expr(out: &mut String, e: &Expr) {
             out.push(' ');
             int_ty(out, *t);
             out.push(')');
+            if matches!(e, Expr::Wrap(..)) {
+                out.push(')');
+            }
         }
         Expr::Cmp(op, a, b) => {
             let op = match op {

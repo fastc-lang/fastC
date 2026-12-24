@@ -1579,6 +1579,10 @@ fn program(seed: u64) -> Program {
     let n_leaves = 1 + r.below(3);
     let n_callers = 1 + r.below(3);
     let mut fns: Vec<FnInfo> = Vec::new();
+    // Some functions wrap their unsigned arithmetic (`@overflow(wrap)`,
+    // RFC 0033), decided by a stream of their own so the rest of each
+    // program stays what the seed always gave.
+    let mut w = Rng::new(seed ^ 0x0f10_0033);
     for k in 0..(n_leaves + n_callers) {
         let leaf = k < n_leaves;
         let strict = r.pct(60);
@@ -1617,6 +1621,9 @@ fn program(seed: u64) -> Program {
         let ret_opt = ret.is_some() && r.pct(12);
         let name = format!("f{}", k);
         let mut head = String::new();
+        if w.pct(15) {
+            head.push_str("@overflow(wrap)\n");
+        }
 
         // @requires: ranges, sometimes a nonzero or an ordering.
         let mut ranges = Vec::new();
@@ -3713,7 +3720,7 @@ fn evaluator_agrees_with_vir_eval(bin: &std::ffi::OsStr, what: &str, programs: u
     }
     eprintln!(
         "{}: {} runs over {} programs, {} decided by both, {} disagreements; \
-         {} functions with slice elements or quantifiers not run",
+         {} functions with slice elements, quantifiers or wrapping arithmetic not run",
         what,
         runs,
         programs,

@@ -141,6 +141,7 @@ fn_annotation   ::= "@requires" "(" expr ")"
                   | "@terminates"                        (* since 1.6, RFC 0018 *)
                   | "@validator"                         (* since 1.6, RFC 0025 *)
                   | "@export_checked"                     (* since 1.6, RFC 0024 *)
+                  | "@overflow" "(" "wrap" ")"           (* since 1.6, RFC 0033 *)
                   | "@nodiverg"
                   | "@pure"
                   | "@stub"                              (* since 1.6 *)
@@ -618,7 +619,7 @@ Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 ```text
 @requires @ensures @verify @implements @example @assert @invariant
 @noalloc @nodiverg @pure @stub @test @mem @panics @purity @complexity @repr
-@alloc @stack @decreases @terminates @validator @export_checked
+@alloc @stack @decreases @terminates @validator @export_checked @overflow
 ```
 
 ## See Also
