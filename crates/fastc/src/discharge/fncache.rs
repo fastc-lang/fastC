@@ -61,6 +61,9 @@
 //!   memory (RFC 0012, [`crate::vir::Function::pure_callees`]): also a
 //!   property of their bodies, so a callee that starts writing a slice
 //!   re-proves its callers,
+//! - the functions inlined into its specifications (RFC 0023), with their
+//!   definitions: a callee whose body changes re-proves every function
+//!   whose clauses call it,
 //! - whether safety-check obligations (#63, #88) are generated.
 //!
 //! Editing a function therefore re-proves it, and re-proves a caller only
@@ -102,6 +105,9 @@ pub(super) struct Extra<'a> {
     pub assumed: &'a [(String, usize, crate::vir::Expr)],
     /// The callees whose calls keep slice elements (RFC 0012).
     pub pure_callees: &'a [String],
+    /// The callees inlined into its specifications, with their
+    /// definitions (RFC 0023).
+    pub inlined: &'a [String],
     /// Are safety-check obligations generated (#63, #88)?
     pub checks: bool,
 }
@@ -432,8 +438,8 @@ pub(super) fn key(
         .unwrap_or_default();
     let consts = extra.consts_text;
     let assumed = format!(
-        "{:?} pure={:?} checks={}",
-        extra.assumed, extra.pure_callees, extra.checks
+        "{:?} pure={:?} checks={} inlined={:?}",
+        extra.assumed, extra.pure_callees, extra.checks, extra.inlined
     );
 
     let parts = [

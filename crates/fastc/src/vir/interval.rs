@@ -418,6 +418,30 @@ impl An<'_> {
             | Expr::FTest(..)
             | Expr::Bits(..)
             | Expr::FromBits(..) => return Err(Stop::Unprovable),
+            // A call inlined into a contract (RFC 0023).
+            Expr::Let { var, value, body } => {
+                let v = self.eval(value, env, mode)?;
+                let mut inner = env.clone();
+                inner.insert(var.name.clone(), v);
+                self.eval(body, &inner, mode)?
+            }
+            // Decided only when the condition is: the branch it takes.
+            Expr::Ite { cond, then_, else_ } => match boolean(self.eval(cond, env, mode)?)? {
+                (true, false) => self.eval(then_, env, mode)?,
+                (false, true) => self.eval(else_, env, mode)?,
+                _ => return Err(Stop::Unprovable),
+            },
+            // A callee's `@requires`: a goal must show it holds; code that
+            // ran had it hold.
+            Expr::Guard { cond, body } => {
+                match boolean(self.eval(cond, env, mode)?)? {
+                    (true, false) => {}
+                    (false, true) => return Err(Stop::Unreachable),
+                    _ if mode == Mode::Goal => return Err(Stop::Unprovable),
+                    _ => {}
+                }
+                self.eval(body, env, mode)?
+            }
         })
     }
 
@@ -1287,6 +1311,20 @@ impl Mentions {
             Expr::FArith(_, a, b, _) => {
                 self.expr(a);
                 self.expr(b);
+            }
+            Expr::Let { var, value, body } => {
+                self.var(var);
+                self.expr(value);
+                self.expr(body);
+            }
+            Expr::Ite { cond, then_, else_ } => {
+                self.expr(cond);
+                self.expr(then_);
+                self.expr(else_);
+            }
+            Expr::Guard { cond, body } => {
+                self.expr(cond);
+                self.expr(body);
             }
         }
     }

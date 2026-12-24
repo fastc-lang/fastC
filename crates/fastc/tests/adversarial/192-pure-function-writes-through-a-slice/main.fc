@@ -1,0 +1,16 @@
+@purity(pure)
+fn zeroed(s: slice(u8)) -> bool {
+    at(s, 0) = cast(u8, 0);
+    return true;
+}
+
+@requires(s.len > 0)
+@requires(zeroed(s))
+@ensures(result == 0)
+fn first(s: slice(u8)) -> u8 {
+    return at(s, 0);
+}
+
+fn main() -> i32 {
+    return 0;
+}

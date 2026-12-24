@@ -925,7 +925,16 @@ impl Parser<'_> {
 
         self.consume(&Token::Semi, "expected ';'")?;
         let end = self.previous_span().end;
+        Self::return_stmt(value, start, end)
+    }
 
+    /// `return value;` spanning `start..end`: a `return` statement, and
+    /// the body of a predicate (RFC 0023), built in one place.
+    pub(super) fn return_stmt(
+        value: Option<Expr>,
+        start: usize,
+        end: usize,
+    ) -> Result<Stmt, CompileError> {
         Ok(Stmt::Return {
             value,
             span: start..end,

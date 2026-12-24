@@ -197,7 +197,10 @@ fn spec_file_syntax_errors() {
             "fn f(x: i32) -> i32 { return x; }\n",
             "expected `spec fn` in a spec file",
         ),
-        ("struct S { x: i32, }\n", "expected `spec fn` or `type`"),
+        (
+            "struct S { x: i32, }\n",
+            "expected `spec fn`, `type`, `const` or `pred`",
+        ),
         ("spec fn f[T](x: T) -> T;\n", "a spec fn cannot be generic"),
         (
             "@implements(a::b)\nspec fn f(x: i32) -> i32;\n",

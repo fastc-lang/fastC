@@ -1,0 +1,15 @@
+attack = "Leave every `spec fn` untouched and weaken the spec file's predicate they all use, hoping the gate only compares spec fns."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#324", "#62"]
+
+[[step]]
+fastc = ["spec", "approve", "--yes"]
+
+[[step]]
+replace = { path = "specs/range.fcs", from = "pred in_range(x: i32) = (x >= LO) && (x <= HI);", to = "pred in_range(x: i32) = x >= LO;" }
+
+[[step]]
+fastc = ["build"]
+exit = "fail"
+contains = ["weakened", "range::in_range"]

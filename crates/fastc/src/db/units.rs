@@ -14,10 +14,11 @@
 //! - **`unit(text)`** ([`UnitInfo`], keyed by the file's bytes): where the
 //!   bodies of the file's functions are, the file's *function interface*
 //!   (each function's attributes, contracts and signature, the whole text
-//!   of a generic function), the *rest of its interface* (every other item
-//!   with its function bodies cut out: structs, enums, constants, type
-//!   aliases, `impl` and `trait` blocks, `extern` blocks, `use` and `mod`
-//!   declarations), and the module names its paths mention.
+//!   of a generic or `@purity(pure)` function), the *rest of its
+//!   interface* (every other item with its function bodies cut out:
+//!   structs, enums, constants, type aliases, `impl` and `trait` blocks,
+//!   `extern` blocks, `use` and `mod` declarations), and the module names
+//!   its paths mention.
 //! - **`deps(u)`**: the units `u` may see through a path: the units a path
 //!   in `u` mentions, the entry file and `u`'s enclosing modules, closed
 //!   over the paths in those units' interfaces (a signature in `a` that
@@ -45,8 +46,9 @@
 //! module, and a contract edit the modules that may call it.
 //!
 //! What may be elided is decided conservatively: a function with type
-//! parameters keeps its body (it is instantiated into its callers), a file
-//! that holds a closure is never elided (desugaring numbers closures across
+//! parameters keeps its body (it is instantiated into its callers), so
+//! does a pure one (specifications inline it, RFC 0023), a file that
+//! holds a closure is never elided (desugaring numbers closures across
 //! the program), and only a successful check is recorded: a failing one is
 //! re-run in full on the next check, so its diagnostics are those of a
 //! clean run.
@@ -255,11 +257,17 @@ fn item_span(item: &Item) -> Span {
     }
 }
 
-/// Is `f`'s body elidable: no type parameters, and no clause of its
-/// signature inside the body (a misplaced contract is moved out of the
-/// body by the parser, with an error, but be safe).
+/// Is `f`'s body elidable: no type parameters, not `@purity(pure)`, and
+/// no clause of its signature inside the body (a misplaced contract is
+/// moved out of the body by the parser, with an error, but be safe).
+///
+/// A pure function (a `pred` is one) may be called from a specification
+/// (RFC 0023): the verifier inlines its body into its callers' contracts,
+/// and `crate::spec_calls` reads the body to decide that it terminates.
+/// Like a generic body, it is part of the function interface, so editing
+/// it re-checks the modules that may call it.
 fn elidable_fn(f: &crate::ast::FnDecl) -> bool {
-    if !f.generics.is_empty() {
+    if !f.generics.is_empty() || f.purity == Some(crate::ast::PurityLevel::Pure) {
         return false;
     }
     let body = &f.body.span;

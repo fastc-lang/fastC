@@ -334,7 +334,20 @@ pub fn render_fn(
 ) -> String {
     let decl = site.decl;
     let mut s = String::new();
-    let mut sig = fastc::review::signature(decl);
+    // A named predicate (RFC 0023) shows as written.
+    let mut sig = match decl.pred_body() {
+        Some(value) => format!(
+            "pred {}({}) = {}",
+            decl.name,
+            decl.params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, fastc::fmt::type_to_source(&p.ty)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            fastc::fmt::expr_to_source(value)
+        ),
+        None => fastc::review::signature(decl),
+    };
     if decl.is_unsafe {
         sig = format!("unsafe {}", sig);
     }
@@ -365,12 +378,13 @@ pub fn render_fn(
     if let Some(level) = decl.verify {
         let _ = writeln!(s, "\n**verification level:** `@verify({})`", level.as_str());
     }
-    if !decl.annotations.is_empty() {
-        let anns: Vec<String> = decl
-            .annotations
-            .iter()
-            .map(|a| format!("`@{}`", a))
-            .collect();
+    let anns: Vec<String> = decl
+        .annotations
+        .iter()
+        .filter(|a| a.as_str() != fastc::ast::PRED_ANNOTATION)
+        .map(|a| format!("`@{}`", a))
+        .collect();
+    if !anns.is_empty() {
         let _ = writeln!(s, "\n**annotations:** {}", anns.join(", "));
         if decl.is_export_checked() {
             let _ = writeln!(
@@ -814,5 +828,21 @@ mod tests {
         assert!(shown.contains("let k: u8"), "{shown}");
         // `v` is a parameter, not an inferred binding.
         assert!(render_inferred_let(src, "t.fc", &file, &at(1, 22)).is_none());
+    }
+
+    #[test]
+    fn hover_shows_a_predicate_as_written() {
+        // RFC 0023: `pred` is shown as declared, not as the function it is.
+        let src = "/// In range.\npub pred in_range(x: u32, lo: u32) = x >= lo;\n";
+        let file = parse(src, "t.fc").unwrap();
+        let fns = collect_fns(&file.items);
+        let site = fns.iter().find(|s| s.decl.name == "in_range").unwrap();
+        let shown = render_fn(site, "in_range", &ProofView::Unavailable("off"), None);
+        assert!(
+            shown.contains("pub pred in_range(x: u32, lo: u32) = x >= lo"),
+            "{shown}"
+        );
+        assert!(shown.contains("In range."), "{shown}");
+        assert!(!shown.contains("@pred"), "{shown}");
     }
 }

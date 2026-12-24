@@ -278,10 +278,10 @@ impl Layout {
                     | Token::Impl
                     | Token::Opaque,
                 ) => true,
-                // `type Name = ...;` and, in a spec file, `spec fn`
-                // (contextual keywords); a struct field or an enum variant
-                // (RFC 0022). The parser accepts `///` before a name
-                // nowhere else.
+                // `type Name = ...;`, `pred name(...) = e;` (RFC 0023) and,
+                // in a spec file, `spec fn` (contextual keywords); a struct
+                // field or an enum variant (RFC 0022). The parser accepts
+                // `///` before a name nowhere else.
                 Some(Token::Ident(_)) => true,
                 _ => false,
             };

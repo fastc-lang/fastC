@@ -69,6 +69,9 @@ Expr  ::= true | false | k : Ty               (k fits Ty)
                                                 one side)
         | is_nan(e) | is_finite(e) | signbit(e)
         | bits(e) | from_bits(F, e)            (`bit_cast`)
+        | let x = e1 in e2                     (since 1.6, RFC 0023: a call
+        | ite(c, e1, e2)                        in a specification, inlined;
+        | guard(c, e)                           x is bound in e2 only)
 Stmt  ::= x := e                               (`let` or assignment to a local;
                                                 for a slice, its length)
         | d := callee(a1, ..., an)            (d optional; ai may be opaque)
@@ -243,6 +246,72 @@ longer slice is inconclusive.
 The interval tier proves a quantifier only when its range is empty or
 its body has one value for every index in it (and, for a goal, never
 traps); elements are any value of their type.
+
+### Calls in specifications (RFC 0023, since 1.6 (unreleased))
+
+A `@requires`, `@ensures`, `@assert`, `@invariant` or `pred` expression
+may call a *specification function* (`crate::spec_calls`): a
+`@purity(pure)` function that returns a value, takes no writable
+parameter, writes nothing but its locals, has no loop, no `unsafe` and no
+recursion through its body or its clauses, and calls only such
+functions. VIR **inlines** the call (`vir::lower::inline_def`, built
+callees first into `Ctx::inline`):
+
+```text
+f(a1, ..., an)  ~>  let p1 = a1 in ... let pn = an in
+                    guard(req1, ... guard(reqk, body(f)))
+T(let x = e1 in e2) = T(e1) ∧ T(e2)[x := e1]       U likewise
+T(ite(c, a, b))     = T(c) ∧ (c → T(a)) ∧ (¬c → T(b))
+T(guard(c, e))      = T(c) ∧ c ∧ T(e)               (traps unless c)
+```
+
+- **Arguments** are evaluated first, in order, as the C does, so an
+  argument that overflows traps even when the callee never reads it. An
+  argument VIR does not model must be a variable, a field, an address or
+  a literal (it can't trap).
+- **The callee's `@requires`** are guards, in order, when it runs at V1
+  or above (it checks them on entry, and a function a specification
+  calls never loses that check, `discharge/entry.rs`). At V0 the C checks
+  nothing on entry, so there is no guard and nothing is assumed.
+- **The body** is the callee's own VIR, as one expression
+  (`vir::lower::body_expr`): `let` for an assignment (a later `let`
+  shadows), `ite` for an `if` with the rest of the body copied into both
+  branches, the value of the first `return`; entry assumptions and safety
+  checks are dropped (the operations carry their traps). A predicate's
+  body is its expression. A body with an `@assert`, a loop, a call that
+  can't be inlined or more than 4000 nodes, or a callee with a refined
+  parameter, is not inlined: the clause is unmodelled and its runtime
+  check stays.
+- **Every variable of the copy is renamed apart** (`q.in<N>.`), so two
+  calls never share one, and the copy's variables count as bound when
+  quantifier instances are chosen.
+- **The encoding** (`discharge/bv.rs`) is SMT `let` (each side fact of
+  the body is stated under the same `let`) and `ite`, with each branch's
+  side facts guarded by its condition, as for `&&` / `||`. The interval
+  tier evaluates them directly and decides an `ite` only when its
+  condition is known.
+- **Floats** (RFC 0020) in a body are encoded as anywhere else: IEEE 754
+  comparisons (a NaN equals nothing, itself included), `is_nan`,
+  `is_finite`, `signbit` and `bit_cast` exactly, and the traps of an
+  `f64` / `f32` division or a float-to-integer conversion as the call's.
+  The definition of each fresh constant that stands for a computed
+  float's bits is stated under the same `let` as the body. A callee that
+  returns a float is not inlined, nor is float arithmetic inside a
+  quantifier; the interval tier proves nothing that evaluates a float.
+- **A call in code** to a specification function is still a lifted call
+  (with its call-site obligation), and the caller then assumes its result
+  equals the inlined body over the arguments: the call returned, and the
+  callee is a deterministic function of them.
+- **A `pred` as a function** gets one obligation of kind `assert` at its
+  expression: the expression never traps (encoded as `e == e`). Once
+  proven at V2 or V3, lowering emits the expression without its safety
+  checks (a quantifier's index checks included), so no trap is left.
+- **The proof cache** keys a function on the definitions it inlines
+  (`Function::inlined`).
+
+This is exact, so nothing is assumed that the C does not guarantee; see
+RFC 0023 for why inlining rather than an uninterpreted function with the
+callee's `@ensures`.
 
 ### Container lengths (#245, since 1.6 (unreleased))
 
@@ -781,9 +850,10 @@ never disproved), when it contains:
   each branch) is modelled: VIR gives each declaration its own variable.
 - an indirect call, or a call argument of a modelled type that VIR can't
   lower. (A call on the right of `&&` / `||` is modelled since 1.6
-  (unreleased), see above; and (#271) an argument that is a call or a
-  struct literal of a type VIR does not model, `f(str::make())`, is
-  evaluated for its calls and checks, its value unknown.)
+  (unreleased), see above; a call in a specification is inlined, RFC
+  0023; and (#271) an argument that is a call or a struct literal of a
+  type VIR does not model, `f(str::make())`, is evaluated for its calls
+  and checks, its value unknown.)
 - generic functions. They are verified per instantiation, after mono,
   where they currently have no type table entry and stay unmodelled.
 

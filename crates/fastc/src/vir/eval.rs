@@ -761,6 +761,26 @@ impl<'a> Evaluator<'a> {
                 }
                 Value::Bool(answer)
             }
+            // An inlined call (RFC 0023).
+            Expr::Let { var, value, body } => {
+                let v = self.eval(value, env)?;
+                let mut inner = env.clone();
+                inner.insert(var.name.clone(), v);
+                return self.eval(body, &inner);
+            }
+            Expr::Ite { cond, then_, else_ } => {
+                return if self.truth(cond, env)? {
+                    self.eval(then_, env)
+                } else {
+                    self.eval(else_, env)
+                };
+            }
+            Expr::Guard { cond, body } => {
+                if !self.truth(cond, env)? {
+                    return Err(Stop::Trap);
+                }
+                return self.eval(body, env);
+            }
         }))
     }
 

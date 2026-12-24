@@ -98,9 +98,10 @@ Each implementation is `proven` (every `@ensures` proven), `runtime` (some check
 - **`spec fn name(params) -> T;`** with `@requires`, `@ensures`, `@example`, `@panics(never)` and `@verify(V0..V3)` before it. `spec` is a keyword only here, in front of `fn`. Other annotations, generics and a body are errors.
 - **Type aliases**, plain or refined: `type Pos = i32 where self > 0;`.
 - **Opaque types** (since 1.6): `type Store;`, a type the implementation defines in `src/` (see below).
+- **Constants** and **predicates** (since 1.6 (unreleased), RFC 0023): `const MAX_CP: u32 = 0x10FFFF;`, `pred scalar(cp: u32) = ...;`. See [Constants and predicates](#constants-and-predicates).
 - Doc comments and comments.
 
-Nothing else: no `use`, `mod`, `struct`, functions with bodies, constants or `pub`. A spec's types are primitives, pointers, slices, arrays, `opt` / `res` and function types built from them, the prelude's `Vec[T]` and `Str` (since 1.6), and the aliases and opaque types declared in the same file. Naming a type from `src/` is an error.
+Nothing else: no `use`, `mod`, `struct`, functions with bodies or `pub`. A spec's types are primitives, pointers, slices, arrays, `opt` / `res` and function types built from them, the prelude's `Vec[T]` and `Str` (since 1.6), and the aliases and opaque types declared in the same file. Naming a type from `src/` is an error.
 
 `fastc fmt specs/math.fcs` formats a spec file.
 
@@ -185,6 +186,30 @@ fn store_set(s: mref(Table), key: ref(Str), value: ref(Str)) -> bool {
 ```
 
 `is_get` is proven at V3: the verifier models a `ref(Str)` or `ref(Vec[T])` parameter's length and elements (see [Contracts](contracts.md#vectors-and-strings-in-contracts)). For a spec over `slice(u8)`, a caller passes a vector's bytes with `str::as_bytes(addrm(line))` / `vec::as_bytes(addrm(v))` (see [Arrays and slices](arrays-slices.md#slice-views-of-vectors-and-strings)).
+
+### Constants and predicates
+
+*Since 1.6 (unreleased), [#324](https://github.com/fastc-lang/fastC/issues/324).* A spec file can name a value or a condition once and use it in every clause:
+
+<!-- doc-test: spec "text" -->
+```text
+/// The largest code point.
+const MAX_CP: u32 = 0x10FFFF;
+
+/// A Unicode scalar value: not a surrogate.
+pred scalar(cp: u32) = (cp <= MAX_CP) && !in(cp, 0xD800, 0xDFFF);
+pred in(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);
+
+@requires(scalar(cp))
+@ensures(scalar(result))
+spec fn keep(cp: u32) -> u32;
+```
+
+A constant has an integer or `bool` type and a value fastC computes from literals and the file's other constants. A predicate is a `bool` expression over its parameters, the file's constants and predicates, with quantifiers allowed; it can't reach itself, and its parameters can't be refined types. The file is type-checked as a whole first, so a predicate's arguments have its parameters' types.
+
+Both are expanded where a spec uses them: a constant becomes `cast(T, value)`, a predicate call its expression with the arguments in place of the parameters (its quantifier variables renamed apart). The implementation's contract is therefore the expanded clause; nothing from the spec file becomes a function in `src/`.
+
+Constants and predicates are spec items: `specs.lock` approves them (kinds `const` and `pred`), and `fastc spec list` lists them. A change to one is weighed by the specs it changes: if any spec fn of the file is weaker with the new definition (an `@ensures` no longer implied, a `@requires` tightened), the item is `weakened`; otherwise `changed`.
 
 ### Requiring proofs
 
@@ -280,7 +305,7 @@ On its own the lock is a record, not a lock against an agent with write access: 
 
 ## Limitations
 
-- No helper predicates: a spec clause cannot call a function. As everywhere in fastC 1.x, a function call in a contract is a compile error.
+- A spec clause calls only the spec file's own predicates (since 1.6 (unreleased)); it can't call a function from `src/`.
 - Spec files cannot import each other, and their types are not visible from `src/`.
 - No generic specs, and no `@implements` on impl methods.
 - `@implements` in a dependency's modules is bound against the root project's `specs/`.

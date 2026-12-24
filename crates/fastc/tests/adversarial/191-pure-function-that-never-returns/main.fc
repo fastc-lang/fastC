@@ -1,0 +1,18 @@
+@purity(pure)
+fn spin(n: u32) -> bool {
+    let i: u32 = n;
+    while (i >= 0) {
+        i = i + 1;
+    }
+    return false;
+}
+
+@ensures(spin(result))
+fn f(n: u32) -> u32 {
+    return n;
+}
+
+fn main() -> i32 {
+    let r: u32 = f(1);
+    return cast(i32, r) - 1;
+}

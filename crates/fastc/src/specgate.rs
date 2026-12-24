@@ -512,6 +512,10 @@ pub enum ItemKind {
     Fn,
     /// `type`.
     Type,
+    /// Since 1.6 (RFC 0023): `const`.
+    Const,
+    /// Since 1.6 (RFC 0023): `pred name(args) = e;`.
+    Pred,
     /// Since 1.5 (#214): the gate's own settings ([`GatePolicy`]), a
     /// pseudo-item named [`POLICY`].
     Policy,
@@ -523,6 +527,8 @@ impl ItemKind {
         match self {
             ItemKind::Fn => "fn",
             ItemKind::Type => "type",
+            ItemKind::Const => "const",
+            ItemKind::Pred => "pred",
             ItemKind::Policy => "policy",
         }
     }
@@ -666,6 +672,8 @@ impl Lock {
             let kind = match e.kind.as_str() {
                 "fn" => ItemKind::Fn,
                 "type" => ItemKind::Type,
+                "const" => ItemKind::Const,
+                "pred" => ItemKind::Pred,
                 other => return Err(format!("`{}`: unknown kind `{}`", e.name, other)),
             };
             entries.push(LockEntry {
@@ -898,8 +906,10 @@ fn current_items(specs: &SpecSet) -> BTreeMap<String, Current> {
     for sf in &specs.files {
         for item in &sf.file.items {
             let (name, kind) = match item {
+                Item::Fn(f) if f.is_pred() => (&f.name, ItemKind::Pred),
                 Item::Fn(f) => (&f.name, ItemKind::Fn),
                 Item::TypeAlias(a) => (&a.name, ItemKind::Type),
+                Item::Const(c) => (&c.name, ItemKind::Const),
                 _ => continue,
             };
             let full = sf.qualify(name);
@@ -1534,10 +1544,13 @@ fn weakenings(lock: &Lock, e: &LockEntry, specs: &SpecSet, smt: bool) -> Vec<Spe
         smt,
     )
     .into_iter()
-    .filter(|f| f.function == bare)
+    // A constant or a predicate (RFC 0023) is expanded into the specs
+    // that use it: a change to it weakens each spec it weakens.
+    .filter(|f| matches!(e.kind, ItemKind::Const | ItemKind::Pred) || f.function == bare)
     .filter(|f| match e.kind {
         ItemKind::Fn => f.kind != WeakeningKind::RefinementWeakened,
         ItemKind::Type => f.kind == WeakeningKind::RefinementWeakened,
+        ItemKind::Const | ItemKind::Pred => !crate::fault::active("spec-pred-change-unweighed"),
         ItemKind::Policy => false,
     })
     .collect()
@@ -1575,6 +1588,8 @@ pub fn comparable(sf: &SpecFile) -> File {
     for item in &sf.file.items {
         match item {
             Item::TypeAlias(_) => items.push(item.clone()),
+            // Expanded into the spec fns that use them (RFC 0023).
+            Item::Fn(f) if f.is_pred() => {}
             Item::Fn(f) => {
                 let mut f = f.clone();
                 if let Ok(exp) = crate::specfile::expand(sf, &f) {

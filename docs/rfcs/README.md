@@ -39,6 +39,7 @@ An accepted RFC is a decision, not a promise of a date.
 | [0020](0020-ieee-floats.md) | IEEE 754 floats that verification can see: `f32ieee` / `f64ieee`, `is_nan` / `is_finite` / `signbit` / `bit_cast`, floats in the verifier (#322) | draft |
 | [0021](0021-text-types.md) | Text types: `unicode::CodePoint`, UTF-16 / WTF-16 and one-byte strings, UTF-8 and UTF-16 codecs proven when fastC is built (#323) | draft (implemented for 1.6) |
 | [0022](0022-syntax-for-self-hosting.md) | 1.6 syntax for self-hosting: character literals, array literals and constant tables, sub-slices `at(s, lo..hi)`, trailing commas and a 100-column `fmt`, `///` on fields and variants (#292) | draft (implemented for 1.6) |
+| [0023](0023-contract-expressiveness.md) | Contract expressiveness: calls to pure functions in contracts, named predicates `pred`, and constants and predicates in spec files (#324) | draft |
 | [0024](0024-library-boundaries.md) | Library boundaries: `@export_checked` entry points, `mul_hi`, integer `bit_cast`, saturating arithmetic and guaranteed tail calls (`become`) (#325) | draft |
 | [0025](0025-untrusted-types.md) | Untrusted and validated types: `untrusted(T)`, `@validator`, `peer::assume_valid` (#314) | draft |
 | [0026](0026-embedded-tables.md) | Embedded data tables: `embed("name")` from `[embed]` in fastc.toml, hashed in fastc.lock, typed bounded lookups (#319) | draft |

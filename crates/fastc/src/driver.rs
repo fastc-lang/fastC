@@ -558,6 +558,10 @@ fn semantic_checks(ast: &File, source: &str, p10_config: P10Config) -> Result<()
         crate::module_graph::validate(ast, source)
     })?;
 
+    // Calls in specifications (RFC 0023): only to pure functions that
+    // read their arguments and terminate.
+    time_pass("spec_calls", || crate::spec_calls::check(ast, source))?;
+
     time_pass("p10", || {
         let p10_checker = P10Checker::new(p10_config);
         p10_checker.check_and_report(ast, source)

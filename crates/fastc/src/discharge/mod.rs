@@ -1658,6 +1658,16 @@ fn discharge_program_for(
     // nothing, so its clauses are never assumed. Bodies are lowered again
     // with the table, so their calls carry the assumptions.
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
+    // Calls in specifications (RFC 0023) are inlined: the clauses are
+    // lowered again with the inlined callees before the callee `@ensures`
+    // table is built from them.
+    let inlined = inline_table(file, &program, &mut ctx, &level_of);
+    if inlined {
+        for name in &program.order {
+            let lw = program.fns.get_mut(name).expect("collected");
+            lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+        }
+    }
     let table: std::collections::HashMap<String, crate::vir::CalleeEnsures> = program
         .order
         .iter()
@@ -1669,7 +1679,7 @@ fn discharge_program_for(
             crate::vir::lower::callee_ensures(lw.decl, &lw.vir).map(|c| (name.clone(), c))
         })
         .collect();
-    if !table.is_empty() {
+    if !table.is_empty() || inlined {
         ctx.callee_ensures = table;
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
@@ -1785,6 +1795,7 @@ fn discharge_program_for(
                         consts_text: &consts_text,
                         assumed: &lw.vir.assumed,
                         pure_callees: &lw.vir.pure_callees,
+                        inlined: &lw.vir.inlined,
                         checks: with_checks,
                     },
                 );
@@ -2033,6 +2044,35 @@ fn names_for_ranges<'p>(program: &'p Program<'_>) -> Vec<(&'p String, usize)> {
         .collect()
 }
 
+/// Build `ctx.inline` (RFC 0023): every function a specification may call,
+/// as the verifier inlines it, callees first. A function at V1 or above
+/// checks its `@requires` on entry, so the inlined call traps unless they
+/// hold. Whether any function was inlined.
+fn inline_table(
+    file: &File,
+    program: &Program<'_>,
+    ctx: &mut crate::vir::Ctx<'_>,
+    level_of: &dyn Fn(&FnDecl) -> crate::verify::VerifyLevel,
+) -> bool {
+    let order = crate::spec_calls::SpecFns::new(&file.items).inline_order();
+    for name in order {
+        let Some(lw) = program.fns.get(&name) else {
+            continue;
+        };
+        let guarded =
+            level_of(lw.decl).checks_contracts() || crate::fault::active("inline-v0-guarded");
+        match crate::vir::lower::inline_def(lw.decl, &name, lw.types, ctx, guarded) {
+            Ok(def) => {
+                ctx.inline.insert(name, def);
+            }
+            Err(why) => {
+                ctx.inline_why.insert(name, why);
+            }
+        }
+    }
+    !ctx.inline.is_empty()
+}
+
 /// Every function of `file` in VIR as [`discharge_program`] proves it:
 /// lowered with the callee `@ensures` a call may assume (#87) for a
 /// build at `base`. In declaration order, prelude and other `skip`ped
@@ -2052,6 +2092,12 @@ pub fn vir_functions(
     };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
+    if inline_table(file, &program, &mut ctx, &level_of) {
+        for name in &program.order {
+            let lw = program.fns.get_mut(name).expect("collected");
+            lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+        }
+    }
     ctx.callee_ensures = program
         .order
         .iter()

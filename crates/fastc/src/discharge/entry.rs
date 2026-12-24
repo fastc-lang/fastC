@@ -50,6 +50,11 @@ pub fn plan_entry_checks(
         ..Scan::default()
     };
     scan.items(&file.items, &mut Vec::new());
+    // A function a specification calls (RFC 0023) keeps its entry checks:
+    // the call in a clause has no call-site obligation, and the verifier
+    // assumes the callee's `@requires` held once the call returned.
+    let mut spec_called: HashSet<String> = HashSet::new();
+    spec_callees(&file.items, &mut spec_called);
 
     // Indexes for the lookups below: scanning every call and every
     // obligation per `@requires` was quadratic, a third of a second of a
@@ -79,6 +84,9 @@ pub fn plan_entry_checks(
             continue;
         };
         if f.is_main || f.export_checked || scan.values.contains(f.bare.as_str()) {
+            continue;
+        }
+        if spec_called.contains(f.bare.as_str()) {
             continue;
         }
         // Every call naming this function, and nothing that might be
@@ -136,6 +144,26 @@ pub fn plan_entry_checks(
         }
     }
     report.entry_checks_removed.extend(removed);
+}
+
+/// The last segment of every function a specification in `items` calls
+/// (RFC 0023).
+fn spec_callees(items: &[Item], out: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            Item::Fn(f) => {
+                for c in crate::spec_calls::spec_calls(f) {
+                    out.insert(last(&c.callee).to_string());
+                }
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    spec_callees(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Is the call-site obligation of the callee's `@requires[index]` at `call`

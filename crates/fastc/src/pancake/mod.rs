@@ -731,9 +731,16 @@ impl<'a, 'p> FnEmit<'a, 'p> {
             // Element reads/writes and quantifiers come from slices, arrays
             // and contract quantifiers, which `fragment::check` refuses before
             // lowering (non-scalar types; an unsupported expression kind).
-            Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. } => unreachable!(
-                "pancake: slice elements and quantifiers are outside the verified core \
-                 and are rejected by fragment::check"
+            // So do calls inlined into a contract (RFC 0023): the fragment
+            // refuses a call in a clause.
+            Expr::Select { .. }
+            | Expr::Store { .. }
+            | Expr::Quant { .. }
+            | Expr::Let { .. }
+            | Expr::Ite { .. }
+            | Expr::Guard { .. } => unreachable!(
+                "pancake: slice elements, quantifiers and calls in contracts are outside \
+                 the verified core and are rejected by fragment::check"
             ),
             // Floats (RFC 0020) are outside the verified core: Pancake has
             // no floating-point operations, and `fragment::check` refuses
@@ -1088,7 +1095,10 @@ fn reads(e: &Expr, names: &HashSet<String>) -> bool {
         | Expr::FCast(..)
         | Expr::FTest(..)
         | Expr::Bits(..)
-        | Expr::FromBits(..) => true,
+        | Expr::FromBits(..)
+        | Expr::Let { .. }
+        | Expr::Ite { .. }
+        | Expr::Guard { .. } => true,
     }
 }
 

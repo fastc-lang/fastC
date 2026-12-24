@@ -99,6 +99,11 @@ pub fn check_fn(f: &FnDecl, name: &str) -> Result<(), Unsupported> {
     for e in f.requires.iter().chain(&f.ensures) {
         c.expr(e)?;
     }
+    // A predicate's expression is a specification (RFC 0023): as in a
+    // clause, a call in it (which the verifier inlines) is refused.
+    if let Some(e) = f.pred_body() {
+        return c.expr(e);
+    }
     c.in_clause = false;
     c.block(&f.body, &mut scope)
 }

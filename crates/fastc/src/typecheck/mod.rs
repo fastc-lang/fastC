@@ -684,7 +684,14 @@ impl<'a> TypeChecker<'a> {
         let errors_before = self.errors.len();
         let elab_before = self.elab.len();
         if !elided {
-            self.check_block(&fn_decl.body);
+            // A predicate's expression is a clause (RFC 0023). A pure
+            // function (a predicate is one) is never elided: specifications
+            // inline its body (`crate::db::units`).
+            if let Some(value) = fn_decl.pred_body() {
+                self.check_contract(value, contracts::Clause::Pred);
+            } else {
+                self.check_block(&fn_decl.body);
+            }
         }
 
         // References to locals must not outlive them (#207, RFC 0007).

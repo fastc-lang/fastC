@@ -1,0 +1,13 @@
+// RFC 0023: a contract may call only a `@purity(pure)` function.
+fn positive(x: i32) -> bool {
+    return x > 0;
+}
+
+@ensures(positive(result))
+fn one() -> i32 {
+    return 1;
+}
+
+fn main() -> i32 {
+    return one() - 1;
+}

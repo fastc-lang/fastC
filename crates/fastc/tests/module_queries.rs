@@ -464,3 +464,67 @@ fn proofs_with_panics_never_elide_nothing() {
     p.prove_agree();
     assert_eq!(p.prove_agree().0, 0);
 }
+
+const LIMIT: &str = r#"@purity(pure)
+pub fn limit(x: i32) -> i32 {
+    return x + 1;
+}
+
+@requires(x >= 0)
+@requires(x <= 10)
+pub fn small(x: i32) -> i32 {
+    return x * 2;
+}
+"#;
+
+const BOUNDED: &str = r#"@requires(x >= 0)
+@requires(x <= 100)
+@ensures(result < b::limit(x))
+pub fn bounded(x: i32) -> i32 {
+    return x;
+}
+"#;
+
+#[test]
+fn a_pure_function_called_in_a_contract_keeps_its_body() {
+    // RFC 0023: `a`'s `@ensures` calls `b::limit`, so verification
+    // inlines its body. A pure function is never elided and its body is
+    // part of `b`'s interface: an edit to it re-proves `a`, and a check
+    // with `b` from its record still sees the body.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\n\nfn main() -> i32 {\n    return a::bounded(3) % 7;\n}\n",
+        ),
+        ("src/a.fc", BOUNDED),
+        ("src/b.fc", LIMIT),
+    ]);
+    // Checks: `b` from its record keeps `limit`'s body.
+    p.agree();
+    assert_eq!(p.agree().0, 3);
+    p.edit("src/a.fc", "return x;", "return x + 0;");
+    assert_eq!(p.agree().0, 2);
+
+    // Proofs.
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"disproved\": 0,"), "{first}");
+    assert_eq!(p.prove_agree().0, 3);
+
+    // A body edit in `a` only: `b` is proven from its record, and
+    // `limit`'s body is still there to inline.
+    p.edit("src/a.fc", "return x + 0;", "return x;");
+    let (elided, out) = p.prove_agree();
+    assert_eq!(elided, 2);
+    assert!(out.contains("\"disproved\": 0,"), "{out}");
+
+    // `limit`'s body is weakened: `a`'s `@ensures` no longer holds, and
+    // `a` is not proven from its record.
+    p.edit("src/b.fc", "return x + 1;", "return x;");
+    let (_, out) = p.prove_agree();
+    assert!(!out.contains("\"disproved\": 0,"), "{out}");
+    p.agree();
+}

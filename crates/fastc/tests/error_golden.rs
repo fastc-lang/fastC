@@ -427,6 +427,39 @@ fn test_error_purity_prelude_io() {
     );
 }
 
+#[test]
+fn test_error_spec_call_recursive() {
+    // RFC 0023: a contract may call only a function that terminates.
+    test_error_snapshot(
+        "spec_call_recursive",
+        include_str!("errors/spec_call_recursive.fc"),
+    );
+}
+
+#[test]
+fn test_error_spec_call_impure() {
+    // RFC 0023: a contract may call only a `@purity(pure)` function.
+    test_error_snapshot(
+        "spec_call_impure",
+        include_str!("errors/spec_call_impure.fc"),
+    );
+}
+
+#[test]
+fn test_error_spec_call_writes() {
+    // RFC 0023: a function a contract calls only reads its arguments.
+    test_error_snapshot(
+        "spec_call_writes",
+        include_str!("errors/spec_call_writes.fc"),
+    );
+}
+
+#[test]
+fn test_error_pred_annotated() {
+    // RFC 0023: a predicate takes no annotations.
+    test_error_snapshot("pred_annotated", include_str!("errors/pred_annotated.fc"));
+}
+
 /// #173: P10-003 finds an allocator call nested inside `cast(...)`.
 #[test]
 fn test_error_p10_alloc_in_cast() {

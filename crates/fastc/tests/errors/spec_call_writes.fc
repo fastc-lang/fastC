@@ -1,0 +1,16 @@
+// RFC 0023: a function a contract calls only reads its arguments.
+@purity(pure)
+fn clear(s: slice(u8)) -> bool {
+    at(s, 0) = cast(u8, 0);
+    return true;
+}
+
+@requires(s.len > 0)
+@requires(clear(s))
+fn head(s: slice(u8)) -> u8 {
+    return at(s, 0);
+}
+
+fn main() -> i32 {
+    return 0;
+}

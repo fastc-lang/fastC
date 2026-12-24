@@ -41,8 +41,10 @@ A few rules to keep in mind:
 - `@requires` is checked at function entry. `@ensures` is checked at
   every `return` site in the body, including early returns.
 - Clauses are pure boolean expressions over the function's parameters
-  (plus `result` for `@ensures`). No side effects, no calls to user
-  functions, no allocation.
+  (plus `result` for `@ensures`). No side effects and no allocation.
+  Since 1.6 (unreleased) a clause may call a named predicate or a
+  `@purity(pure)` function that only reads its arguments and always
+  returns ([Calls in contracts](#calls-in-contracts)).
 
 The same annotation works on void functions, where `@ensures` can
 constrain global state observable through reference parameters. The
@@ -553,6 +555,79 @@ misleading_contracts = "deny"   # default "warn"
 ```
 
 When an agent sees one of these warnings, it should report it to the person who owns the contract, with the code and the clause. It should not "fix" it by editing the contract on its own: strengthening a contract is a specification change. `fastc mutate` is the complement: it finds bodies the contract does not rule out.
+
+## Calls in contracts
+
+*Since 1.6 (unreleased), [#324](https://github.com/fastc-lang/fastC/issues/324), [RFC 0023](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0023-contract-expressiveness.md).*
+A condition used in many contracts can be named once, as a predicate,
+and called from `@requires`, `@ensures`, `@assert` and `@invariant`:
+
+```fastc
+pred in_range(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);
+pred all_pos(s: slice(i32)) = forall(i in 0..s.len, at(s, i) > 0);
+
+@requires(in_range(cp, 0, 1114111))
+@ensures(in_range(result, 0, 1114111))
+fn keep(cp: u32) -> u32 {
+    return cp;
+}
+
+@requires(all_pos(s))
+@requires(s.len > 0)
+@ensures(result > 0)
+fn first(s: slice(i32)) -> i32 {
+    return at(s, 0);
+}
+```
+
+`pred name(params) = e;` is a `@purity(pure)` function returning `bool`
+whose body is the specification expression `e` (quantifiers allowed, an
+integer literal typed by the operand it meets). Code may call it too.
+
+A contract may also call a `@purity(pure)` function when it
+
+- returns a value, is not generic, `unsafe` or `extern`;
+- only reads its arguments: no `mref`, raw pointer, `own` or function
+  pointer parameter, and no store through an index, a field or a
+  pointer;
+- always returns: no loop, no `unsafe` block, and no recursion, through
+  its body or its own contracts;
+- calls only functions that meet the same rules, by name (a call
+  through a parameter, a local or a `match` binder that holds a function
+  is refused).
+
+Its body may `match` on an enum, use `if let` and `is(e, E_V)`, and build
+variants. The verifier inlines such a body when it reads only tags (arms
+without binders, `is`); one that reads a payload is checked at runtime.
+
+```fastc
+@purity(pure)
+@requires(d != 0)
+fn quot(x: i32, d: i32) -> i32 {
+    if (x < 0) {
+        return 0;
+    }
+    return x / d;
+}
+
+@requires(quot(x, 2) > 3)
+@ensures(result > 7)
+fn big(x: i32) -> i32 {
+    return x;
+}
+```
+
+Any other call is a compile error that names the rule it breaks. At
+runtime the call runs as written, and the callee checks its own
+`@requires` on entry (a function a contract calls never loses that
+check). The verifier inlines the callee's body, so a proof about
+`in_range(cp, 0, 1114111)` is a proof about `(cp >= 0) && (cp <=
+1114111)`; a call that could trap (on the callee's `@requires`, an
+argument that overflows, a division in its body) is never proven not
+to. A callee the verifier can't inline (a refined parameter, a body over
+4000 nodes, a construct VIR does not model) leaves the clause a runtime
+check, with the reason in the report. Calls stay out of refinement
+predicates (`where`) and `ghost let` initializers.
 
 ## Bounded quantifiers
 

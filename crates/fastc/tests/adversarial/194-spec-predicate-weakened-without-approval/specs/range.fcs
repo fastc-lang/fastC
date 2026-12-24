@@ -1,0 +1,7 @@
+const LO: i32 = 0;
+const HI: i32 = 100;
+
+pred in_range(x: i32) = (x >= LO) && (x <= HI);
+
+@ensures(in_range(result))
+spec fn clamp(x: i32) -> i32;

@@ -43,8 +43,8 @@ error messages carry the fix for the common mistakes.
 
 - `@requires(...)` / `@ensures(...)` go on the lines directly above `fn`.
   Inside a contract, `@assert` or `@invariant`, parenthesise every
-  operator (`@ensures(result == ((a + b) + c))`) and call nothing: bind
-  the call first (`let n = vec::len(v);`, then `@invariant(i <= n)`).
+  operator (`@ensures(result == ((a + b) + c))`); call only `pred`s or
+  pure fns, else bind (`let n = vec::len(v);`, `@invariant(i <= n)`).
 - Signatures are explicit: every parameter and return type.
   `fn main() -> i32` returns a value.
 - Bodies are compact: `let n = vec::len(v);`, `let t: i64 = 0;`, `i += 1;`,

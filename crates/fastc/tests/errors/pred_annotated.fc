@@ -1,0 +1,7 @@
+// RFC 0023: a predicate is a bool expression, with no annotations.
+@requires(x > 0)
+pred positive(x: i32) = x > 0;
+
+fn main() -> i32 {
+    return 0;
+}

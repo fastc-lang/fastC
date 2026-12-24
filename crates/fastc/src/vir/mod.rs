@@ -379,6 +379,29 @@ pub enum Expr {
         hi: Box<Expr>,
         body: Box<Expr>,
     },
+    /// `value`, then `body` with `var` bound to it (RFC 0023): an argument
+    /// of a call inlined into a specification, or a local of its callee.
+    /// `var` is bound in `body` only, and its name is unique.
+    Let {
+        var: Var,
+        value: Box<Expr>,
+        body: Box<Expr>,
+    },
+    /// `cond`, then `then_` if it holds and `else_` if not (RFC 0023):
+    /// the branches of an inlined callee. Only the branch taken is
+    /// evaluated, so its traps are known not to happen only under the
+    /// condition that leads to it.
+    Ite {
+        cond: Box<Expr>,
+        then_: Box<Expr>,
+        else_: Box<Expr>,
+    },
+    /// `cond`, which traps unless it holds, then `body` (RFC 0023): an
+    /// inlined callee's `@requires`, checked on entry, or its `@assert`.
+    Guard {
+        cond: Box<Expr>,
+        body: Box<Expr>,
+    },
 }
 
 impl Expr {
@@ -403,6 +426,8 @@ impl Expr {
             | Expr::FromBits(_, t) => Ty::Float(*t),
             Expr::FCast(_, _, to) => *to,
             Expr::Bits(_, t) => Ty::Int(t.bits_ty()),
+            Expr::Let { body, .. } | Expr::Guard { body, .. } => body.ty(),
+            Expr::Ite { then_, .. } => then_.ty(),
         }
     }
 }
@@ -672,6 +697,10 @@ pub struct Function {
     /// The function's `@decreases` measure over its parameters on entry
     /// (#294): always [`MeasureKind::Explicit`].
     pub decreases: Option<Measure>,
+    /// The functions inlined into its specifications (RFC 0023), each with
+    /// its definition, sorted: a property of their bodies, so the
+    /// function proof cache keys on it.
+    pub inlined: Vec<String>,
 }
 
 /// What a call may assume about a callee once it returns (#87): the
@@ -740,10 +769,56 @@ pub const SELF_SYMBOL: &str = "r.self";
 /// `e` with the variable named `name` replaced by `with`. `with` must be
 /// side-effect-free and trap-free (a variable or a constant).
 pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
-    let go = |x: &Expr| Box::new(subst_var(x, name, with));
+    map_vars(e, &VarMap::Subst { name, with })
+}
+
+/// `e` with every variable `x` renamed `<prefix>x` (RFC 0023): a fresh
+/// copy of an inlined callee, every one of whose variables is bound in
+/// it (parameters, locals and quantifier variables).
+pub fn rename_vars(e: &Expr, prefix: &str) -> Expr {
+    map_vars(e, &VarMap::Rename(prefix))
+}
+
+/// What [`map_vars`] does to the variables of an expression.
+enum VarMap<'a> {
+    /// Replace the free occurrences of `name` by `with` ([`subst_var`]).
+    Subst { name: &'a str, with: &'a Expr },
+    /// Rename every variable, binders included ([`rename_vars`]).
+    Rename(&'a str),
+}
+
+impl VarMap<'_> {
+    fn var(&self, v: &Var) -> Option<Expr> {
+        match self {
+            VarMap::Subst { name, with } => (v.name == *name).then(|| (*with).clone()),
+            VarMap::Rename(_) => Some(Expr::Var(self.binder(v))),
+        }
+    }
+
+    /// The variable a quantifier or `Let` binds, as it is in the result.
+    fn binder(&self, v: &Var) -> Var {
+        match self {
+            VarMap::Subst { .. } => v.clone(),
+            VarMap::Rename(prefix) => Var {
+                name: format!("{}{}", prefix, v.name),
+                ty: v.ty,
+            },
+        }
+    }
+
+    /// Does binding `v` hide the variable being replaced from its body?
+    fn shadows(&self, v: &Var) -> bool {
+        matches!(self, VarMap::Subst { name, .. } if v.name == *name)
+    }
+}
+
+/// [`subst_var`] and [`rename_vars`]: one walk over every node, so a new
+/// node is handled by both.
+fn map_vars(e: &Expr, m: &VarMap<'_>) -> Expr {
+    let go = |x: &Expr| Box::new(map_vars(x, m));
     match e {
-        Expr::Var(v) if v.name == name => with.clone(),
-        Expr::Bool(_) | Expr::Int(..) | Expr::Var(_) => e.clone(),
+        Expr::Var(v) => m.var(v).unwrap_or_else(|| e.clone()),
+        Expr::Bool(_) | Expr::Int(..) => e.clone(),
         Expr::Not(a) => Expr::Not(go(a)),
         Expr::Neg(a, t) => Expr::Neg(go(a), *t),
         Expr::Arith(op, a, b, t) => Expr::Arith(*op, go(a), go(b), *t),
@@ -785,9 +860,9 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
             value: go(value),
             elem: *elem,
         },
-        // `var` is bound in the body: an occurrence of `name` there is
-        // the quantifier's own (bound names are unique, so `with` never
-        // mentions it).
+        // `var` is bound in the body: when substituting, an occurrence of
+        // `name` there is the quantifier's own (bound names are unique, so
+        // `with` never mentions it).
         Expr::Quant {
             all,
             var,
@@ -796,16 +871,41 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
             body,
         } => Expr::Quant {
             all: *all,
-            var: var.clone(),
+            var: m.binder(var),
             lo: go(lo),
             hi: go(hi),
-            body: if var.name == name {
+            body: if m.shadows(var) {
                 body.clone()
             } else {
                 go(body)
             },
         },
+        Expr::Let { var, value, body } => Expr::Let {
+            var: m.binder(var),
+            value: go(value),
+            body: if m.shadows(var) {
+                body.clone()
+            } else {
+                go(body)
+            },
+        },
+        Expr::Ite { cond, then_, else_ } => Expr::Ite {
+            cond: go(cond),
+            then_: go(then_),
+            else_: go(else_),
+        },
+        Expr::Guard { cond, body } => Expr::Guard {
+            cond: go(cond),
+            body: go(body),
+        },
     }
+}
+
+/// The number of nodes of `e`.
+pub fn size(e: &Expr) -> usize {
+    let mut n = 0;
+    walk(e, &mut |_| n += 1);
+    n
 }
 
 /// Call `f` on `e` and every sub-expression of it (pre-order).
@@ -854,6 +954,19 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Quant { lo, hi, body, .. } => {
             walk(lo, f);
             walk(hi, f);
+            walk(body, f);
+        }
+        Expr::Let { value, body, .. } => {
+            walk(value, f);
+            walk(body, f);
+        }
+        Expr::Ite { cond, then_, else_ } => {
+            walk(cond, f);
+            walk(then_, f);
+            walk(else_, f);
+        }
+        Expr::Guard { cond, body } => {
+            walk(cond, f);
             walk(body, f);
         }
     }
@@ -907,6 +1020,27 @@ pub struct Ctx<'a> {
     /// mangled name: a call binds the callee's places to the caller's
     /// (#271, `lower::places_of`).
     pub param_types: std::collections::HashMap<String, Vec<crate::ast::TypeExpr>>,
+    /// The functions a call in a specification is inlined to (RFC 0023),
+    /// by mangled name: see [`Inline`].
+    pub inline: std::collections::HashMap<String, Inline>,
+    /// Why each other function a specification may call is not inlined,
+    /// by mangled name, for messages.
+    pub inline_why: std::collections::HashMap<String, String>,
+}
+
+/// A function a specification calls, as the verifier inlines it (RFC
+/// 0023): its modelled parameters, its `@requires` when its entry check
+/// runs (each traps unless it holds, in order), and its body as one
+/// expression over the parameters. Every variable in `guard` and `body`
+/// is a parameter or bound inside them, so a copy with its variables
+/// renamed apart ([`rename_vars`]) can be bound to any arguments.
+#[derive(Debug, Clone)]
+pub struct Inline {
+    pub params: Vec<Param>,
+    /// The `@requires` checked on entry, in order; empty when the callee
+    /// runs at V0 (which checks none).
+    pub guard: Vec<Expr>,
+    pub body: Expr,
 }
 
 /// The types the prelude declares, as far as VIR needs them (#245).
@@ -942,6 +1076,8 @@ impl<'a> Ctx<'a> {
             enums: Default::default(),
             structs: Default::default(),
             param_types: Default::default(),
+            inline: Default::default(),
+            inline_why: Default::default(),
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
         ctx.alias_covered = collect_alias_covered(&file.items);

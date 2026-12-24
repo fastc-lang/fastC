@@ -698,6 +698,13 @@ pub struct Lowerer<'a> {
     /// The places behind reference parameters VIR tracks (#271), by
     /// parameter and field (`None`: the pointee).
     places: HashMap<(String, Option<String>), Var>,
+    /// Lowering a function to inline it into specifications (RFC 0023):
+    /// its calls to other such functions are inlined too, rather than
+    /// lifted.
+    inline_mode: bool,
+    /// The inlined callees, with their definitions, as key text for the
+    /// proof cache (RFC 0023).
+    inlined: std::collections::BTreeSet<String>,
 }
 
 /// Is `ty` a prelude struct with a `len: usize` field (`Vec[T]`,
@@ -1034,6 +1041,134 @@ pub fn lower_function_in(
     types: Option<&FnTypes>,
     ctx: Option<&Ctx<'_>>,
 ) -> Function {
+    lower_function_with(f, name, types, ctx, false).0
+}
+
+/// The most nodes an inlined callee may have (RFC 0023): each `if` in a
+/// body copies what follows it into both branches.
+const MAX_INLINE_SIZE: usize = 4000;
+
+/// `f` as a call in a specification inlines it (RFC 0023, see
+/// [`super::Inline`]), or why it can't be. `guarded`: does `f` check its
+/// `@requires` on entry (it runs at V1 or above; a function a
+/// specification calls never loses its entry checks)? Every function it
+/// calls must already be in `ctx.inline`.
+pub fn inline_def(
+    f: &FnDecl,
+    name: &str,
+    types: Option<&FnTypes>,
+    ctx: &Ctx<'_>,
+    guarded: bool,
+) -> Result<super::Inline, String> {
+    if (0..f.params.len()).any(|i| ctx.param_refinement(name, i).is_some()) {
+        return Err("it has a parameter of a refined type".into());
+    }
+    if f.return_type != TypeExpr::Primitive(ast::PrimitiveType::Bool)
+        && !matches!(Ty::of(&f.return_type), Some(Ty::Int(_)))
+    {
+        return Err("it returns a type VIR does not model".into());
+    }
+    let (func, body) = lower_function_with(f, name, types, Some(ctx), true);
+    let body = body.ok_or("it has no body")??;
+    let guard = if guarded && !crate::fault::active("inline-unguarded") {
+        func.requires
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|why| format!("its @requires is not modelled: {}", why))?
+    } else {
+        Vec::new()
+    };
+    if super::size(&body) > MAX_INLINE_SIZE {
+        return Err("its body is too large to inline".into());
+    }
+    if body.ty() != func.result.as_ref().map_or(Ty::Bool, |r| r.ty) {
+        return Err("its result type is not modelled".into());
+    }
+    Ok(super::Inline {
+        params: func.params,
+        guard,
+        body,
+    })
+}
+
+/// A modelled body as one expression (RFC 0023): `let`s for assignments,
+/// `ite` for branches (each branch followed by the rest of the body), the
+/// value of the first `return`. Entry assumptions (the `@requires` and
+/// refinements, stated by the guard) and safety checks (whose traps the
+/// operations carry) are dropped; anything else is refused.
+fn body_expr(stmts: &[Stmt], entry: bool, fresh: &mut usize) -> Result<Expr, String> {
+    let Some((first, rest)) = stmts.split_first() else {
+        return Err("it can fall off the end".into());
+    };
+    Ok(match first {
+        Stmt::Return(Some(e)) => e.clone(),
+        Stmt::Return(None) => return Err("it returns no value".into()),
+        Stmt::Assume(_) if entry => return body_expr(rest, true, fresh),
+        // A check VIR states is a trap of the operation it precedes; one
+        // it can't state (or code it leaves out) may trap unseen.
+        Stmt::Check {
+            goal: CheckGoal::Unproven(why),
+            ..
+        } => return Err(format!("it has a check the verifier can't state ({})", why)),
+        Stmt::Check { site, .. } if site.kind == SiteKind::Opaque => {
+            return Err("it has code the verifier leaves out".into());
+        }
+        Stmt::Check { .. } => return body_expr(rest, entry, fresh),
+        Stmt::Assign { var, value } => Expr::Let {
+            var: var.clone(),
+            value: Box::new(value.clone()),
+            body: Box::new(body_expr(rest, false, fresh)?),
+        },
+        Stmt::Eval(e) => {
+            *fresh += 1;
+            Expr::Let {
+                var: Var {
+                    name: format!("q.ev{}", fresh),
+                    ty: e.ty(),
+                },
+                value: Box::new(e.clone()),
+                body: Box::new(body_expr(rest, false, fresh)?),
+            }
+        }
+        Stmt::If { cond, then_, else_ } => {
+            let branch = |b: &[Stmt], fresh: &mut usize| {
+                let mut all = b.to_vec();
+                all.extend_from_slice(rest);
+                body_expr(&all, false, fresh)
+            };
+            Expr::Ite {
+                cond: Box::new(cond.clone()),
+                then_: Box::new(branch(then_, fresh)?),
+                else_: Box::new(branch(else_, fresh)?),
+            }
+        }
+        // A `match` binder or a field read in a body is an unknown value
+        // (RFC 0011): the inlined body would not be a function of its
+        // arguments.
+        Stmt::Call { callee, .. } if callee == "<unknown value>" => {
+            return Err(
+                "it reads a value the verifier does not model (a `match` binder, a field)".into(),
+            );
+        }
+        Stmt::Call { callee, .. } => {
+            return Err(format!("it calls `{}`, which can't be inlined", callee));
+        }
+        Stmt::Assert { .. } => return Err("it has an @assert".into()),
+        Stmt::Loop(_) => return Err("it has a loop".into()),
+        _ => return Err("its body has a statement that can't be inlined".into()),
+    })
+}
+
+/// [`lower_function_in`]; in `inline_mode` (RFC 0023), calls to functions
+/// in `ctx.inline` are inlined in the body too, and the body is also
+/// returned as one expression ([`body_expr`]).
+fn lower_function_with(
+    f: &FnDecl,
+    name: &str,
+    types: Option<&FnTypes>,
+    ctx: Option<&Ctx<'_>>,
+    inline_mode: bool,
+) -> (Function, Option<Result<Expr, String>>) {
     let unmodelled = |why: &str| Function {
         name: name.to_string(),
         params: Vec::new(),
@@ -1056,6 +1191,7 @@ pub fn lower_function_in(
                 d.exprs.iter().map(|_| Err(why.to_string())).collect(),
             ),
         }),
+        inlined: Vec::new(),
     };
     // A monomorphized prelude function has no type table. Its `@requires`
     // over a vector parameter's length (`i < deref(v).len`, RFC 0017) need
@@ -1066,14 +1202,18 @@ pub fn lower_function_in(
         && (!f.params.iter().any(|p| container_view(&p.ty).is_some())
             || crate::fault::active("lower-untyped-requires-off"))
     {
-        return unmodelled("no type information for this function");
+        return (unmodelled("no type information for this function"), None);
     }
     let types = types.unwrap_or(&empty);
     if !f.generics.is_empty() {
-        return unmodelled("generic functions are verified per instantiation");
+        return (
+            unmodelled("generic functions are verified per instantiation"),
+            None,
+        );
     }
 
     let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
+    lw.inline_mode = inline_mode;
     let prelude = ctx.map(|c| &c.prelude);
     lw.lens_stable = lens_stable(f, prelude);
     lw.unstable_lens = unstable_lens(f, prelude, ctx.map(|c| &c.alias_covered));
@@ -1126,7 +1266,7 @@ pub fn lower_function_in(
                     unreachable!()
                 };
                 if !symbols.insert(var.name.clone()) {
-                    return unmodelled("two parameters share an SMT name");
+                    return (unmodelled("two parameters share an SMT name"), None);
                 }
                 params.push(super::Param {
                     source: p.name.clone(),
@@ -1137,7 +1277,7 @@ pub fn lower_function_in(
                 // second parameter at the same position, of type `Ty::Elems`.
                 if let Binding::Slice(_, Some(elems)) | Binding::View(_, Some(elems)) = &b {
                     if !symbols.insert(elems.name.clone()) {
-                        return unmodelled("two parameters share an SMT name");
+                        return (unmodelled("two parameters share an SMT name"), None);
                     }
                     params.push(super::Param {
                         source: p.name.clone(),
@@ -1163,7 +1303,7 @@ pub fn lower_function_in(
             }
             Binding::Val(var) => {
                 if !symbols.insert(var.name.clone()) {
-                    return unmodelled("two parameters share an SMT name");
+                    return (unmodelled("two parameters share an SMT name"), None);
                 }
                 params.push(super::Param {
                     source: p.name.clone(),
@@ -1192,7 +1332,7 @@ pub fn lower_function_in(
                     ty: Ty::Int(IntTy::USIZE),
                 };
                 if !symbols.insert(var.name.clone()) {
-                    return unmodelled("two parameters share an SMT name");
+                    return (unmodelled("two parameters share an SMT name"), None);
                 }
                 params.push(super::Param {
                     source: p.name.clone(),
@@ -1212,7 +1352,7 @@ pub fn lower_function_in(
                     ty: Ty::Int(IntTy::USIZE),
                 };
                 if !symbols.insert(var.name.clone()) {
-                    return unmodelled("two parameters share an SMT name");
+                    return (unmodelled("two parameters share an SMT name"), None);
                 }
                 params.push(super::Param {
                     source: p.name.clone(),
@@ -1253,7 +1393,7 @@ pub fn lower_function_in(
             ty: pl.ty,
         };
         if !symbols.insert(var.name.clone()) {
-            return unmodelled("two parameters share an SMT name");
+            return (unmodelled("two parameters share an SMT name"), None);
         }
         params.push(super::Param {
             source: super::place_source(pname, pl.field.as_deref()),
@@ -1328,23 +1468,52 @@ pub fn lower_function_in(
 
     if untyped {
         let why = "no type information for this function";
-        return Function {
-            requires,
-            ensures: f.ensures.iter().map(|_| Err(why.to_string())).collect(),
-            body: Err(why.to_string()),
-            params,
-            result,
-            ..unmodelled(why)
-        };
+        return (
+            Function {
+                requires,
+                ensures: f.ensures.iter().map(|_| Err(why.to_string())).collect(),
+                body: Err(why.to_string()),
+                params,
+                result,
+                ..unmodelled(why)
+            },
+            None,
+        );
     }
-    let body = lw.body(f, &param_facts, &requires);
+    // A predicate's expression is a specification (RFC 0023). As a body
+    // it is one goal: it never traps (`e == e` holds exactly when `e`
+    // does not trap), then its value is returned.
+    let pred_value = f.pred_body().map(|e| lw.clause(e, None));
+    let body = match (&pred_value, f.pred_body()) {
+        (Some(Ok(v)), Some(e)) if !inline_mode => {
+            let mut out: Vec<Stmt> = param_facts.iter().cloned().map(Stmt::Assume).collect();
+            out.push(Stmt::Assert {
+                site: Site {
+                    kind: SiteKind::Assert,
+                    span: e.span(),
+                },
+                cond: Expr::Cmp(CmpOp::Eq, Box::new(v.clone()), Box::new(v.clone())),
+            });
+            out.push(Stmt::Return(Some(v.clone())));
+            Ok(out)
+        }
+        (Some(Err(why)), _) if !inline_mode => Err(why.clone()),
+        _ => lw.body(f, &param_facts, &requires),
+    };
+    let inline_body = inline_mode.then(|| match pred_value {
+        Some(v) => v,
+        None => match &body {
+            Ok(stmts) => body_expr(stmts, true, &mut 0),
+            Err(why) => Err(why.clone()),
+        },
+    });
     let abstracted = if body.is_ok() {
         lw.abstracted.take()
     } else {
         None
     };
 
-    Function {
+    let func = Function {
         name: name.to_string(),
         params,
         result,
@@ -1370,7 +1539,9 @@ pub fn lower_function_in(
             .iter()
             .find_map(|p| lw.unstable_lens.get(&p.name).cloned()),
         decreases,
-    }
+        inlined: std::mem::take(&mut lw.inlined).into_iter().collect(),
+    };
+    (func, inline_body)
 }
 
 /// A lowered `@decreases` component must be an integer (#294); the
@@ -2137,6 +2308,8 @@ impl<'a> Lowerer<'a> {
             container_cur: HashMap::new(),
             tags: std::cell::Cell::new(false),
             places: HashMap::new(),
+            inline_mode: false,
+            inlined: Default::default(),
         }
     }
 
@@ -3596,6 +3769,29 @@ impl<'a> Lowerer<'a> {
         if self.lifted.is_none() {
             return Err("calls are not modelled in contract clauses".into());
         }
+        // In a body being inlined into a specification (RFC 0023), a call
+        // to another specification function (`return f(x);`, `let y =
+        // f(x);`) is inlined, as it is inside an expression: a havocked
+        // result would make the body no function of its arguments.
+        if self.inline_mode
+            && let Some(name) = callee_name(callee)
+            && self.lookup(&name).is_none()
+        {
+            let key = name.replace("::", "__");
+            if let Some(def) = self.ctx.and_then(|c| c.inline.get(&key)) {
+                let value = self.inline_call(&name, &key, def, args)?;
+                let var = match dest {
+                    Some(d) if d.ty == value.ty() => d,
+                    Some(_) => return Err("call result type does not match its destination".into()),
+                    None => self.fresh("inl", value.ty()),
+                };
+                self.lifted.as_mut().expect("lifting").push(Stmt::Assign {
+                    var: var.clone(),
+                    value,
+                });
+                return Ok(Some(var));
+            }
+        }
         if self.short_circuit > 0 {
             return Err("a call on the right of `&&` / `||` is not modelled".into());
         }
@@ -3958,6 +4154,23 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        // A specification function (RFC 0023) returned the value of its
+        // body: the same function of the arguments a specification
+        // inlines.
+        if direct
+            && let (Some(d), Some(def)) = (&dest, self.ctx.and_then(|c| c.inline.get(&key)))
+            && let Some(v) = self.instantiate_with(&key, def, &vargs, &elem_args)
+            && v.ty() == d.ty
+        {
+            self.lifted
+                .as_mut()
+                .expect("lifting")
+                .push(Stmt::Assume(Expr::Cmp(
+                    CmpOp::Eq,
+                    Box::new(Expr::Var(d.clone())),
+                    Box::new(v),
+                )));
+        }
         // The callee may have changed a container this function was
         // given, through a mutable route it was passed (#245).
         if !self.container_cur.is_empty() && self.call_may_mutate(args) {
@@ -4114,6 +4327,127 @@ impl<'a> Lowerer<'a> {
             });
         }
         None
+    }
+
+    /// `name(args)`, a call to a function a specification may call, as
+    /// its definition `def` with the arguments bound (RFC 0023): each
+    /// argument is evaluated in order (`let`), the callee's `@requires`
+    /// checked (`guard`), then its body. Every variable of the copy is
+    /// renamed apart, and an argument VIR does not model must be one that
+    /// can't trap.
+    fn inline_call(
+        &mut self,
+        name: &str,
+        key: &str,
+        def: &super::Inline,
+        args: &[ast::Expr],
+    ) -> Result<Expr, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        // `q.` marks the copy's variables as bound (see `vc::quants_for`).
+        let prefix = format!("q.in{}.", id);
+        let mut binds: Vec<(Var, Expr)> = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let params: Vec<&super::Param> = def.params.iter().filter(|p| p.index == i).collect();
+            if params.is_empty() {
+                if !opaque_arg(a) {
+                    return Err(format!(
+                        "an argument of `{}` that VIR does not model could trap",
+                        name
+                    ));
+                }
+                continue;
+            }
+            for p in params {
+                let v = match p.var.ty {
+                    Ty::Elems(_) => self
+                        .tracked_elems(a)
+                        .map(|(_, e)| Expr::Var(e))
+                        .ok_or_else(|| format!("the elements of an argument of `{}`", name))?,
+                    _ => self.arg_value(a)?,
+                };
+                if v.ty() != p.var.ty {
+                    return Err(format!("an argument of `{}` has another type", name));
+                }
+                binds.push((p.var.clone(), v));
+            }
+        }
+        Ok(self.instantiate(key, def, &prefix, binds))
+    }
+
+    /// `def` (named `key`) bound to the values `args` / `elems` a lifted
+    /// call passed (see [`Stmt::Call`]); `None` when one it reads is not
+    /// modelled.
+    fn instantiate_with(
+        &mut self,
+        key: &str,
+        def: &super::Inline,
+        args: &[Option<Expr>],
+        elems: &[Option<Expr>],
+    ) -> Option<Expr> {
+        let mut binds = Vec::new();
+        for p in &def.params {
+            binds.push((
+                p.var.clone(),
+                super::arg_for(&p.var, p.index, args, elems)?.clone(),
+            ));
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let prefix = format!("q.in{}.", id);
+        Some(self.instantiate(key, def, &prefix, binds))
+    }
+
+    /// `def` with its variables renamed by `prefix` and its parameters
+    /// bound to `binds` in order: `let`s, then its guards, then its body.
+    fn instantiate(
+        &mut self,
+        key: &str,
+        def: &super::Inline,
+        prefix: &str,
+        binds: Vec<(Var, Expr)>,
+    ) -> Expr {
+        let fresh = |e: &Expr| super::rename_vars(e, prefix);
+        let mut body = fresh(&def.body);
+        for g in def.guard.iter().rev() {
+            body = Expr::Guard {
+                cond: Box::new(fresh(g)),
+                body: Box::new(body),
+            };
+        }
+        for (var, value) in binds.into_iter().rev() {
+            // The argument copied to where the callee reads it: its traps
+            // then happen only there, or not at all.
+            if crate::fault::active("inline-args-substituted") {
+                body = super::subst_var(&body, &format!("{}{}", prefix, var.name), &value);
+                continue;
+            }
+            body = Expr::Let {
+                var: Var {
+                    name: format!("{}{}", prefix, var.name),
+                    ty: var.ty,
+                },
+                value: Box::new(value),
+                body: Box::new(body),
+            };
+        }
+        self.inlined.insert(format!("{}={:?}", key, def));
+        body
+    }
+
+    /// The value of a call argument as VIR models it: its value, an `opt`
+    /// / `res`'s variant, a slice's or a container's length.
+    fn arg_value(&mut self, a: &ast::Expr) -> Result<Expr, String> {
+        match self.types.get(a) {
+            Some(t) if Ty::of(t).is_some() => self.expr(a),
+            Some(t) if is_tagged(t) => self.tag(a),
+            Some(t) if is_slice(t) => self.slice_len(a),
+            Some(t) if is_ref_container(t, self.ctx.map(|c| &c.prelude)) => self
+                .container_len_of(a)
+                .map(Expr::Var)
+                .ok_or_else(|| "the length of a container argument".to_string()),
+            _ => Err("a call argument is not modelled".into()),
+        }
     }
 
     /// Can evaluating `e` neither change modelled state nor be undefined?
@@ -4418,6 +4752,28 @@ impl<'a> Lowerer<'a> {
                     && callee_name(callee).is_some_and(|c| is_len_reader(&c)) =>
             {
                 Expr::Var(self.view_of(&args[0]).expect("a view").0)
+            }
+            // A call in a specification (RFC 0023), or in a function being
+            // inlined into one: the callee's body, inlined.
+            E::Call { callee, args, .. }
+                if (self.lifted.is_none() || self.inline_mode)
+                    && callee_name(callee).is_some_and(|n| self.lookup(&n).is_none()) =>
+            {
+                let name = callee_name(callee).expect("checked");
+                let key = name.replace("::", "__");
+                match self.ctx.and_then(|c| c.inline.get(&key)) {
+                    Some(def) => self.inline_call(&name, &key, def, args)?,
+                    None if self.lifted.is_some() => {
+                        let v = self.call(e, None)?;
+                        Expr::Var(v.ok_or("call result has no modelled type")?)
+                    }
+                    None => {
+                        return Err(match self.ctx.and_then(|c| c.inline_why.get(&key)) {
+                            Some(why) => format!("`{}` is not inlined: {}", name, why),
+                            None => format!("a call to `{}` is not modelled here", name),
+                        });
+                    }
+                }
             }
             call @ E::Call { .. } => {
                 let v = self.call(call, None)?;
@@ -5399,6 +5755,23 @@ fn free_vars(e: &Expr) -> Vec<String> {
                 go(body, &mut inner);
                 out.extend(inner.into_iter().filter(|n| *n != var.name));
             }
+            // An inlined call (RFC 0023): the `let`-bound variable is not
+            // free in the body.
+            Expr::Let { var, value, body } => {
+                go(value, out);
+                let mut inner = Vec::new();
+                go(body, &mut inner);
+                out.extend(inner.into_iter().filter(|n| *n != var.name));
+            }
+            Expr::Ite { cond, then_, else_ } => {
+                go(cond, out);
+                go(then_, out);
+                go(else_, out);
+            }
+            Expr::Guard { cond, body } => {
+                go(cond, out);
+                go(body, out);
+            }
         }
     }
     go(e, &mut out);
@@ -5759,6 +6132,21 @@ fn strip_parens(e: &ast::Expr) -> &ast::Expr {
 }
 
 /// `f(...)` -> `f`; `m::f(...)` (a field over an ident) -> `m::f`.
+/// An argument VIR does not model that can't trap: a variable, a field
+/// of one, its address, or a literal (RFC 0023).
+fn opaque_arg(a: &ast::Expr) -> bool {
+    match a {
+        ast::Expr::Paren { inner, .. } => opaque_arg(inner),
+        ast::Expr::Ident { .. }
+        | ast::Expr::IntLit { .. }
+        | ast::Expr::BoolLit { .. }
+        | ast::Expr::FloatLit { .. } => true,
+        ast::Expr::Field { base, .. } => opaque_arg(base),
+        ast::Expr::Addr { operand, .. } => opaque_arg(operand),
+        _ => false,
+    }
+}
+
 pub(crate) fn callee_name(callee: &ast::Expr) -> Option<String> {
     match callee {
         ast::Expr::Ident { name, .. } => Some(name.clone()),

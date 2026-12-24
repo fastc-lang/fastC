@@ -7,6 +7,8 @@
 //! ever silently left out of `fastc prove`.
 //!
 //! - **`@assert(e)`**: `e` holds whenever the statement is reached.
+//! - **a predicate's expression** (RFC 0023): it never traps, so its C
+//!   can drop its checks once this is proven.
 //! - **`@invariant(e)`**: two obligations, *entry* (holds when the loop
 //!   is entered) and *preserved* (one iteration from a state satisfying
 //!   every invariant and the condition re-establishes it). The loop head
@@ -65,6 +67,15 @@ pub(super) fn run_fn(
         in_unsafe: false,
     };
     w.block(&f.body);
+    // A predicate's expression (RFC 0023) never traps: an `assert`
+    // obligation at it, whose VIR goal is `e == e`
+    // (`vir::lower::lower_function_with`).
+    if let Some(e) = f.pred_body() {
+        w.points.push(Point::Assert {
+            cond: e.clone(),
+            span: e.span(),
+        });
+    }
     let points = w.points;
     if points.is_empty() {
         return Vec::new();
