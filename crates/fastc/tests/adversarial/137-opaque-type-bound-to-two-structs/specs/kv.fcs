@@ -1,0 +1,5 @@
+type Store;
+
+spec fn put(s: mref(Store), k: u32) -> bool;
+
+spec fn get(s: ref(Store), k: u32) -> u32;

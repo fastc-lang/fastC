@@ -1,0 +1,15 @@
+const LIMITS: arr(u32, 3) = [16, 256, 4096];
+
+fn widen(s: slice(u32)) -> void {
+    if s.len > 0 {
+        at(s, 0) = 1000000;
+    }
+}
+
+fn main() -> i32 {
+    // A constant table is `static const` in C: writing it is undefined.
+    widen(at(LIMITS, 0..3));
+    let p = addrm(at(LIMITS, 1));
+    deref(p) = 0;
+    return 0;
+}

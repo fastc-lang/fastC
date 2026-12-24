@@ -1,0 +1,20 @@
+{
+  "id": "h2_tlv",
+  "base": "h2_tlv",
+  "set": "a",
+  "functions": {
+    "fastc": [
+      "tlv_count"
+    ],
+    "c": [
+      "tlv_count"
+    ],
+    "rust": [
+      "tlv_count"
+    ],
+    "dafny": [
+      "TlvCount"
+    ]
+  },
+  "kani_bound": "every input of up to 16 bytes"
+}

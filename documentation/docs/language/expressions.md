@@ -29,6 +29,7 @@ fn answer() -> i32 {
 | Binary | `0b1010` | `i32` |
 | Octal | `0o17` | `i32` |
 | Float | `2.5`, `2.5e1`, `1e-3` | `f64` |
+| Character (since 1.6) | `'a'`, `'\n'`, `'\u{E9}'` | `i32`, the code point |
 | Boolean | `true`, `false` | `bool` |
 
 With nothing to say otherwise an integer literal is `i32` and a float
@@ -39,8 +40,54 @@ struct field, or the other operand of a binary operator
 literal that does not fit is an error. Elsewhere use `cast`:
 `cast(u64, 0)`. (Inside a contract clause, an integer literal takes the
 type of the other operand, as it always has.) See
-[Compact bodies](compact-bodies.md). There are no character literals; use
-the byte value (`cast(u8, 65)`, or `65` where a `u8` is expected).
+[Compact bodies](compact-bodies.md).
+
+### Character literals
+
+*Since 1.6* ([RFC 0022](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0022-syntax-for-self-hosting.md)).
+A character literal is an integer literal spelled as a character: its
+value is the character's code point (`'a'` is 97, `'€'` is 8364), and it
+is typed like any integer literal, so `'a'` compared with a `u8` is a
+`u8`:
+
+<!-- doc-test: run-stdout -->
+```fastc
+fn is_space(c: u8) -> bool {
+    return (c == ' ') || (c == '\t') || (c == '\n') || (c == '\r');
+}
+
+fn main() -> i32 {
+    let s = bytes("a b");
+    let spaces: i32 = 0;
+    let i: usize = 0;
+    while i < s.len {
+        if is_space(at(s, i)) {
+            spaces += 1;
+        }
+        i += 1;
+    }
+    let e: u32 = '\u{E9}';
+    io::print_i64(cast(i64, spaces));
+    io::put_char(' ');
+    io::print_i64(cast(i64, e));
+    io::put_char('\n');
+    return 0;
+}
+```
+
+```text
+1 233
+```
+
+The escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\"` and
+`\u{...}` with 1 to 6 hex digits, which must name a Unicode scalar value
+(a surrogate such as `\u{D800}` is an error: write `0xD800`). An empty
+literal, two characters and any other escape are errors. A literal whose
+code point does not fit the type is an error too (`'€'` as a `u8`).
+
+`'é'` as a `u8` is 233: the byte a one-byte (Latin-1) string stores, not
+the UTF-8 encoding of `é`, which is two bytes. Compare bytes of UTF-8 text
+with ASCII literals only.
 
 A string literal on its own is not an expression. Wrap it:
 
@@ -49,7 +96,7 @@ A string literal on its own is not an expression. Wrap it:
 - `bytes("text")` is a `slice(u8)` over the bytes, without a NUL.
 
 Both take the escapes `\n` (newline), `\r`, `\t`, `\0`, `\\` and `\"`. Any
-other escape is a compile error (since 1.6 (unreleased); before, `"\xff"` was kept as
+other escape is a compile error (since 1.6; before, `"\xff"` was kept as
 its four characters): there is no `\x`, so build other bytes as values
 (`vec::push(addrm(v), cast(u8, 255))`), and a backslash meant literally,
 as in a regex pattern, is written `\\` (`"a\\.b"`).
@@ -174,6 +221,62 @@ unsafe {
 }
 discard(n);
 discard(f);
+```
+
+## Integer building blocks
+
+Since 1.6 (RFC 0024). Three things that are easy to get wrong
+by hand:
+
+- `mul_hi(a, b)`: the high half of the exact double-width product of two
+  unsigned integers of one type (`u8` to `u64`). `a * b` (which wraps)
+  is the low half, so the two give the full product: a 128-bit product of
+  two `u64` values without a 128-bit type.
+- `bit_cast(T, x)`: the bits of the integer `x` read as the integer type
+  `T` of the same width (`i32` and `u32`, ...), in two's complement.
+  `cast(i32, x)` of a `u32` above `i32`'s maximum is
+  implementation-defined in C; `bit_cast` is exact. A literal `x` takes
+  the type of `T`'s width and the other signedness. The same `bit_cast`
+  reads a float's bits and back: `f64` / `f64ieee` and `u64`, `f32` /
+  `f32ieee` and `u32` (RFC 0020); the types decide which it is.
+- `math::add_sat_<T>(a, b)` and `math::sub_sat_<T>(a, b)` for every
+  fixed-width integer type, and `math::mul_sat_<T>(a, b)` for the
+  unsigned ones: the exact result when it fits, else the nearest bound.
+  Their `@ensures` state the result exactly, so a caller's proofs can use
+  them.
+
+All of them never trap, and `mul_hi` and `bit_cast` can be used in
+contracts; the verifier models them exactly.
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+use io::put_char;
+
+fn show(n: i32) -> void {
+    print_int(n);
+    put_char(10);
+}
+
+fn main() -> i32 {
+    let a: u64 = 18446744073709551615;
+    let hi: u64 = mul_hi(a, 3);           // 2: (2^64 - 1) * 3 = 2 * 2^64 + (2^64 - 3)
+    let lo: u64 = a * 3;                  // 2^64 - 3, wrapped
+    let s: i32 = bit_cast(i32, 4294967295);
+    let total: u32 = math::add_sat_u32(4000000000, 4000000000);
+    show(cast(i32, hi));
+    show(cast(i32, lo % 10));
+    show(s);
+    show(cast(i32, total / 1000000));
+    return 0;
+}
+```
+
+```text
+2
+3
+-1
+4294
 ```
 
 ## Structs, fields and calls

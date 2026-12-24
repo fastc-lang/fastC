@@ -69,6 +69,9 @@ Expr  ::= true | false | k : Ty               (k fits Ty)
                                                 one side)
         | is_nan(e) | is_finite(e) | signbit(e)
         | bits(e) | from_bits(F, e)            (`bit_cast`)
+        | let x = e1 in e2                     (since 1.6, RFC 0023: a call
+        | ite(c, e1, e2)                        in a specification, inlined;
+        | guard(c, e)                           x is bound in e2 only)
 Stmt  ::= x := e                               (`let` or assignment to a local;
                                                 for a slice, its length)
         | d := callee(a1, ..., an)            (d optional; ai may be opaque)
@@ -94,6 +97,9 @@ C     ::= noop(e)                              (the top operation of e: signed
         | 0 <= e < n                           (an index's bounds; n is a
                                                 `usize`: an array's length,
                                                 or a slice's, since 1.4)
+        | lo <= hi <= n                        (a sub-slice `at(s, lo..hi)`'s
+                                                bounds, `sub_range`; all
+                                                `usize`; since 1.6, RFC 0022)
         | unproven(why)                        (a check VIR can't state: never
                                                 proven; also marks, since 1.5,
                                                 an `@assert` or refinement it
@@ -148,6 +154,27 @@ elements are modelled too (see *Slice elements and quantifiers*).
 - `s.len` is read-only (the type checker rejects `s.len = ..` and
   `addrm(s.len)`), and a modelled body never takes an address, so only an
   assignment of the whole slice changes a length VIR tracks.
+
+### Sub-slices (RFC 0022, since 1.6)
+
+`at(s, lo..hi)` of a slice or an array is checked `lo <= hi <= len` at
+run time. VIR states that check as a bounds obligation with the goal
+`sub_range(lo, hi, len)`, encoded `(bvule lo hi) ∧ (bvule hi len)`, when
+it models both bounds (as `usize` values) and knows the length (an
+array's `N`, or a slice named by a parameter, local or constant: the
+same `len N` / `slice s` detail lowering checks before removing the
+check, as for an index). Otherwise the check is listed as one VIR can't
+state, so it is never removed and V3 fails on it. The interval tier proves
+it when `lo`'s largest value is at most `hi`'s smallest and `hi`'s largest
+at most `len`'s smallest.
+
+The sub-slice's length is `hi - lo` (a `usize`; on every path past the
+check `hi >= lo`), so `let w = at(s, lo..hi);` gives `w` that length and a
+sub-slice argument binds the callee's length, and its elements are unknown
+(a fresh array, like any other slice expression's). The reference
+evaluator treats a failing `sub_range` like an index out of range: the
+model is inconclusive. The Pancake backend reports a function with a
+sub-slice as outside its integer core.
 
 ### Slice elements and quantifiers (RFC 0012, since 1.6)
 
@@ -220,7 +247,73 @@ The interval tier proves a quantifier only when its range is empty or
 its body has one value for every index in it (and, for a goal, never
 traps); elements are any value of their type.
 
-### Container lengths (#245, since 1.6 (unreleased))
+### Calls in specifications (RFC 0023, since 1.6)
+
+A `@requires`, `@ensures`, `@assert`, `@invariant` or `pred` expression
+may call a *specification function* (`crate::spec_calls`): a
+`@purity(pure)` function that returns a value, takes no writable
+parameter, writes nothing but its locals, has no loop, no `unsafe` and no
+recursion through its body or its clauses, and calls only such
+functions. VIR **inlines** the call (`vir::lower::inline_def`, built
+callees first into `Ctx::inline`):
+
+```text
+f(a1, ..., an)  ~>  let p1 = a1 in ... let pn = an in
+                    guard(req1, ... guard(reqk, body(f)))
+T(let x = e1 in e2) = T(e1) ∧ T(e2)[x := e1]       U likewise
+T(ite(c, a, b))     = T(c) ∧ (c → T(a)) ∧ (¬c → T(b))
+T(guard(c, e))      = T(c) ∧ c ∧ T(e)               (traps unless c)
+```
+
+- **Arguments** are evaluated first, in order, as the C does, so an
+  argument that overflows traps even when the callee never reads it. An
+  argument VIR does not model must be a variable, a field, an address or
+  a literal (it can't trap).
+- **The callee's `@requires`** are guards, in order, when it runs at V1
+  or above (it checks them on entry, and a function a specification
+  calls never loses that check, `discharge/entry.rs`). At V0 the C checks
+  nothing on entry, so there is no guard and nothing is assumed.
+- **The body** is the callee's own VIR, as one expression
+  (`vir::lower::body_expr`): `let` for an assignment (a later `let`
+  shadows), `ite` for an `if` with the rest of the body copied into both
+  branches, the value of the first `return`; entry assumptions and safety
+  checks are dropped (the operations carry their traps). A predicate's
+  body is its expression. A body with an `@assert`, a loop, a call that
+  can't be inlined or more than 4000 nodes, or a callee with a refined
+  parameter, is not inlined: the clause is unmodelled and its runtime
+  check stays.
+- **Every variable of the copy is renamed apart** (`q.in<N>.`), so two
+  calls never share one, and the copy's variables count as bound when
+  quantifier instances are chosen.
+- **The encoding** (`discharge/bv.rs`) is SMT `let` (each side fact of
+  the body is stated under the same `let`) and `ite`, with each branch's
+  side facts guarded by its condition, as for `&&` / `||`. The interval
+  tier evaluates them directly and decides an `ite` only when its
+  condition is known.
+- **Floats** (RFC 0020) in a body are encoded as anywhere else: IEEE 754
+  comparisons (a NaN equals nothing, itself included), `is_nan`,
+  `is_finite`, `signbit` and `bit_cast` exactly, and the traps of an
+  `f64` / `f32` division or a float-to-integer conversion as the call's.
+  The definition of each fresh constant that stands for a computed
+  float's bits is stated under the same `let` as the body. A callee that
+  returns a float is not inlined, nor is float arithmetic inside a
+  quantifier; the interval tier proves nothing that evaluates a float.
+- **A call in code** to a specification function is still a lifted call
+  (with its call-site obligation), and the caller then assumes its result
+  equals the inlined body over the arguments: the call returned, and the
+  callee is a deterministic function of them.
+- **A `pred` as a function** gets one obligation of kind `assert` at its
+  expression: the expression never traps (encoded as `e == e`). Once
+  proven at V2 or V3, lowering emits the expression without its safety
+  checks (a quantifier's index checks included), so no trap is left.
+- **The proof cache** keys a function on the definitions it inlines
+  (`Function::inlined`).
+
+This is exact, so nothing is assumed that the C does not guarantee; see
+RFC 0023 for why inlining rather than an uninterpreted function with the
+callee's `@ensures`.
+
+### Container lengths (#245, since 1.6)
 
 A parameter `v: ref(Vec[T])` or `v: ref(Deque[T])` is modelled by its
 length, like a slice: a `usize` input (SMT symbol `p.v/len`, named
@@ -251,7 +344,7 @@ an `mref` parameter around, and a `vec::push(w, ..)` between the check
 and the read makes it unprovable. `@ensures` never read a changing
 length.
 
-Since 1.6 (unreleased) a `ref(Vec[T])` whose
+Since 1.6 a `ref(Vec[T])` whose
 element type `T` is a primitive keeps its entry length next to an
 `mref(Vec[U])` or `mref(Deque[U])` of another primitive `U`, or an `mref`
 of a primitive, since neither can reach a `Vec[T]`. When a length is not
@@ -260,7 +353,7 @@ tracked, a call site that needs it says which parameter could change it
 (mref(Vec[u8])) could change it`).
 
 **The no-alias rule** (#286, [RFC 0016](rfcs/0016-no-alias-mref.md),
-since 1.6 (unreleased)). Every call a fastC program makes outside
+since 1.6). Every call a fastC program makes outside
 `unsafe` code passes parameters that don't overlap where one can write,
 so in a function with no `unsafe` code, no other parameter can reach a
 `ref(Vec[T])` parameter's vector. The vector keeps its entry length beside
@@ -285,7 +378,7 @@ its value (#247) and a count returned as an `i64` is proven non-negative.
 (The fact is stated as `len <= ~0 >> 1` at `usize`, which is 2^31 - 1 in
 the 32-bit tier.)
 
-**`mref` vector parameters** (since 1.6 (unreleased)). An `out: mref(Vec[T])`
+**`mref` vector parameters** (since 1.6). An `out: mref(Vec[T])`
 parameter that no other parameter can reach (every other parameter is a
 primitive, a slice, an `opt` of a primitive, or a `ref` to a container of
 another primitive element type), in a function without `unsafe` code that
@@ -299,7 +392,7 @@ offered to callers (it reads a body variable). The address of a field
 through a reference (`addrm(deref(s).items)`) does not leave the body
 unmodelled: it can only reach the referenced value.
 
-**Local vectors** (since 1.6 (unreleased)). A local `let v: Vec[T] =
+**Local vectors** (since 1.6). A local `let v: Vec[T] =
 vec::new(..)` (or `vec::with_capacity`) declared once and otherwise used
 only as `addr(v)` or `addrm(v)` directly in a call's arguments, or as
 `v.len`, has its length tracked: 0 at the `let`; after a call that gets
@@ -313,6 +406,55 @@ so these calls are the only way its length changes. A `main` that pushes
 and then reads what it pushed is proven; a loop that pushes needs an
 `@invariant` relating `v.len` to its counter.
 
+### Vectors and strings (RFC 0017, since 1.6)
+
+A `ref(Vec[T])` or `ref(Str)` parameter is a **view**: a length
+(`p.v/len`, a `usize`; for a `ref(Vec[T])` the same variable as the
+container length above, whose rule decides it past the `@requires`) and, when the elements are integers (`u8` for a
+`Str`), elements (`p.v/elems`, the array above). Counterexamples name
+them like a slice's: `v.len=2 v[0]=0 v[1]=1`.
+
+- `v.len`, `deref(v).len`, `s.len` and `s.data.len` read the length;
+  `at(v, i)` / `at(s, i)` (contract clauses only) read element `i`, with
+  the same bounds as a slice's `at`.
+- `vec::len(v)` and `str::byte_count(s)` of a view are its length, with
+  no call (they have no `@requires` and can't trap), so they are modelled
+  in a loop condition and on the right of `&&` too. `vec::get(v, i)` and
+  `str::byte_at(s, i)` are the call (`vec::get`'s `@requires`, `i <
+  len`, is a call-site obligation; `str::byte_at` traps inside on the
+  same index) and then exactly `select(v/elems, i, v.len)`. The
+  prelude is trusted to do what these one-line bodies say.
+- **On entry** every view parameter, `mref` ones included, is known: a
+  `@requires` over it is lowered, so a call site is an obligation against
+  the caller's view.
+- **Past the `@requires`** a view is kept only when nothing in the
+  function can write the vector (`lower::views_stable`): the function is
+  not `unsafe` and has no `unsafe` block, reassigns and shadows no
+  parameter (a `match` binder included), has no parameter of a writable
+  type (`mref`, `rawm`, a slice, a function pointer, `own`, or a struct
+  or vector by value), and no expression holds a `rawm` (reading
+  `deref(v).data` gives one), directly or in a field or an enum payload
+  of one of the program's own types (the prelude's own their buffers). Every
+  `mref` such a function can make points to its own locals, which never
+  share memory with a parameter (RFC 0008), and fastC has no mutable
+  globals, so a view is never havocked. Since the no-alias rule (#286,
+  RFC 0016) an `mref` parameter that can reach only memory of its own
+  (an `mref` of a primitive, of a vector of integers or of a `Str`) is
+  allowed too: every caller passed it disjoint from the `ref` ones. Its
+  own view still ends at the `@requires`. An `mref` of a struct is not
+  allowed (a field may be a slice into the vector, `vec::as_bytes`), nor
+  is a slice. Otherwise the view is opaque from
+  there on: an `@ensures` over it stays a runtime check, and so does a
+  call site in an unmodelled caller (`entry_expr` gives no view either).
+- A monomorphized generic function has no type table, so its contracts
+  used not to be lowered at all. Its `@requires` over a vector
+  parameter's length (`vec::get`'s `i < deref(v).len`, `copy_range`,
+  `set`, `swap`, `insert_at`, ...) need none, and are lowered on their
+  own, for call sites.
+- A local vector is not a view (#273 tracks some local lengths).
+
+What this trusts beyond the slice rules: that `unsafe` code does not write
+through memory it reached from a `ref` (THREAT_MODEL.md).
 ### Floats (RFC 0020, since 1.6)
 
 A float value is its bits: a 32- or 64-bit bitvector, which the
@@ -351,6 +493,27 @@ The reference evaluator computes floats with Rust's `f32` / `f64`
 operations, which are IEEE 754 with rounding to nearest. The interval
 tier proves nothing that evaluates a float, and the formal semantics has
 no floats: a function with one is outlined there.
+
+### Integer builtins and tail calls (RFC 0024, since 1.6)
+
+Only `bit_cast` adds a construct to the IR:
+
+- `bit_cast(T, x)` between integer types of one width is `BitCast`: the
+  identity on the bitvector, always defined (a `cast` to a signed type
+  must fit), and the bits reinterpreted in `vir::eval`. Between a float
+  and the integer of its bits it is `Bits` / `FromBits` (above).
+- `mul_hi(a, b)` for unsigned `a`, `b` of `N <= 32` bits is
+  `cast(N, (cast(2N, a) * cast(2N, b)) >> N)`: the product fits `2N`
+  bits, so the unsigned `*` never wraps. For 64 bits it is assembled from
+  four `32 x 32 -> 64`-bit partial products and their carries
+  (`vir::lower::mul_hi`), none of which wraps either. So the SMT
+  encoding, the interval tier, the reference evaluator and the formal
+  semantics model it with what they already have.
+- `become f(args)` is lowered exactly as `return f(args)`: a call (with
+  its call-site obligations and assumed `@ensures`) and a `return` of
+  its result. The C reuses the frame; that changes no value VIR models.
+  Since a `become` runs no `@ensures` check, a function that uses one
+  must have its `@ensures` proven (`crate::tailcall::ensures_gate`).
 
 ### `opt` and `res` (#137, since 1.3)
 
@@ -429,7 +592,7 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | `usize` `+ - *` | wraps at the target's width (32 or 64 bits) | wraps, at each width (see *Widths*) |
 | `<<` `>>` (all widths) | **trap** on a count outside `[0, width)` (the width of `usize` is the target's), and signed `<<` on a value that doesn't fit (#149); `u8` / `u16` `<<` wraps; `>>` of a negative value is arithmetic | `bvshl` / `bvashr` / `bvlshr` at the type's width since 1.4 (#163); the count, and a signed `<<` fitting (`(x << n) >> n == x`), are trap facts; lowering must infer the value's type as the checker does |
 | `& \| ^ ~` (all widths) | exact; `u8` / `u16` `~` wraps | `bvand` / `bvor` / `bvxor` / `bvnot` at the type's width since 1.4 (#163); `~` only where lowering infers the operand's type as the checker does |
-| narrowing cast to a signed type | implementation-defined | a literal that fits the target type is that value; in a body (since 1.6 (unreleased), #247) a fresh value that equals the source when it fits the target type and is unknown otherwise (`usize` is compared through 64 bits); in a contract clause (since 1.6 (unreleased)) the value, defined only when it fits: a goal must also show it fits (`@invariant(count <= cast(i64, pos))` holds once `pos` is bounded, and every length is at most `isize::MAX`), and an assumption never relies on the wrapped value |
+| narrowing cast to a signed type | implementation-defined | a literal that fits the target type is that value; in a body (since 1.6, #247) a fresh value that equals the source when it fits the target type and is unknown otherwise (`usize` is compared through 64 bits); in a contract clause (since 1.6) the value, defined only when it fits: a goal must also show it fits (`@invariant(count <= cast(i64, pos))` holds once `pos` is bounded, and every length is at most `isize::MAX`), and an assumption never relies on the wrapped value |
 | cast to an unsigned type | mod 2^N | `extract` / extension |
 | widening cast | exact | sign or zero extension, by source signedness |
 
@@ -461,8 +624,8 @@ overflow and division checks in front of the `if` that implements the
 short circuit, so they ran either way; since v1.0 (#56) they run only
 when the right side does. VIR follows the v1.0 lowering: the right side's
 trap facts and definedness facts are guarded by the left side's value,
-both where they are assumed and where a goal must meet them. Since 1.6
-(unreleased), in a body, a right side that calls a function or has a
+both where they are assumed and where a goal must meet them. Since 1.6,
+in a body, a right side that calls a function or has a
 safety check is lowered as `t := l; if l { <right side>; t := r }` (`if
 !l` for `||`), so its calls and checks run only when C runs them:
 `(i < n) && (vec::get(v, i) == c)` proves the bound, and `(d != 0) &&
@@ -547,7 +710,36 @@ wp(loop, Q)            = ∀ havoc. (facts ∧ I → U(c) ∧ (T(c) →
 - A model of a VC that went through a havoc is a state the invariants
   allow, not necessarily a reachable one: it is reported as inconclusive
   (`runtime`), never as a counterexample.
-- Every proof is about partial correctness; termination is not proven.
+- These proofs are about partial correctness. Termination is proven
+  separately, by measures (#294, below).
+
+### Termination measures (#294, RFC 0018, since 1.6)
+
+A loop carries a measure (`Loop::decreases`): its `@decreases(m1, ...,
+mk)` (`MeasureKind::Explicit`), or, when its condition is `lo < hi` /
+`lo <= hi` (or `hi > lo`, `hi >= lo`, or the first conjunct of an `&&`
+that is one), the gap `MeasureKind::Gap { lo, hi }`. A function carries
+its own `@decreases`, over its parameters (`Function::decreases`). The
+goals, each over a fresh copy `old` of the measure captured where an
+iteration's body starts (or on entry):
+
+```text
+decreases_bound (loop)  ghost old := m at the body's start (m must be defined);
+                        at every back edge: old_1 >= 0 ∧ ... ∧ old_k >= 0
+decreases_step (loop)   old := m at the body's start;
+                        at every back edge: m <lex old
+                        (gap: lo >= lo0 ∧ hi <= hi0 ∧ (lo > lo0 ∨ hi < hi0))
+decreases_call          ghost old := m on entry; at a call into the
+                        function's call-graph cycle: old >= 0 ∧ m'[params := args] <lex old
+```
+
+`<lex` is: the first component that differs is smaller, at its type.
+`break` and `return` lead to `true`; `continue` goes through the step.
+The interval tier does not prove these; Z3 does. A loop's model went
+through the loop's havoc, so it is a counterexample only when running the
+function (`vir::eval::Evaluator::watch`) breaks the measure; see
+`discharge/termination.rs`, which also holds the counted-loop rule that
+proves counted loops without VIR.
 
 ### Refinements (#22)
 
@@ -629,7 +821,7 @@ A body is unmodelled, so its `@ensures` stay runtime checks (inconclusive,
 never disproved), when it contains:
 
 - (until 1.6) a loop (`while`, `for`) whose condition calls a function.
-  Since 1.6 (unreleased) such a loop is lowered as `loop { <condition's
+  Since 1.6 such a loop is lowered as `loop { <condition's
   calls>; if !cond { break } body }`, which is what C runs after the
   invariants hold.
 - `switch`, `defer`, `unsafe` blocks, `break` / `continue` outside a
@@ -638,20 +830,30 @@ never disproved), when it contains:
   1.6.)
 - `addr` / `addrm` of a variable VIR models (an integer, a `bool`, a
   slice, an `opt` / `res`), or of anything other than a variable or a
-  field of one, since locals could alias. Since 1.6 (unreleased) (#245) the address of
+  field of one, since locals could alias. Since 1.6 (#245) the address of
   a variable whose type VIR does not model at all (a `Vec`, a `Str`, a
   struct, an array, a capability) is fine: a pointer to it can only
-  change it, and VIR keeps no variable for it. An enum with payloads (RFC
-  0011) is modelled by its tag, so taking its address is not fine.
+  change it, and VIR keeps no variable for it; so (#271) is the address
+  of memory behind a reference (`addr(deref(s).data)`,
+  `addrm(deref(g))`). An enum with payloads (RFC 0011) is modelled by
+  its tag, so taking its address is not fine. And (#271) `f(addr(x))` /
+  `f(addrm(x))` of a local VIR models is modelled when the address goes
+  straight to a call whose result can hold no reference: the callee
+  can't keep it (escape analysis), so after an `addrm` the call havocs
+  `x`, and nothing else can reach it. Kept in a local (`let p =
+  addrm(x);`) it still makes the body unmodelled.
 - a name declared twice **at different types** (or by an `if let`), or a
   `let` shadowing a parameter at another type. Lowering to C types
   overflow checks through a flat name map, so reuse at another type could
-  change a check's type. Since 1.6 (unreleased) the same name at the same
+  change a check's type. Since 1.6 the same name at the same
   type in two scopes (two `for (let i: usize = ..)` loops, a `let ch` in
   each branch) is modelled: VIR gives each declaration its own variable.
 - an indirect call, or a call argument of a modelled type that VIR can't
   lower. (A call on the right of `&&` / `||` is modelled since 1.6
-  (unreleased), see above.)
+  , see above; a call in a specification is inlined, RFC
+  0023; and (#271) an argument that is a call or a struct literal of a
+  type VIR does not model, `f(str::make())`, is evaluated for its calls
+  and checks, its value unknown.)
 - generic functions. They are verified per instantiation, after mono,
   where they currently have no type table entry and stay unmodelled.
 
@@ -659,9 +861,10 @@ An expression is unmodelled if it uses globals, constants whose value
 fastC doesn't evaluate, float arithmetic or conversions inside a
 quantifier, a float converted to `usize`, `isize`, or any of the integer
 cases the table above marks *not modelled*. A struct field read in a body
-(`deref(w).next`, `p.x`) is, since 1.6 (unreleased), a fresh unknown
-value of the field's type each time it is read: fields are not tracked,
-but the body around the read is modelled. In a contract clause a struct
+(`deref(w).next`, `p.x`) is, since 1.6, a fresh unknown
+value of the field's type each time it is read, unless it is a place
+behind a reference parameter (#271, below): then it is that place's
+variable. In a contract clause a struct
 field (other than a slice's or a container's `.len`) is still not
 modelled. A struct literal returned or bound (`return Win { next: s,
 bits: 0 };`) is evaluated field by field for its calls and checks.
@@ -671,6 +874,56 @@ Stores through a pointer, a field or an index (`deref(p) = ..`,
 modelled variable (VIR's variables are scalars and slice lengths, and a
 modelled body takes no address), and an index store's bounds check is an
 obligation like a read's. Before 1.4 a store left the body unmodelled.
+
+## Places behind reference parameters (#271, since 1.6)
+
+A function's state usually lives behind a reference parameter: `g:
+mref(Guard)`, `n: mref(u32)`. The **places** there are variables:
+
+- the pointee of a `ref(T)` / `mref(T)` of an integer or `bool`,
+  `deref(n)` (SMT symbol `p.n/@`);
+- each integer or `bool` field of a user struct behind one,
+  `deref(g).tokens` or `g.tokens` (`p.g/@tokens`);
+- the length of each `Vec` / `Deque` field, `deref(s).data.len` and
+  `vec::len(addr(deref(s).data))` (`p.s/@data_len`).
+
+Counterexamples name them as the source does (`deref(g).tokens=0`).
+
+- **On entry** every place is known: a `@requires` reads it, and a call
+  site is an obligation against the caller's value.
+- **In the body** a read is the variable, a write (`deref(g).tokens =
+  e`) assigns it, and a call that gets the memory mutably (`g` itself, an
+  `mref`; `addrm(deref(g))`; `addrm(deref(g).f)`) havocs the places it
+  can reach (a container field's length changes as `vec::push`, `pop`,
+  `clear`, ... change it). A store of the whole struct (`deref(g) =
+  Guard { .. }`) havocs its places. A `@ensures` reads them at the
+  `return`.
+- **At a call**, the callee's places are VIR parameters after its
+  declared ones, in a fixed order (parameter, then field), and the caller
+  binds each to its own place behind the argument (`g`, `addr(deref(g))`,
+  `addrm(deref(g))`) or to a local `x` for `addr(x)` / `addrm(x)`. Their
+  values are not captured: a callee `@requires` reads them at the call,
+  an assumed `@ensures` after it, so `guard_tick(g, ms)` then
+  `guard_tick(g, ms)` proves the second call's `@requires(deref(g).tokens
+  <= 10)` from the first call's `@ensures`. A `void` function's `@ensures`
+  over places are assumed too.
+- **Past the `@requires`** a parameter's places are tracked only when
+  nothing else can change them (`lower::places_tracked`): the function
+  has no `unsafe` code, never reassigns or shadows the parameter, has no
+  other parameter that may reach the same memory (`may_alias`: a
+  reference, slice or `own` whose pointee is the struct, holds it by
+  value, or is held by it, as a pointer into a field is; any reference
+  reachable from such a pointee; a raw or function pointer. Distinct
+  objects overlap only if one holds the other, so `g: mref(Guard)` and
+  `db: mref(Store)` are both tracked), and uses the
+  parameter only as `deref(p)`, `p.f` / `deref(p).f`, or (itself, or its
+  memory behind `addr` / `addrm`) directly as an argument of a call
+  whose result can hold no reference. Otherwise its places are not seen
+  past the `@requires`, and an `@ensures` over them stays a runtime check.
+
+This trusts `unsafe` code (in a callee) not to write through memory it
+reached from a `ref`, as for container lengths. A local struct's fields
+are not places.
 
 ## Modular verification (#87)
 
@@ -787,7 +1040,7 @@ quantifiers*), and only other element reads are unknown values.
 Safety checks are reported apart from contract obligations, under
 `checks` in `discharge.json`, with `"check_removed"`. They are never
 "disproved": below V3 a check that may fire just stays in the C. At V3
-(since 1.6 (unreleased), RFC 0014) an unproven one fails the build, unless
+(since 1.6, RFC 0014) an unproven one fails the build, unless
 `[verification] allow_runtime_checks` accepts it; so does a V3 function
 whose generated C keeps a trap no obligation describes (a body VIR does
 not model, which has no list of checks, or one that can fall off its
@@ -885,7 +1138,7 @@ range, or an argument VIR doesn't model means the C may stop where the
 evaluator doesn't, and such a run is compared only when both agree.
 
 **Formal semantics** (#234, [RFC 0013](rfcs/0013-verified-compiler.md),
-since 1.6, unreleased). `formal/` states the semantics above in the Rocq
+since 1.6). `formal/` states the semantics above in the Rocq
 Prover: the integer model at `usize` width 32 and 64, expressions as a
 function, and statements, loops, calls and contracts as a big-step
 relation. The relation is nondeterministic exactly where VIR leaves the C

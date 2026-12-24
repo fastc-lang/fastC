@@ -31,6 +31,10 @@
 //! - a value VIR leaves unconstrained (an element read, an `opt` payload,
 //!   a call to a function without a modelled body) is unknown, and the
 //!   run is [`Outcome::Unknown`] as soon as anything reads it;
+//! - a prelude function with a `@requires` (`vec::get`: `i <
+//!   (deref(v)).len`) is in [`crate::vir_program`] as a
+//!   [`contract_stub`]: the call fails its precondition as the C does,
+//!   and otherwise returns an unknown value;
 //! - a slice's elements (RFC 0012) are known when the run is given them
 //!   ([`Evaluator::run_with_elems`]); an element read or write traps
 //!   outside `[0, len)`, and elements VIR forgets (after a call, or a
@@ -110,7 +114,25 @@ pub struct Evaluator<'a> {
     /// The element arrays [`Value::Arr`] points into; a write makes a new
     /// one.
     arrays: Vec<Vec<i128>>,
+    /// The loop whose termination measure the run checks (#294), if any.
+    watch: Option<Watch>,
+    /// Steps each run may take.
+    budget: u64,
 }
+
+/// A loop measure to check as a run goes (#294): at the loop with this
+/// span, the measure where an iteration's body starts must be defined,
+/// and at the next back edge non-negative (`bound`), or the measure must
+/// be smaller there (`!bound`). A failure is a [`Outcome::Contract`]
+/// whose text starts with [`MEASURE_FAILED`].
+#[derive(Debug, Clone)]
+pub struct Watch {
+    pub span: crate::ast::Span,
+    pub bound: bool,
+}
+
+/// The start of the [`Outcome::Contract`] text of a measure failure.
+pub const MEASURE_FAILED: &str = "@decreases";
 
 /// Steps before a run is given up as unknown (a loop that doesn't end).
 const FUEL: u64 = 2_000_000;
@@ -125,7 +147,21 @@ impl<'a> Evaluator<'a> {
             depth: 0,
             unsure: false,
             arrays: Vec::new(),
+            watch: None,
+            budget: FUEL,
         }
+    }
+
+    /// Check the measure of the loop `watch` names in every later run
+    /// (#294).
+    pub fn watch(&mut self, watch: Watch) {
+        self.watch = Some(watch);
+    }
+
+    /// Give every later run `fuel` steps instead of the default.
+    pub fn with_fuel(mut self, fuel: u64) -> Self {
+        self.budget = fuel;
+        self
     }
 
     /// Run `name` on `args`, one per source parameter (unmodelled ones
@@ -143,7 +179,7 @@ impl<'a> Evaluator<'a> {
         args: &[Value],
         elems: &[Option<Vec<i128>>],
     ) -> Outcome {
-        self.fuel = FUEL;
+        self.fuel = self.budget;
         self.depth = 0;
         self.unsure = false;
         self.arrays.clear();
@@ -324,6 +360,16 @@ impl<'a> Evaluator<'a> {
                         self.unsure = true;
                     }
                 }
+                // The check of a sub-slice (RFC 0022): a goal placed before
+                // the statement, as for an index.
+                CheckGoal::SubRange { lo, hi, len, .. } => {
+                    let l = self.int(lo, env)?;
+                    let h = self.int(hi, env)?;
+                    let n = self.int(len, env)?;
+                    if l > h || h > n {
+                        self.unsure = true;
+                    }
+                }
                 // A check the C performs that VIR can't state.
                 CheckGoal::Unproven(_) => self.unsure = true,
             },
@@ -398,7 +444,58 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// The measure of `l` now, as integers: its components, or the gap's
+    /// `(lo, hi)`. A trap is a measure failure.
+    fn measure_now(&mut self, l: &Loop, env: &Env) -> Result<Vec<i128>, Stop> {
+        let failed = |what: &str| Stop::Contract(format!("{} {}", MEASURE_FAILED, what));
+        let m = l
+            .decreases
+            .as_ref()
+            .ok_or_else(|| Stop::Unknown("the loop has no measure".into()))?;
+        let exprs: Vec<&Expr> = match &m.kind {
+            super::MeasureKind::Explicit(cs) => cs
+                .iter()
+                .map(|c| {
+                    c.as_ref()
+                        .map_err(|why| Stop::Unknown(format!("the measure: {}", why)))
+                })
+                .collect::<Result<_, _>>()?,
+            super::MeasureKind::Gap { lo, hi } => vec![lo, hi],
+        };
+        let mut out = Vec::with_capacity(exprs.len());
+        for e in exprs {
+            match self.int(e, env) {
+                Ok(v) => out.push(v),
+                Err(Stop::Trap) => return Err(failed("traps")),
+                Err(s) => return Err(s),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Does the measure go from `old` to `new` the way it must (#294)?
+    fn measure_decreased(l: &Loop, old: &[i128], new: &[i128]) -> bool {
+        match l.decreases.as_ref().map(|m| &m.kind) {
+            Some(super::MeasureKind::Gap { .. }) => {
+                let (lo0, hi0, lo, hi) = (old[0], old[1], new[0], new[1]);
+                lo >= lo0 && hi <= hi0 && (lo > lo0 || hi < hi0)
+            }
+            _ => {
+                for (n, o) in new.iter().zip(old) {
+                    if n < o {
+                        return true;
+                    }
+                    if n > o {
+                        return false;
+                    }
+                }
+                false
+            }
+        }
+    }
+
     fn run_loop(&mut self, f: &Function, l: &Loop, env: &mut Env) -> Result<(), Stop> {
+        let watched = self.watch.clone().filter(|w| w.span == l.span);
         loop {
             self.tick()?;
             for (span, inv) in &l.invariants {
@@ -415,12 +512,45 @@ impl<'a> Evaluator<'a> {
             if !self.truth(&l.cond, env)? {
                 return Ok(());
             }
+            let old = match &watched {
+                Some(w) => Some(match self.measure_now(l, env) {
+                    // A measure that traps where the body starts fails
+                    // its bound, not its decrease.
+                    Err(Stop::Contract(_)) if !w.bound => {
+                        return Err(Stop::Unknown("the measure traps".into()));
+                    }
+                    r => r?,
+                }),
+                None => None,
+            };
             match self.block(f, &l.body, env) {
                 Ok(()) | Err(Stop::Continue) => {}
                 Err(Stop::Break) => return Ok(()),
                 Err(s) => return Err(s),
             }
             self.block(f, &l.step, env)?;
+            match (&watched, &old) {
+                // Going around again: the measure was non-negative.
+                (Some(w), Some(old)) if w.bound => {
+                    let explicit = l.decreases.as_ref().is_some_and(|m| m.is_explicit());
+                    if explicit && old.iter().any(|v| *v < 0) {
+                        return Err(Stop::Contract(format!(
+                            "{} is negative in an iteration that goes around again",
+                            MEASURE_FAILED
+                        )));
+                    }
+                }
+                (Some(_), Some(old)) => {
+                    let new = self.measure_now(l, env)?;
+                    if !Self::measure_decreased(l, old, &new) {
+                        return Err(Stop::Contract(format!(
+                            "{} does not decrease in an iteration",
+                            MEASURE_FAILED
+                        )));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -514,7 +644,9 @@ impl<'a> Evaluator<'a> {
             }
             Expr::And(a, b) => Value::Bool(self.truth(a, env)? && self.truth(b, env)?),
             Expr::Or(a, b) => Value::Bool(self.truth(a, env)? || self.truth(b, env)?),
-            Expr::Cast(a, _, to) => Value::Int(wrap(self.int(a, env)?, *to)),
+            Expr::Cast(a, _, to) | Expr::BitCast(a, _, to) => {
+                Value::Int(wrap(self.int(a, env)?, *to))
+            }
             Expr::Bit(op, a, b, t) => {
                 let (x, y) = (self.int(a, env)?, self.int(b, env)?);
                 Value::Int(bit(*op, x, y, *t)?)
@@ -632,6 +764,26 @@ impl<'a> Evaluator<'a> {
                     k += 1;
                 }
                 Value::Bool(answer)
+            }
+            // An inlined call (RFC 0023).
+            Expr::Let { var, value, body } => {
+                let v = self.eval(value, env)?;
+                let mut inner = env.clone();
+                inner.insert(var.name.clone(), v);
+                return self.eval(body, &inner);
+            }
+            Expr::Ite { cond, then_, else_ } => {
+                return if self.truth(cond, env)? {
+                    self.eval(then_, env)
+                } else {
+                    self.eval(else_, env)
+                };
+            }
+            Expr::Guard { cond, body } => {
+                if !self.truth(cond, env)? {
+                    return Err(Stop::Trap);
+                }
+                return self.eval(body, env);
             }
         }))
     }
@@ -763,6 +915,66 @@ pub fn input(v: i128, ty: Ty) -> Value {
         Ty::Int(_) | Ty::Elems(_) => Value::Int(v),
         // A float input is given by its bits (RFC 0020).
         Ty::Float(t) => Value::Float(v as u64, t.bits),
+    }
+}
+
+/// `f` as the evaluator runs a function whose `@requires` the C checks
+/// on entry but whose body it does not run: a prelude function such as
+/// `vec::get`, whose body VIR doesn't model. The stub keeps the
+/// parameters, the refinement facts and the `@requires`, drops the
+/// `@ensures` (the caller assumes them itself) and returns a value VIR
+/// leaves free. A call to it fails its precondition as the C does;
+/// otherwise it returns an unknown value, as a call to a function the
+/// program doesn't have. Without the stub the evaluator also went on when
+/// the precondition was false (`vec::get` of an empty vector returned). A
+/// `@requires` VIR can't lower makes the call unknown. The formal
+/// semantics (`formal/theories/Exec.v`) runs the stub as it is.
+pub fn contract_stub(mut f: Function) -> Function {
+    let mut read = std::collections::HashSet::new();
+    for e in f
+        .requires
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .chain(&f.param_facts)
+    {
+        super::walk(e, &mut |x| {
+            if let Expr::Var(v) = x {
+                read.insert(v.name.clone());
+            }
+        });
+    }
+    // A vector's elements no clause reads: left out, so the stub (and
+    // whatever calls it) stays inside the formal semantics, which has no
+    // elements.
+    f.params
+        .retain(|p| !matches!(p.var.ty, Ty::Elems(_)) || read.contains(&p.var.name));
+    f.ensures.clear();
+    f.body = Ok(vec![Stmt::Return(None)]);
+    f.result_elems = None;
+    f.abstracted = None;
+    f.assumed.clear();
+    f.decreases = None;
+    f
+}
+
+/// The callees (by the name the evaluator looks them up by, `::` as
+/// `__`) of the calls in `body`, added to `out`.
+pub fn callees(body: &[Stmt], out: &mut std::collections::BTreeSet<String>) {
+    for s in body {
+        match s {
+            Stmt::Call { callee, .. } => {
+                out.insert(callee.replace("::", "__"));
+            }
+            Stmt::If { then_, else_, .. } => {
+                callees(then_, out);
+                callees(else_, out);
+            }
+            Stmt::Loop(l) => {
+                callees(&l.body, out);
+                callees(&l.step, out);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -917,6 +1129,44 @@ mod tests {
             ev.run_with_elems("past", &[int(2)], &[Some(vec![9, 2])]),
             Outcome::Contract(_)
         ));
+    }
+
+    /// A prelude function's `@requires` is checked where the C checks it,
+    /// on entry: `vec::get` past a tracked local vector's length fails it,
+    /// as at V1. The evaluator used to pass over the call (the differential
+    /// harness's program 114 of 150 at seed `0x005eed93`).
+    #[test]
+    fn prelude_preconditions_are_checked() {
+        let src = "fn f(x: u64, k: usize) -> u64 {\n\
+                   let w: Vec[u16] = vec::new(cast(u16, 0));\n\
+                   vec::push(addrm(w), cast(u16, 7));\n\
+                   let t: u16 = vec::get(addr(w), k);\n\
+                   vec::release(addrm(w));\n\
+                   return x;\n\
+                   }\n\
+                   fn main() -> i32 { return 0; }\n";
+        let fns = crate::vir_program(src, "eval.fc", VerifyLevel::V1).expect("compiles");
+        let stub = fns
+            .iter()
+            .find(|f| f.name.starts_with("vec__get"))
+            .expect("a stub for vec::get");
+        assert!(
+            stub.requires.iter().all(Result::is_ok),
+            "{:?}",
+            stub.requires
+        );
+        assert!(!fns.iter().any(|f| f.name.starts_with("vec__push")));
+        assert_eq!(
+            run(src, "f", &[5, 0]),
+            Outcome::Returned(Some(Value::Int(5)))
+        );
+        assert!(matches!(
+            run(src, "f", &[5, 1]),
+            Outcome::Contract(w) if w.starts_with("vec__get")
+        ));
+        // The stub reads no elements, so the formal semantics can run it.
+        let beyond = crate::vir::sexp::beyond_the_semantics(&fns);
+        assert!(!beyond.contains(&stub.name), "{:?}", beyond);
     }
 
     #[test]

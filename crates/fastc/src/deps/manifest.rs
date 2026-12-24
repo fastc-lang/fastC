@@ -47,6 +47,46 @@ pub struct Manifest {
     /// `[lints]` table: what the misleading-contract lints do (#182).
     #[serde(default)]
     pub lints: LintsConfig,
+    /// `[embed]` table (since 1.6, RFC 0026): the data files a program
+    /// may include with `embed("name")`, by name. Each is hashed into
+    /// `fastc.lock`. See [`crate::embed`].
+    #[serde(default)]
+    pub embed: std::collections::BTreeMap<String, EmbedSpec>,
+}
+
+/// One `[embed]` entry: `name = "data/table.bin"`, or
+/// `name = { path = "data/table.bin", max_bytes = 33554432 }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum EmbedSpec {
+    Path(String),
+    Table {
+        path: String,
+        /// The largest the file may be, in bytes. Default
+        /// [`crate::embed::DEFAULT_MAX_BYTES`], at most
+        /// [`crate::embed::HARD_MAX_BYTES`].
+        #[serde(default)]
+        max_bytes: Option<u64>,
+    },
+}
+
+impl EmbedSpec {
+    /// The file, as written (relative to the project root).
+    pub fn path(&self) -> &str {
+        match self {
+            EmbedSpec::Path(p) | EmbedSpec::Table { path: p, .. } => p,
+        }
+    }
+
+    /// The size limit.
+    pub fn max_bytes(&self) -> u64 {
+        match self {
+            EmbedSpec::Table {
+                max_bytes: Some(m), ..
+            } => *m,
+            _ => crate::embed::DEFAULT_MAX_BYTES,
+        }
+    }
 }
 
 /// `[lints]`: whether contracts that verify but say less than they appear
@@ -116,6 +156,7 @@ impl CacheConfig {
 /// prove_rlimit_max = 160000000  # ceiling of adaptive effort (default 16x prove_rlimit)
 /// prove_timeout_ms = 60000   # wall-clock safety net per query
 /// solver = "z3"              # or "cvc5", "portfolio", "cross-check" (#90)
+/// require_termination = false  # V3 also requires every function proven to terminate (#294)
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,6 +198,12 @@ pub struct VerificationConfig {
     /// [`crate::discharge::Solver`].
     #[serde(default)]
     pub solver: Option<crate::discharge::Solver>,
+    /// At V3, also require every function to be proven to terminate
+    /// (#294, RFC 0018): its loops and recursion have proven measures,
+    /// and everything it calls terminates. Part of the approved gate
+    /// policy: turning it off is a relaxation.
+    #[serde(default)]
+    pub require_termination: bool,
 }
 
 fn default_dev_level() -> VerifyLevel {
@@ -183,6 +230,7 @@ impl Default for VerificationConfig {
             prove_rlimit_max: None,
             prove_timeout_ms: None,
             solver: None,
+            require_termination: false,
         }
     }
 }
@@ -207,6 +255,7 @@ impl VerificationConfig {
             level: level.unwrap_or(configured),
             allow_unknown: self.allow_unknown,
             allow_runtime_checks: self.allow_runtime_checks,
+            require_termination: self.require_termination,
         }
     }
 }
@@ -292,9 +341,8 @@ pub enum Dependency {
         subdir: Option<String>,
         /// SHA-256 of the dependency's resolved git tree (`git
         /// archive` of the locked rev). Optional in the manifest;
-        /// the lockfile (`fastc.lock`) records it once resolved.
-        /// `fastc build --vendor-strict` refuses to fetch anything
-        /// without a recorded sha256.
+        /// `fastc lock` records it in fastc.lock. Without a hash in
+        /// either file the build requires a pinned commit.
         #[serde(default)]
         sha256: Option<String>,
         /// Sigstore bundle (`.sigstore.json`) attesting the rev.
@@ -319,6 +367,16 @@ pub struct GitVersion {
 }
 
 impl GitVersion {
+    /// The fetcher selects tags and branches before considering a rev.
+    pub(crate) fn pins_commit(&self) -> bool {
+        self.tag.is_none()
+            && self.branch.is_none()
+            && self
+                .rev
+                .as_ref()
+                .is_some_and(|r| r.len() == 40 && r.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
     /// The version as part of a dependency-cache key: `tag-<t>`,
     /// `branch-<b>`, `rev-<r>` or `default`.
     pub fn cache_key(&self) -> String {
@@ -370,10 +428,8 @@ pub fn validate_subdir(subdir: &str) -> Result<String, String> {
 }
 
 impl Dependency {
-    /// Apply the vendor-first integrity policy to this dependency.
-    /// Returns a list of human-readable warnings. The strict mode
-    /// (`fastc build --vendor-strict`) converts these to hard
-    /// errors; the default `fastc build` reports them but proceeds.
+    /// Report missing manifest metadata without consulting fastc.lock.
+    /// BuildContext checks the effective pins before fetching.
     pub fn integrity_warnings(&self, name: &str) -> Vec<String> {
         let mut out = Vec::new();
         if let Dependency::Git {
@@ -393,7 +449,7 @@ impl Dependency {
             }
             if sha256.is_none() {
                 out.push(format!(
-                    "dependency '{}': missing `sha256` content hash — record one with `fastc lock` after a successful fetch",
+                    "dependency '{}': missing `sha256` content hash — record one with `fastc lock`",
                     name
                 ));
             }

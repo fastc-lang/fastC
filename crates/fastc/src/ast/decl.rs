@@ -102,11 +102,22 @@ pub enum Item {
 pub struct TypeAliasDecl {
     pub name: String,
     /// The aliased type, as written (another alias is allowed).
+    /// [`TypeExpr::Infer`] for an opaque type of a spec file, `type
+    /// Store;` (RFC 0017): see [`TypeAliasDecl::is_opaque`].
     pub ty: TypeExpr,
     /// The `where` predicate, over `self` and constants.
     pub refinement: Option<super::Expr>,
     pub span: Span,
     pub doc_comments: Vec<String>,
+}
+
+impl TypeAliasDecl {
+    /// An opaque type of a spec file (RFC 0017, since 1.6): `type Store;`
+    /// names a type an implementation defines in `src/`, which the spec
+    /// can pass around but not look inside.
+    pub fn is_opaque(&self) -> bool {
+        matches!(self.ty, TypeExpr::Infer) && self.refinement.is_none()
+    }
 }
 
 /// An inherent or trait impl block.
@@ -216,10 +227,37 @@ pub struct FnDecl {
     /// input/output pairs the contract must entail. Checked by
     /// `crate::examples`; they never reach the C output.
     pub examples: Vec<super::Expr>,
+    /// `@decreases(e, ...)` (#294, RFC 0018): the termination measure of a
+    /// recursive function, over its parameters on entry. Every call to a
+    /// function of the same call-graph cycle must make it strictly
+    /// smaller. Proof-only. (`@terminates` is the string `terminates` in
+    /// [`FnDecl::annotations`].)
+    pub decreases: Option<super::Decreases>,
+}
+
+/// The [`FnDecl::annotations`] entry of `@export_checked` (RFC 0024): every
+/// `@requires` keeps its entry check at every level, V0 included, and no
+/// call-site proof removes it, because a host language can call the
+/// function with any arguments.
+pub const EXPORT_CHECKED: &str = "export_checked";
+
+impl FnDecl {
+    /// Declared `@export_checked` (RFC 0024).
+    pub fn is_export_checked(&self) -> bool {
+        self.annotations.iter().any(|a| a == EXPORT_CHECKED)
+    }
 }
 
 /// The function-name prefix of a `test "name" { ... }` block (#190).
 pub const TEST_BLOCK_PREFIX: &str = "__fc_test_";
+
+/// The annotation that marks a named predicate, `pred name(args) = e;`
+/// (RFC 0023). The parser stores a predicate as a `@purity(pure)`
+/// function returning `bool` whose body is `return e;`, with this string
+/// in [`FnDecl::annotations`]; its body is then a specification (checked
+/// like a contract clause, quantifiers allowed), and the formatter prints
+/// it back as a `pred`.
+pub const PRED_ANNOTATION: &str = "pred";
 
 /// The [`FnDecl::annotations`] entry of `@stub` (#268, since 1.6): the
 /// function is an unfinished implementation. Its `@panics(never)` claim
@@ -234,11 +272,42 @@ pub const STUB: &str = "stub";
 pub const LAMBDA_PREFIX: &str = "__lambda_";
 
 impl FnDecl {
+    /// Canonical spelling retained for the formatter.
+    pub fn stack_annotation(&self) -> Option<&str> {
+        self.annotations
+            .iter()
+            .find(|a| a.starts_with("stack("))
+            .map(String::as_str)
+    }
+    pub fn stack_limit(&self) -> Option<u64> {
+        self.stack_annotation()?
+            .strip_prefix("stack(<= ")?
+            .strip_suffix(')')?
+            .parse()
+            .ok()
+    }
+
     /// A test `fastc test` runs: `@test`, a function of a `test { }`
     /// block, or a `test "name" { }` block; not a closure lifted out of
     /// one.
     pub fn is_test_entry(&self) -> bool {
         self.is_test && !self.name.starts_with(LAMBDA_PREFIX)
+    }
+
+    /// Written as `pred name(args) = e;` (RFC 0023).
+    pub fn is_pred(&self) -> bool {
+        self.annotations.iter().any(|a| a == PRED_ANNOTATION)
+    }
+
+    /// The expression of a predicate, `e` in `pred name(args) = e;`.
+    pub fn pred_body(&self) -> Option<&super::Expr> {
+        if !self.is_pred() {
+            return None;
+        }
+        match self.body.stmts.as_slice() {
+            [super::Stmt::Return { value: Some(e), .. }] => Some(e),
+            _ => None,
+        }
     }
 
     /// Marked `@stub` (#268): an unfinished implementation.
@@ -250,7 +319,17 @@ impl FnDecl {
     pub fn is_test_block(&self) -> bool {
         self.test_name.is_some() && self.name.starts_with(TEST_BLOCK_PREFIX)
     }
+
+    /// Declared `@terminates` (#294, RFC 0018): every loop and recursive
+    /// call it runs, and every function it calls, must be proven to
+    /// terminate.
+    pub fn claims_termination(&self) -> bool {
+        self.annotations.iter().any(|a| a == TERMINATES)
+    }
 }
+
+/// The [`FnDecl::annotations`] entry of `@terminates` (#294).
+pub const TERMINATES: &str = "terminates";
 
 /// `@implements(a::b::name)`: a reference to a `spec fn` (#24).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,6 +388,8 @@ pub struct Field {
     pub name: String,
     pub ty: TypeExpr,
     pub span: Span,
+    /// `///` lines written above the field (since 1.6, RFC 0022).
+    pub doc_comments: Vec<String>,
 }
 
 /// Enum declaration
@@ -327,6 +408,8 @@ pub struct Variant {
     pub name: String,
     pub fields: Option<Vec<TypeExpr>>,
     pub span: Span,
+    /// `///` lines written above the variant (since 1.6, RFC 0022).
+    pub doc_comments: Vec<String>,
 }
 
 /// Constant declaration
@@ -344,6 +427,9 @@ pub struct ConstDecl {
 pub struct OpaqueDecl {
     pub name: String,
     pub span: Span,
+    /// `///` lines written above the declaration (since 1.6, RFC 0022;
+    /// before, `///` was kept only on top-level items).
+    pub doc_comments: Vec<String>,
 }
 
 /// Extern block
@@ -377,6 +463,9 @@ pub struct FnProto {
     pub variadic: bool,
     pub return_type: TypeExpr,
     pub span: Span,
+    /// `///` lines written above the prototype: a trait method's, or since
+    /// 1.6 (RFC 0022) an `extern` function's.
+    pub doc_comments: Vec<String>,
 }
 
 /// Representation attribute

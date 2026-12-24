@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Multiple { errors: [Resolve { message: "undefined name 'io::pritnln'", span: 9..20, src: "fn f() { io::pritnln(cstr(\"hi\")); discard(pritnln); }", hint: Some("did you mean `io::println`? see `fastc doc io`"), file: None }, Resolve { message: "undefined name 'pritnln'", span: 42..49, src: "fn f() { io::pritnln(cstr(\"hi\")); discard(pritnln); }", hint: Some("did you mean `io::println`?"), file: None }] }

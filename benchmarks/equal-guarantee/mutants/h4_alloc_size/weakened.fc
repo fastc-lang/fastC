@@ -1,0 +1,33 @@
+@ensures(result >= -1)
+fn alloc_size(count: u64, elem: u64, header: u64, align: u64) -> i64 {
+    let limit: u64 = 281474976710656;
+    if (align == 0) || (align > 4096) || ((align & (align - 1)) != 0) {
+        return -1;
+    }
+    if header > limit {
+        return -1;
+    }
+    let h = (header + (align - 1)) & ~(align - 1);
+    if h > limit {
+        return -1;
+    }
+    if (elem != 0) && (count > ((limit - h) / elem)) {
+        return -1;
+    }
+    let body = count * elem;
+    if body > (limit - h) {
+        return -1;
+    }
+    let t = ((h + body) + (align - 1)) & ~(align - 1);
+    if t > limit {
+        return -1;
+    }
+    return cast(i64, t);
+}
+
+fn main() -> i32 {
+    if alloc_size(3, 5, 7, 8) != 24 {
+        return 1;
+    }
+    return 0;
+}

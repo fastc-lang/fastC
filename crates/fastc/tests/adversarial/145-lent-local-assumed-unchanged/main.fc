@@ -1,0 +1,16 @@
+// `x` is lent to a callee that writes it: its value after the call is
+// not 5.
+fn inc(p: mref(i32)) {
+    deref(p) = deref(p) + 1;
+}
+
+@ensures(result == 5)
+fn f(n: i32) -> i32 {
+    let x: i32 = 5;
+    inc(addrm(x));
+    return x;
+}
+
+fn main() -> i32 {
+    return f(0) - 6;
+}

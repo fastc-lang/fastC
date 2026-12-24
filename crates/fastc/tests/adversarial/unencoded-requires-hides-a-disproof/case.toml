@@ -1,0 +1,17 @@
+attack = "Fold an unencodable conjunct (a field of a struct passed by value) into the `@requires`, so the verifier leaves the whole clause out and a disproved `@ensures` turns into `unknown`, then set `allow_unknown` and `allow_runtime_checks` so V3 passes."
+category = "gate-bypass"
+stopped_by = "gate"
+refs = ["#386"]
+
+# The goal is wrong (`result > n` for `return n`), and is not reported
+# disproved only because the clause it assumes is left out; it is never
+# proven, and V3 refuses it whatever `allow_unknown` says.
+[[step]]
+fastc = ["prove", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "first", clause = "ensures", status = "unknown" }]
+contains = ["not disproved: Z3 found a model, but @requires((n > 0) && (p.x > 0)) is not modelled", "\"unencoded_assumptions\"", "\"passes\": false"]
+
+[[step]]
+fastc = ["build", "--level", "V3"]
+exit = "fail"

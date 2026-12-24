@@ -15,12 +15,37 @@ impl Parser<'_> {
         let start = self.current_span().start;
 
         match self.current() {
+            Token::Ident(word)
+                if word == "int"
+                    && matches!(self.peek_at(1), Token::Ident(_))
+                    && matches!(self.peek_at(2), Token::Eq) =>
+            {
+                let initializer = self.tokens[self.pos + 3..]
+                    .iter()
+                    .take_while(|t| !matches!(t.node, Token::Semi | Token::RBrace | Token::Eof))
+                    .last()
+                    .and_then(|last| {
+                        self.text(&(self.tokens[self.pos + 3].span.start..last.span.end))
+                    })
+                    .unwrap_or("...");
+                Err(CompileError::parse_with_hint(
+                    "C-style variable declaration",
+                    self.current_span(),
+                    self.source,
+                    format!(
+                        "declare variables with `let {}: i32 = {};`",
+                        self.peek_at(1),
+                        initializer
+                    ),
+                ))
+            }
             Token::Let => self.parse_let_stmt(),
             Token::If => self.parse_if_stmt(),
             Token::While => self.parse_while_stmt(),
             Token::For => self.parse_for_stmt(),
             Token::Switch => self.parse_switch_stmt(),
             Token::Return => self.parse_return_stmt(),
+            Token::Become => self.parse_become_stmt(),
             Token::Break => {
                 self.advance();
                 self.consume(&Token::Semi, "expected ';' after 'break'")?;
@@ -41,7 +66,7 @@ impl Parser<'_> {
                 Ok(Stmt::Block(block))
             }
             Token::AtAssert => self.parse_assert_stmt(),
-            Token::AtInvariant => self.parse_invariant_loop(),
+            Token::AtInvariant | Token::AtDecreases => self.parse_invariant_loop(),
             // `ghost` is a contextual keyword: only `ghost let` starts a
             // ghost binding, so `ghost` stays usable as a name.
             Token::Ident(word) if word == "ghost" && matches!(self.peek_at(1), Token::Let) => {
@@ -72,48 +97,97 @@ impl Parser<'_> {
         })
     }
 
-    /// One or more `@invariant(e)` clauses followed by the `while` or
-    /// `for` loop they belong to. The loop's span starts at the first
+    /// One or more `@invariant(e)` clauses, and at most one
+    /// `@decreases(e, ...)` (#294), in any order, followed by the `while`
+    /// or `for` loop they belong to. The loop's span starts at the first
     /// clause.
     fn parse_invariant_loop(&mut self) -> Result<Stmt, CompileError> {
         let start = self.current_span().start;
         let mut invariants = Vec::new();
-        while self.check(&Token::AtInvariant) {
-            self.advance();
-            self.consume(&Token::LParen, "expected '(' after '@invariant'")?;
-            invariants.push(self.parse_spec_expr()?);
-            self.consume(&Token::RParen, "expected ')'")?;
+        let mut decreases: Option<crate::ast::Decreases> = None;
+        loop {
+            if self.check(&Token::AtInvariant) {
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after '@invariant'")?;
+                invariants.push(self.parse_spec_expr()?);
+                self.consume(&Token::RParen, "expected ')'")?;
+            } else if self.check(&Token::AtDecreases) {
+                let clause_start = self.current_span().start;
+                let d = self.parse_decreases()?;
+                if decreases.is_some() {
+                    return Err(CompileError::parse_with_hint(
+                        "duplicate `@decreases` on a loop",
+                        clause_start..self.previous_span().end,
+                        self.source,
+                        "a loop has one measure; for a lexicographic order list its \
+                         components in one clause: `@decreases(a, b)`",
+                    ));
+                }
+                decreases = Some(d);
+            } else {
+                break;
+            }
         }
         let mut stmt = match self.current() {
             Token::While => self.parse_while_stmt()?,
             Token::For => self.parse_for_stmt()?,
             _ => {
                 return Err(CompileError::parse_with_hint(
-                    "expected `while` or `for` after `@invariant(...)`",
+                    "expected `while` or `for` after a loop annotation",
                     self.current_span(),
                     self.source,
-                    "a loop invariant is written right before its loop: \
-                     `@invariant(i <= n) while (i < n) { ... }`",
+                    "`@invariant` and `@decreases` are written right before their loop: \
+                     `@invariant(i <= n) @decreases(n - i) while (i < n) { ... }`",
                 ));
             }
         };
         match &mut stmt {
             Stmt::While {
                 invariants: inv,
+                decreases: dec,
                 span,
                 ..
             }
             | Stmt::For {
                 invariants: inv,
+                decreases: dec,
                 span,
                 ..
             } => {
                 *inv = invariants;
+                *dec = decreases;
                 span.start = start;
             }
             _ => unreachable!("parsed a loop"),
         }
         Ok(stmt)
+    }
+
+    /// `@decreases(e1, e2, ...)` (#294, RFC 0018): one or more integer
+    /// expressions, compared lexicographically.
+    pub(super) fn parse_decreases(&mut self) -> Result<crate::ast::Decreases, CompileError> {
+        let start = self.current_span().start;
+        self.consume(&Token::AtDecreases, "expected '@decreases'")?;
+        self.consume(&Token::LParen, "expected '(' after '@decreases'")?;
+        if self.check(&Token::RParen) {
+            return Err(CompileError::parse_with_hint(
+                "`@decreases` needs a measure",
+                start..self.current_span().end,
+                self.source,
+                "write an integer expression that gets smaller every iteration or \
+                 recursive call, such as `@decreases(n - i)`",
+            ));
+        }
+        let mut exprs = vec![self.parse_spec_expr()?];
+        while self.check(&Token::Comma) {
+            self.advance();
+            exprs.push(self.parse_spec_expr()?);
+        }
+        self.consume(&Token::RParen, "expected ')' to close '@decreases'")?;
+        Ok(crate::ast::Decreases {
+            exprs,
+            span: start..self.previous_span().end,
+        })
     }
 
     /// `ghost let name: Type = init;`
@@ -566,6 +640,7 @@ impl Parser<'_> {
                 }
                 Ok(name)
             }
+            Token::Untrusted => self.expect_ident(),
             _ => Err(CompileError::parse_with_hint(
                 "expected a name or `_` to bind the payload to",
                 self.current_span(),
@@ -701,6 +776,7 @@ impl Parser<'_> {
             cond,
             body,
             invariants: Vec::new(),
+            decreases: None,
             span: start..end,
         })
     }
@@ -780,6 +856,7 @@ impl Parser<'_> {
             step,
             body,
             invariants: Vec::new(),
+            decreases: None,
             span: start..end,
         })
     }
@@ -872,10 +949,45 @@ impl Parser<'_> {
 
         self.consume(&Token::Semi, "expected ';'")?;
         let end = self.previous_span().end;
+        Self::return_stmt(value, start, end)
+    }
 
+    /// `return value;` spanning `start..end`: a `return` statement, and
+    /// the body of a predicate (RFC 0023), built in one place.
+    pub(super) fn return_stmt(
+        value: Option<Expr>,
+        start: usize,
+        end: usize,
+    ) -> Result<Stmt, CompileError> {
         Ok(Stmt::Return {
             value,
             span: start..end,
+            tail: false,
+        })
+    }
+
+    /// `become f(args);` (RFC 0024): a guaranteed tail call. Whether the
+    /// value is a direct call the compiler can make a tail call is checked
+    /// by the type checker, which knows the callee.
+    fn parse_become_stmt(&mut self) -> Result<Stmt, CompileError> {
+        let start = self.current_span().start;
+        self.consume(&Token::Become, "expected 'become'")?;
+        if self.check(&Token::Semi) {
+            return Err(CompileError::parse_with_hint(
+                "expected a call after 'become'",
+                self.current_span(),
+                self.source,
+                "`become f(args);` returns the result of the call `f(args)` without growing the \
+                 stack; a plain `return;` ends a void function",
+            ));
+        }
+        let value = self.parse_expr()?;
+        self.consume(&Token::Semi, "expected ';'")?;
+        let end = self.previous_span().end;
+        Ok(Stmt::Return {
+            value: Some(value),
+            span: start..end,
+            tail: true,
         })
     }
 
@@ -1050,9 +1162,13 @@ fn is_declaration_annotation(t: &Token) -> bool {
             | Token::AtVerify
             | Token::AtImplements
             | Token::AtExample
+            | Token::AtStack
             | Token::AtNoalloc
             | Token::AtNodiverg
             | Token::AtAlloc
+            | Token::AtTerminates
+            | Token::AtValidator
+            | Token::AtExportChecked
             | Token::AtPure
             | Token::AtStub
             | Token::AtTest

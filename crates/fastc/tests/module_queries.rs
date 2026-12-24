@@ -464,3 +464,453 @@ fn proofs_with_panics_never_elide_nothing() {
     p.prove_agree();
     assert_eq!(p.prove_agree().0, 0);
 }
+
+const LIMIT: &str = r#"@purity(pure)
+pub fn limit(x: i32) -> i32 {
+    return x + 1;
+}
+
+@requires(x >= 0)
+@requires(x <= 10)
+pub fn small(x: i32) -> i32 {
+    return x * 2;
+}
+"#;
+
+const BOUNDED: &str = r#"@requires(x >= 0)
+@requires(x <= 100)
+@ensures(result < b::limit(x))
+pub fn bounded(x: i32) -> i32 {
+    return x;
+}
+"#;
+
+#[test]
+fn a_pure_function_called_in_a_contract_keeps_its_body() {
+    // RFC 0023: `a`'s `@ensures` calls `b::limit`, so verification
+    // inlines its body. A pure function is never elided and its body is
+    // part of `b`'s interface: an edit to it re-proves `a`, and a check
+    // with `b` from its record still sees the body.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\n\nfn main() -> i32 {\n    return a::bounded(3) % 7;\n}\n",
+        ),
+        ("src/a.fc", BOUNDED),
+        ("src/b.fc", LIMIT),
+    ]);
+    // Checks: `b` from its record keeps `limit`'s body.
+    p.agree();
+    assert_eq!(p.agree().0, 3);
+    p.edit("src/a.fc", "return x;", "return x + 0;");
+    assert_eq!(p.agree().0, 2);
+
+    // Proofs.
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"disproved\": 0,"), "{first}");
+    assert_eq!(p.prove_agree().0, 3);
+
+    // A body edit in `a` only: `b` is proven from its record, and
+    // `limit`'s body is still there to inline.
+    p.edit("src/a.fc", "return x + 0;", "return x;");
+    let (elided, out) = p.prove_agree();
+    assert_eq!(elided, 2);
+    assert!(out.contains("\"disproved\": 0,"), "{out}");
+
+    // `limit`'s body is weakened: `a`'s `@ensures` no longer holds, and
+    // `a` is not proven from its record.
+    p.edit("src/b.fc", "return x + 1;", "return x;");
+    let (_, out) = p.prove_agree();
+    assert!(!out.contains("\"disproved\": 0,"), "{out}");
+    p.agree();
+}
+
+// Gates over facts a proven-from-record module must still carry (the
+// allocation and termination passes read every body, #295, #294): a
+// gate that fails on a clean proof fails the same way when the modules
+// are proven from their records, and one that passes keeps passing.
+
+impl Project {
+    /// The manifest, replaced.
+    fn manifest(&self, text: &str) {
+        self.write("fastc.toml", text);
+    }
+
+    /// `fastc build` of the entry file, enforcing what a build enforces:
+    /// `ok`, or the error.
+    fn build(&self) -> String {
+        let entry = self.path("src/main.fc");
+        let source = std::fs::read_to_string(&entry).unwrap();
+        let name = entry.display().to_string();
+        let policy = fastc::prove::policy_for(&name, None);
+        let cfg = fastc::discharge::DischargeConfig {
+            cache_root: Some(self.dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        units::set_enabled(Some(true));
+        let out = fastc::compile_project_verified(&source, &name, false, Vec::new(), &cfg, &policy);
+        units::set_enabled(None);
+        match out {
+            Ok(_) => "ok".to_string(),
+            Err(e) => format!("error: {:?}", e),
+        }
+    }
+}
+
+/// The verdict of a prove JSON report: whether it passes, and the report.
+fn verdict(out: &str) -> (bool, serde_json::Value) {
+    let v: serde_json::Value = serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    (v["verdict"]["passes"].as_bool().expect("passes"), v)
+}
+
+const ALLOC_MAIN: &str =
+    "mod a;\nmod b;\n\nfn main() -> i32 {\n    return (a::top(1) + a::spare(2)) % 7;\n}\n";
+
+/// `make` allocates (and can trap when memory runs out); `grow` grows a
+/// vector in a loop.
+const ALLOC_B: &str = r#"pub fn make(n: i32) -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), n);
+    let r: i32 = cast(i32, vec::len(addr(v)));
+    vec::release(addrm(v));
+    return r;
+}
+
+pub fn grow(n: i32) -> i32 {
+    let v: Vec[i32] = vec::with_capacity(4, 0);
+    let i: i32 = 0;
+    while (i < n) {
+        vec::push(addrm(v), i);
+        i = i + 1;
+    }
+    let r: i32 = cast(i32, vec::len(addr(v)));
+    vec::release(addrm(v));
+    return r;
+}
+"#;
+
+const ALLOC_A: &str = r#"@alloc(none)
+pub fn top(x: i32) -> i32 {
+    return b::make(x);
+}
+
+@alloc(bounded)
+pub fn spare(x: i32) -> i32 {
+    return b::grow(x);
+}
+"#;
+
+#[test]
+fn alloc_claims_fail_the_same_from_records() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        ("src/main.fc", ALLOC_MAIN),
+        ("src/a.fc", ALLOC_A),
+        ("src/b.fc", ALLOC_B),
+    ]);
+    let failing = |out: &str| {
+        let (passes, v) = verdict(out);
+        assert!(!passes, "{out}");
+        let blocking = v["verdict"]["alloc_blocking"].to_string();
+        assert!(blocking.contains("a__top"), "{blocking}");
+        assert!(blocking.contains("a__spare"), "{blocking}");
+        // The out-of-memory traps `b` reaches are listed too.
+        let ledger = v["verdict"]["assumptions"].to_string();
+        assert!(ledger.contains("\"allocation\""), "{ledger}");
+    };
+    let (elided, first) = p.prove_agree();
+    assert_eq!(elided, 0);
+    failing(&first);
+    let (elided, again) = p.prove_agree();
+    assert_eq!(elided, 3, "every module from its record");
+    failing(&again);
+    assert!(p.build().contains("@alloc(none)"), "{}", p.build());
+    assert!(p.build().contains("@alloc(bounded)"), "{}", p.build());
+
+    // `a` re-proven, `b` from its record: `b`'s recorded calls still
+    // allocate.
+    p.edit("src/a.fc", "return b::make(x);", "return b::make(x + 0);");
+    let (elided, out) = p.prove_agree();
+    assert_eq!(elided, 2);
+    failing(&out);
+
+    // `b` no longer allocates: `a`, from its record, now holds.
+    p.edit("src/b.fc", ALLOC_B, "pub fn make(n: i32) -> i32 {\n    return n;\n}\n\npub fn grow(n: i32) -> i32 {\n    let v: Vec[i32] = vec::with_capacity(4, 0);\n    let r: i32 = cast(i32, vec::len(addr(v)));\n    vec::release(addrm(v));\n    return r + n;\n}\n");
+    let (elided, out) = p.prove_agree();
+    assert_eq!(elided, 2, "`a` and the entry file from their records");
+    let (passes, _) = verdict(&out);
+    assert!(passes, "{out}");
+    let (elided, out) = p.prove_agree();
+    assert_eq!(elided, 3);
+    assert!(verdict(&out).0, "{out}");
+    assert_eq!(p.build(), "ok");
+}
+
+const TERM_MAIN: &str = "mod a;\nmod b;\n\nfn main() -> i32 {\n    return a::top(4) % 7;\n}\n";
+
+/// `spin` has a loop with no measure; `f` is recursive with none.
+const TERM_B: &str = r#"pub fn spin(n: i32) -> i32 {
+    let i: i32 = 0;
+    while (i != n) {
+        i = i + 1;
+    }
+    return i;
+}
+
+@terminates
+pub fn down(n: i32) -> i32 {
+    if (n <= 0) {
+        return 0;
+    }
+    return down(n - 1);
+}
+"#;
+
+const TERM_A: &str = r#"@terminates
+pub fn top(x: i32) -> i32 {
+    return b::spin(x) + b::down(x);
+}
+"#;
+
+#[test]
+fn termination_claims_fail_the_same_from_records() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        ("src/main.fc", TERM_MAIN),
+        ("src/a.fc", TERM_A),
+        ("src/b.fc", TERM_B),
+    ]);
+    let failing = |out: &str| {
+        let (passes, v) = verdict(out);
+        assert!(!passes, "{out}");
+        let blocking = v["verdict"]["termination_blocking"].to_string();
+        assert!(blocking.contains("a__top"), "{blocking}");
+        assert!(blocking.contains("b__down"), "{blocking}");
+        assert!(v["termination"]["verdicts"].is_array(), "{out}");
+    };
+    let (_, first) = p.prove_agree();
+    failing(&first);
+    let (elided, again) = p.prove_agree();
+    assert_eq!(elided, 3, "every module from its record");
+    failing(&again);
+    let built = p.build();
+    assert!(built.contains("@terminates"), "{built}");
+
+    // `a` re-proven, `b` from its record: its loop and recursion are
+    // still unproven.
+    p.edit(
+        "src/a.fc",
+        "b::spin(x) + b::down(x)",
+        "b::down(x) + b::spin(x)",
+    );
+    let (elided, out) = p.prove_agree();
+    assert_eq!(elided, 2);
+    failing(&out);
+
+    // `b`'s loop gets a measure (a body edit): `a`, from its record, is
+    // still kept back by `down`.
+    p.edit("src/b.fc", "while (i != n) {", "while (i < n) {");
+    let (elided, out) = p.prove_agree();
+    assert_eq!(elided, 2);
+    let (passes, v) = verdict(&out);
+    assert!(!passes, "{out}");
+    let blocking = v["verdict"]["termination_blocking"].to_string();
+    assert!(
+        blocking.contains("a__top") && !blocking.contains("spin"),
+        "{blocking}"
+    );
+    // And `down` one (its interface): now everything terminates.
+    p.edit(
+        "src/b.fc",
+        "@terminates\npub fn down",
+        "@terminates\n@decreases(n)\npub fn down",
+    );
+    let (elided, out) = p.prove_agree();
+    assert_eq!(
+        elided, 1,
+        "`a` sees `b`'s interface; the entry file does not"
+    );
+    assert!(verdict(&out).0, "{out}");
+    assert!(verdict(&p.prove_agree().1).0);
+    assert_eq!(p.build(), "ok");
+
+    // `b` now calls back into `a`: `top`, from its record, is in a new
+    // recursive cycle (with no measure). Its record does not hold, and
+    // the proof runs again without records.
+    p.edit(
+        "src/b.fc",
+        "    return down(n - 1);",
+        "    return down(n - 1) + a::top(0);",
+    );
+    let (elided, out) = p.prove_agree();
+    assert_eq!(elided, 0, "a record that does not hold is not used");
+    let (passes, v) = verdict(&out);
+    assert!(!passes, "{out}");
+    let verdicts = v["termination"]["verdicts"].to_string();
+    assert!(verdicts.contains("\"recursive\":true"), "{verdicts}");
+    p.prove_agree();
+}
+
+#[test]
+fn require_termination_fails_the_same_from_records() {
+    // `[verification] require_termination` applies at V3, which never
+    // proves from records: the second proof fails as the first.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        ("src/main.fc", TERM_MAIN),
+        (
+            "src/a.fc",
+            "pub fn top(x: i32) -> i32 {\n    return b::spin(x);\n}\n",
+        ),
+        ("src/b.fc", TERM_B),
+    ]);
+    p.manifest(
+        "[package]\nname = \"queries\"\nversion = \"0.1.0\"\ntype = \"binary\"\n\n\
+         [verification]\ndefault = \"V3\"\nrequire_termination = true\n",
+    );
+    for _ in 0..2 {
+        let (_, out) = p.prove_agree();
+        let (passes, v) = verdict(&out);
+        assert!(!passes, "{out}");
+        let blocking = v["verdict"]["termination_blocking"].to_string();
+        assert!(blocking.contains("a__top"), "{blocking}");
+        assert!(p.build().contains("require_termination"), "{}", p.build());
+    }
+}
+
+#[test]
+fn v3_and_panics_never_fail_the_same_from_records() {
+    // A `@verify(V3)` function and a `@panics(never)` claim are decided
+    // over every body (the generated C): nothing is proven from a
+    // record, and the second proof fails as the first.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\n\nfn main() -> i32 {\n    return (a::top(4) + b::half(3)) % 7;\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@verify(V3)\npub fn top(x: i32) -> i32 {\n    return x + 1;\n}\n",
+        ),
+        (
+            "src/b.fc",
+            "@panics(never)\npub fn half(x: i32) -> i32 {\n    return 10 / x;\n}\n",
+        ),
+    ]);
+    for _ in 0..2 {
+        let (elided, out) = p.prove_agree();
+        assert_eq!(elided, 0);
+        let (passes, v) = verdict(&out);
+        assert!(!passes, "{out}");
+        assert!(
+            v["verdict"]["blocking"].to_string().contains("a__top"),
+            "{out}"
+        );
+        assert!(
+            v["verdict"]["panics_blocking"]
+                .to_string()
+                .contains("b__half"),
+            "{out}"
+        );
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn stack_claims_fail_the_same_from_records() {
+    // `@stack(<= N)` is checked over the generated C: nothing is proven
+    // from a record, and the second proof fails as the first.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\n\nfn main() -> i32 {\n    return a::top(4) % 7;\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@stack(<= 1)\npub fn top(x: i32) -> i32 {\n    return b::deep(x);\n}\n",
+        ),
+        (
+            "src/b.fc",
+            "pub fn deep(x: i32) -> i32 {\n    if (x <= 0) {\n        return 0;\n    }\n    return deep(x - 1);\n}\n",
+        ),
+    ]);
+    for _ in 0..2 {
+        let (elided, out) = p.prove_agree();
+        assert_eq!(elided, 0);
+        assert!(out.starts_with("error") && out.contains("@stack"), "{out}");
+    }
+}
+
+#[test]
+fn claims_that_hold_keep_holding_from_records() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        ("src/main.fc", TERM_MAIN),
+        (
+            "src/a.fc",
+            "@requires(x >= 0)\n@requires(x <= 100)\n@terminates\n@alloc(none)\npub fn top(x: i32) -> i32 {\n    return b::count(x);\n}\n",
+        ),
+        (
+            "src/b.fc",
+            "@requires(n >= 0)\n@requires(n <= 100)\npub fn count(n: i32) -> i32 {\n    let i: i32 = 0;\n    while (i < n) {\n        i = i + 1;\n    }\n    return i;\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(verdict(&first).0, "{first}");
+    assert!(first.contains("\"disproved\": 0,"), "{first}");
+    let (elided, again) = p.prove_agree();
+    assert_eq!(elided, 3);
+    assert!(verdict(&again).0, "{again}");
+    assert_eq!(again, first);
+    assert_eq!(p.build(), "ok");
+}
+
+#[test]
+fn generic_instances_of_records_are_proven() {
+    // `pick` is generic: its specialisation is asked for by `use_pick`'s
+    // body only. With `a` proven from its record (its body blank), the
+    // specialisation is still made, proven and reported.
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\n\nfn main() -> i32 {\n    return a::use_pick(4) % 7;\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@ensures(result == a)\nfn pick[T](a: T, b: T) -> T {\n    return a;\n}\n\npub fn use_pick(x: i32) -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), x);\n    vec::release(addrm(v));\n    return pick(x, 3);\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("pick_i32"), "{first}");
+    let (elided, again) = p.prove_agree();
+    assert_eq!(elided, 2);
+    assert_eq!(again, first);
+}

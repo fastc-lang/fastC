@@ -334,7 +334,20 @@ pub fn render_fn(
 ) -> String {
     let decl = site.decl;
     let mut s = String::new();
-    let mut sig = fastc::review::signature(decl);
+    // A named predicate (RFC 0023) shows as written.
+    let mut sig = match decl.pred_body() {
+        Some(value) => format!(
+            "pred {}({}) = {}",
+            decl.name,
+            decl.params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, fastc::fmt::type_to_source(&p.ty)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            fastc::fmt::expr_to_source(value)
+        ),
+        None => fastc::review::signature(decl),
+    };
     if decl.is_unsafe {
         sig = format!("unsafe {}", sig);
     }
@@ -365,13 +378,22 @@ pub fn render_fn(
     if let Some(level) = decl.verify {
         let _ = writeln!(s, "\n**verification level:** `@verify({})`", level.as_str());
     }
-    if !decl.annotations.is_empty() {
-        let anns: Vec<String> = decl
-            .annotations
-            .iter()
-            .map(|a| format!("`@{}`", a))
-            .collect();
+    let anns: Vec<String> = decl
+        .annotations
+        .iter()
+        .filter(|a| a.as_str() != fastc::ast::PRED_ANNOTATION)
+        .map(|a| format!("`@{}`", a))
+        .collect();
+    if !anns.is_empty() {
         let _ = writeln!(s, "\n**annotations:** {}", anns.join(", "));
+        if decl.is_export_checked() {
+            let _ = writeln!(
+                s,
+                "\n**checked entry point:** every `@requires` is checked on entry at every \
+                 level, even where callers prove it, so a host calling from C or Rust can't \
+                 violate one silently (RFC 0024)"
+            );
+        }
     }
     if let Some(imp) = &decl.implements {
         match spec {
@@ -433,6 +455,32 @@ pub fn render_fn(
             (None, _) => "not checked yet".to_string(),
         };
         let _ = writeln!(s, "\n**alloc:** {}", text);
+    }
+    // Termination (#294): proven, or why not, for a function with a loop,
+    // recursion, a `@decreases` or a `@terminates` claim.
+    let verdict = ready.and_then(|list| {
+        list.iter().find_map(|p| {
+            p.report
+                .terminates
+                .iter()
+                .find(|v| norm(&v.function) == mangled)
+        })
+    });
+    let relevant = decl.claims_termination()
+        || decl.decreases.is_some()
+        || verdict.is_some_and(|v| v.has_own_obligations());
+    if relevant {
+        let claim = if decl.claims_termination() {
+            "@terminates: "
+        } else {
+            ""
+        };
+        let text = match (verdict, proofs) {
+            (Some(v), _) => v.summary(),
+            (None, ProofView::Unavailable(why)) => format!("not checked: {}", why),
+            (None, _) => "not proven yet".to_string(),
+        };
+        let _ = writeln!(s, "\n**termination:** {}{}", claim, text);
     }
     if !decl.examples.is_empty() {
         let _ = writeln!(s, "\n**examples:**\n");
@@ -636,6 +684,80 @@ pub fn render_alias(decl: &TypeAliasDecl) -> String {
     s.trim_end().to_string()
 }
 
+/// Hover markdown for a struct field or an enum variant declared in
+/// `items` (since 1.6, with its `///` doc comment, RFC 0022): `w` names
+/// a variant `E_V`, or a field, read after a `.` or written in its
+/// struct's declaration.
+pub fn render_member(items: &[Item], content: &str, w: &WordAt) -> Option<String> {
+    fn walk<'a>(items: &'a [Item], out: &mut Vec<&'a Item>) {
+        for item in items {
+            match item {
+                Item::Mod(m) => walk(m.body.as_deref().unwrap_or(&[]), out),
+                other => out.push(other),
+            }
+        }
+    }
+    let mut all = Vec::new();
+    walk(items, &mut all);
+    let mut structs = Vec::new();
+    let mut enums = Vec::new();
+    for item in all {
+        match item {
+            Item::Struct(s) => structs.push(s),
+            Item::Enum(e) => enums.push(e),
+            Item::Extern(b) => {
+                for x in &b.items {
+                    match x {
+                        fastc::ast::ExternItem::Struct(s) => structs.push(s),
+                        fastc::ast::ExternItem::Enum(e) => enums.push(e),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let docs = |s: &mut String, d: &[String]| {
+        if !d.is_empty() {
+            let _ = write!(s, "\n\n{}", d.join("\n"));
+        }
+    };
+    for e in &enums {
+        for v in &e.variants {
+            if w.word == format!("{}_{}", e.name, v.name)
+                || (w.word == v.name && (v.span.start..v.span.end).contains(&w.offset))
+            {
+                let mut s = format!("```fastc\nenum {} {{ {}", e.name, v.name);
+                if let Some(fields) = &v.fields {
+                    let tys: Vec<String> = fields.iter().map(fastc::fmt::type_to_source).collect();
+                    let _ = write!(s, "({})", tys.join(", "));
+                }
+                s.push_str(" }\n```");
+                docs(&mut s, &v.doc_comments);
+                return Some(s);
+            }
+        }
+    }
+    let after_dot = content[..w.offset.min(content.len())].ends_with('.');
+    for st in &structs {
+        let in_decl = (st.span.start..st.span.end).contains(&w.offset);
+        if !(after_dot || in_decl) {
+            continue;
+        }
+        if let Some(f) = st.fields.iter().find(|f| f.name == w.word) {
+            let mut s = format!(
+                "```fastc\nstruct {} {{ {}: {} }}\n```",
+                st.name,
+                f.name,
+                fastc::fmt::type_to_source(&f.ty)
+            );
+            docs(&mut s, &f.doc_comments);
+            return Some(s);
+        }
+    }
+    None
+}
+
 fn stdlib() -> &'static fastc::stdlib_doc::Stdlib {
     static LIB: OnceLock<fastc::stdlib_doc::Stdlib> = OnceLock::new();
     LIB.get_or_init(fastc::stdlib_doc::stdlib)
@@ -668,6 +790,33 @@ mod tests {
         assert!(word_at(src, Position::new(3, 0)).is_none());
     }
 
+    /// RFC 0022: a field's and a variant's `///` comment on hover.
+    #[test]
+    fn hover_shows_the_doc_comment_of_a_field_and_a_variant() {
+        let src = "/// A token.\nstruct Token {\n    /// Byte offset of its first byte.\n    start: usize,\n}\n\nenum Kind {\n    /// A run of letters.\n    Word,\n}\n\nfn f(t: Token) -> usize {\n    let k = Kind_Word;\n    return t.start;\n}\n";
+        let file = parse(src, "t.fc").expect("parses");
+        // `t.start` in the body.
+        let line = 13;
+        let col = src.lines().nth(line).unwrap().find("start").unwrap() as u32;
+        let w = word_at(src, Position::new(line as u32, col)).unwrap();
+        let text = render_member(&file.items, src, &w).expect("a field hover");
+        assert!(text.contains("struct Token { start: usize }"), "{}", text);
+        assert!(text.contains("Byte offset of its first byte."), "{}", text);
+        // `Kind_Word`.
+        let line = 12;
+        let col = src.lines().nth(line).unwrap().find("Kind_Word").unwrap() as u32;
+        let w = word_at(src, Position::new(line as u32, col + 2)).unwrap();
+        let text = render_member(&file.items, src, &w).expect("a variant hover");
+        assert!(text.contains("enum Kind { Word }"), "{}", text);
+        assert!(text.contains("A run of letters."), "{}", text);
+        // A local named like a field is not a field.
+        let src2 =
+            "struct P {\n    x: i32,\n}\n\nfn g() -> i32 {\n    let x = 1;\n    return x;\n}\n";
+        let file2 = parse(src2, "t.fc").unwrap();
+        let w = word_at(src2, Position::new(6, 11)).unwrap();
+        assert!(render_member(&file2.items, src2, &w).is_none());
+    }
+
     #[test]
     fn hover_shows_the_inferred_type_of_a_let() {
         let src = "fn f(v: ref(Vec[i32])) -> usize {\n    let n = vec::len(v);\n    let k = cast(u8, 1);\n    return n;\n}\n";
@@ -679,5 +828,21 @@ mod tests {
         assert!(shown.contains("let k: u8"), "{shown}");
         // `v` is a parameter, not an inferred binding.
         assert!(render_inferred_let(src, "t.fc", &file, &at(1, 22)).is_none());
+    }
+
+    #[test]
+    fn hover_shows_a_predicate_as_written() {
+        // RFC 0023: `pred` is shown as declared, not as the function it is.
+        let src = "/// In range.\npub pred in_range(x: u32, lo: u32) = x >= lo;\n";
+        let file = parse(src, "t.fc").unwrap();
+        let fns = collect_fns(&file.items);
+        let site = fns.iter().find(|s| s.decl.name == "in_range").unwrap();
+        let shown = render_fn(site, "in_range", &ProofView::Unavailable("off"), None);
+        assert!(
+            shown.contains("pub pred in_range(x: u32, lo: u32) = x >= lo"),
+            "{shown}"
+        );
+        assert!(shown.contains("In range."), "{shown}");
+        assert!(!shown.contains("@pred"), "{shown}");
     }
 }

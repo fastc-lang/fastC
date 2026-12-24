@@ -13,6 +13,26 @@ pub struct Lockfile {
     /// Packages in the lock file
     #[serde(default, rename = "package")]
     pub packages: Vec<LockedPackage>,
+    /// Embedded data files (since 1.6, RFC 0026), sorted by name. A
+    /// fastC before 1.6 ignores them.
+    #[serde(default, rename = "embed")]
+    pub embeds: Vec<LockedEmbed>,
+}
+
+/// An embedded data file as `fastc.lock` records it: what it is called,
+/// where it is, and the hash its contents must have. A build whose file
+/// no longer has this hash fails until the change is accepted with
+/// `fastc lock --force`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedEmbed {
+    /// The `[embed]` key.
+    pub name: String,
+    /// The file, relative to the project root, with `/` separators.
+    pub path: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// SHA-256 of its contents, lowercase hex.
+    pub sha256: String,
 }
 
 /// A locked package with exact version information.
@@ -21,8 +41,8 @@ pub struct Lockfile {
 /// (sans `.git/`). It's the verifier's source of truth when the
 /// manifest entry doesn't carry its own `sha256`. The build cross-
 /// checks both: if both are set and disagree, the build fails;
-/// if only one is set, that one is enforced; if neither, the build
-/// warns but proceeds (gradual-adoption escape hatch).
+/// if only one is set, that one is enforced; without a hash, a Git
+/// dependency needs a pinned commit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LockedPackage {
     /// Package name
@@ -96,6 +116,18 @@ impl Lockfile {
         self.packages.iter().any(|p| p.name == name)
     }
 
+    /// Record `e`, replacing an entry of the same name.
+    pub fn add_embed(&mut self, e: LockedEmbed) {
+        self.embeds.retain(|x| x.name != e.name);
+        self.embeds.push(e);
+        self.embeds.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    /// The recorded embed called `name`.
+    pub fn get_embed(&self, name: &str) -> Option<&LockedEmbed> {
+        self.embeds.iter().find(|e| e.name == name)
+    }
+
     /// Create a lookup map for quick access
     pub fn as_map(&self) -> HashMap<String, &LockedPackage> {
         self.packages.iter().map(|p| (p.name.clone(), p)).collect()
@@ -135,6 +167,16 @@ impl std::fmt::Display for Lockfile {
                 }
                 writeln!(f, "]")?;
             }
+            writeln!(f)?;
+        }
+
+        for e in &self.embeds {
+            writeln!(f, "[[embed]]")?;
+            // Quoted and escaped as TOML strings.
+            writeln!(f, "name = {}", toml::Value::String(e.name.clone()))?;
+            writeln!(f, "path = {}", toml::Value::String(e.path.clone()))?;
+            writeln!(f, "size = {}", e.size)?;
+            writeln!(f, "sha256 = \"{}\"", e.sha256)?;
             writeln!(f)?;
         }
 

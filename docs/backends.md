@@ -4,7 +4,7 @@ fastC has two backends.
 
 - **C** (the default). fastC emits C11, and a C compiler (gcc, clang,
   zig cc, MSVC, ...) builds it. It handles the whole language.
-- **Pancake** (since 1.6 (unreleased), milestone M0 of #234). fastC emits
+- **Pancake** (since 1.6, milestone M0 of #234). fastC emits
   [Pancake], a small C-like language whose compiler is the back half of
   the [CakeML] compiler. That compiler is proven correct in HOL4 down to
   machine code for x86-64, AArch64, RISC-V64 and ARMv7, and the proof is

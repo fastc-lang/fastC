@@ -1,6 +1,6 @@
 # fastc plan
 
-Available in 1.7 (unreleased). From a project with [approved specs](../language/spec-files.md), list work that agents can claim independently.
+Available since 1.6. From a project with [approved specs](../language/spec-files.md), list work that agents can claim independently.
 
 ```bash
 cd examples/specs/frame

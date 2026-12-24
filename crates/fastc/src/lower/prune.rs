@@ -91,6 +91,11 @@ fn expr_idents(e: &CExpr, out: &mut HashSet<String>) {
                 expr_idents(e, out);
             }
         }
+        CExpr::InitList(items) => {
+            for e in items {
+                expr_idents(e, out);
+            }
+        }
         CExpr::IntLit(_)
         | CExpr::FloatLit(_)
         | CExpr::BoolLit(_)
@@ -148,7 +153,7 @@ fn stmt_idents(s: &CStmt, out: &mut HashSet<String>) {
                 expr_idents(e, out);
             }
         }
-        CStmt::Expr(e) => expr_idents(e, out),
+        CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => expr_idents(e, out),
         CStmt::Block(b) => block(b, out),
         CStmt::Switch {
             expr,

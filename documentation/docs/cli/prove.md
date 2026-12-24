@@ -11,12 +11,12 @@ fastc obligations [FILE] [--unresolved] [--hide-entry-checks] [--stats] [--funct
 
 | Command | Exit code |
 |---|---|
-| `fastc prove` | 1 if any obligation is **disproved**, if any obligation or (since 1.6 (unreleased)) safety check at **V3** is not proven, if a `@panics(never)` function is not proven trap-free, or if an `@example` is not entailed (since 1.5); otherwise 0 |
+| `fastc prove` | 1 if any obligation is **disproved**, if any obligation or (since 1.6) safety check at **V3** is not proven, if a `@panics(never)` function is not proven trap-free, or if an `@example` is not entailed (since 1.5); otherwise 0 |
 | `fastc obligations` | 0 unless compilation fails |
 
 ## Proof stability
 
-*1.7, unreleased.* Run `fastc prove --brittleness 5` to replay each reported SMT obligation (including safety checks) five times. N must be positive. Each replay uses the configured solver mode, a deterministic random seed and 75–99% of the usual resource limit and adaptive ceiling, rounded down to at least one unit. Replays bypass caches and stay out of proof bundles.
+*Since 1.6.* Run `fastc prove --brittleness 5` to replay each reported SMT obligation (including safety checks) five times. N must be positive. Each replay uses the configured solver mode, a deterministic random seed and 75–99% of the usual resource limit and adaptive ceiling, rounded down to at least one unit. Replays bypass caches and stay out of proof bundles.
 
 The report identifies changes by stable obligation ID. A change from `unsat` to `unknown`, for example, means the replay ran out of resources. A `timed_out` answer can reflect machine load. The original verdict and exit status stand. With `--output-format json`, `brittleness.runs` gives N, `checked` counts SMT obligations and `changes` lists each differing replay with `id`, `function`, `baseline`, `observed`, `seed`, `rlimit` and `ceiling`.
 
@@ -38,7 +38,7 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 |---|---|---|
 | `proven` | Holds on every execution that reaches it (tier `syntactic`, `interval` or `smt`) | Removed |
 | `runtime` | Not proven; for a `@requires` this is normal | Kept |
-| `unknown` | Z3 spent its resource limit (`--prove-rlimit`), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine | Kept |
+| `unknown` | Z3 spent its resource limit (`--prove-rlimit`), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine. Since 1.6 (#386), also a goal Z3 found a model for while one of the function's `@requires` was left out of the query because the verifier can't encode it: the `reason` starts `not disproved:` and `unencoded_assumptions` names the clause. Such a goal blocks V3 even with `allow_unknown` | Kept |
 | `disproved` | Z3 found inputs that violate it; see `counterexample` | Kept |
 
 `fastc obligations --unresolved` lists everything not proven, including each `@requires`, whose check at function entry is normal. `--hide-entry-checks` (since 1.3) leaves those out: callers are held to a `@requires` by their call-site obligations, which stay listed. The MCP `prove` tool takes `hide_entry_checks: true` for the same filter.
@@ -76,7 +76,7 @@ Both fail a build at every level, so the `verdict` counts them: `passes` is fals
 
 ## Solvers
 
-*Since 1.6 (unreleased), #90.* `--solver` (or `solver` under `[verification]` in `fastc.toml`, or the `FASTC_SOLVER` environment variable when neither is set) picks the SMT solver that decides:
+*Since 1.6, #90.* `--solver` (or `solver` under `[verification]` in `fastc.toml`, or the `FASTC_SOLVER` environment variable when neither is set) picks the SMT solver that decides:
 
 | `--solver` | Proven when | Runs |
 |---|---|---|
@@ -118,11 +118,11 @@ With `--output-format json`, the report ends with a `verdict` (since 1.3): wheth
 
 `level_source` is `argument` (`--level`), `fastc.toml [verification] default`, or `built-in default, no fastc.toml`. Below V3, `blocking` lists only obligations of functions marked `@verify(V3)`. With `--function`, the verdict covers that function's obligations only.
 
-Since 1.6 (unreleased) (RFC 0014) `blocking` also lists safety checks (`clause` is `overflow`, `div_by_zero`, `bounds` or `shift`), calls into the standard library whose precondition is not proven, and V3 functions whose generated C still traps although no obligation says why (`{"function", "kind": "residual_trap", "traps", "reason"}`: a body the verifier does not model, or one that can reach its end without a `return`). With `allow_runtime_checks = true` those pass, and `runtime_checks_allowed` lists each of them in the same shape, so the leniency is visible wherever the verdict is read.
+Since 1.6 (RFC 0014) `blocking` also lists safety checks (`clause` is `overflow`, `div_by_zero`, `bounds` or `shift`), calls into the standard library whose precondition is not proven, and V3 functions whose generated C still traps although no obligation says why (`{"function", "kind": "residual_trap", "traps", "reason"}`: a body the verifier does not model, or one that can reach its end without a `return`). With `allow_runtime_checks = true` those pass, and `runtime_checks_allowed` lists each of them in the same shape, so the leniency is visible wherever the verdict is read.
 
 ### What the verdict rests on
 
-*Since 1.6 (unreleased), #183.* The `verdict` also lists its `assumptions`: every extern function a function reaches, its `unsafe` blocks, the obligations left to runtime checks, the callee `@ensures` its proofs assume but that are only checked at runtime, callees built at V0 or V1, `allow_unknown`, `allow_runtime_checks` and each safety check or residual trap it lets through at V3 (`allowed_runtime_check`, RFC 0014), and what each `@panics(never)` claim assumes. `trusted` names the components every verdict relies on (the compiler, the prelude, the C runtime, the C compiler, and Z3 when it proved something):
+*Since 1.6, #183.* The `verdict` also lists its `assumptions`: every extern function a function reaches, its `unsafe` blocks, the obligations left to runtime checks, the callee `@ensures` its proofs assume but that are only checked at runtime, callees built at V0 or V1, `allow_unknown`, `allow_runtime_checks` and each safety check or residual trap it lets through at V3 (`allowed_runtime_check`, RFC 0014), and what each `@panics(never)` claim assumes. `trusted` names the components every verdict relies on (the compiler, the prelude, the C runtime, the C compiler, and Z3 when it proved something):
 
 ```json
 "verdict": {
@@ -140,11 +140,11 @@ The text report ends with the same list (`Assumptions (3): 1 extern_call, 1 unsa
 
 ### Proof bundles
 
-*Since 1.6 (unreleased), #184.* `--bundle DIR` writes every SMT query the verdict used (as sent to Z3, or as read from the proof cache), its answer, the solver's identity and resource limit, the report and a hashed manifest to `DIR`. `fastc recheck DIR` re-runs them from scratch, without the sources or any cache, and fails on an answer that differs. See [Proof bundles and recheck](recheck.md).
+*Since 1.6, #184.* `--bundle DIR` writes every SMT query the verdict used (as sent to Z3, or as read from the proof cache), its answer, the solver's identity and resource limit, the report and a hashed manifest to `DIR`. `fastc recheck DIR` re-runs them from scratch, without the sources or any cache, and fails on an answer that differs. See [Proof bundles and recheck](recheck.md).
 
 ### Proving module by module
 
-*Since 1.6 (unreleased), RFC 0015 phase 2, #231.* In a project, `fastc prove` records, for each module file, the obligations of its functions with their statuses (and what the other passes read of its bodies), next to the records of [`fastc check`](compile.md#checking-module-by-module). The next proof reads every module file whose text, and whose dependencies' signatures and contracts, are unchanged with its function bodies left out, and takes its obligations from the record: it is neither type-checked, nor lowered, nor proven again. A body edit re-proves one module; a contract edit, the modules that call into it. Whether a caller may assume a callee's `@ensures` depends on the callee's body (it must not assign its parameters, #87): when an edit changes that for a function another module calls, that module's record no longer holds, and the proof runs again without records. A proof at V3, or of a program with a `@verify(V3)` or `@panics(never)` function or an `@example`, is proven whole, since it reads the generated C (RFC 0014's residual traps, #179, #180); the function-level records still apply.
+*Since 1.6, RFC 0015 phase 2, #231.* In a project, `fastc prove` records, for each module file, the obligations of its functions with their statuses (and what the other passes read of its bodies), next to the records of [`fastc check`](compile.md#checking-module-by-module). The next proof reads every module file whose text, and whose dependencies' signatures and contracts, are unchanged with its function bodies left out, and takes its obligations from the record: it is neither type-checked, nor lowered, nor proven again. A body edit re-proves one module; a contract edit, the modules that call into it. Whether a caller may assume a callee's `@ensures` depends on the callee's body (it must not assign its parameters, #87): when an edit changes that for a function another module calls, that module's record no longer holds, and the proof runs again without records. A proof at V3, or of a program with a `@verify(V3)` or `@panics(never)` function or an `@example`, is proven whole, since it reads the generated C (RFC 0014's residual traps, #179, #180); the function-level records still apply.
 
 Unchanged functions in a module that is proven again are not rebuilt either: the function-level proof cache now also stores each function's obligations, keyed by where its expressions are as well, so a moved or reformatted function is re-proven from its statuses rather than reported at stale positions.
 
@@ -156,7 +156,7 @@ For agents, the [fastC Agent Skill](https://github.com/fastc-lang/fastC/blob/mai
 
 ## What this run guarantees
 
-*Since 1.6 (unreleased).* The text report ends with a short summary of what the verdict gives you, derived from it: the level and whether the code meets V3, how many goals are proven, which `@requires` are proven at every call site, which checks proofs removed from the C (they can't fire) and which stay (each aborts the program if it fails), `@panics(never)` and `@example` results, how many assumptions the verdict rests on, and what no proof covers:
+*Since 1.6.* The text report ends with a short summary of what the verdict gives you, derived from it: the level and whether the code meets V3, how many goals are proven, which `@requires` are proven at every call site, which checks proofs removed from the C (they can't fire) and which stay (each aborts the program if it fails), `@panics(never)` and `@example` results, how many assumptions the verdict rests on, and what no proof covers:
 
 ```text
 What this run guarantees (V2, does not meet V3):
@@ -184,13 +184,13 @@ A verification level says how much of the contract surface has to be proven; [Wh
 | `V2` (default) | Kept unless proven | Syntactic tier, plus Z3 when installed | Never |
 | `V3` | None left: everything is proven | Syntactic tier and Z3 | Any obligation or safety check is not proven |
 
-At V3, every `@ensures` and every call-site obligation must be `proven`, and since 1.6 (unreleased) so must every safety check, so that no runtime trap is left in V3 code (see below). A `@requires` clause does not have to be: it is the function's interface, its check stays at function entry, and the call-site obligations prove that callers satisfy it. Since 1.3, at V2 and V3, the entry check goes when every call in the program proves the clause and the function can't be entered any other way (it isn't `main`, isn't used as a value, and no C header is emitted); `fastc prove` then prints `proven at every call site (entry check removed)`.
+At V3, every `@ensures` and every call-site obligation must be `proven`, and since 1.6 so must every safety check, so that no runtime trap is left in V3 code (see below). A `@requires` clause does not have to be: it is the function's interface, its check stays at function entry, and the call-site obligations prove that callers satisfy it. Since 1.3, at V2 and V3, the entry check goes when every call in the program proves the clause and the function can't be entered any other way (it isn't `main`, isn't used as a value, and no C header is emitted); `fastc prove` then prints `proven at every call site (entry check removed)`.
 
 ### Safety checks
 
 Since 1.3, at V2 and V3 with static discharge on, the verifier also tries to prove each signed overflow, division-by-zero (and `MIN / -1`) and bounds check the C performs on an operation it models (and, since 1.4, each shift check), and a proven one is left out of the C. These are not contract obligations: `fastc prove` prints only their totals (`N safety checks (overflow, division, bounds, shifts): R removed as proven, K kept`), and `--output-format json` lists each under `checks`, with its `kind` (`overflow`, `div_by_zero`, `bounds` or, since 1.4, `shift`), `status`, `tier` and `check_removed`. At V2 a check that may fire simply stays.
 
-**At V3 a kept check fails the build** (since 1.6 (unreleased), RFC 0014). Before 1.6 it didn't, so V3 proved partial correctness only: `@ensures(result < len)` on a body that computes `i % len` was proven, because a run with `len == 0` traps before it returns, and the build passed with the division check left in. Now that check is reported like any unproven obligation, with the inputs that make it fire (`div_by_zero `i % len`: runtime (it may fire ... (for example len=0))`), and the fix is a `@requires` or a guard that excludes them. The same holds for a call into the standard library whose precondition (`vec::get`'s index bound, say) is left to the library's entry check, and for a V3 function whose generated C still traps although no obligation describes it: a body the verifier does not model (see [docs/vir.md](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md)) or one that can fall off its end. What V3 still assumes rather than proves is listed in THREAT_MODEL.md: foreign (`extern`) functions, allocation, stack depth and termination.
+**At V3 a kept check fails the build** (since 1.6, RFC 0014). Before 1.6 it didn't, so V3 proved partial correctness only: `@ensures(result < len)` on a body that computes `i % len` was proven, because a run with `len == 0` traps before it returns, and the build passed with the division check left in. Now that check is reported like any unproven obligation, with the inputs that make it fire (`div_by_zero `i % len`: runtime (it may fire ... (for example len=0))`), and the fix is a `@requires` or a guard that excludes them. The same holds for a call into the standard library whose precondition (`vec::get`'s index bound, say) is left to the library's entry check, and for a V3 function whose generated C still traps although no obligation describes it: a body the verifier does not model (see [docs/vir.md](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md)) or one that can fall off its end. What V3 still assumes rather than proves is listed in THREAT_MODEL.md: foreign (`extern`) functions, allocation, stack depth and termination.
 
 `allow_runtime_checks = true` under `[verification]` restores the pre-1.6 rule: such checks pass and stay in the C, and the verdict lists each under `runtime_checks_allowed`. Like `allow_unknown`, it is one of the settings approved with the specs (`fastc spec approve`), so setting it is visible in review. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
 
@@ -198,7 +198,7 @@ Since 1.3, at V2 and V3 with static discharge on, the verifier also tries to pro
 
 When `z3` is not on `PATH`:
 
-- at **V3**, the build fails with an error telling you to install z3. Since 1.7 (unreleased), this applies even when all obligations pass syntactically.
+- at **V3**, the build fails with an error telling you to install z3. Since 1.6, this applies even when all obligations pass syntactically.
 - at **V2**, the build prints one warning line and keeps runtime checks for what the syntactic tier could not prove.
 
 A failing V3 build lists each unproven obligation with its ID, function, goal, status, and a counterexample or suggested fix:

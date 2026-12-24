@@ -142,7 +142,12 @@ It fails on any of:
   `return`);
 - a `disproved` verdict whose counterexample runs cleanly (#14); since
   1.6 a counterexample's slice elements (`s[0]`, ...) are passed to the
-  driver too;
+  driver too. Not when a clause of the function (or, for a call site, the
+  callee's `@requires`) converts to a narrower signed type: there a goal
+  must show the value fits, which C leaves to the implementation and
+  every supported compiler wraps, so the counterexample may be an input
+  where only that conversion is out of range (counted as replayed
+  through a narrowing conversion);
 - **cross-compiler disagreement** (since 1.5, #187): the V1 or V2 C
   gives a different result, trap or contract failure under another
   compiler or optimisation level. The C fastC emits must not depend on
@@ -155,7 +160,9 @@ It fails on any of:
   VIR. An input the evaluator can't decide (it reads a value VIR leaves
   unconstrained, such as an element or an `opt` payload, calls a
   function whose body isn't modelled, or passes a check VIR can't state
-  before the C stops) is counted as undecided, not compared. An
+  before the C stops) is counted as undecided, not compared. A prelude
+  function with a `@requires` (`vec::get`, `vec::swap`) is checked on
+  entry as the C checks it, then returns an unknown value (since 1.6). An
   assumption VIR makes (a callee's `@ensures` after a call, a refined
   return value) that is false when it is reached is always a failure.
 

@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "undefined name 'Event_Added'", span: 99..110, src: "mod inventory { enum Event { Added(i32), Empty, } } use inventory::Event; fn f() -> Event { return Event_Added(4); }", hint: Some("'Event_Added' is defined in a module: add `use inventory::Event_Added;` at the top of the file, or call it as `inventory::Event_Added(...)`"), file: None }

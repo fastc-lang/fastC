@@ -1,0 +1,53 @@
+// Embedded data tables (since 1.6, RFC 0026).
+//
+// Two tables generated outside the build and pinned in fastc.lock: a
+// class per ASCII byte (0 other, 1 digit, 2 letter, 3 space), and the
+// code point ranges displayed two columns wide, as records of
+// `{ lo: u32, hi: u32, width: u8 }` (9 bytes each, little-endian).
+
+use io::print_int;
+use io::put_char;
+
+struct Range {
+    lo: u32,
+    hi: u32,
+    width: u8,
+}
+
+const ASCII_CLASS: slice(u8) = embed("ascii_class");
+const WIDE: slice(Range) = embed("wide");
+
+/// The class of byte `b`; bytes past the table are class 0.
+fn class_of(b: u8) -> u8 {
+    let i: usize = cast(usize, b);
+    if i < ASCII_CLASS.len {
+        return at(ASCII_CLASS, i);
+    }
+    return 0;
+}
+
+/// The display width of code point `cp`: 2 inside a wide range, else 1.
+fn width_of(cp: u32) -> u8 {
+    for (let i: usize = 0; i < WIDE.len; i += 1) {
+        let r: Range = at(WIDE, i);
+        if (cp >= r.lo) && (cp <= r.hi) {
+            return r.width;
+        }
+    }
+    return 1;
+}
+
+fn show(n: i32) {
+    print_int(n);
+    put_char(10);
+}
+
+fn main() -> i32 {
+    show(cast(i32, class_of(55)));       // '7': digit
+    show(cast(i32, class_of(113)));      // 'q': letter
+    show(cast(i32, class_of(32)));       // ' ': space
+    show(cast(i32, width_of(44032)));    // U+AC00, Hangul: wide
+    show(cast(i32, width_of(65)));       // 'A': narrow
+    show(cast(i32, WIDE.len));
+    return 0;
+}

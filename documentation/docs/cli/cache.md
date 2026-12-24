@@ -24,14 +24,14 @@ fastc cache clean [--build] [--proofs] [--deps] [--all]
 | `proofs-smt` | project | `<project>/.fastc/cache/discharge/` | Z3 verdicts, keyed by the SMT query |
 | `proofs-fn` | project | `<project>/.fastc/cache/queries/discharge/` | Whole-function proof records |
 | `mutate` | project | `<project>/.fastc/cache/mutate/` | The last `fastc mutate` result per source, which `fastc review` shows (since 1.4) |
-| `modules` | project | `<project>/.fastc/cache/queries/modules/` | What a successful `fastc check` found in each module file, so the next check can leave out the bodies of unchanged modules (since 1.6 (unreleased), [Checking module by module](compile.md#checking-module-by-module)) |
-| `objects` | project | `<project>/.fastc/cache/obj/` | Objects of a dev build's translation units, by content (since 1.6 (unreleased), [Translation units](build-run.md#translation-units-and-the-object-cache)) |
-| `units` | project | `<project>/.fastc/cache/queries/units/` | Where each module file's function bodies are and the fingerprints of its interface, by the file's contents (since 1.6 (unreleased)) |
+| `modules` | project | `<project>/.fastc/cache/queries/modules/` | What a successful `fastc check` found in each module file, so the next check can leave out the bodies of unchanged modules (since 1.6, [Checking module by module](compile.md#checking-module-by-module)) |
+| `objects` | project | `<project>/.fastc/cache/obj/` | Objects of a dev build's translation units, by content (since 1.6, [Translation units](build-run.md#translation-units-and-the-object-cache)) |
+| `units` | project | `<project>/.fastc/cache/queries/units/` | Where each module file's function bodies are and the fingerprints of its interface, by the file's contents (since 1.6) |
 | `build` | user | `<cache>/fastc/build/` | Emitted C for single-file compiles |
 | `build-project` | user | `<cache>/fastc/project/` | Emitted C and header for project builds |
 | `proofs-smt`, `proofs-fn`, `mutate`, `modules`, `units` | user | `<cache>/fastc/proofs/.fastc/cache/…` | Proofs of files outside any project |
 | `deps` | user | `<cache>/fastc/deps/<name>/<hash>/` | Fetched git dependencies |
-| `proofs-smt`, `proofs-fn`, `mutate`, `modules`, `units` | shared | `$FASTC_CACHE_DIR/discharge/`, `…/queries/discharge/`, `…/mutate/`, `…/queries/modules/`, `…/queries/units/` | The proof caches of every project, when `FASTC_CACHE_DIR` is set (since 1.6 (unreleased)) |
+| `proofs-smt`, `proofs-fn`, `mutate`, `modules`, `units` | shared | `$FASTC_CACHE_DIR/discharge/`, `…/queries/discharge/`, `…/mutate/`, `…/queries/modules/`, `…/queries/units/` | The proof caches of every project, when `FASTC_CACHE_DIR` is set (since 1.6) |
 
 `<cache>` is the user cache directory: `$XDG_CACHE_HOME` or `~/.cache` on
 Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows. The
@@ -86,13 +86,13 @@ fastc cache clean --all                        # everything, dependencies includ
 
 A cache hit refreshes the entry's modification time, so `--older-than` and
 `--max-size` evict by last use, not by when the entry was written. Since 1.6
-(unreleased) an entry refreshed in the last ten minutes is left alone, so
+an entry refreshed in the last ten minutes is left alone, so
 last use is accurate to ten minutes and a warm run writes nothing (on a
 FUSE mount or a network file system every refresh is a write).
 
 ## A shared proof cache: `FASTC_CACHE_DIR`
 
-Since 1.6 (unreleased). Copies of one project (git worktrees, agentvfs
+Since 1.6. Copies of one project (git worktrees, agentvfs
 forks, CI jobs, agent-harness runs) each keep their own `.fastc/cache` and
 re-prove everything. Point them at one directory instead:
 
@@ -123,7 +123,7 @@ let the agents read it.
 By default the proof caches are in `.fastc/cache` in the project. A build
 driven by another build system (Make, CMake, Bazel, Cargo's `build.rs`)
 usually must not write into the source tree. `fastc build -o <dir>` writes
-the C there, and since 1.6 (unreleased) `--cache-dir <dir>`, accepted by
+the C there, and since 1.6 `--cache-dir <dir>`, accepted by
 every subcommand, moves the proof caches too:
 
 ```bash

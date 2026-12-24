@@ -50,11 +50,32 @@ fn size_for(name: ref(Str)) -> opt(Size) {
     let large: Str = str::from_cstr(cstr("large"));
     let out: opt(Size) = none(Size);
     if (str::eq(name, addr(small))) {
-        out = some(Size { name: cstr("small"), text_bytes: cast(usize, 65536), binary_bytes: cast(usize, 32768), nodes: cast(usize, 2000), degree: cast(usize, 6), loops: cast(i64, 20000) });
+        out = some(Size {
+            name: cstr("small"),
+            text_bytes: cast(usize, 65536),
+            binary_bytes: cast(usize, 32768),
+            nodes: cast(usize, 2000),
+            degree: cast(usize, 6),
+            loops: cast(i64, 20000),
+        });
     } else if (str::eq(name, addr(medium))) {
-        out = some(Size { name: cstr("medium"), text_bytes: cast(usize, 1048576), binary_bytes: cast(usize, 524288), nodes: cast(usize, 20000), degree: cast(usize, 8), loops: cast(i64, 400000) });
+        out = some(Size {
+            name: cstr("medium"),
+            text_bytes: cast(usize, 1048576),
+            binary_bytes: cast(usize, 524288),
+            nodes: cast(usize, 20000),
+            degree: cast(usize, 8),
+            loops: cast(i64, 400000),
+        });
     } else if (str::eq(name, addr(large))) {
-        out = some(Size { name: cstr("large"), text_bytes: cast(usize, 8388608), binary_bytes: cast(usize, 4194304), nodes: cast(usize, 150000), degree: cast(usize, 8), loops: cast(i64, 3000000) });
+        out = some(Size {
+            name: cstr("large"),
+            text_bytes: cast(usize, 8388608),
+            binary_bytes: cast(usize, 4194304),
+            nodes: cast(usize, 150000),
+            degree: cast(usize, 8),
+            loops: cast(i64, 3000000),
+        });
     }
     str::dispose(addrm(small));
     str::dispose(addrm(medium));
@@ -146,7 +167,10 @@ fn binary_corpus(nbytes: usize, r: mref(Rng)) -> Vec[u8] {
             }
         } else if ((rng::below(r, cast(u64, 2)) == cast(u64, 0)) && (vec::len(addr(out)) > cast(usize, 64))) {
             // Copy an earlier fragment, to give the matcher something to find.
-            let start: usize = cast(usize, rng::below(r, cast(u64, (vec::len(addr(out)) - cast(usize, 32)))));
+            let start: usize = cast(usize, rng::below(
+                r,
+                cast(u64, (vec::len(addr(out)) - cast(usize, 32))),
+            ));
             let len: usize = (cast(usize, 4) + cast(usize, rng::below(r, cast(u64, 28))));
             for (let k: usize = cast(usize, 0); (k < len); k = (k + cast(usize, 1))) {
                 let b: u8 = vec::get(addr(out), (start + k));
@@ -228,7 +252,10 @@ fn add_word(wc: mref(WordCounts), text: ref(Vec[u8]), ws: usize, we: usize) -> v
     let hi: usize = n;
     while (lo < hi) {
         let mid: usize = (lo + ((hi - lo) / cast(usize, 2)));
-        let c: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), mid), vec::get(addr(wc.starts), (mid + cast(usize, 1))), text, ws, we);
+        let c: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), mid), vec::get(
+            addr(wc.starts),
+            (mid + cast(usize, 1)),
+        ), text, ws, we);
         if (c < 0) {
             lo = (mid + cast(usize, 1));
         } else {
@@ -236,7 +263,10 @@ fn add_word(wc: mref(WordCounts), text: ref(Vec[u8]), ws: usize, we: usize) -> v
         }
     }
     if (lo < n) {
-        let c2: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), lo), vec::get(addr(wc.starts), (lo + cast(usize, 1))), text, ws, we);
+        let c2: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), lo), vec::get(
+            addr(wc.starts),
+            (lo + cast(usize, 1)),
+        ), text, ws, we);
         if (c2 == 0) {
             let cnt: u64 = vec::remove_at(addrm(wc.counts), lo);
             vec::insert_at(addrm(wc.counts), lo, (cnt + cast(u64, 1)));
@@ -262,7 +292,9 @@ fn add_word(wc: mref(WordCounts), text: ref(Vec[u8]), ws: usize, we: usize) -> v
 }
 
 fn word_counts(text: ref(Vec[u8])) -> WordCounts {
-    let wc: WordCounts = WordCounts { arena: vec::new(cast(u8, 0)), starts: vec::new(cast(usize, 0)), counts: vec::new(cast(u64, 0)) };
+    let wc: WordCounts = WordCounts { arena: vec::new(cast(u8, 0)), starts: vec::new(
+        cast(usize, 0),
+    ), counts: vec::new(cast(u64, 0)) };
     vec::push(addrm(wc.starts), cast(usize, 0));
     let n: usize = vec::len(text);
     let ws: usize = cast(usize, 0);
@@ -297,7 +329,13 @@ fn top_before(wc: ref(WordCounts), a: usize, b: usize) -> bool {
     if (ca != cb) {
         return (ca > cb);
     }
-    let c: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), a), vec::get(addr(wc.starts), (a + cast(usize, 1))), addr(wc.arena), vec::get(addr(wc.starts), b), vec::get(addr(wc.starts), (b + cast(usize, 1))));
+    let c: i32 = cmp_bytes(addr(wc.arena), vec::get(addr(wc.starts), a), vec::get(
+        addr(wc.starts),
+        (a + cast(usize, 1)),
+    ), addr(wc.arena), vec::get(addr(wc.starts), b), vec::get(
+        addr(wc.starts),
+        (b + cast(usize, 1)),
+    ));
     return (c < 0);
 }
 
@@ -308,7 +346,10 @@ fn sort_top(wc: ref(WordCounts)) -> Vec[usize] {
     let i: usize = cast(usize, 0);
     while (i < n) {
         let pos: usize = vec::len(addr(order));
-        while ((pos > cast(usize, 0)) && top_before(wc, i, vec::get(addr(order), (pos - cast(usize, 1))))) {
+        while ((pos > cast(usize, 0)) && top_before(wc, i, vec::get(
+            addr(order),
+            (pos - cast(usize, 1)),
+        ))) {
             pos = (pos - cast(usize, 1));
         }
         vec::insert_at(addrm(order), pos, i);
@@ -352,7 +393,10 @@ fn lz77_stage(label: raw(u8), corpus: ref(Vec[u8]), h0: u64) -> opt(u64) {
     str::push_cstr(addrm(line), cstr(" compressed="));
     str::push_u64(addrm(line), cast(u64, vec::len(addr(packed))));
     str::push_cstr(addrm(line), cstr(" ratio_permille="));
-    str::push_u64(addrm(line), ((cast(u64, vec::len(addr(packed))) * cast(u64, 1000)) / cast(u64, denom)));
+    str::push_u64(
+        addrm(line),
+        ((cast(u64, vec::len(addr(packed))) * cast(u64, 1000)) / cast(u64, denom)),
+    );
     str::push_cstr(addrm(line), cstr(" roundtrip="));
     if (good) {
         str::push_cstr(addrm(line), cstr("ok"));
@@ -390,7 +434,10 @@ fn words_stage(size: ref(Size), r: mref(Rng), h0: u64) -> u64 {
     let t: usize = cast(usize, 0);
     while ((t < vec::len(addr(top))) && (t < cast(usize, 8))) {
         let e: usize = vec::get(addr(top), t);
-        h = fnv1a(h, addr(counts.arena), vec::get(addr(counts.starts), e), vec::get(addr(counts.starts), (e + cast(usize, 1))));
+        h = fnv1a(h, addr(counts.arena), vec::get(addr(counts.starts), e), vec::get(
+            addr(counts.starts),
+            (e + cast(usize, 1)),
+        ));
         h = fnv_u64(h, vec::get(addr(counts.counts), e));
         t = (t + cast(usize, 1));
     }
@@ -508,7 +555,14 @@ fn size_from_args() -> opt(Size) {
 }
 
 fn main() -> i32 {
-    let size: Size = Size { name: cstr("medium"), text_bytes: cast(usize, 0), binary_bytes: cast(usize, 0), nodes: cast(usize, 1), degree: cast(usize, 0), loops: cast(i64, 0) };
+    let size: Size = Size {
+        name: cstr("medium"),
+        text_bytes: cast(usize, 0),
+        binary_bytes: cast(usize, 0),
+        nodes: cast(usize, 1),
+        degree: cast(usize, 0),
+        loops: cast(i64, 0),
+    };
     if let some(s) = size_from_args() {
         size = s;
     } else {

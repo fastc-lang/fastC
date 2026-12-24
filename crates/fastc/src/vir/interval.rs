@@ -351,6 +351,12 @@ impl An<'_> {
                     Val::Int(range)
                 }
             }
+            // The same bits as `to`: the value when it is one of `to`'s.
+            Expr::BitCast(a, _, to) => {
+                let a = int(self.eval(a, env, mode)?)?;
+                let range = full(*to, self.w32);
+                Val::Int(if a.within(range) { a } else { range })
+            }
             Expr::Bit(op, a, b, t) => {
                 let a = int(self.eval(a, env, mode)?)?;
                 let b = int(self.eval(b, env, mode)?)?;
@@ -412,6 +418,30 @@ impl An<'_> {
             | Expr::FTest(..)
             | Expr::Bits(..)
             | Expr::FromBits(..) => return Err(Stop::Unprovable),
+            // A call inlined into a contract (RFC 0023).
+            Expr::Let { var, value, body } => {
+                let v = self.eval(value, env, mode)?;
+                let mut inner = env.clone();
+                inner.insert(var.name.clone(), v);
+                self.eval(body, &inner, mode)?
+            }
+            // Decided only when the condition is: the branch it takes.
+            Expr::Ite { cond, then_, else_ } => match boolean(self.eval(cond, env, mode)?)? {
+                (true, false) => self.eval(then_, env, mode)?,
+                (false, true) => self.eval(else_, env, mode)?,
+                _ => return Err(Stop::Unprovable),
+            },
+            // A callee's `@requires`: a goal must show it holds; code that
+            // ran had it hold.
+            Expr::Guard { cond, body } => {
+                match boolean(self.eval(cond, env, mode)?)? {
+                    (true, false) => {}
+                    (false, true) => return Err(Stop::Unreachable),
+                    _ if mode == Mode::Goal => return Err(Stop::Unprovable),
+                    _ => {}
+                }
+                self.eval(body, env, mode)?
+            }
         })
     }
 
@@ -757,6 +787,13 @@ impl An<'_> {
                     return Ok(i.lo >= 0 && (below || i.hi <= n.lo));
                 }
                 Ok(i.lo >= 0 && (below || i.hi < n.lo))
+            }
+            // `lo <= hi <= len` (RFC 0022), from the bounds alone.
+            CheckGoal::SubRange { lo, hi, len, .. } => {
+                let l = int(self.eval(lo, env, Mode::Exec)?)?;
+                let h = int(self.eval(hi, env, Mode::Exec)?)?;
+                let n = int(self.eval(len, env, Mode::Exec)?)?;
+                Ok(l.hi <= h.lo && h.hi <= n.lo)
             }
         }
     }
@@ -1216,7 +1253,7 @@ impl Mentions {
                 self.expr(a);
                 self.expr(b);
             }
-            Expr::Cast(a, from, to) => {
+            Expr::Cast(a, from, to) | Expr::BitCast(a, from, to) => {
                 self.int(*from);
                 self.int(*to);
                 self.expr(a);
@@ -1275,6 +1312,20 @@ impl Mentions {
                 self.expr(a);
                 self.expr(b);
             }
+            Expr::Let { var, value, body } => {
+                self.var(var);
+                self.expr(value);
+                self.expr(body);
+            }
+            Expr::Ite { cond, then_, else_ } => {
+                self.expr(cond);
+                self.expr(then_);
+                self.expr(else_);
+            }
+            Expr::Guard { cond, body } => {
+                self.expr(cond);
+                self.expr(body);
+            }
         }
     }
 
@@ -1299,6 +1350,11 @@ impl Mentions {
                     CheckGoal::Op(e) => self.expr(e),
                     CheckGoal::InRange { index, len, .. } => {
                         self.expr(index);
+                        self.expr(len);
+                    }
+                    CheckGoal::SubRange { lo, hi, len, .. } => {
+                        self.expr(lo);
+                        self.expr(hi);
                         self.expr(len);
                     }
                     CheckGoal::Unproven(_) => {}

@@ -58,7 +58,10 @@ fn main() -> i32 {
 | `ref(T)`, `mref(T)` | Safe references; an `mref` is exclusive (since 1.6) | `addr(x)`, `addrm(x)`; read through with `deref(r)` |
 | `raw(T)`, `rawm(T)` | C pointers | FFI, `cstr("...")`; NULL is `null(raw(T))` / `null(rawm(T))` (since 1.4) |
 | `Vec[T]` | Growable array | `vec::new(seed)`, `vec::push(addrm(v), x)` |
-| `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), a parameter, FFI; length `s.len`, element `at(s, i)` |
+| `arr(T, N)` | Fixed-size array | `[1, 2, 3]`, `[0; 64]` (since 1.6); `const T: arr(u8, 2) = ['a', 'b'];` is a read-only table |
+| `slice(T)` | View of `len` elements | `bytes("...")` (a `slice(u8)`), `at(a, lo..hi)` of an array or slice (since 1.6), a parameter, FFI; length `s.len`, element `at(s, i)` |
+| `unicode::CodePoint` | Unicode scalar value (refined `u32`, since 1.6) | a literal, or a value guarded by `unicode::is_scalar(c)`; decode with `utf8::decode_at(s, i)` / `utf16::decode_at(s, i)` (and `len_at` for the step) |
+| `unicode::Str16`, `unicode::Latin1` | UTF-16 (WTF-16) / one-byte strings (since 1.6) | `str16::from_str(addr(s))`, `latin1::from_str(addr(s))` (an `opt`); release with `str16::dispose` / `latin1::dispose` |
 | `opt(T)` | Optional | `some(x)`, `none(T)` |
 | `res(T, E)` | Result | `ok(x)`, `err(e)` (the other side comes from the declared type) |
 
@@ -88,6 +91,14 @@ fn main() -> i32 {
     return 0;
 }
 ```
+
+Since 1.6: `'a'`, `'\n'`, `'\u{E9}'` are character literals, integer
+literals typed by their context (`c == 'a'` with `c: u8`). `at(s, lo..hi)`
+is the slice of elements `lo` to `hi - 1` (`usize` bounds), checked
+`lo <= hi <= len` like an index; a sub-slice of a local array can't be
+returned. Every comma-separated list takes a trailing comma, `fastc fmt`
+breaks lists past 100 columns, and `///` documents struct fields and enum
+variants.
 
 ## Structs, optionals, loops
 
@@ -221,6 +232,10 @@ fn main() -> i32 {
 
 <!-- guide:enums -->
 ## Sum types and `match` (since 1.6)
+
+`use inventory::Event;` imports the enum type alone. Construct a variant with
+`inventory::Event_Added(4)`, or import it explicitly with
+`use inventory::{Event, Event_Added};` and write `Event_Added(4)`.
 
 ```fastc
 enum Tok {
@@ -434,12 +449,31 @@ fn main() -> i32 {
 - A `let` of a refined type keeps its annotation (`let p: Port = ...;`):
   `let p = ...;` would be the base type, without the refinement.
 
+## Library boundaries (since 1.6 (unreleased), RFC 0024)
+
+- `@export_checked` above a function a C or Rust host calls: every
+  `@requires` stays checked on entry at every level, even where your own
+  call sites prove it. Needs at least one `@requires`; not on generics.
+- `mul_hi(a, b)`: high half of the full product of two unsigned values of
+  one type (`a * b` is the low half). `bit_cast(i32, x)` / `bit_cast(u32,
+  y)`: same bits, other signedness, same width. Both work in contracts.
+- `math::add_sat_u32(a, b)`, `math::sub_sat_i64(a, b)`,
+  `math::mul_sat_u8(a, b)`, ...: clamp instead of trapping; their
+  `@ensures` are exact, so your proofs can use them.
+- `become f(args);` is a tail call that can't grow the stack (self calls
+  are a jump; calls to another function need the same signature and
+  Clang 13+/GCC 15+). No `defer` pending, no `addr(...)` or
+  pointer-holding locals in the arguments, and every `@ensures` of the
+  function must be proven.
+
 ## Common mistakes
 
 ```fastc
 ❌  let a: [i32; 5];                  // no array types like this
-❌  let a: arr(i32, 5) = [1,2,3,4,5]; // no array literals
-✓   let v: Vec[i32] = vec::new(0);
+✓   let a: arr(i32, 5) = [1, 2, 3, 4, 5];  // since 1.6; a Vec[i32] to grow
+
+❌  let w = s[2..4];                   // no brackets
+✓   let w = at(s, 2..4);               // a slice(T) of a slice or an array
 
 ❌  v[i]
 ✓   vec::get(addr(v), i)
@@ -490,7 +524,7 @@ fn main() -> i32 {
 ✓   fn read_cfg(fs_read: ref(CapFsRead)) -> i64 { return fs::size_bytes(fs_read, cstr("x")); }
 ```
 
-Not in fastC: array literals, `match`, exceptions, `let` without an
+Not in fastC: `match`, exceptions, `let` without an
 initialiser, implicit conversions between values (only a literal adapts to
 its context), operator precedence, `++` / `--`, field access on `opt` /
 `res` (use `if let`, `is_ok`, `unwrap_or`).
@@ -507,7 +541,10 @@ Call functions qualified (`deque::len(addr(d))`): several modules share
 names such as `len`. Text: `str::push_str`, `str::push_i64`,
 `str::push_u64`, `str::push_hex_u64`; parse with `str::parse_i64` /
 `str::parse_u64` (they return `res(T, ParseIntError)`); no format strings.
-Collections: `Vec[T]`, `HashMap[K, V]`, `HashSet[T]`, `Deque[T]`. Files and
+Collections: `Vec[T]`, `HashMap[K, V]`, `HashSet[T]`, `Deque[T]`;
+`vec::from_slice(bytes("ab"))` copies a slice into a `Vec`. Unsigned
+arithmetic wraps, signed traps: `math::checked_add_u64`, `checked_mul_u64`,
+`checked_add_i64`, `checked_mul_i64` return an `opt`. Files and
 processes: prefer `fs::read_bytes_res`, `fs::read_to_str_res`,
 `fs::stat_res`, `proc::run_res`: the error comes back in the `res`. Free
 an owner once, after its last use: `vec::release(addrm(v))`,
@@ -543,4 +580,6 @@ fn main() -> i32 {
   `extern` declaration or `unsafe` block to get around a capability.
 - Sockets: `net::listen_tcp` (`CapNetListen`), `net::connect_tcp`
   (`CapNetConnect`) return a handle the other `net::` calls take.
+- Peer data (`net::recv_untrusted`) is `untrusted(T)`: only a
+  `@validator` decides on it. Call the one the error names.
 <!-- /guide -->

@@ -1,0 +1,6 @@
+const DIGITS: arr(u8, 4) = ['0', '1', '2', '3'];
+
+fn main() -> i32 {
+    at(DIGITS, 0) = 'x';
+    return 0;
+}

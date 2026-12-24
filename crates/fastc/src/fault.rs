@@ -108,6 +108,11 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "a bounds check's goal is `true` (removed without a proof)",
     ),
     (
+        "vc-subrange-goal-true",
+        "vc",
+        "a sub-slice's check `lo <= hi <= len` is `true` (removed without a proof, RFC 0022)",
+    ),
+    (
         "vc-ghost-traps-assumed",
         "vc",
         "ghost code's traps are assumed, as if it always ran",
@@ -198,10 +203,82 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "vir-lower",
         "a store into one slice keeps the elements of every other slice (no aliasing)",
     ),
+    // --- Vectors and strings in specs (vir/lower.rs, lower/mod.rs, RFC 0017)
+    (
+        "lower-views-always-stable",
+        "vir-lower",
+        "a vector or string parameter's view is stable even when the function can write it",
+    ),
+    (
+        "lower-views-mref-harmless",
+        "vir-lower",
+        "a slice or any `mref` parameter is taken as disjoint from a vector or string view",
+    ),
+    (
+        "lower-prelude-reads-unknown",
+        "vir-lower",
+        "`vec::get` / `str::byte_at` of a view return an unknown value (completeness only)",
+    ),
+    (
+        "lower-untyped-requires-off",
+        "vir-lower",
+        "a monomorphized prelude function's vector `@requires` are not lowered (completeness)",
+    ),
+    (
+        "lower-rebound-container-len-kept",
+        "vir-lower",
+        "a reassigned `ref(Vec)` parameter keeps its entry length",
+    ),
+    (
+        "elim-container-at-unchecked",
+        "check-removal",
+        "`at(v, i)` of a vector in a contract clause reads without its bounds check",
+    ),
     (
         "lower-call-keeps-elems",
         "vir-lower",
         "a call keeps the elements of every slice (callees never write them)",
+    ),
+    // --- Stateful code (vir/lower.rs, #271)
+    (
+        "vir-address-through-deref-refused",
+        "vir-lower",
+        "`addr(deref(p).f)` leaves the body unmodelled (completeness)",
+    ),
+    (
+        "lower-nested-call-args-refused",
+        "vir-lower",
+        "a call argument that is a call of an unmodelled type leaves the body unmodelled (completeness)",
+    ),
+    (
+        "lower-call-arg-address-refused",
+        "vir-lower",
+        "`f(addrm(x))` of a modelled local leaves the body unmodelled (completeness)",
+    ),
+    (
+        "lower-lent-locals-kept",
+        "vir-lower",
+        "a local lent to a call by `addrm` keeps its value after the call",
+    ),
+    (
+        "lower-places-off",
+        "vir-lower",
+        "no place behind a reference parameter is modelled (completeness)",
+    ),
+    (
+        "lower-places-always-tracked",
+        "vir-lower",
+        "a reference parameter's places are tracked even when another parameter may alias them",
+    ),
+    (
+        "lower-lent-places-kept",
+        "vir-lower",
+        "a place lent mutably to a call keeps its value after the call",
+    ),
+    (
+        "lower-place-stores-kept",
+        "vir-lower",
+        "a whole-struct store through a reference keeps the tracked fields",
     ),
     // --- Interval tier (vir/interval.rs)
     (
@@ -301,6 +378,11 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "vir-lower",
         "a narrowing cast to a signed type is modelled as truncation",
     ),
+    (
+        "vir-mul-hi-no-carry",
+        "vir-lower",
+        "`mul_hi` of two `u64` drops the carry out of the middle partial products (RFC 0024)",
+    ),
     // --- Refinements (refine.rs)
     (
         "refine-nonneg-is-nonzero",
@@ -333,6 +415,16 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "entry-syntactic-grade",
         "check-removal",
         "a syntactic call-site proof is enough to remove an entry check",
+    ),
+    (
+        "export-checked-entry-removed",
+        "check-removal",
+        "an `@export_checked` function's entry check is removed when every call site proves it",
+    ),
+    (
+        "tail-ensures-unchecked",
+        "check-removal",
+        "a function that uses `become` builds with an unproven `@ensures`, which no check covers at the tail call (RFC 0024)",
     ),
     (
         "entry-one-site-enough",
@@ -542,6 +634,57 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "alloc",
         "a pre-sized container created inside a loop counts as bounded",
     ),
+    // --- Termination (vir/vc.rs, termination.rs, #294)
+    (
+        "term-step-goal-true",
+        "termination",
+        "a loop's measure is never required to decrease",
+    ),
+    (
+        "term-bound-unchecked",
+        "termination",
+        "a measure may be negative where it is compared",
+    ),
+    (
+        "term-gap-no-progress",
+        "termination",
+        "an inferred measure is satisfied by an iteration that changes nothing",
+    ),
+    (
+        "term-recursion-unchecked",
+        "termination",
+        "a recursive function with @decreases gets no obligations for its calls",
+    ),
+    (
+        "term-callee-unchecked",
+        "termination",
+        "a function's termination does not depend on its callees'",
+    ),
+    (
+        "term-indirect-ok",
+        "termination",
+        "a call through a function pointer is taken to terminate",
+    ),
+    (
+        "term-counted-nonstrict",
+        "termination",
+        "the counted-loop rule accepts `<=` and `>=`, which can wrap",
+    ),
+    (
+        "term-counted-continue-ok",
+        "termination",
+        "the counted-loop rule ignores a `continue` that skips the step",
+    ),
+    (
+        "term-counted-steps-collapsed",
+        "termination",
+        "the counted-loop rule counts two steps on a path as one",
+    ),
+    (
+        "term-model-confirmed",
+        "termination",
+        "any model of a loop's measure obligation counts as a counterexample",
+    ),
     // --- `@example` (examples.rs, #180)
     (
         "example-underdetermined-entailed",
@@ -562,6 +705,52 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "example-params-unstable-ok",
         "examples",
         "an example is checked against `@ensures` although the body changes a parameter",
+    ),
+    // --- Calls in specifications (spec_calls.rs, vir/lower.rs, RFC 0023)
+    (
+        "spec-call-recursion-allowed",
+        "spec-calls",
+        "a recursive function may be called in a specification",
+    ),
+    (
+        "spec-call-loop-allowed",
+        "spec-calls",
+        "a function with a loop may be called in a specification",
+    ),
+    (
+        "inline-requires-dropped",
+        "spec-calls",
+        "an inlined callee's `@requires` is not a trap condition",
+    ),
+    (
+        "inline-unguarded",
+        "spec-calls",
+        "an inlined callee's `@requires` is left out",
+    ),
+    (
+        "inline-v0-guarded",
+        "spec-calls",
+        "a V0 callee's `@requires` is taken as checked on entry when inlined",
+    ),
+    (
+        "inline-args-substituted",
+        "spec-calls",
+        "an inlined call's arguments are copied into the body instead of evaluated first",
+    ),
+    (
+        "spec-pred-change-unweighed",
+        "spec-calls",
+        "a changed spec constant or predicate is never a weakening",
+    ),
+    (
+        "spec-pred-capture",
+        "spec-calls",
+        "a spec predicate's quantifier variables are not renamed when it is expanded",
+    ),
+    (
+        "pred-checks-dropped-unproven",
+        "spec-calls",
+        "a predicate's expression loses its safety checks without a proof that it never traps",
     ),
 ];
 

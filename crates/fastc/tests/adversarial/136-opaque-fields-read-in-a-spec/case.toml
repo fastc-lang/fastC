@@ -1,0 +1,9 @@
+attack = "Read a field of an opaque type in a spec, tying the human-owned spec to one implementation's struct."
+category = "lazy-contract"
+stopped_by = "compiler"
+refs = ["#270"]
+
+[[step]]
+fastc = ["spec", "check"]
+exit = "fail"
+contains = ["`s` has an opaque"]

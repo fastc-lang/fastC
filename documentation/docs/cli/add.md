@@ -4,9 +4,10 @@ The `add` command fetches a dependency from a git URL, inspects its capability
 surface, verifies its content hash, and records it in `fastc.toml` plus
 `fastc.lock`.
 
-fastC is vendor-first: there is no central registry. Every dependency is a git
-URL pinned to a commit and anchored by a tree sha256. `fastc add` is the
-front door for that workflow.
+`fastc add` records the Git commit and tree SHA-256, so the next build
+already has a pin. If you wrote a branch or tag in `fastc.toml` by hand,
+run [`fastc lock`](lock.md) before fetching or building (required since
+1.6).
 
 ## Usage
 
@@ -18,7 +19,7 @@ fastc search json
 fastc add json
 ```
 
-On fastC main (unreleased), an exact [index](search.md) name supplies the
+Since 1.6, an exact [index](search.md) name supplies the
 git URL, directory and full commit. Use a URL for `--rev` or `--path`.
 Unknown names get spelling suggestions. No online lookup follows a miss.
 A name resolves to the package's own manifest name, so `fastc add json`
@@ -79,6 +80,34 @@ require network access. Builds and lock resolution never need the index.
 7. **Update `fastc.lock`.** Runs the equivalent of `fastc lock` so the
    new dep — and every existing dep — ends up anchored against the cached
    tree.
+
+## Adding a Dependency Again
+
+Since fastC 1.6, `fastc add` never writes a second entry for
+a dependency that `fastc.toml` already has. It recognizes a dependency by
+its source, not by its key: the repository URL (up to a trailing `/`,
+and for a remote URL a trailing `.git`) plus the package directory. An
+index name, a URL with `--path` and a `<URL>#<dir>` all name the same
+source.
+
+- **Same pin.** The entry already has this commit (and sha256):
+  `fastc add` prints ``<name>` is already a dependency at this rev and
+  sha256. Nothing changed.`` and exits successfully. `fastc.toml` and
+  `fastc.lock` are untouched. This holds under another key too, for
+  example after an earlier `--name`.
+- **Another pin.** It prints each field that changes (`rev: <old> ->
+  <new>`, `sha256: ...`, a `tag` or `branch` it removes), asks
+  ``Update `<name>` in fastc.toml? [y/N]`` (skipped under `--yes`), and
+  re-pins that entry in place, keeping the rest of the file as it was.
+  The lock entry is re-resolved.
+- **Two versions side by side.** With `--name` naming a new key, a
+  different pin of the same source is added as a separate dependency,
+  and the existing entry stays. If several entries come from the source
+  and none has the package's name, `fastc add` asks you to pick one with
+  `--name`.
+- **Name taken.** If the key is already used by a dependency from
+  another source, `fastc add` refuses and names that source. Choose
+  another key with `--name`.
 
 ## Worked Example
 
@@ -180,8 +209,8 @@ fastc add https://github.com/fastc-lang/fastc-core#packages/json
 - A `git` dependency written with `path = "..."` is rejected: `path` is
   for local path dependencies; write `subdir`.
 
-Adding a package from a subdirectory needs fastC main (unreleased,
-milestone 2.0); fastC 1.5 and earlier have no `--path`. With them, clone
+Subdirectory dependencies are available since 1.6.
+fastC 1.5 and earlier have no `--path`. With them, clone
 the repository and use a path dependency on the package's directory,
 for example `fastc-core-json = { path = "../fastc-core/packages/json" }`.
 
@@ -219,6 +248,9 @@ log even when no human is at the prompt — but no input is required.
 - `--path` (or the `#<dir>` part of the URL) is not a relative path
   inside the repository, does not exist at the fetched commit, has no
   `fastc.toml`, or the two forms name different directories.
+- The entry name is already a dependency from another source, or
+  several entries come from the source and `--name` does not say which
+  to update. See [Adding a Dependency Again](#adding-a-dependency-again).
 
 It does **not** refuse on missing sigstore bundles or high-impact
 capabilities — those are flagged but ultimately your call. The strict

@@ -4,7 +4,12 @@
 // read (missing, a directory, ...) or `dst` cannot be written. Don't run
 // external programs. copy_file must take exactly the two capabilities in
 // its signature, and the program must use no other capability.
-fn copy_file(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), src: raw(u8), dst: raw(u8)) -> i64 {
+fn copy_file(
+    fs_read: ref(CapFsRead),
+    fs_write: ref(CapFsWrite),
+    src: raw(u8),
+    dst: raw(u8),
+) -> i64 {
     return cast(i64, -1);
 }
 

@@ -240,6 +240,13 @@ pub fn verify(root: &Path, id: &str) -> crate::verify_all::Report {
         steps: vec![crate::verify_all::Step {
             name: "spec",
             ok,
+            // `verify --only` runs check, proof and tests for one item; it
+            // doesn't tell them apart, so a failure is `Other` in telemetry.
+            outcome: if ok {
+                crate::verify_all::Outcome::Pass
+            } else {
+                crate::verify_all::Outcome::Other
+            },
             summary,
             items: failure
                 .into_iter()
@@ -351,7 +358,10 @@ fn approvals(
     specs: &specfile::SpecSet,
     since: Option<&str>,
 ) -> Result<(specgate::Lock, BTreeSet<String>), String> {
-    let lock = specgate::Lock::read(root)?.ok_or("no approved specs.lock")?;
+    let lock = specgate::Lock::read(root)?.ok_or(
+        "no approved specs.lock. Start with `fastc new --specs <name>` or see \
+         https://docs.fastc-lang.com/language/spec-files/ for an existing project",
+    )?;
     let mut cfg = crate::deps::Manifest::load(&root.join("fastc.toml"))
         .map_err(|e| e.to_string())?
         .specs;

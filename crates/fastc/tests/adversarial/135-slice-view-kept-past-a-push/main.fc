@@ -1,0 +1,14 @@
+// A slice view of a vector's buffer, kept while a push moves the buffer:
+// a use after free if it were accepted.
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 1);
+    let s = vec::as_bytes(addrm(v));
+    vec::push(addrm(v), 2);
+    vec::push(addrm(v), 3);
+    vec::push(addrm(v), 4);
+    vec::push(addrm(v), 5);
+    let b = at(s, 0);
+    vec::release(addrm(v));
+    return cast(i32, b);
+}

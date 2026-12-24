@@ -315,6 +315,10 @@ pub enum Expr {
     Or(Box<Expr>, Box<Expr>),
     /// Integer conversion `from -> to`.
     Cast(Box<Expr>, IntTy, IntTy),
+    /// `bit_cast(T, x)` between integer types of one width (RFC 0024): the
+    /// same bits read as `to`. Unlike a [`Expr::Cast`] to a signed type,
+    /// always defined.
+    BitCast(Box<Expr>, IntTy, IntTy),
     /// A bitwise operator or a shift at its type's width (#163).
     Bit(BitOp, Box<Expr>, Box<Expr>, IntTy),
     /// `~x` at its type's width (#163).
@@ -375,6 +379,29 @@ pub enum Expr {
         hi: Box<Expr>,
         body: Box<Expr>,
     },
+    /// `value`, then `body` with `var` bound to it (RFC 0023): an argument
+    /// of a call inlined into a specification, or a local of its callee.
+    /// `var` is bound in `body` only, and its name is unique.
+    Let {
+        var: Var,
+        value: Box<Expr>,
+        body: Box<Expr>,
+    },
+    /// `cond`, then `then_` if it holds and `else_` if not (RFC 0023):
+    /// the branches of an inlined callee. Only the branch taken is
+    /// evaluated, so its traps are known not to happen only under the
+    /// condition that leads to it.
+    Ite {
+        cond: Box<Expr>,
+        then_: Box<Expr>,
+        else_: Box<Expr>,
+    },
+    /// `cond`, which traps unless it holds, then `body` (RFC 0023): an
+    /// inlined callee's `@requires`, checked on entry, or its `@assert`.
+    Guard {
+        cond: Box<Expr>,
+        body: Box<Expr>,
+    },
 }
 
 impl Expr {
@@ -386,6 +413,7 @@ impl Expr {
             | Expr::Neg(_, t)
             | Expr::Arith(_, _, _, t)
             | Expr::Cast(_, _, t)
+            | Expr::BitCast(_, _, t)
             | Expr::Bit(_, _, _, t)
             | Expr::BitNot(_, t) => Ty::Int(*t),
             Expr::Var(v) => v.ty,
@@ -398,6 +426,8 @@ impl Expr {
             | Expr::FromBits(_, t) => Ty::Float(*t),
             Expr::FCast(_, _, to) => *to,
             Expr::Bits(_, t) => Ty::Int(t.bits_ty()),
+            Expr::Let { body, .. } | Expr::Guard { body, .. } => body.ty(),
+            Expr::Ite { then_, .. } => then_.ty(),
         }
     }
 }
@@ -447,6 +477,15 @@ pub enum CheckGoal {
         /// `slice s` for the slice named `s`.
         of: String,
     },
+    /// `lo <= hi <= len`, the check of a sub-slice `at(s, lo..hi)` (RFC
+    /// 0022). `lo`, `hi` and `len` are `usize`s, compared unsigned as the
+    /// C does; `of` is as for `InRange`.
+    SubRange {
+        lo: Expr,
+        hi: Expr,
+        len: Expr,
+        of: String,
+    },
     /// A check the C performs that VIR can't state (an index into a slice
     /// whose length it doesn't know, or an index it doesn't model): never
     /// proven, listed so the report covers every check (#168). Also marks
@@ -461,6 +500,63 @@ pub enum CheckGoal {
 pub struct Site {
     pub kind: SiteKind,
     pub span: Span,
+}
+
+/// A termination measure (#294, RFC 0018): what gets smaller on every
+/// iteration of a loop or every call around a recursive cycle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measure {
+    /// The `@decreases` clause, or the loop's condition for an inferred
+    /// measure.
+    pub span: Span,
+    pub kind: MeasureKind,
+}
+
+/// The two kinds of measure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeasureKind {
+    /// `@decreases(e1, ..., en)`: integer components compared
+    /// lexicographically, each lowered or why not. Each must be defined
+    /// and non-negative where it is compared (an iteration's start, a
+    /// function's entry), and the tuple must get strictly smaller.
+    Explicit(Vec<Result<Expr, String>>),
+    /// Inferred from a loop condition `lo < hi` or `lo <= hi` (or `hi >
+    /// lo`, `hi >= lo`, or the first conjunct of an `&&` that is one): the
+    /// gap `hi - lo`, as an unbounded integer, is positive (`<`) or
+    /// non-negative (`<=`) whenever the body runs, and an iteration must
+    /// not lower `lo`, not raise `hi`, and move one of them. No arithmetic,
+    /// so nothing can overflow.
+    Gap { lo: Expr, hi: Expr },
+}
+
+impl Measure {
+    /// `@decreases(...)` as written, rather than inferred.
+    pub fn is_explicit(&self) -> bool {
+        matches!(self.kind, MeasureKind::Explicit(_))
+    }
+}
+
+/// The measure of a loop with condition `cond` and no `@decreases`, when
+/// its condition has the shape [`MeasureKind::Gap`] needs (#294).
+pub fn inferred_measure(cond: &Expr, span: &Span) -> Option<Measure> {
+    match cond {
+        Expr::And(l, _) => inferred_measure(l, span),
+        Expr::Cmp(op, a, b) if matches!(a.ty(), Ty::Int(_)) => {
+            let (lo, hi) = match op {
+                CmpOp::Lt | CmpOp::Le => (a, b),
+                CmpOp::Gt | CmpOp::Ge => (b, a),
+                CmpOp::Eq | CmpOp::Ne => return None,
+            };
+            Some(Measure {
+                span: span.clone(),
+                kind: MeasureKind::Gap {
+                    lo: (**lo).clone(),
+                    hi: (**hi).clone(),
+                },
+            })
+        }
+        _ => None,
+    }
 }
 
 /// A loop with invariants (#23).
@@ -479,6 +575,9 @@ pub struct Loop {
     pub body: Vec<Stmt>,
     /// A `for` loop's step, run after the body and on `continue`.
     pub step: Vec<Stmt>,
+    /// Its `@decreases` measure, or the one its condition gives (#294);
+    /// `None` when it has neither.
+    pub decreases: Option<Measure>,
 }
 
 /// A statement of a function body.
@@ -595,6 +694,13 @@ pub struct Function {
     /// (another parameter could change it), when that is so: said where a
     /// call-site precondition needs the length.
     pub len_note: Option<String>,
+    /// The function's `@decreases` measure over its parameters on entry
+    /// (#294): always [`MeasureKind::Explicit`].
+    pub decreases: Option<Measure>,
+    /// The functions inlined into its specifications (RFC 0023), each with
+    /// its definition, sorted: a property of their bodies, so the
+    /// function proof cache keys on it.
+    pub inlined: Vec<String>,
 }
 
 /// What a call may assume about a callee once it returns (#87): the
@@ -663,10 +769,56 @@ pub const SELF_SYMBOL: &str = "r.self";
 /// `e` with the variable named `name` replaced by `with`. `with` must be
 /// side-effect-free and trap-free (a variable or a constant).
 pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
-    let go = |x: &Expr| Box::new(subst_var(x, name, with));
+    map_vars(e, &VarMap::Subst { name, with })
+}
+
+/// `e` with every variable `x` renamed `<prefix>x` (RFC 0023): a fresh
+/// copy of an inlined callee, every one of whose variables is bound in
+/// it (parameters, locals and quantifier variables).
+pub fn rename_vars(e: &Expr, prefix: &str) -> Expr {
+    map_vars(e, &VarMap::Rename(prefix))
+}
+
+/// What [`map_vars`] does to the variables of an expression.
+enum VarMap<'a> {
+    /// Replace the free occurrences of `name` by `with` ([`subst_var`]).
+    Subst { name: &'a str, with: &'a Expr },
+    /// Rename every variable, binders included ([`rename_vars`]).
+    Rename(&'a str),
+}
+
+impl VarMap<'_> {
+    fn var(&self, v: &Var) -> Option<Expr> {
+        match self {
+            VarMap::Subst { name, with } => (v.name == *name).then(|| (*with).clone()),
+            VarMap::Rename(_) => Some(Expr::Var(self.binder(v))),
+        }
+    }
+
+    /// The variable a quantifier or `Let` binds, as it is in the result.
+    fn binder(&self, v: &Var) -> Var {
+        match self {
+            VarMap::Subst { .. } => v.clone(),
+            VarMap::Rename(prefix) => Var {
+                name: format!("{}{}", prefix, v.name),
+                ty: v.ty,
+            },
+        }
+    }
+
+    /// Does binding `v` hide the variable being replaced from its body?
+    fn shadows(&self, v: &Var) -> bool {
+        matches!(self, VarMap::Subst { name, .. } if v.name == *name)
+    }
+}
+
+/// [`subst_var`] and [`rename_vars`]: one walk over every node, so a new
+/// node is handled by both.
+fn map_vars(e: &Expr, m: &VarMap<'_>) -> Expr {
+    let go = |x: &Expr| Box::new(map_vars(x, m));
     match e {
-        Expr::Var(v) if v.name == name => with.clone(),
-        Expr::Bool(_) | Expr::Int(..) | Expr::Var(_) => e.clone(),
+        Expr::Var(v) => m.var(v).unwrap_or_else(|| e.clone()),
+        Expr::Bool(_) | Expr::Int(..) => e.clone(),
         Expr::Not(a) => Expr::Not(go(a)),
         Expr::Neg(a, t) => Expr::Neg(go(a), *t),
         Expr::Arith(op, a, b, t) => Expr::Arith(*op, go(a), go(b), *t),
@@ -674,6 +826,7 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
         Expr::And(a, b) => Expr::And(go(a), go(b)),
         Expr::Or(a, b) => Expr::Or(go(a), go(b)),
         Expr::Cast(a, f, t) => Expr::Cast(go(a), *f, *t),
+        Expr::BitCast(a, f, t) => Expr::BitCast(go(a), *f, *t),
         Expr::Bit(op, a, b, t) => Expr::Bit(*op, go(a), go(b), *t),
         Expr::BitNot(a, t) => Expr::BitNot(go(a), *t),
         Expr::Float(..) => e.clone(),
@@ -707,9 +860,9 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
             value: go(value),
             elem: *elem,
         },
-        // `var` is bound in the body: an occurrence of `name` there is
-        // the quantifier's own (bound names are unique, so `with` never
-        // mentions it).
+        // `var` is bound in the body: when substituting, an occurrence of
+        // `name` there is the quantifier's own (bound names are unique, so
+        // `with` never mentions it).
         Expr::Quant {
             all,
             var,
@@ -718,16 +871,41 @@ pub fn subst_var(e: &Expr, name: &str, with: &Expr) -> Expr {
             body,
         } => Expr::Quant {
             all: *all,
-            var: var.clone(),
+            var: m.binder(var),
             lo: go(lo),
             hi: go(hi),
-            body: if var.name == name {
+            body: if m.shadows(var) {
                 body.clone()
             } else {
                 go(body)
             },
         },
+        Expr::Let { var, value, body } => Expr::Let {
+            var: m.binder(var),
+            value: go(value),
+            body: if m.shadows(var) {
+                body.clone()
+            } else {
+                go(body)
+            },
+        },
+        Expr::Ite { cond, then_, else_ } => Expr::Ite {
+            cond: go(cond),
+            then_: go(then_),
+            else_: go(else_),
+        },
+        Expr::Guard { cond, body } => Expr::Guard {
+            cond: go(cond),
+            body: go(body),
+        },
     }
+}
+
+/// The number of nodes of `e`.
+pub fn size(e: &Expr) -> usize {
+    let mut n = 0;
+    walk(e, &mut |_| n += 1);
+    n
 }
 
 /// Call `f` on `e` and every sub-expression of it (pre-order).
@@ -738,6 +916,7 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Not(a)
         | Expr::Neg(a, _)
         | Expr::Cast(a, _, _)
+        | Expr::BitCast(a, _, _)
         | Expr::BitNot(a, _)
         | Expr::FNeg(a, _)
         | Expr::FCast(a, _, _)
@@ -775,6 +954,19 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Quant { lo, hi, body, .. } => {
             walk(lo, f);
             walk(hi, f);
+            walk(body, f);
+        }
+        Expr::Let { value, body, .. } => {
+            walk(value, f);
+            walk(body, f);
+        }
+        Expr::Ite { cond, then_, else_ } => {
+            walk(cond, f);
+            walk(then_, f);
+            walk(else_, f);
+        }
+        Expr::Guard { cond, body } => {
+            walk(cond, f);
             walk(body, f);
         }
     }
@@ -820,6 +1012,35 @@ pub struct Ctx<'a> {
     /// pointer outside the prelude's own containers, no function value,
     /// no type VIR can't see. See [`collect_alias_covered`].
     pub alias_covered: std::collections::HashSet<String>,
+    /// The fields of every user struct that is not generic, by every
+    /// name a parameter type may spell it (`Guard`, `guard::Guard`): what
+    /// a place behind a reference parameter can be (#271).
+    pub structs: std::collections::HashMap<String, Vec<(String, crate::ast::TypeExpr)>>,
+    /// The parameter types of every function that is not generic, by
+    /// mangled name: a call binds the callee's places to the caller's
+    /// (#271, `lower::places_of`).
+    pub param_types: std::collections::HashMap<String, Vec<crate::ast::TypeExpr>>,
+    /// The functions a call in a specification is inlined to (RFC 0023),
+    /// by mangled name: see [`Inline`].
+    pub inline: std::collections::HashMap<String, Inline>,
+    /// Why each other function a specification may call is not inlined,
+    /// by mangled name, for messages.
+    pub inline_why: std::collections::HashMap<String, String>,
+}
+
+/// A function a specification calls, as the verifier inlines it (RFC
+/// 0023): its modelled parameters, its `@requires` when its entry check
+/// runs (each traps unless it holds, in order), and its body as one
+/// expression over the parameters. Every variable in `guard` and `body`
+/// is a parameter or bound inside them, so a copy with its variables
+/// renamed apart ([`rename_vars`]) can be bound to any arguments.
+#[derive(Debug, Clone)]
+pub struct Inline {
+    pub params: Vec<Param>,
+    /// The `@requires` checked on entry, in order; empty when the callee
+    /// runs at V0 (which checks none).
+    pub guard: Vec<Expr>,
+    pub body: Expr,
 }
 
 /// The types the prelude declares, as far as VIR needs them (#245).
@@ -853,9 +1074,32 @@ impl<'a> Ctx<'a> {
             prelude: Default::default(),
             alias_covered: Default::default(),
             enums: Default::default(),
+            structs: Default::default(),
+            param_types: Default::default(),
+            inline: Default::default(),
+            inline_why: Default::default(),
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
         ctx.alias_covered = collect_alias_covered(&file.items);
+        collect_structs(&file.items, &mut Vec::new(), &mut ctx.structs);
+        // Inside a module its structs are spelled bare (`Guard`): also
+        // known by that name when no other module has one so named.
+        let mut bare: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for k in ctx.structs.keys().filter(|k| k.contains("::")) {
+            let b = k.rsplit("::").next().unwrap_or(k).to_string();
+            bare.entry(b).or_default().push(k.clone());
+        }
+        for (b, full) in bare {
+            if ctx.structs.contains_key(&b) {
+                // A top-level struct of that name too: a bare spelling is
+                // ambiguous, so it names neither (no places, no fields).
+                ctx.structs.remove(&b);
+            } else if let [only] = full.as_slice() {
+                let fields = ctx.structs[only].clone();
+                ctx.structs.insert(b, fields);
+            }
+        }
+        collect_param_types(&file.items, &mut Vec::new(), &mut ctx.param_types);
         collect_consts(
             &file.items,
             &mut Vec::new(),
@@ -1137,9 +1381,11 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
     fn ok(ty: &TypeExpr, in_prelude: bool, covered: &std::collections::HashSet<String>) -> bool {
         match ty {
             TypeExpr::Primitive(_) | TypeExpr::Void => true,
-            TypeExpr::Ref(t) | TypeExpr::Mref(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
-                ok(t, in_prelude, covered)
-            }
+            TypeExpr::Ref(t)
+            | TypeExpr::Mref(t)
+            | TypeExpr::Opt(t)
+            | TypeExpr::Arr(t, _)
+            | TypeExpr::Untrusted(t) => ok(t, in_prelude, covered),
             TypeExpr::Res(a, b) => ok(a, in_prelude, covered) && ok(b, in_prelude, covered),
             TypeExpr::Slice(t) => matches!(**t, TypeExpr::Primitive(_)),
             TypeExpr::Raw(t) | TypeExpr::Rawm(t) => {
@@ -1169,6 +1415,72 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
         }
     }
     covered
+}
+
+/// User structs that are not generic, with their fields (#271), by their
+/// name, their path (`guard::Guard`) and their mangled path.
+fn collect_structs(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashMap<String, Vec<(String, crate::ast::TypeExpr)>>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Struct(s)
+                if s.generics.is_empty() && s.span.start < crate::diag::files::PRELUDE_BASE =>
+            {
+                let fields: Vec<(String, crate::ast::TypeExpr)> = s
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.clone(), f.ty.clone()))
+                    .collect();
+                let mut p = path.clone();
+                p.push(s.name.clone());
+                out.insert(p.join("::"), fields.clone());
+                out.insert(p.join("__"), fields.clone());
+                if path.is_empty() {
+                    out.insert(s.name.clone(), fields);
+                }
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_structs(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The parameter types of every function that is not generic, by
+/// mangled name (#271).
+fn collect_param_types(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashMap<String, Vec<crate::ast::TypeExpr>>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Fn(f) if f.generics.is_empty() => {
+                let mut p = path.clone();
+                p.push(f.name.clone());
+                out.insert(
+                    p.join("__"),
+                    f.params.iter().map(|p| p.ty.clone()).collect(),
+                );
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_param_types(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The functions [`lower::is_len_accessor`] recognises, by mangled name.
@@ -1260,10 +1572,11 @@ fn collect_consts(
     slices: &mut std::collections::HashMap<String, i128>,
 ) {
     let table = crate::consteval::Table::new(items);
-    collect_consts_in(items, path, &table, out, slices);
+    collect_consts_in(items, items, path, &table, out, slices);
 }
 
 fn collect_consts_in(
+    root: &[crate::ast::Item],
     items: &[crate::ast::Item],
     path: &mut Vec<String>,
     table: &crate::consteval::Table,
@@ -1280,13 +1593,20 @@ fn collect_consts_in(
                 } else {
                     format!("{}::{}", path.join("::"), c.name)
                 };
-                if let TypeExpr::Slice(_) = c.ty {
+                if let TypeExpr::Slice(elem) = &c.ty {
                     let mut v = &c.value;
                     while let ConstExpr::Paren(inner) = v {
                         v = inner;
                     }
                     if let ConstExpr::Bytes(b) = v {
                         slices.insert(name, b.len() as i128);
+                    } else if let ConstExpr::Embed(e) = v
+                        && let Some(d) = &e.data
+                        && let Some(size) = crate::embed::element_size_in(elem, root)
+                        && size > 0
+                    {
+                        // An embedded table's length is known (RFC 0026).
+                        slices.insert(name, (d.bytes.len() / size) as i128);
                     }
                     continue;
                 }
@@ -1315,7 +1635,7 @@ fn collect_consts_in(
             Item::Mod(m) => {
                 if let Some(body) = &m.body {
                     path.push(m.name.clone());
-                    collect_consts_in(body, path, table, out, slices);
+                    collect_consts_in(root, body, path, table, out, slices);
                     path.pop();
                 }
             }
@@ -1371,6 +1691,30 @@ pub const LEN_SUFFIX: &str = "/len";
 /// local or `result` (since 1.6, RFC 0012), a [`Ty::Elems`]. Like
 /// [`LEN_SUFFIX`], it can't collide with a sanitized source name.
 pub const ELEMS_SUFFIX: &str = "/elems";
+
+/// Marks the SMT symbol of a place behind a reference parameter (#271):
+/// `p.g/@tokens` for `deref(g).tokens`, `p.n/@` for `deref(n)`. A
+/// counterexample names it as the source does.
+pub const PLACE_MARK: &str = "/@";
+
+/// The SMT symbol of the place `field` (or the pointee, `None`) behind the
+/// reference parameter `param` (#271).
+pub fn place_symbol(param: &str, field: Option<&str>) -> String {
+    format!(
+        "{}{}{}",
+        param_symbol(param),
+        PLACE_MARK,
+        field.map(sanitize).unwrap_or_default()
+    )
+}
+
+/// How the source writes that place: `deref(g).tokens`, `deref(n)`.
+pub fn place_source(param: &str, field: Option<&str>) -> String {
+    match field {
+        Some(f) => format!("deref({}).{}", param, f),
+        None => format!("deref({})", param),
+    }
+}
 
 /// How a counterexample names the variable `symbol`, written `source` in
 /// the program: `o is some/ok` for the variant of an `opt` / `res`, and

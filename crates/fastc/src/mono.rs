@@ -44,26 +44,52 @@ pub fn monomorphize(
     // (the stdlib `mod str` is the canonical case — its concrete
     // wrapper functions call into generic `vec::*` and need to drive
     // T-inference even though the str fns themselves aren't generic).
-    fn collect_recursive(ctx: &mut MonoCtx<'_>, items: &[Item]) {
+    //
+    // A proof that elides unchanged modules (RFC 0015 phase 2): an elided
+    // body is blank, so the instantiations it asks for come from its
+    // record, and those of every body collected for a record are noted.
+    fn collect_recursive(
+        ctx: &mut MonoCtx<'_>,
+        items: &[Item],
+        elision: Option<&crate::db::units::Elision>,
+    ) {
         for item in items {
             match item {
                 Item::Fn(f) if f.generics.is_empty() => {
+                    let start = f.span.start;
+                    if let Some(p) = elision
+                        .and_then(|e| e.get(start))
+                        .and_then(|e| e.prove.as_ref())
+                    {
+                        for (name, type_args) in &p.instances {
+                            ctx.instantiate(name, type_args);
+                        }
+                        continue;
+                    }
+                    let noting = elision.filter(|e| e.collects(start));
+                    if noting.is_some() {
+                        ctx.requests = Some(Vec::new());
+                    }
                     let mut env: HashMap<String, TypeExpr> = ctx.consts.clone();
                     for p in &f.params {
                         env.insert(p.name.clone(), p.ty.clone());
                     }
                     ctx.collect_in_block(&f.body, &HashMap::new(), &mut env);
+                    if let Some(e) = noting {
+                        e.note_instances(start, ctx.requests.take().unwrap_or_default());
+                    }
                 }
                 Item::Mod(m) => {
                     if let Some(body) = &m.body {
-                        collect_recursive(ctx, body);
+                        collect_recursive(ctx, body, elision);
                     }
                 }
                 _ => {}
             }
         }
     }
-    collect_recursive(&mut ctx, &file.items);
+    let elision = crate::db::units::elision().filter(|e| e.proving());
+    collect_recursive(&mut ctx, &file.items, elision.as_deref());
 
     // Pass 1b: transitive closure — a generic body may call further generics.
     while let Some((fn_name, type_args)) = ctx.worklist.pop() {
@@ -120,6 +146,7 @@ pub fn monomorphize(
         worklist: Vec::new(),
         errors: Vec::new(),
         rewrite_errors: Default::default(),
+        requests: None,
     };
     for (mangled, (fn_name, type_args)) in entries {
         if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
@@ -249,6 +276,7 @@ fn run_struct_mono(
                 .map(|f| {
                     let after_subst = substitute(&f.ty, &subst);
                     Field {
+                        doc_comments: f.doc_comments.clone(),
                         name: f.name.clone(),
                         ty: mangle_type_refs(&after_subst, generic_structs, &mut nested_insts),
                         span: f.span.clone(),
@@ -288,6 +316,7 @@ fn run_struct_mono(
                     let after_subst = substitute(&f.ty, &subst);
                     let mut sink: HashMap<String, (String, Vec<TypeExpr>)> = HashMap::new();
                     Field {
+                        doc_comments: f.doc_comments.clone(),
                         name: f.name.clone(),
                         ty: mangle_type_refs(&after_subst, generic_structs, &mut sink),
                         span: f.span.clone(),
@@ -367,6 +396,7 @@ fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
         verify: f.verify,
         implements: f.implements.clone(),
         examples: f.examples.clone(),
+        decreases: f.decreases.clone(),
     }
 }
 
@@ -398,6 +428,7 @@ fn rewrite_struct_field_refs(
                 name: f.name,
                 ty: mangle_type_refs(&f.ty, generic_structs, struct_insts),
                 span: f.span,
+                doc_comments: f.doc_comments,
             })
             .collect(),
         span: s.span,
@@ -654,11 +685,13 @@ impl StructPass<'_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => Stmt::While {
                 cond: self.expr(cond, None),
                 body: self.block(body),
                 invariants: invariants.into_iter().map(|e| self.expr(e, None)).collect(),
+                decreases: decreases.map(|d| d.into_map(|e| self.expr(e, None))),
                 span,
             },
             Stmt::For {
@@ -667,6 +700,7 @@ impl StructPass<'_> {
                 step,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let saved = self.env.clone();
@@ -690,6 +724,7 @@ impl StructPass<'_> {
                     ForInit::Call(e) => ForInit::Call(self.expr(e, None)),
                 });
                 let invariants = invariants.into_iter().map(|e| self.expr(e, None)).collect();
+                let decreases = decreases.map(|d| d.into_map(|e| self.expr(e, None)));
                 let cond = cond.map(|c| self.expr(c, None));
                 let step = step.map(|s| match s {
                     ForStep::Assign { lhs, rhs } => {
@@ -705,6 +740,7 @@ impl StructPass<'_> {
                 self.env = saved;
                 Stmt::For {
                     invariants,
+                    decreases,
                     init,
                     cond,
                     step,
@@ -730,11 +766,12 @@ impl StructPass<'_> {
                 default: default.map(|stmts| self.stmts(stmts)),
                 span,
             },
-            Stmt::Return { value, span } => {
+            Stmt::Return { value, span, tail } => {
                 let ret = self.ret.clone();
                 Stmt::Return {
                     value: value.map(|e| self.expr(e, Some(&ret))),
                     span,
+                    tail,
                 }
             }
             Stmt::Defer { body, span } => Stmt::Defer {
@@ -1138,6 +1175,10 @@ struct MonoCtx<'a> {
     /// Errors found while rewriting call sites (pass 2), which only
     /// has shared access to the context.
     rewrite_errors: std::cell::RefCell<Vec<CompileError>>,
+    /// The instantiations the body being walked asks for, in order and
+    /// without repeats, when they are noted for its record (RFC 0015
+    /// phase 2).
+    requests: Option<Vec<(String, Vec<TypeExpr>)>>,
 }
 
 /// Rewrite a `TypeExpr` so every `NamedGeneric(name, args)` referring to a
@@ -1201,6 +1242,11 @@ fn mangle_type_refs(
             n.clone(),
         ),
         TypeExpr::Opt(inner) => TypeExpr::Opt(Box::new(mangle_type_refs(
+            inner,
+            generic_structs,
+            struct_insts,
+        ))),
+        TypeExpr::Untrusted(inner) => TypeExpr::Untrusted(Box::new(mangle_type_refs(
             inner,
             generic_structs,
             struct_insts,
@@ -1389,6 +1435,7 @@ fn signature_of(f: &FnDecl) -> FnDecl {
         verify: f.verify,
         implements: None,
         examples: Vec::new(),
+        decreases: None,
     }
 }
 
@@ -1469,6 +1516,22 @@ impl<'a> MonoCtx<'a> {
             worklist: Vec::new(),
             errors: Vec::new(),
             rewrite_errors: Default::default(),
+            requests: None,
+        }
+    }
+
+    /// Instantiate `fn_name` at `type_args`, once.
+    fn instantiate(&mut self, fn_name: &str, type_args: &[TypeExpr]) {
+        if let Some(r) = &mut self.requests
+            && !r.iter().any(|(n, a)| n == fn_name && a == type_args)
+        {
+            r.push((fn_name.to_string(), type_args.to_vec()));
+        }
+        let mangled = mangled_name(fn_name, type_args);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.instantiations.entry(mangled) {
+            e.insert((fn_name.to_string(), type_args.to_vec()));
+            self.worklist
+                .push((fn_name.to_string(), type_args.to_vec()));
         }
     }
 
@@ -1770,13 +1833,7 @@ impl<'a> MonoCtx<'a> {
                                 // Bound check: verify each (type_param, type_arg)
                                 // pair satisfies the declared trait bounds.
                                 self.check_bounds(&generic_fn, &type_args);
-                                let mangled = mangled_name(name, &type_args);
-                                if let std::collections::hash_map::Entry::Vacant(e) =
-                                    self.instantiations.entry(mangled)
-                                {
-                                    e.insert((name.clone(), type_args.clone()));
-                                    self.worklist.push((name.clone(), type_args));
-                                }
+                                self.instantiate(name, &type_args);
                             }
                         }
                     }
@@ -1813,6 +1870,11 @@ impl<'a> MonoCtx<'a> {
                 self.collect_in_expr(value, subst, env);
                 self.collect_in_expr(default, subst, env);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.collect_in_expr(a, subst, env);
+                }
+            }
             Expr::StructLit { fields, .. } => {
                 for f in fields {
                     self.collect_in_expr(&f.value, subst, env);
@@ -1827,6 +1889,16 @@ impl<'a> MonoCtx<'a> {
             | Expr::Bytes { .. }
             | Expr::None { .. }
             | Expr::Null { .. } => {}
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.collect_in_expr(x, subst, env);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.collect_in_expr(base, subst, env);
+                self.collect_in_expr(lo, subst, env);
+                self.collect_in_expr(hi, subst, env);
+            }
             Expr::Quant { lo, hi, body, .. } => {
                 self.collect_in_expr(lo, subst, env);
                 self.collect_in_expr(hi, subst, env);
@@ -1884,6 +1956,9 @@ fn approx_expr_type(
         Expr::BoolLit { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
         Expr::Cast { ty, .. } => substitute(ty, subst),
         Expr::SizeOf { .. } => TypeExpr::Primitive(PrimitiveType::Usize),
+        // `vec::from_slice(bytes("abc"))` binds `T` from the literal.
+        Expr::Bytes { .. } => TypeExpr::Slice(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
+        Expr::CStr { .. } => TypeExpr::Raw(Box::new(TypeExpr::Primitive(PrimitiveType::U8))),
         Expr::Paren { inner, .. } => approx_expr_type(inner, subst, env, structs, fns),
         Expr::Addr { operand, .. } => {
             // Mirror typecheck: addr(x) has type ref(typeof x). Without
@@ -2044,11 +2119,12 @@ fn approx_expr_type(
         Expr::None { ty, .. } => TypeExpr::Opt(Box::new(substitute(ty, subst))),
         Expr::Null { ty, .. } => substitute(ty, subst),
         Expr::Is { .. } | Expr::IsVariant { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
-        Expr::FloatFn {
-            op: crate::ast::FloatFn::BitCast(ty),
+        Expr::FloatFn { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
+        Expr::IntFn {
+            op: crate::ast::IntFn::BitCast(ty),
             ..
         } => substitute(ty, subst),
-        Expr::FloatFn { .. } => TypeExpr::Primitive(PrimitiveType::Bool),
+        Expr::IntFn { args, .. } => approx_expr_type(&args[0], subst, env, structs, fns),
         Expr::UnwrapOr { value, .. } => match approx_expr_type(value, subst, env, structs, fns) {
             TypeExpr::Opt(inner) | TypeExpr::Res(inner, _) => *inner,
             _ => TypeExpr::Void,
@@ -2194,6 +2270,7 @@ fn variant_ctors(e: &crate::ast::EnumDecl, module_path: &[String]) -> Vec<(Strin
                     verify: None,
                     implements: None,
                     examples: Vec::new(),
+                    decreases: None,
                 },
             ))
         })
@@ -2254,6 +2331,7 @@ fn mangle_type(ty: &TypeExpr) -> String {
         TypeExpr::Slice(inner) => format!("slice_{}", mangle_type(inner)),
         TypeExpr::Arr(inner, _) => format!("arr_{}", mangle_type(inner)),
         TypeExpr::Opt(inner) => format!("opt_{}", mangle_type(inner)),
+        TypeExpr::Untrusted(inner) => mangle_type(inner),
         TypeExpr::Res(t, e) => format!("res_{}_{}", mangle_type(t), mangle_type(e)),
         TypeExpr::Fn { .. } => "fn".to_string(),
         TypeExpr::Void => "void".to_string(),
@@ -2314,6 +2392,7 @@ fn specialize_fn(
         verify: generic_fn.verify,
         implements: generic_fn.implements.clone(),
         examples: generic_fn.examples.clone(),
+        decreases: generic_fn.decreases.clone(),
     }
 }
 
@@ -2347,6 +2426,7 @@ fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> F
         verify: f.verify,
         implements: f.implements.clone(),
         examples: f.examples.clone(),
+        decreases: f.decreases.clone(),
     }
 }
 
@@ -2562,6 +2642,7 @@ fn rewrite_stmt(
             cond,
             body,
             invariants,
+            decreases,
             span,
         } => Stmt::While {
             cond: rewrite_expr(cond, subst, ctx, env),
@@ -2569,6 +2650,9 @@ fn rewrite_stmt(
                 .iter()
                 .map(|e| rewrite_expr(e, subst, ctx, env))
                 .collect(),
+            decreases: decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| rewrite_expr(e, subst, ctx, env))),
             body: rewrite_block(body, subst, ctx, env, drop_stack),
             span: span.clone(),
         },
@@ -2578,6 +2662,7 @@ fn rewrite_stmt(
             step,
             body,
             invariants,
+            decreases,
             span,
         } => Stmt::For {
             init: init.as_ref().map(|i| rewrite_for_init(i, subst, ctx, env)),
@@ -2587,6 +2672,9 @@ fn rewrite_stmt(
                 .iter()
                 .map(|e| rewrite_expr(e, subst, ctx, env))
                 .collect(),
+            decreases: decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| rewrite_expr(e, subst, ctx, env))),
             body: rewrite_block(body, subst, ctx, env, drop_stack),
             span: span.clone(),
         },
@@ -2617,7 +2705,7 @@ fn rewrite_stmt(
             }),
             span: span.clone(),
         },
-        Stmt::Return { value, span } => {
+        Stmt::Return { value, span, tail } => {
             // Drop every variable in every currently-active scope before
             // returning. Wrap the result in `Stmt::Block` only when at
             // least one drop is actually emitted so we don't introduce a
@@ -2625,6 +2713,7 @@ fn rewrite_stmt(
             let new_return = Stmt::Return {
                 value: value.as_ref().map(|e| rewrite_expr(e, subst, ctx, env)),
                 span: span.clone(),
+                tail: *tail,
             };
             let drops = drops_for_all_scopes(drop_stack, ctx, span);
             if drops.is_empty() {
@@ -2956,12 +3045,7 @@ fn rewrite_expr(
             span: span.clone(),
         },
         Expr::FloatFn { op, value, span } => Expr::FloatFn {
-            op: match op {
-                crate::ast::FloatFn::BitCast(ty) => {
-                    crate::ast::FloatFn::BitCast(substitute(ty, subst))
-                }
-                other => other.clone(),
-            },
+            op: op.clone(),
             value: Box::new(rewrite_expr(value, subst, ctx, env)),
             span: span.clone(),
         },
@@ -2972,6 +3056,17 @@ fn rewrite_expr(
         } => Expr::UnwrapOr {
             value: Box::new(rewrite_expr(value, subst, ctx, env)),
             default: Box::new(rewrite_expr(default, subst, ctx, env)),
+            span: span.clone(),
+        },
+        Expr::IntFn { op, args, span } => Expr::IntFn {
+            op: match op {
+                crate::ast::IntFn::BitCast(ty) => crate::ast::IntFn::BitCast(substitute(ty, subst)),
+                other => other.clone(),
+            },
+            args: args
+                .iter()
+                .map(|a| rewrite_expr(a, subst, ctx, env))
+                .collect(),
             span: span.clone(),
         },
         Expr::StructLit { name, fields, span } => Expr::StructLit {
@@ -2995,6 +3090,9 @@ fn rewrite_expr(
         q @ Expr::Quant { .. } => q
             .map_quant(|x| rewrite_expr(x, subst, ctx, env))
             .expect("a quantifier"),
+        e @ (Expr::ArrayLit { .. } | Expr::SubSlice { .. }) => {
+            e.map_children(|x| rewrite_expr(x, subst, ctx, env))
+        }
         Expr::Closure { .. } => unreachable!("Closure should have been lifted by desugar"),
     }
 }

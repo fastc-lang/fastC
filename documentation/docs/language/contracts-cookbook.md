@@ -9,9 +9,11 @@ Every `fastc` block on this page is compiled in CI, and the verdicts
 and runtime messages shown below are checked against the compiler on
 `main` (see [How this page is tested](#how-this-page-is-tested)).
 
-!!! note "1.0 and 1.1"
-    This page describes `main`, which has the 1.x verifier: the next
-    release, 1.1, is not out yet. Where the released 1.0 behaves
+!!! note "Releases"
+    This page describes `main`; the current release is 1.5. A recipe
+    or behaviour marked "since 1.x" needs that release, and one marked
+    "since 1.6 (unreleased)" needs a build from `main`.
+    Where 1.0 behaves
     differently, a recipe says "since 1.1" and what 1.0
     did. The short version: 1.0 proved only clauses over a function whose
     body is a single `return`, never touched unsigned arithmetic, and did
@@ -37,7 +39,7 @@ Four facts shape every recipe:
   `fastc prove` exits 1 on a disproved clause, and a V3 build fails
   unless every `@ensures` and call site is proven
   ([verification levels](../cli/prove.md#verification-levels); since 1.1).
-  Since 1.6 (unreleased, RFC 0014) V3 also requires every overflow,
+  Since 1.6 (RFC 0014) V3 also requires every overflow,
   bounds, division and shift check to be proven, so no runtime trap is
   left in V3 code
   ([What proofs guarantee](what-proofs-guarantee.md)).
@@ -434,8 +436,8 @@ verdicts were `runtime`.
 one element.
 
 **Pattern.** `@requires(i < deref(v).len)` and
-`@requires(deref(v).len > 0)` for a `v: ref(Vec[T])` (write `v.len` for
-a `Vec` passed by value, and `s.data.len` for a `Str`). `vec::get` is
+`@requires(deref(v).len > 0)` for a `v: ref(Vec[T])` (or `v.len`; and,
+since 1.6, `s.len` for a `Str`). `vec::get` is
 bounds-checked anyway; the contract moves the failure to the function
 boundary, documents it in the signature, and shows up in
 `fastc explain`.
@@ -475,7 +477,7 @@ main::call1->nth call_site[0] disproved
 fastc: contract violated: PO-7ec29fd104: @requires(i < deref(v).len) in nth
 ```
 
-**What fastC does.** Since 1.6 (unreleased) the verifier models the length of a
+**What fastC does.** Since 1.6 the verifier models the length of a
 `ref(Vec[T])` or `ref(Deque[T])` parameter (#245), as long as nothing the
 function receives could change it: no `mref`, raw pointer or user struct
 parameter, and no `unsafe` code. `deref(v).len`, `v.len` and
@@ -483,16 +485,19 @@ parameter, and no `unsafe` code. `deref(v).len`, `v.len` and
 to `vec::get` from their own `@requires`. The length of a local `Vec`
 that is only lent to calls (`addr(v)`, `addrm(v)`) is followed through
 `vec::push`, `vec::pop`, `vec::clear` and the other `vec::` calls that
-change it (since 1.6 (unreleased)), so `main`'s call to `first` is
+change it (since 1.6), so `main`'s call to `first` is
 proven, and its call `nth(addr(v), 3)` on a two-element vector is
 disproved: `fastc prove` reports the bug before the program runs (and
 the runtime check fails when it does). A call left to its entry check
-fails V3 (since 1.6 (unreleased)), as does any call into the standard library whose precondition
+fails V3 (since 1.6), as does any call into the standard library whose precondition
 fails V3, as does any call into the standard library whose precondition
 is left to its entry check (RFC 0014); before, a call marked
 `"prelude_callee": true` did not block V3 unless it was disproved.
 Write the field (or `vec::len(v)` in the body), not a call in a clause
 (recipe 12).
+Since 1.6 (RFC 0017) a `ref(Str)` parameter is modelled the same way
+(`s.len`), and so are the integer elements of both (`at(v, i)` in a
+clause, `vec::get` / `str::byte_at` in the body).
 
 A slice's length is different (since 1.4): `s.len` is a read-only
 `usize` that the verifier models. Callers are checked against
@@ -643,7 +648,7 @@ it, a large negative number. That is not necessarily something
 not modelled at all and all three clauses were `runtime`. The call site
 in `main` is proven: `main` takes the address of a capability
 (`addr(caps.fs_read)`), a value the verifier does not model, so its body
-is still modelled (since 1.6 (unreleased); before, any `addr` left the body
+is still modelled (since 1.6; before, any `addr` left the body
 unmodelled and the call site `runtime`).
 
 To get the proof, make the body establish the range itself instead of
@@ -694,11 +699,13 @@ nothing at runtime.
 
 **Problem.** It is tempting to write `@requires(exists(rd, path) == 1)`.
 
-**Pattern.** Don't call functions in clauses. Check in the body and
-return a status, or require the caller to pass a value it has already
-checked.
+**Pattern.** Don't call functions that do I/O in clauses. Check in the
+body and return a status, or require the caller to pass a value it has
+already checked. (Since 1.6 a clause may call a predicate or a pure
+function that always returns; see
+[Calls in contracts](contracts.md#calls-in-contracts).)
 
-<!-- doc-test: expect-error "function calls are not allowed in @requires" -->
+<!-- doc-test: expect-error "it is not `@purity(pure)`" -->
 ```fastc
 use caps::init;
 use fs::exists;
@@ -716,18 +723,20 @@ fn main() -> i32 {
 }
 ```
 
-**What fastC does.** Since 1.1 the compiler rejects it:
+**What fastC does.** Since 1.1 the compiler rejects it; since 1.6 the
+message names the rule the call breaks:
 
 ```text
-Resolution error: function calls are not allowed in @requires
+Resolution error: @requires of `must_exist` calls `fs::exists`, which a
+specification can't call: it is not `@purity(pure)`
 ```
 
 with a hint to check the condition in the body instead. A clause is
 evaluated by the runtime check, so a call would run there, here doing
 file-system I/O on every call, with a result that can change between
-the check and the body. The same applies to method calls and to calls
-to `@purity(pure)` functions; whether pure calls should be allowed is
-an open design question.
+the check and the body. Since 1.6 (RFC 0023) a clause may call only a
+`pred` or a `@purity(pure)` function that only reads its arguments and
+always returns, which the verifier inlines.
 
 In 1.0 this compiled, and that was the problem: clauses were not
 checked, so the call was emitted as-is in the runtime check, and it
@@ -1164,7 +1173,7 @@ How to read it:
 - **`checks`** (since 1.3) lists the overflow, division-by-zero and
   bounds checks the verifier tried to prove, with `check_removed`, and
   `safety_checks` counts them (recipe 21). Below V3 they fail nothing;
-  since 1.6 (unreleased) an unproven one fails V3 (RFC 0014), unless
+  since 1.6 an unproven one fails V3 (RFC 0014), unless
   `allow_runtime_checks = true`.
 - **Verdicts are cached** in `.fastc/cache/` at the project root (next
   to `fastc.toml`), or in the user cache directory for a file outside a
@@ -1175,8 +1184,7 @@ How to read it:
 
 ## 18. What is new since 1.0
 
-Everything in this list is on `main` for 1.1, which is **not released
-yet**:
+Everything in this list shipped in 1.1:
 
 - **`fastc prove` and `fastc obligations`** ([#16](https://github.com/fastc-lang/fastC/issues/16)),
   and MCP tools for proving and listing obligations
@@ -1195,7 +1203,7 @@ yet**:
 - **Verification levels** ([#18](https://github.com/fastc-lang/fastC/issues/18)):
   V0 unchecked, V1 runtime, V2 (default) proven checks removed, V3
   every contract, assertion, invariant, refinement and call-site
-  obligation proven or the build fails (since 1.6, unreleased, every
+  obligation proven or the build fails (since 1.6, every
   safety check too, RFC 0014); configured in `fastc.toml`, with
   `--level`, or per function with `@verify(V3)`.
 - **Clauses are checked** ([#19](https://github.com/fastc-lang/fastC/issues/19),
@@ -1433,7 +1441,7 @@ removed too.
 
 ## 22. Every element: `forall` and `exists`
 
-*Since 1.6 (unreleased).*
+*Since 1.6.*
 
 **Problem.** The contract of array code is about every element of a
 slice (all written, none equal to `x`, sorted), or about one element

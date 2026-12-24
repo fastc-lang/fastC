@@ -1,0 +1,9 @@
+// RFC 0024: @export_checked keeps @requires entry checks, so it needs one.
+@export_checked
+pub fn checksum(len: usize) -> usize {
+    return len % 255;
+}
+
+fn main() -> i32 {
+    return cast(i32, checksum(10));
+}

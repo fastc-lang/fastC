@@ -1,0 +1,53 @@
+// Calls in contracts (RFC 0023, since 1.6): name a condition once with
+// `pred`, and call it (or any pure function that always returns) from
+// `@requires`, `@ensures`, `@assert` and `@invariant`. The verifier
+// inlines the callee, so `fastc prove` proves these as if the condition
+// were written out.
+
+/// `x` lies in `[lo, hi]`.
+pred in_range(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);
+
+/// A Unicode scalar value: a code point that is not a surrogate.
+pred scalar(cp: u32) = in_range(cp, 0, 1114111) && !in_range(cp, 55296, 57343);
+
+/// Every element is positive.
+pred all_pos(s: slice(i32)) = forall(i in 0..s.len, at(s, i) > 0);
+
+/// The number of UTF-8 bytes `cp` takes.
+@purity(pure)
+@requires(scalar(cp))
+fn utf8_len(cp: u32) -> u32 {
+    if (cp < 128) {
+        return 1;
+    }
+    if (cp < 2048) {
+        return 2;
+    }
+    if (cp < 65536) {
+        return 3;
+    }
+    return 4;
+}
+
+@requires(scalar(cp))
+@ensures(in_range(result, 1, 4))
+@ensures(result == utf8_len(cp))
+fn encoded_len(cp: u32) -> u32 {
+    return utf8_len(cp);
+}
+
+@requires(all_pos(s))
+@requires(s.len > 0)
+@ensures(result > 0)
+fn first(s: slice(i32)) -> i32 {
+    return at(s, 0);
+}
+
+fn main() -> i32 {
+    let a: u32 = encoded_len(65);
+    let b: u32 = encoded_len(8364);
+    if (scalar(55296)) {
+        return 1;
+    }
+    return cast(i32, a + b) - 4;
+}

@@ -140,6 +140,59 @@ fn fibonacci(n: i32) -> i32 {
 }
 ```
 
+## Guaranteed Tail Calls: `become`
+
+Since 1.6 (RFC 0024). `become f(args);` returns `f(args)`
+like `return f(args);`, but the caller's frame is gone before `f` runs,
+so a chain of tail calls (a loop written as recursion, a state machine,
+an interpreter whose handlers jump to each other) runs in constant stack
+space at every optimisation level.
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+
+@requires(n <= 100000000)
+fn count(n: u32, acc: u64) -> u64 {
+    if (n == 0) {
+        return acc;
+    }
+    become count(n - 1, acc + 3);
+}
+
+fn main() -> i32 {
+    // Fifty million frames would overflow the stack; this is a loop.
+    print_int(cast(i32, count(50000000, 0) / 1000000));
+    return 0;
+}
+```
+
+```text
+150
+```
+
+- `f(args)` must be a direct call by name to a fastC function: not a
+  function pointer, a method call, an `extern` C function or a generic
+  function.
+- A call to the function itself becomes a jump back to its start, before
+  its `@requires` checks (which run again, as on a call). Every C
+  compiler builds it.
+- A call to another function needs exactly the same parameter and return
+  types, and is a C `return` marked `__attribute__((musttail))`: Clang 13
+  and later and GCC 15 and later make it a tail call or refuse to
+  compile. Other C compilers (MSVC, older GCC) stop at an `#error` in
+  the generated C, so a tail call never silently becomes an ordinary
+  call.
+- The frame is gone, so `become` refuses a pending `defer`, `addr` /
+  `addrm` in an argument, and a local that may hold a pointer (a
+  reference, slice, raw pointer, struct or array) in an argument. Pass
+  scalars, parameters and constants.
+- For proofs it is `return f(args)`: the callee's `@requires` is a
+  call-site obligation, and its `@ensures` are assumed. The caller's
+  `@ensures` can't be checked at a `become` (the check would run after
+  the callee returns), so in a function that uses `become` every
+  `@ensures` must be proven (at V1 and above), or the build fails.
+
 ## Forward References
 
 Functions can be called before they're defined:

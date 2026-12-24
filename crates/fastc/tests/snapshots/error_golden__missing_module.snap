@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "module 'helpers' not found, searched: helpers.fc, helpers/mod.fc", span: 0..0, src: "", hint: None, file: None }

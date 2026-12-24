@@ -11,7 +11,9 @@
 //! - its name appears anywhere other than as the callee of a call (a
 //!   function pointer could reach it), or
 //! - a C header is emitted (`--emit-header`, and every `fastc build`),
-//!   which lets C code call it with any arguments.
+//!   which lets C code call it with any arguments, or
+//! - it is declared `@export_checked` (RFC 0024): a host may call it
+//!   however the program is built.
 //!
 //! Only call-site proofs that are sound for removal count: the interval
 //! and SMT tiers prove the callee's clause including its own overflow and
@@ -48,6 +50,11 @@ pub fn plan_entry_checks(
         ..Scan::default()
     };
     scan.items(&file.items, &mut Vec::new());
+    // A function a specification calls (RFC 0023) keeps its entry checks:
+    // the call in a clause has no call-site obligation, and the verifier
+    // assumes the callee's `@requires` held once the call returned.
+    let mut spec_called: HashSet<String> = HashSet::new();
+    spec_callees(&file.items, &mut spec_called);
 
     // Indexes for the lookups below: scanning every call and every
     // obligation per `@requires` was quadratic, a third of a second of a
@@ -76,7 +83,10 @@ pub fn plan_entry_checks(
         let Some(f) = scan.fns.get(&ob.function) else {
             continue;
         };
-        if f.is_main || scan.values.contains(f.bare.as_str()) {
+        if f.is_main || f.export_checked || scan.values.contains(f.bare.as_str()) {
+            continue;
+        }
+        if spec_called.contains(f.bare.as_str()) {
             continue;
         }
         // Every call naming this function, and nothing that might be
@@ -136,6 +146,26 @@ pub fn plan_entry_checks(
     report.entry_checks_removed.extend(removed);
 }
 
+/// The last segment of every function a specification in `items` calls
+/// (RFC 0023).
+fn spec_callees(items: &[Item], out: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            Item::Fn(f) => {
+                for c in crate::spec_calls::spec_calls(f) {
+                    out.insert(last(&c.callee).to_string());
+                }
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    spec_callees(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Is the call-site obligation of the callee's `@requires[index]` at `call`
 /// proven, in a way sound enough to remove the callee's entry check?
 fn proven_at(obs: &[&ContractObligation], call: &Call, callee: &str, index: usize) -> bool {
@@ -178,6 +208,8 @@ struct FnInfo {
     /// The last segment.
     bare: String,
     is_main: bool,
+    /// `@export_checked` (RFC 0024): its entry checks always stay.
+    export_checked: bool,
 }
 
 /// A direct call.
@@ -227,6 +259,8 @@ impl Scan {
                             path: display,
                             bare: f.name.clone(),
                             is_main: f.name == "main" && path.is_empty(),
+                            export_checked: f.is_export_checked()
+                                && !crate::fault::active("export-checked-entry-removed"),
                         },
                     );
                     self.function(f, &mangled);
@@ -302,11 +336,20 @@ impl Scan {
             }
             ConstExpr::Unary { operand, .. } => self.const_expr(operand),
             ConstExpr::Paren(inner) | ConstExpr::Cast { expr: inner, .. } => self.const_expr(inner),
+            ConstExpr::Array { elems, count } => {
+                for x in elems {
+                    self.const_expr(x);
+                }
+                if let Some(n) = count {
+                    self.const_expr(n);
+                }
+            }
             ConstExpr::IntLit(_)
             | ConstExpr::FloatLit(_)
             | ConstExpr::BoolLit(_)
             | ConstExpr::CStr(_)
-            | ConstExpr::Bytes(_) => {}
+            | ConstExpr::Bytes(_)
+            | ConstExpr::Embed(_) => {}
         }
     }
 
@@ -361,10 +404,14 @@ impl Scan {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.expr(cond, caller);
                 for i in invariants {
+                    self.expr(i, caller);
+                }
+                for i in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.expr(i, caller);
                 }
                 self.block(body, caller);
@@ -375,6 +422,7 @@ impl Scan {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 match init {
@@ -398,6 +446,9 @@ impl Scan {
                     None => {}
                 }
                 for i in invariants {
+                    self.expr(i, caller);
+                }
+                for i in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.expr(i, caller);
                 }
                 self.block(body, caller);
@@ -488,12 +539,27 @@ impl Scan {
                 self.expr(value, caller);
                 self.expr(default, caller);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a, caller);
+                }
+            }
             Expr::StructLit { fields, .. } => {
                 for f in fields {
                     self.expr(&f.value, caller);
                 }
             }
             Expr::Closure { body, .. } => self.block(body, caller),
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(x, caller);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.expr(base, caller);
+                self.expr(lo, caller);
+                self.expr(hi, caller);
+            }
             Expr::Quant { lo, hi, body, .. } => {
                 self.expr(lo, caller);
                 self.expr(hi, caller);

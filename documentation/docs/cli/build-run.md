@@ -6,7 +6,7 @@ The `build` and `run` commands provide a complete workflow for compiling and exe
 
 Build a project using its `fastc.toml` configuration.
 
-V3 requires the configured SMT solver even if no query needs it (1.7, unreleased). Install Z3 on `PATH` or point `FASTC_Z3` at its executable. Modes using cvc5 also accept `FASTC_CVC5`. See [solver selection](prove.md).
+V3 requires the configured SMT solver even if no query needs it (since 1.6). Install Z3 on `PATH` or point `FASTC_Z3` at its executable. Modes using cvc5 also accept `FASTC_CVC5`. See [solver selection](prove.md).
 
 ### Usage
 
@@ -24,7 +24,7 @@ fastc build [OPTIONS]
 | `--prove-rlimit <N>` | Z3 resource limit per proof obligation, overriding `[verification] prove_rlimit` (default 10000000). Deterministic: decides every verdict. Also on `fastc run` |
 | `--prove-rlimit-max <N>` | Ceiling of adaptive effort (since 1.6): an `unknown` obligation is retried at 4x and 16x the limit up to it, overriding `[verification] prove_rlimit_max` (default 16 x the limit). Also on `fastc run` |
 | `--prove-timeout-ms <MS>` | Wall-clock safety net per obligation, overriding `[verification] prove_timeout_ms` (default 60000). See [Proof budget](../language/contracts.md#proof-budget). Also on `fastc run` |
-| `--solver <SOLVER>` | Since 1.6 (unreleased): `z3`, `cvc5`, `portfolio` or `cross-check`, overriding `[verification] solver` (default `z3`). See [Solvers](prove.md#solvers). Also on `fastc run` |
+| `--solver <SOLVER>` | Since 1.6: `z3`, `cvc5`, `portfolio` or `cross-check`, overriding `[verification] solver` (default `z3`). See [Solvers](prove.md#solvers). Also on `fastc run` |
 | `-o, --output <DIR>` | Output directory (default: `build`) |
 | `--cc` | Also compile C to executable |
 | `--compiler <CC>` | C compiler to use (default: `cc`; on Windows the first of `cl`, `clang-cl`, `clang`, `gcc` on `PATH`, since 1.4). `cl` and `clang-cl` get MSVC-style flags (`/std:c11 /utf-8`, `/O2` or `/Od /Z7`) |
@@ -33,11 +33,11 @@ fastc build [OPTIONS]
 | `--target <TRIPLE>` | Cross-compile (e.g. `aarch64-linux-musl`, `wasm32-wasi`) with `zig cc`; see [Target](target.md) |
 | `--cc-override <PATH>` | Use this C compiler instead of `zig cc` for `--target` |
 | `--reproducible` | Embed only basenames in `#line` directives, so the C is byte-identical across checkout directories |
-| `--bundle <DIR>` | Since 1.6 (unreleased): write a proof bundle of the build's verdict (every SMT query, its answer, the solver, a hashed manifest) to `DIR`, for [`fastc recheck`](recheck.md). Skips the build cache |
-| `--timing` / `--timing-output <PATH>` | Since 1.6 (unreleased): per-pass timing JSON, the C compiler's work included (`cc`) |
+| `--bundle <DIR>` | Since 1.6: write a proof bundle of the build's verdict (every SMT query, its answer, the solver, a hashed manifest) to `DIR`, for [`fastc recheck`](recheck.md). Skips the build cache |
+| `--timing` / `--timing-output <PATH>` | Since 1.6: per-pass timing JSON, the C compiler's work included (`cc`) |
 | `-h, --help` | Print help |
 
-### Release hardening (unreleased)
+### Release hardening (since 1.6)
 
 `fastc build --release --cc` prints the C command and requests hardening by default.
 A plain `--release` build still stops after generating C unless you select a C compilation option.
@@ -93,7 +93,7 @@ Compiling: /path/to/project/src/main.fc (verification V2)
 FastC compilation complete.
 ```
 
-Since 1.6 (unreleased, #183), every build writes `build/assumptions.json`, the [assumptions ledger](assumptions.md) of its verdict: the extern functions, `unsafe` code, obligations left to runtime checks and lower-level callees it rests on, per package. A build-cache hit restores the same file. The summary line is printed when there is anything to list.
+Since 1.6 (#183), every build writes `build/assumptions.json`, the [assumptions ledger](assumptions.md) of its verdict: the extern functions, `unsafe` code, obligations left to runtime checks and lower-level callees it rests on, per package. A build-cache hit restores the same file. The summary line is printed when there is anything to list.
 
 With `--cc --release`:
 
@@ -106,7 +106,7 @@ C compilation complete.
 
 ### Translation units and the object cache
 
-*Since 1.6 (unreleased), RFC 0015 phase 3, #231.* A dev build (without `--release`) also writes the program split into translation units, in `build/main.units/`: a shared header (`main_units.h`: every type, constant and function declaration), one `.c` per source file (`u_<stem>.c`: the entry file, each module file, the prelude) holding the functions lowered from it, with their `#line` directives, and `fc_data.c`, which defines the `bytes("...")` buffers and the runtime's process-wide state (program arguments, the random generator) once for all units. `build/main.c` is still written, the whole program in one file, byte for byte as before.
+*Since 1.6, RFC 0015 phase 3, #231.* A dev build (without `--release`) also writes the program split into translation units, in `build/main.units/`: a shared header (`main_units.h`: every type, constant and function declaration), one `.c` per source file (`u_<stem>.c`: the entry file, each module file, the prelude) holding the functions lowered from it, with their `#line` directives, and `fc_data.c`, which defines the `bytes("...")` buffers and the runtime's process-wide state (program arguments, the random generator) once for all units. `build/main.c` is still written, the whole program in one file, byte for byte as before.
 
 With `--cc`, each unit is compiled to an object on its own and the objects are linked. Objects are cached in `.fastc/cache/obj/`, keyed by the unit's text, the shared and runtime headers, the files in `[build] include_dirs`, the compiler (path, size, modification time), its arguments and the unit's path; units are compiled in parallel (`FASTC_CC_JOBS`, default the available parallelism up to 16). After an edit only the units whose text changed are compiled again; when nothing changed, the link is skipped too:
 
@@ -135,6 +135,7 @@ fastc run [OPTIONS] [-- <ARGS>...]
 
 | Option | Description |
 |--------|-------------|
+| `--level <LEVEL>` | Override the project verification level for this run (V0 to V3) |
 | `--release` | Build with optimizations |
 | `--dev` | Fast edit/build loop, as for `build` |
 | `--compiler <CC>` | C compiler to use (default: `cc`; on Windows the first of `cl`, `clang-cl`, `clang`, `gcc` on `PATH`, since 1.4). `cl` and `clang-cl` get MSVC-style flags (`/std:c11 /utf-8`, `/O2` or `/Od /Z7`) |
@@ -216,7 +217,9 @@ Fetch dependencies without building:
 fastc fetch
 ```
 
-This downloads all dependencies specified in `fastc.toml` and updates `fastc.lock`.
+This downloads dependencies specified in `fastc.toml` and updates `fastc.lock`.
+Since 1.6, Git dependencies need a commit or content hash before
+fetching. Run [`fastc lock`](lock.md) to record missing pins.
 
 ### Output
 

@@ -1,0 +1,13 @@
+fn spin(n: u8) -> u8 {
+    let i: u8 = 0;
+    let s: u8 = 0;
+    while (i <= n) {
+        s = s ^ i;
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    return cast(i32, spin(cast(u8, 3))) - 4;
+}

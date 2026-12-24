@@ -96,6 +96,7 @@ need the whole of HOL4 and part of CakeML, so they build separately
 |---|---|
 | `pancake/fc_udivmodScript.sml` | The unsigned division routine the backend emits for `/` and `%`. `udivmod_parses`: the text `pancake/fc_udivmod.pnk`, which `crates/fastc/src/pancake/routines.rs` emits (a unit test checks they are the same), is parsed by the `pancake` compiler's parser into the function `fc_udivmod` with body `udivmod_body`. `udivmod_body_correct`: for every 64-bit `n` and nonzero `d`, that body returns `<n // d, word_mod n d>`, using exactly 64 ticks of the clock and changing nothing but the locals. On the way: `udivmod_step_correct` (one iteration keeps the invariant, on words), `udivmod_loop_eval` (what one iteration does in Pancake's semantics), `udivmod_while_correct` (the loop, by induction on the iterations left). |
 | `pancake/fc_sdivmodScript.sml` | The signed routine `fc_sdivmod`, which divides the magnitudes with `fc_udivmod`. `udivmod_deccall`: a `DecCall` of `fc_udivmod` (installed in the code table) takes one tick for the call and 64 for the body, then runs the continuation with `<n // d, word_mod n d>` bound. `sdivmod_parses`: the parser reads `pancake/fc_sdivmod.pnk` (which `routines.rs` emits) as the function with body `sdivmod_body`. `sdivmod_body_correct`: for every `a` and nonzero `b`, that body returns `<word_quot a b, word_rem a b>`, HOL4's signed truncating division and remainder, in 65 ticks. |
+| `pancake/vir_to_panScript.sml` | The translation from VIR to Pancake, started (M2b). `compile_pure` transcribes what `src/pancake/mod.rs` emits for an expression that needs no statement before it: booleans, integer literals and variables, comparisons, `&&`, `\|\|`, `!`, unsigned `+ - *` on atoms, and the casts that keep or mask the bits. `compile_pure_correct`: for a well-typed expression (with well-formed integer types, `ints_ok`), and Pancake locals holding the VIR environment's values as canonical 64-bit words (`locals_rel`, `enc`), the VIR expression evaluates to a value of its type, and the Pancake expression to that value's word. |
 
 `pancake/check.sh` refuses a `cheat` as `check.sh` does, and checks the
 tags of every theorem. Tags are inherited, so that also covers every
@@ -104,7 +105,8 @@ CakeML theorem the proofs use.
 What is not yet proven: the routines through the backend's own `Call` (an
 assignment of the returned pair; M2b proves the translation's calls),
 `fc_smul64` (it traps through the FFI), and the translation from VIR to
-Pancake. RFC 0013's
+Pancake beyond pure expressions. That `compile_pure` matches the Rust
+lowering is by transcription until M2c checks it. RFC 0013's
 tracking table lists every M2 obligation.
 
 To build it you need a full HOL4 build (`bin/build`, about an hour) and a

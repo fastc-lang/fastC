@@ -13,6 +13,7 @@ Top-level harness scripts for fastC contributors and CI.
 | `soundness.sh [N] [SEED]` | Differential soundness test, long mode (#93): N random programs proven, then run with and without the proven checks | Before merging a verifier change; nightly in CI |
 | `install_cvc5.sh DIR [VERSION]` | Download the official cvc5 static release for Linux x86_64 (#90), check it against the sha256 digest GitHub publishes for it, unpack it under DIR and print the `bin` directory | CI; a local cvc5 for `--solver` |
 | `solver_cross_check.py [--fastc PATH] [DIR ...]` | `fastc prove --solver cross-check` on every `.fc` under DIR (default `examples/`): tallies what Z3 and cvc5 answered and fails on any disagreement (#90) | After a verifier or encoding change; CI |
+| `check_docs_urls.py SITE_DIR` | Every `https://docs.fastc-lang.com/...` link in the repository names a page (with the trailing slash) and anchor of the site built into SITE_DIR by `mkdocs build` | After moving or renaming a docs page; CI (Documentation site) |
 
 ## Quick start
 

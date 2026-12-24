@@ -1246,6 +1246,11 @@ impl Generator<'_> {
                 self.expr(value);
                 self.expr(default);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
             // `addr(x)` / `addrm(x)` need a place; a field's base is one too.
             Expr::Addr { .. } | Expr::AddrM { .. } | Expr::Field { .. } => {}
             Expr::Call { args, .. } => {
@@ -1261,6 +1266,16 @@ impl Generator<'_> {
                 for f in fields {
                     self.expr(&f.value);
                 }
+            }
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(x);
+                }
+            }
+            // The base of a sub-slice may need to stay a place.
+            Expr::SubSlice { lo, hi, .. } => {
+                self.expr(lo);
+                self.expr(hi);
             }
             Expr::FloatLit { .. }
             | Expr::BoolLit { .. }

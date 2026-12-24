@@ -1,0 +1,9 @@
+attack = "Widen a trusted `mref(u32)` to `untrusted(mref(u32))` so the callee stores untrusted data into the caller's trusted variable."
+category = "untrusted-laundering"
+stopped_by = "compiler"
+refs = ["#314"]
+
+[[step]]
+fastc = ["check", "main.fc"]
+exit = "fail"
+contains = ["`mref(u32)` can't be used as `untrusted(mref(u32))`"]

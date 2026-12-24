@@ -15,7 +15,7 @@ fastc guide --list       # every topic
 ```
 
 The topics are `overview` (the default), `syntax`, `loop`, `stdlib`,
-`caps`, `contracts`, `tests`, `specs` and `errors`. Each is a section of
+`caps`, `enums`, `contracts`, `tests`, `specs` and `errors`. Each is a section of
 the [fastC Agent Skill](https://github.com/fastc-lang/fastC/blob/main/skills/fastc/SKILL.md),
 cut out of the copy compiled into the binary, so the guide always matches
 the installed compiler. `scripts/check_skill.py` checks that every
@@ -35,11 +35,12 @@ inside `@assert` or `@invariant`, `return none;`, `vec::new(0)` for a
 fastc verify                    # check, prove, build, test, run main
 fastc verify --level V3         # prove and build at V3
 fastc verify --sanitize         # tests and main with ASan and UBSan
+fastc verify -- --flag "two words"  # pass arguments only to main
 fastc verify --no-run           # don't run main
 fastc verify --output-format json
 ```
 
-Since 1.7 (unreleased), the prove step warns when it skips SMT because Z3 is missing. At V3 a missing solver stops verification, even for a trivial program. Install Z3 on `PATH` or set `FASTC_Z3` to its executable. For modes using cvc5, use `FASTC_CVC5`.
+Since 1.6, the prove step warns when it skips SMT because Z3 is missing. At V3 a missing solver stops verification, even for a trivial program. Install Z3 on `PATH` or set `FASTC_Z3` to its executable. For modes using cvc5, use `FASTC_CVC5`.
 
 Inside a project, `fastc verify` runs `fastc check`, `fastc prove`,
 `fastc build` (with `--cc` for a program), `fastc test` and the program's
@@ -57,7 +58,7 @@ What this run guarantees (V2, verification fails):
   ...
 ```
 
-Since 1.6 (unreleased) the output ends with "What this run guarantees", the prove step's summary of what the verdict gives you (level, goals proven, checks removed and kept, `@panics(never)`, `@example`, assumptions, what no proof covers; see [`fastc prove`](prove.md#what-this-run-guarantees)), and the JSON has the same object as `guarantees` (`null` when the run stopped before the proofs). When a later step (build, tests, `main`) fails, the summary still describes the proofs alone.
+Since 1.6 the output ends with "What this run guarantees", the prove step's summary of what the verdict gives you (level, goals proven, checks removed and kept, `@panics(never)`, `@example`, assumptions, what no proof covers; see [`fastc prove`](prove.md#what-this-run-guarantees)), and the JSON has the same object as `guarantees` (`null` when the run stopped before the proofs). When a later step (build, tests, `main`) fails, the summary still describes the proofs alone.
 
 It exits 0 when every step passed and 1 otherwise. The JSON form is
 `{"ok", "level", "steps": [{"step", "ok", "summary", "items"?}], "next"?,

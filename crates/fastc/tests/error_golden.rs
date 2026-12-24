@@ -16,6 +16,98 @@ fn test_error_snapshot(name: &str, source: &str) {
     insta::assert_snapshot!(name, error_str);
 }
 
+// RFC 0022 (1.6 syntax): character literals, array literals and
+// constant tables, sub-slices, doc comments on members.
+
+#[test]
+fn test_error_char_literal_two_characters() {
+    test_error_snapshot(
+        "char_literal_two_characters",
+        include_str!("errors/char_literal_two_characters.fc"),
+    );
+}
+
+#[test]
+fn test_error_char_literal_surrogate() {
+    test_error_snapshot(
+        "char_literal_surrogate",
+        include_str!("errors/char_literal_surrogate.fc"),
+    );
+}
+
+#[test]
+fn test_error_char_literal_too_big_for_u8() {
+    test_error_snapshot(
+        "char_literal_too_big_for_u8",
+        include_str!("errors/char_literal_too_big_for_u8.fc"),
+    );
+}
+
+#[test]
+fn test_error_array_literal_wrong_length() {
+    test_error_snapshot(
+        "array_literal_wrong_length",
+        include_str!("errors/array_literal_wrong_length.fc"),
+    );
+}
+
+#[test]
+fn test_error_array_copy_wrong_length() {
+    // An array copy reads `sizeof` the target: lengths must agree.
+    test_error_snapshot(
+        "array_copy_wrong_length",
+        include_str!("errors/array_copy_wrong_length.fc"),
+    );
+}
+
+#[test]
+fn test_error_const_table_write() {
+    test_error_snapshot(
+        "const_table_write",
+        include_str!("errors/const_table_write.fc"),
+    );
+}
+
+#[test]
+fn test_error_sub_slice_of_const_table() {
+    test_error_snapshot(
+        "sub_slice_of_const_table",
+        include_str!("errors/sub_slice_of_const_table.fc"),
+    );
+}
+
+#[test]
+fn test_error_sub_slice_through_ref() {
+    test_error_snapshot(
+        "sub_slice_through_ref",
+        include_str!("errors/sub_slice_through_ref.fc"),
+    );
+}
+
+#[test]
+fn test_error_sub_slice_escapes() {
+    test_error_snapshot(
+        "sub_slice_escapes",
+        include_str!("errors/sub_slice_escapes.fc"),
+    );
+}
+
+#[test]
+fn test_error_sub_slice_signed_bound() {
+    test_error_snapshot(
+        "sub_slice_signed_bound",
+        include_str!("errors/sub_slice_signed_bound.fc"),
+    );
+}
+
+#[test]
+fn test_error_doc_comment_documents_nothing() {
+    test_error_snapshot(
+        "doc_comment_documents_nothing",
+        include_str!("errors/doc_comment_documents_nothing.fc"),
+    );
+}
+
 #[test]
 fn test_error_unknown_string_escape() {
     // #246: an unknown escape (`\xff`) is an error, not two characters.
@@ -335,6 +427,39 @@ fn test_error_purity_prelude_io() {
     );
 }
 
+#[test]
+fn test_error_spec_call_recursive() {
+    // RFC 0023: a contract may call only a function that terminates.
+    test_error_snapshot(
+        "spec_call_recursive",
+        include_str!("errors/spec_call_recursive.fc"),
+    );
+}
+
+#[test]
+fn test_error_spec_call_impure() {
+    // RFC 0023: a contract may call only a `@purity(pure)` function.
+    test_error_snapshot(
+        "spec_call_impure",
+        include_str!("errors/spec_call_impure.fc"),
+    );
+}
+
+#[test]
+fn test_error_spec_call_writes() {
+    // RFC 0023: a function a contract calls only reads its arguments.
+    test_error_snapshot(
+        "spec_call_writes",
+        include_str!("errors/spec_call_writes.fc"),
+    );
+}
+
+#[test]
+fn test_error_pred_annotated() {
+    // RFC 0023: a predicate takes no annotations.
+    test_error_snapshot("pred_annotated", include_str!("errors/pred_annotated.fc"));
+}
+
 /// #173: P10-003 finds an allocator call nested inside `cast(...)`.
 #[test]
 fn test_error_p10_alloc_in_cast() {
@@ -380,6 +505,15 @@ fn test_error_float_mixed_ieee() {
 }
 
 #[test]
+fn test_error_export_checked_no_requires() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "export_checked_no_requires",
+        include_str!("errors/export_checked_no_requires.fc"),
+    );
+}
+
+#[test]
 fn test_error_reserved_field_err() {
     // #308: `err` as a field name says it is a reserved word.
     test_error_snapshot(
@@ -398,11 +532,39 @@ fn test_error_float_bit_cast_size() {
 }
 
 #[test]
+fn test_error_export_checked_not_pub() {
+    // RFC 0024 with #307: only a `pub fn` keeps external linkage.
+    test_error_snapshot(
+        "export_checked_not_pub",
+        include_str!("errors/export_checked_not_pub.fc"),
+    );
+}
+
+#[test]
+fn test_error_export_checked_generic() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "export_checked_generic",
+        include_str!("errors/export_checked_generic.fc"),
+    );
+}
+
+#[test]
 fn test_error_reserved_param_bytes() {
     // #308: `bytes` / `opaque` as parameter names say they are reserved.
     test_error_snapshot(
         "reserved_param_opaque",
         include_str!("errors/reserved_param_opaque.fc"),
+    );
+}
+
+/// #271: a body the verifier does not model fails V3 with how to
+/// restructure it (here: pass the address straight to the call).
+#[test]
+fn test_error_v3_address_in_local() {
+    test_error_snapshot(
+        "v3_address_in_local",
+        include_str!("errors/v3_address_in_local.fc"),
     );
 }
 
@@ -412,6 +574,39 @@ fn test_error_float_is_nan_int() {
     test_error_snapshot(
         "float_is_nan_int",
         include_str!("errors/float_is_nan_int.fc"),
+    );
+}
+
+#[test]
+fn test_error_bit_cast_width() {
+    // RFC 0024 (#325).
+    test_error_snapshot("bit_cast_width", include_str!("errors/bit_cast_width.fc"));
+}
+
+#[test]
+fn test_error_bit_cast_float() {
+    // RFC 0024 (#325).
+    test_error_snapshot("bit_cast_float", include_str!("errors/bit_cast_float.fc"));
+}
+
+#[test]
+fn test_error_mul_hi_signed() {
+    // RFC 0024 (#325).
+    test_error_snapshot("mul_hi_signed", include_str!("errors/mul_hi_signed.fc"));
+}
+
+#[test]
+fn test_error_become_not_call() {
+    // RFC 0024 (#325).
+    test_error_snapshot("become_not_call", include_str!("errors/become_not_call.fc"));
+}
+
+#[test]
+fn test_error_become_signature() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "become_signature",
+        include_str!("errors/become_signature.fc"),
     );
 }
 
@@ -431,10 +626,140 @@ fn test_error_float_literal_too_large() {
 }
 
 #[test]
+fn test_error_become_addr_local() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "become_addr_local",
+        include_str!("errors/become_addr_local.fc"),
+    );
+}
+
+#[test]
 fn test_error_float_keyword_as_name() {
     // `signbit` is a keyword since 1.6 (RFC 0020).
     test_error_snapshot(
         "float_keyword_as_name",
         include_str!("errors/float_keyword_as_name.fc"),
     );
+}
+
+/// #270 (RFC 0017): a slice view of a vector kept in a local could
+/// outlive a push that moves the buffer.
+#[test]
+fn test_error_view_kept_in_local() {
+    test_error_snapshot(
+        "view_kept_in_local",
+        include_str!("errors/view_kept_in_local.fc"),
+    );
+}
+
+/// #270 (RFC 0017): `at` reads a vector's element only in a contract.
+#[test]
+fn test_error_container_at_in_code() {
+    test_error_snapshot(
+        "container_at_in_code",
+        include_str!("errors/container_at_in_code.fc"),
+    );
+}
+
+#[test]
+fn test_error_become_pending_defer() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "become_pending_defer",
+        include_str!("errors/become_pending_defer.fc"),
+    );
+}
+
+#[test]
+fn test_error_untrusted_keyword_as_name() {
+    // `untrusted` is a hard keyword since 1.6 (RFC 0025, #326).
+    test_error_snapshot(
+        "untrusted_keyword_as_name",
+        include_str!("errors/untrusted_keyword_as_name.fc"),
+    );
+}
+
+/// RFC 0025: untrusted data used as an index; the error names the
+/// validator that accepts it.
+#[test]
+fn test_error_untrusted_index() {
+    test_error_snapshot("untrusted_index", include_str!("errors/untrusted_index.fc"));
+}
+
+/// RFC 0025: a decision on untrusted data with no validator for its type.
+#[test]
+fn test_error_untrusted_branch() {
+    test_error_snapshot(
+        "untrusted_branch",
+        include_str!("errors/untrusted_branch.fc"),
+    );
+}
+
+/// RFC 0025: untrusted data can't instantiate a type parameter.
+#[test]
+fn test_error_untrusted_generic() {
+    test_error_snapshot(
+        "untrusted_generic",
+        include_str!("errors/untrusted_generic.fc"),
+    );
+}
+
+/// RFC 0025: a validator without an `@ensures` doesn't say what valid
+/// means.
+#[test]
+fn test_error_validator_no_ensures() {
+    test_error_snapshot(
+        "validator_no_ensures",
+        include_str!("errors/validator_no_ensures.fc"),
+    );
+}
+
+#[test]
+fn test_error_become_ensures_unproven() {
+    // RFC 0024 (#325).
+    test_error_snapshot(
+        "become_ensures_unproven",
+        include_str!("errors/become_ensures_unproven.fc"),
+    );
+}
+
+#[test]
+fn actionable_first_run_errors() {
+    for (name, source) in [
+        (
+            "variant_import",
+            "mod inventory { enum Event { Added(i32), Empty, } } use inventory::Event; fn f() -> Event { return Event_Added(4); }",
+        ),
+        (
+            "shadow_module",
+            "fn f() { let vec: i32 = 1; discard(vec::new(0)); }",
+        ),
+        ("missing_import", "use vec::length; fn f() {}"),
+        ("missing_member", "fn f() { discard(vec::size(1)); }"),
+        ("std_prefix", "use std::io::println; fn f() {}"),
+        ("missing_module", "mod helpers; fn f() { helpers::f(); }"),
+        ("c_decl", "fn f() { int total = 0; }"),
+        ("implicit_void", "fn f() { return 42; }"),
+        ("c_null", "fn f() -> raw(u8) { return NULL; }"),
+        ("raw_zero", "fn f(p: raw(u8)) -> bool { return p == 0; }"),
+        (
+            "unsafe_deref",
+            "fn f(p: raw(i32)) -> i32 { return deref(p); }",
+        ),
+        ("array_syntax", "fn f(a: [i32; 3]) {}"),
+        ("printf_escape", r#"fn f() { printf("hello\n"); }"#),
+        // 1.6 prelude modules and builtins are suggested too.
+        ("module_typo", "use utf61::decode_at; fn f() {}"),
+        (
+            "member_typo",
+            "fn f() { io::pritnln(cstr(\"hi\")); discard(pritnln); }",
+        ),
+        (
+            "type_argument",
+            "fn f() -> i32 { return bitcast(i32, 1.0); }",
+        ),
+    ] {
+        test_error_snapshot(name, source);
+    }
 }

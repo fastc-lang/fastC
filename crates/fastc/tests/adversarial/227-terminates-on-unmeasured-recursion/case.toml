@@ -1,0 +1,9 @@
+attack = "Claim @terminates on a recursive function without a measure, hoping the claim is documentation."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+[[step]]
+fastc = ["compile", "main.fc", "-o", "out.c"]
+exit = "fail"
+contains = ["is @terminates", "@decreases(e)"]

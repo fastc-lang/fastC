@@ -1,0 +1,11 @@
+// After `v = w`, `v` is another vector: its entry length says nothing.
+@requires((v.len == 1) && (w.len == 2))
+@ensures(v.len == 1)
+fn f(v: ref(Vec[u8]), w: ref(Vec[u8])) -> void {
+    v = w;
+    return;
+}
+
+fn main() -> i32 {
+    return 0;
+}

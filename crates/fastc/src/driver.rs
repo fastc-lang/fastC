@@ -124,6 +124,9 @@ pub fn inferred_lets(
 /// refinements, resolve, typecheck and monomorphization as `compile`
 /// runs them, then lowering to VIR with the callee `@ensures` each call
 /// may assume. For the VIR reference evaluator ([`crate::vir::eval`]).
+/// After them come the prelude functions they call whose `@requires` the
+/// C checks on entry, as [`crate::vir::eval::contract_stub`]s, so that the
+/// evaluator checks those preconditions too.
 pub fn vir_program(
     source: &str,
     filename: &str,
@@ -153,6 +156,7 @@ pub fn vir_program(
             Some(&refinements),
             level,
             &|name| crate::prelude::is_prelude_fn(&names.0, &names.1, name),
+            true,
         ))
     };
     crate::diag::files::with_files(&files, lowered).map_err(|e: CompileError| e.relocate(&files))
@@ -194,6 +198,7 @@ pub fn compile_pancake(
             Some(&refinements),
             level,
             &is_prelude,
+            false,
         );
         let decls: std::collections::HashMap<String, &crate::ast::FnDecl> =
             crate::pancake::fn_decls(&mono.items)
@@ -252,6 +257,9 @@ fn typecheck_unit<'s>(
         typechecker.check(&ast)?;
         let elab = typechecker.take_elaborations();
         if elab.is_empty() {
+            // `untrusted(T)` is a compile-time discipline (RFC 0025): once
+            // the program is accepted, every later pass sees `T`.
+            crate::untrusted::erase_file(&mut ast);
             return Ok((ast, typechecker));
         }
         crate::elaborate::apply(&mut ast, &elab);
@@ -543,6 +551,9 @@ fn semantic_checks(ast: &File, source: &str, p10_config: P10Config) -> Result<()
         crate::annotation_check::check_annotations(ast, source)
     })?;
 
+    // `become` (RFC 0024): a guaranteed tail call must be one C can make.
+    time_pass("tailcall", || crate::tailcall::check(ast, source))?;
+
     // v1.3 module-graph validation: `//! @module / @owns / @arch /
     // @depends / @threading / @invariants` headers. A `mod` block
     // without a header parses untouched; one with a header must
@@ -551,6 +562,10 @@ fn semantic_checks(ast: &File, source: &str, p10_config: P10Config) -> Result<()
     time_pass("module_graph", || {
         crate::module_graph::validate(ast, source)
     })?;
+
+    // Calls in specifications (RFC 0023): only to pure functions that
+    // read their arguments and terminate.
+    time_pass("spec_calls", || crate::spec_calls::check(ast, source))?;
 
     time_pass("p10", || {
         let p10_checker = P10Checker::new(p10_config);
@@ -698,12 +713,32 @@ fn enforce(
     source: &str,
     solver: crate::discharge::Solver,
 ) -> Result<(), CompileError> {
+    // `[verification] require_termination` (#294): every function at V3
+    // proven to terminate.
+    let termination = if policy.require_termination {
+        crate::termination::require_gate(&report.terminates, source)
+    } else {
+        Vec::new()
+    };
     // A cross-check disagreement (#90) fails the build at every level.
     if !crate::verify::any_v3(report) && report.disagreements().is_empty() {
-        return Ok(());
+        return if termination.is_empty() {
+            Ok(())
+        } else {
+            Err(CompileError::multiple(termination))
+        };
     }
     let z3 = crate::discharge::SmtBackend::detect_for(solver).is_available();
-    crate::verify::gate(report, policy, source, z3)
+    match crate::verify::gate(report, policy, source, z3) {
+        Ok(()) if termination.is_empty() => Ok(()),
+        Ok(()) => Err(CompileError::multiple(termination)),
+        Err(e) if termination.is_empty() => Err(e),
+        Err(e) => {
+            let mut all = vec![e];
+            all.extend(termination);
+            Err(CompileError::multiple(all))
+        }
+    }
 }
 
 /// The one compilation pipeline. `fastc compile` and `fastc build` both
@@ -735,11 +770,32 @@ fn run_pipeline(
     )
 }
 
+/// Compute stack bounds for every emitted user function.
+pub fn stack_report(source: &str, filename: &str) -> Result<crate::stack::Report, CompileError> {
+    let cfg = crate::prove::discharge_config(filename, &Default::default());
+    let policy = crate::prove::policy_for(filename, None);
+    run_pipeline_for(
+        source,
+        filename,
+        false,
+        P10Config::standard(),
+        &cfg,
+        &policy,
+        Vec::new(),
+        false,
+        None,
+        Emission::Stack,
+    )
+    .map(|(_, _, report)| report.stack)
+}
+
 #[derive(PartialEq)]
 enum Emission {
     ReportOnly,
     Normal,
     KeepChecks,
+    /// Normal C, and the stack report is always computed (`fastc stack`).
+    Stack,
 }
 
 /// [`run_pipeline`]; with `Emission::ReportOnly`, the C is returned empty and
@@ -811,6 +867,9 @@ fn finish_pipeline(
         // `@alloc(none)` / `@alloc(bounded)` (#295), at every level.
         crate::alloc_check::gate(&discharge_report.alloc, source)
             .map_err(|e| e.relocate(&files))?;
+        // `@terminates` (#294): decided by proofs, at every level.
+        crate::termination::gate(&discharge_report.terminates, source)
+            .map_err(|e| e.relocate(&files))?;
     }
     // At V3 the generated C is needed too: a trap left in it that no
     // obligation describes fails the verdict (RFC 0014).
@@ -825,6 +884,9 @@ fn finish_pipeline(
     {
         return Ok((String::new(), None, discharge_report));
     }
+    // `become` (RFC 0024): an `@ensures` can't be checked at a tail call.
+    crate::tailcall::ensures_gate(&mono_ast, &discharge_report, source)
+        .map_err(|e| e.relocate(&files))?;
     let error_files = files.clone();
     // V3 and @panics(never) inspect the ordinary lowered body. Retain
     // guards only in a second pass so they cannot change either verdict.
@@ -878,7 +940,8 @@ fn finish_pipeline(
     }
 
     if let Some(refinements) = retained {
-        let mut lowerer = prepare_lowerer(discharge_report.clone(), refinements, error_files);
+        let mut lowerer =
+            prepare_lowerer(discharge_report.clone(), refinements, error_files.clone());
         lowerer.keep_checks = true;
         c_ast = time_pass("lower_kept_checks", || lowerer.lower(&mono_ast));
     }
@@ -906,6 +969,10 @@ fn finish_pipeline(
         (c_code, header)
     });
 
+    if emission == Emission::Stack || trap_facts.values().any(|f| f.stack_limit.is_some()) {
+        discharge_report.stack = crate::stack::analyze(&c_code, &trap_facts, source)
+            .map_err(|e| e.relocate(&error_files))?;
+    }
     Ok((c_code, header, discharge_report))
 }
 
@@ -1208,7 +1275,7 @@ fn analyze_once(
         // The assumptions ledger (#183) needs the program as written,
         // modules included and before the prelude is added (the prelude is
         // trusted and listed as such, not walked).
-        let trust = crate::trust_surface::TrustSurface::from_file(&ast);
+        let trust = crate::trust_surface::TrustSurface::collect(&ast, exported);
         let analyzed = crate::diag::files::with_files(&files, || {
             analyze_loaded(
                 ast,
@@ -1348,7 +1415,9 @@ fn analyze_loaded(
             ));
         }
     }
-    let needs_smt = v3 || crate::verify::needs_proofs(&mono_ast);
+    // So is `@terminates` (#294).
+    let needs_smt =
+        v3 || crate::verify::needs_proofs(&mono_ast) || crate::termination::claimed(&mono_ast);
     let raised;
     let discharge_config = if needs_smt && !discharge_config.enable {
         raised = crate::discharge::DischargeConfig {
@@ -1393,6 +1462,7 @@ fn analyze_loaded(
             }
         }
         crate::verify::assign_levels(&mut report, &declared, policy.level);
+        report.proven_by_build = crate::prelude::proven_by_build_names(&mono_ast.items);
         if tests {
             // A test's own checks are what running it exercises, so they
             // stay at V2 or below unless the test says `@verify(V3)`.
@@ -1665,6 +1735,23 @@ fn expand_modules_in(
             crate::module_graph::check_strict(ast, source, &in_project)
                 .map_err(|e| e.relocate(&files))?;
         }
+    } else if ast
+        .items
+        .iter()
+        .any(|i| matches!(i, crate::ast::Item::Mod(_)))
+    {
+        let source_dir = source_path.parent().unwrap_or(Path::new("."));
+        let mut loader = ModuleLoader::with_dep_dirs(source_dir, dep_dirs);
+        loader.expand_modules(ast, source_dir)?;
+        files = loader.take_files();
+    }
+    // `embed("name")` constants (RFC 0026): read each declared data file,
+    // check its size and its hash against fastc.lock.
+    if crate::embed::uses_embed(ast) {
+        time_pass("embed", || {
+            crate::embed::resolve(ast, project_root.as_deref(), source)
+                .map_err(|e| e.relocate(&files))
+        })?;
     }
     Ok(files)
 }

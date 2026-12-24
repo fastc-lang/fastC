@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "untrusted data used as an operand of `>`: `len` has type `untrusted(u32)`, and no validator has checked it", span: 173..176, src: "// RFC 0025: no decision on untrusted data, and no validator takes a\n// `u32` here, so the error says how to declare one.\nfn on_header(len: untrusted(u32)) -> i32 {\n    if (len > 4096) {\n        return 1;\n    }\n    return 0;\n}\n\nfn main() -> i32 {\n    return on_header(10);\n}\n", hint: Some("declare a validator: `@validator @ensures(...) fn check(v: untrusted(u32)) -> res(T, E)`; inside it the value reads as `u32`, and its `@ensures` says what valid means. Untrusted data can only be copied, measured (`.len`), projected (a field or element is untrusted too) and passed where `untrusted(...)` is expected. (`peer::assume_valid(v)` skips validation; it is listed in the assumptions ledger)"), file: None }

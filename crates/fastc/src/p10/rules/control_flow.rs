@@ -241,6 +241,11 @@ impl ControlFlowRule {
                 self.collect_calls_from_expr(value, known_fns, calls);
                 self.collect_calls_from_expr(default, known_fns, calls);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.collect_calls_from_expr(a, known_fns, calls);
+                }
+            }
             Expr::Some { value, .. }
             | Expr::Ok { value, .. }
             | Expr::Err { value, .. }
@@ -266,6 +271,16 @@ impl ControlFlowRule {
             // Closures are lifted to top-level fns by desugar; by the
             // time p10 runs we never see one.
             Expr::Closure { .. } => {}
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.collect_calls_from_expr(x, known_fns, calls);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.collect_calls_from_expr(base, known_fns, calls);
+                self.collect_calls_from_expr(lo, known_fns, calls);
+                self.collect_calls_from_expr(hi, known_fns, calls);
+            }
             Expr::Quant { lo, hi, body, .. } => {
                 self.collect_calls_from_expr(lo, known_fns, calls);
                 self.collect_calls_from_expr(hi, known_fns, calls);
@@ -466,6 +481,7 @@ mod tests {
                     verify: None,
                     implements: None,
                     examples: Vec::new(),
+                    decreases: None,
                 })
             })
             .collect();

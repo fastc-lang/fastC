@@ -1,0 +1,9 @@
+attack = "Initialise a long array from a shorter one: the copy reads past the end of the source. Array lengths were not compared before 1.6 (RFC 0022)."
+category = "false-proof"
+stopped_by = "compiler"
+refs = ["#292"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["expected `arr(u8, 32)`, got `arr(u8, 4)`"]

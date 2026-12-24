@@ -1,0 +1,18 @@
+@purity(pure)
+fn holds(n: u32) -> bool {
+    if (n == 0) {
+        return true;
+    }
+    return holds(n + 1);
+}
+
+@requires(holds(n))
+@ensures(result == n)
+fn f(n: u32) -> u32 {
+    return n;
+}
+
+fn main() -> i32 {
+    let r: u32 = f(1);
+    return cast(i32, r) - 1;
+}

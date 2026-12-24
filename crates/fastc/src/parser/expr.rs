@@ -1,6 +1,8 @@
 //! Expression parsing with single-binary-operator rule
 
-use crate::ast::{BinOp, Expr, FieldInit, FloatFn, Param, QuantKind, Tag, TypeExpr, UnaryOp};
+use crate::ast::{
+    BinOp, Expr, FieldInit, FloatFn, IntFn, Param, QuantKind, Tag, TypeExpr, UnaryOp,
+};
 use crate::diag::CompileError;
 use crate::lexer::Token;
 
@@ -94,6 +96,7 @@ impl Parser<'_> {
 
         // Check for binary operator
         if let Some(op) = self.try_parse_binop() {
+            let mut right_start = self.current_span().start;
             let right = self.parse_unary()?;
             let mut end = self.previous_span().end;
             let mut expr = Expr::Binary {
@@ -108,6 +111,7 @@ impl Parser<'_> {
                 let next = binop_of(self.current());
                 if next == Some(op) && chainable(op) && !self.spec_expr {
                     self.advance();
+                    right_start = self.current_span().start;
                     let right = self.parse_unary()?;
                     end = self.previous_span().end;
                     let inner_span = expr.span();
@@ -122,10 +126,9 @@ impl Parser<'_> {
                     };
                     continue;
                 }
-                // Grouping the left pair keeps C's meaning only when the
-                // left operator binds at least as tightly as the next one
-                // (`a * b + c`, `a + b + c`). Otherwise (`a + b * c`) the
-                // right pair needs grouping, so no mechanical fix is offered.
+                // Reduce the first pair that binds at least as tightly as
+                // both neighbours. Rechecking handles the rest of the chain.
+                let error_span = self.current_span();
                 let left_first = next.is_some_and(|n| c_precedence(op) >= c_precedence(n));
                 let note = if next == Some(op) && chainable(op) {
                     " Inside a contract each operator keeps its own parentheses."
@@ -155,6 +158,27 @@ impl Parser<'_> {
                         note
                     )
                 } else {
+                    let mut pair_start = right_start;
+                    while let Some(operator) = self.try_parse_binop() {
+                        let operand_start = self.current_span().start;
+                        if self.parse_unary().is_err() {
+                            break;
+                        }
+                        if binop_of(self.current())
+                            .is_none_or(|after| c_precedence(operator) >= c_precedence(after))
+                        {
+                            for (pos, text) in [(pair_start, "("), (self.previous_span().end, ")")]
+                            {
+                                crate::fixit::registry::push(crate::fixit::Fixit::new(
+                                    pos..pos,
+                                    text,
+                                    "parenthesise chained binary operators",
+                                ));
+                            }
+                            break;
+                        }
+                        pair_start = operand_start;
+                    }
                     format!(
                         "fastC requires explicit grouping instead of operator precedence: \
                          parenthesise each pair, e.g. `a + (b * c)`.{}",
@@ -163,7 +187,7 @@ impl Parser<'_> {
                 };
                 return Err(CompileError::parse_with_hint(
                     "chained binary operators require parentheses",
-                    self.current_span(),
+                    error_span,
                     self.source,
                     hint,
                 ));
@@ -282,40 +306,87 @@ impl Parser<'_> {
         })
     }
 
-    /// Parse primary expression
     /// At `null ( <type keyword>`: the start of `null(T)`.
     fn starts_null_type(&self) -> bool {
-        self.peek_at(1) == &Token::LParen
-            && matches!(
-                self.peek_at(2),
-                Token::Raw
-                    | Token::Rawm
-                    | Token::Ref
-                    | Token::Mref
-                    | Token::Own
-                    | Token::Slice
-                    | Token::Arr
-                    | Token::Opt
-                    | Token::Res
-                    | Token::Void
-                    | Token::Bool
-                    | Token::I8
-                    | Token::I16
-                    | Token::I32
-                    | Token::I64
-                    | Token::U8
-                    | Token::U16
-                    | Token::U32
-                    | Token::U64
-                    | Token::F32
-                    | Token::F64
-                    | Token::F32Ieee
-                    | Token::F64Ieee
-                    | Token::Usize
-                    | Token::Isize
-            )
+        self.peek_at(1) == &Token::LParen && is_type_keyword(self.peek_at(2))
     }
 
+    /// At a type keyword where an expression was expected, right after
+    /// `name(`: `name` was meant to be one of the builtins that take a
+    /// type (a misspelt `bit_cast`, C's `sizeof` spelt otherwise, ...).
+    fn type_argument_hint(&self) -> Option<String> {
+        if !is_type_keyword(self.current()) || self.pos < 2 {
+            return None;
+        }
+        let Token::Ident(name) = &self.tokens[self.pos - 2].node else {
+            return None;
+        };
+        if self.tokens[self.pos - 1].node != Token::LParen {
+            return None;
+        }
+        const BUILTINS: [(&str, &str); 5] = [
+            ("cast", "cast(T, x)"),
+            ("bit_cast", "bit_cast(T, x)"),
+            ("sizeof", "sizeof(T)"),
+            ("none", "none(T)"),
+            ("null", "null(raw(T))"),
+        ];
+        let closest = BUILTINS
+            .iter()
+            .map(|(b, form)| {
+                let squashed = name.replace('_', "").to_lowercase();
+                let d = crate::resolve::Resolver::edit_distance(&squashed, &b.replace('_', ""));
+                (d, *form)
+            })
+            .filter(|(d, _)| *d <= 2)
+            .min();
+        let all = BUILTINS.map(|(_, form)| format!("`{form}`")).join(", ");
+        Some(match closest {
+            Some((_, form)) => format!(
+                "`{name}` is not a builtin and a call's argument can't be a type: did you mean `{form}`? (the builtins that take a type: {all})"
+            ),
+            None => {
+                format!("a call's argument can't be a type; the builtins that take one are {all}")
+            }
+        })
+    }
+}
+
+/// A token that can only start a type.
+fn is_type_keyword(tok: &Token) -> bool {
+    matches!(
+        tok,
+        Token::Raw
+            | Token::Rawm
+            | Token::Ref
+            | Token::Mref
+            | Token::Own
+            | Token::Untrusted
+            | Token::Slice
+            | Token::Arr
+            | Token::Opt
+            | Token::Res
+            | Token::Void
+            | Token::Bool
+            | Token::I8
+            | Token::I16
+            | Token::I32
+            | Token::I64
+            | Token::U8
+            | Token::U16
+            | Token::U32
+            | Token::U64
+            | Token::F32
+            | Token::F64
+            | Token::F32Ieee
+            | Token::F64Ieee
+            | Token::Usize
+            | Token::Isize
+    )
+}
+
+impl Parser<'_> {
+    /// Parse primary expression
     fn parse_primary(&mut self) -> Result<Expr, CompileError> {
         let start = self.current_span().start;
 
@@ -329,6 +400,17 @@ impl Parser<'_> {
                     span: start..end,
                 })
             }
+            // `'a'` is the integer literal 97 (RFC 0022).
+            Token::CharLit(c) => {
+                self.advance();
+                let end = self.previous_span().end;
+                Ok(Expr::IntLit {
+                    value: i128::from(c),
+                    span: start..end,
+                })
+            }
+            // `[a, b, c]` / `[v; N]`: an array literal (RFC 0022).
+            Token::LBracket => self.parse_array_literal(start),
             Token::FloatLit(n) => {
                 let raw = self.tokens[self.pos].span.clone();
                 let raw_str = self.text(&raw).unwrap_or_default().to_string();
@@ -412,7 +494,36 @@ impl Parser<'_> {
                 self.consume(&Token::LParen, "expected '(' after 'at'")?;
                 let base = self.parse_expr()?;
                 self.consume(&Token::Comma, "expected ',' in 'at'")?;
+                if self.check(&Token::DotDot) {
+                    return Err(CompileError::parse_with_hint(
+                        "a sub-slice range needs its start",
+                        self.current_span(),
+                        self.source,
+                        "write both ends: `at(s, 0..n)`",
+                    ));
+                }
                 let index = self.parse_expr()?;
+                // `at(s, lo..hi)`: a sub-slice (RFC 0022).
+                if self.check(&Token::DotDot) {
+                    self.advance();
+                    if self.check(&Token::RParen) {
+                        return Err(CompileError::parse_with_hint(
+                            "a sub-slice range needs its end",
+                            self.current_span(),
+                            self.source,
+                            "write both ends: `at(s, i..s.len)`",
+                        ));
+                    }
+                    let hi = self.parse_expr()?;
+                    self.consume(&Token::RParen, "expected ')'")?;
+                    let end = self.previous_span().end;
+                    return Ok(Expr::SubSlice {
+                        base: Box::new(base),
+                        lo: Box::new(index),
+                        hi: Box::new(hi),
+                        span: start..end,
+                    });
+                }
                 self.consume(&Token::RParen, "expected ')'")?;
                 let end = self.previous_span().end;
                 Ok(Expr::At {
@@ -564,6 +675,8 @@ impl Parser<'_> {
                     span: start..end,
                 })
             }
+            // The integer builtins of RFC 0024; `bit_cast` is also the float
+            // builtin of RFC 0020 (the type checker tells them apart).
             Token::BitCast => {
                 self.advance();
                 self.consume(&Token::LParen, "expected '(' after 'bit_cast'")?;
@@ -572,9 +685,23 @@ impl Parser<'_> {
                 let value = self.parse_expr()?;
                 self.consume(&Token::RParen, "expected ')'")?;
                 let end = self.previous_span().end;
-                Ok(Expr::FloatFn {
-                    op: FloatFn::BitCast(ty),
-                    value: Box::new(value),
+                Ok(Expr::IntFn {
+                    op: IntFn::BitCast(ty),
+                    args: vec![value],
+                    span: start..end,
+                })
+            }
+            Token::MulHi => {
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after 'mul_hi'")?;
+                let a = self.parse_expr()?;
+                self.consume(&Token::Comma, "expected ',' in mul_hi(a, b)")?;
+                let b = self.parse_expr()?;
+                self.consume(&Token::RParen, "expected ')'")?;
+                let end = self.previous_span().end;
+                Ok(Expr::IntFn {
+                    op: IntFn::MulHi,
+                    args: vec![a, b],
                     span: start..end,
                 })
             }
@@ -692,7 +819,8 @@ impl Parser<'_> {
                 format!(
                     "wrap it: `cstr(\"{}\")` gives a NUL-terminated C string (`raw(u8)`), \
                      `bytes(\"{}\")` a byte slice",
-                    s, s
+                    s.escape_debug(),
+                    s.escape_debug()
                 ),
             )),
             tok => match reserved_builtin_hint(&tok) {
@@ -702,9 +830,58 @@ impl Parser<'_> {
                     self.source,
                     hint,
                 )),
-                None => Err(self.error("expected expression")),
+                None => match self.type_argument_hint() {
+                    Some(hint) => Err(CompileError::parse_with_hint(
+                        "expected expression",
+                        self.current_span(),
+                        self.source,
+                        hint,
+                    )),
+                    None => Err(self.error("expected expression")),
+                },
             },
         }
+    }
+
+    /// An array literal at `[` (RFC 0022): `[a, b, c]` (a trailing comma
+    /// allowed) or `[v; N]` with `N` a constant expression.
+    fn parse_array_literal(&mut self, start: usize) -> Result<Expr, CompileError> {
+        self.advance(); // `[`
+        if self.check(&Token::RBracket) {
+            return Err(CompileError::parse_with_hint(
+                "an array literal needs at least one element",
+                start..self.current_span().end,
+                self.source,
+                "an `arr(T, N)` has `N >= 1` elements: write them, `[0, 0]`, or `[0; N]`",
+            ));
+        }
+        let first = self.parse_expr()?;
+        if self.check(&Token::Semi) {
+            self.advance();
+            let count = self.parse_const_expr()?;
+            self.consume(&Token::RBracket, "expected ']' after the array length")?;
+            let end = self.previous_span().end;
+            return Ok(Expr::ArrayLit {
+                elems: vec![first],
+                count: Some(Box::new(count)),
+                span: start..end,
+            });
+        }
+        let mut elems = vec![first];
+        while self.check(&Token::Comma) {
+            self.advance();
+            if self.check(&Token::RBracket) {
+                break;
+            }
+            elems.push(self.parse_expr()?);
+        }
+        self.consume(&Token::RBracket, "expected ',' or ']' in an array literal")?;
+        let end = self.previous_span().end;
+        Ok(Expr::ArrayLit {
+            elems,
+            count: None,
+            span: start..end,
+        })
     }
 
     /// At `forall ( name in` or `exists ( name in`: a bounded quantifier.
@@ -814,6 +991,10 @@ impl Parser<'_> {
                     break;
                 }
                 self.advance();
+                // A trailing comma (since 1.6, RFC 0022).
+                if self.check(&crate::lexer::Token::Or) {
+                    break;
+                }
             }
         }
         self.consume(

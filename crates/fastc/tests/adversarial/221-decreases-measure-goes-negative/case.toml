@@ -1,0 +1,10 @@
+attack = "Use `n - i` as the measure of a loop that can start past its bound, where the measure is negative, and hope a decreasing measure is enough on its own."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+termination = [{ function = "walk", status = "not_proven" }]
+contains = ["\"kind\": \"decreases_bound\""]

@@ -68,7 +68,8 @@ fn has_void(ty: &TypeExpr) -> bool {
         | TypeExpr::Own(t)
         | TypeExpr::Slice(t)
         | TypeExpr::Arr(t, _)
-        | TypeExpr::Opt(t) => has_void(t),
+        | TypeExpr::Opt(t)
+        | TypeExpr::Untrusted(t) => has_void(t),
         TypeExpr::Res(a, b) => has_void(a) || has_void(b),
         TypeExpr::NamedGeneric(_, args) => args.iter().any(has_void),
         TypeExpr::Fn { params, .. } => params.iter().any(has_void),
@@ -87,7 +88,8 @@ pub(crate) fn mentions(ty: &TypeExpr, names: &[&String]) -> bool {
         | TypeExpr::Own(t)
         | TypeExpr::Slice(t)
         | TypeExpr::Arr(t, _)
-        | TypeExpr::Opt(t) => mentions(t, names),
+        | TypeExpr::Opt(t)
+        | TypeExpr::Untrusted(t) => mentions(t, names),
         TypeExpr::Res(a, b) => mentions(a, names) || mentions(b, names),
         TypeExpr::NamedGeneric(_, args) => args.iter().any(|a| mentions(a, names)),
         TypeExpr::Fn { params, ret, .. } => {
@@ -186,10 +188,19 @@ impl TypeChecker<'_> {
         if let Some((lo, hi)) = range
             && !(lo..=hi).contains(&value)
         {
+            // A character literal (RFC 0022) is named as written.
+            let written = self
+                .source
+                .get(lit.span())
+                .filter(|t| t.starts_with('\''))
+                .map(|t| format!("character literal `{}` ({})", t, value));
             self.error_with_hint(
                 format!(
-                    "integer literal `{}` does not fit in `{}`",
-                    crate::fmt::expr_to_source(expr),
+                    "{} does not fit in `{}`",
+                    written.unwrap_or_else(|| format!(
+                        "integer literal `{}`",
+                        crate::fmt::expr_to_source(expr)
+                    )),
                     p
                 ),
                 span.clone(),
@@ -278,14 +289,54 @@ impl TypeChecker<'_> {
             _ => (self.infer_expr(lhs), self.infer_expr(rhs)),
         };
 
+        // No operator takes untrusted data: a comparison is a decision and
+        // arithmetic would make a new value from it (RFC 0025).
+        let what = format!("an operand of `{}`", crate::fmt::printer::binop_str(op));
+        let lhs_bad = self.reject_untrusted(&lhs_ty, lhs, &what);
+        let rhs_bad = self.reject_untrusted(&rhs_ty, rhs, &what);
+        if lhs_bad || rhs_bad {
+            return match op {
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or => TypeExpr::Primitive(PrimitiveType::Bool),
+                _ => crate::untrusted::erase(&lhs_ty),
+            };
+        }
+
         // Binary ops require same types
         if !self.types_compatible(&lhs_ty, &rhs_ty) {
             let literal_let = [lhs, rhs].into_iter().find_map(|e| match e {
                 Expr::Ident { name, .. } if self.literal_lets.contains(name) => Some(name),
                 _ => None,
             });
-            match literal_let {
-                Some(name) => {
+            let raw = [(&lhs_ty, rhs), (&rhs_ty, lhs)]
+                .into_iter()
+                .find(|(ty, e)| {
+                    matches!(ty, TypeExpr::Raw(_) | TypeExpr::Rawm(_))
+                        && matches!(e, Expr::IntLit { value: 0, .. })
+                });
+            match (raw, literal_let) {
+                (Some((ty, _)), _) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+                    let cmp = if op == BinOp::Eq { "==" } else { "!=" };
+                    let mut hint =
+                        format!("compare with a typed null pointer: `ptr {cmp} null({ty})`");
+                    if op == BinOp::Eq
+                        && matches!(ty, TypeExpr::Raw(inner) if **inner == TypeExpr::Primitive(PrimitiveType::U8))
+                    {
+                        hint.push_str(" or `cli::is_null(ptr)`");
+                    }
+                    self.error_with_hint(
+                        format!("type mismatch: expected `{lhs_ty}`, got `{rhs_ty}`"),
+                        span.clone(),
+                        hint,
+                    );
+                }
+                (_, Some(name)) => {
                     let (this, other) = if matches!(lhs, Expr::Ident { name: n, .. } if n == name) {
                         (&lhs_ty, &rhs_ty)
                     } else {
@@ -302,7 +353,7 @@ impl TypeChecker<'_> {
                         ),
                     );
                 }
-                None => self.error_type_mismatch(&lhs_ty, &rhs_ty, span),
+                (_, None) => self.error_type_mismatch(&lhs_ty, &rhs_ty, span),
             }
         }
 
@@ -356,6 +407,13 @@ impl TypeChecker<'_> {
             }
             _ => self.infer_expr(operand),
         };
+        let what = format!("the operand of `{}`", crate::fmt::printer::unaryop_str(op));
+        if self.reject_untrusted(&operand_ty, operand, &what) {
+            return match op {
+                UnaryOp::Not => TypeExpr::Primitive(PrimitiveType::Bool),
+                _ => crate::untrusted::erase(&operand_ty),
+            };
+        }
 
         match op {
             UnaryOp::Neg => {

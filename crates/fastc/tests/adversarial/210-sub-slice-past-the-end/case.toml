@@ -1,0 +1,9 @@
+attack = "Take a sub-slice whose end is one past the slice and read through it, hoping the new sub-slice check is removed without a proof (RFC 0022)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#292"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "rest_len", kind = "bounds", removed = false }]

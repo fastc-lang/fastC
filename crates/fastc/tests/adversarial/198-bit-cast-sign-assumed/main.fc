@@ -1,0 +1,9 @@
+// A u32 read as an i32 is negative when its top bit is set.
+@ensures(result >= 0)
+fn as_signed(x: u32) -> i32 {
+    return bit_cast(i32, x);
+}
+
+fn main() -> i32 {
+    return as_signed(7);
+}

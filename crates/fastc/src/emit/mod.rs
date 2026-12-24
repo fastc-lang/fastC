@@ -203,6 +203,9 @@ impl Emitter {
         {
             self.emit_byte_buffer(b);
         }
+        for t in file.tables.iter().filter(|t| in_consts.contains(&t.name)) {
+            self.emit_table(t);
+        }
         for c in &file.consts {
             self.emit_const(c);
         }
@@ -215,6 +218,7 @@ impl Emitter {
         fn_defs.sort_by_key(|f| &f.name);
 
         for def in &fn_defs {
+            self.emit_checked_entry_doc(def);
             self.emit_fn_forward_decl(def);
         }
 
@@ -239,6 +243,17 @@ impl Emitter {
             self.line(&format!("#include {}", inc));
         }
         self.blank();
+        if file.needs_musttail {
+            // `become` to another function (RFC 0024) is a guaranteed tail
+            // call; a compiler that can't make one must not build this.
+            self.line("#ifndef FC_MUSTTAIL");
+            self.line(
+                "#error \"fastC: `become` to another function needs a C compiler with \
+                 __attribute__((musttail)) (Clang 13 or later, GCC 15 or later)\"",
+            );
+            self.line("#endif");
+            self.blank();
+        }
         let after_includes = self.output.len();
 
         // A function nothing calls (a private helper, say) is `static`:
@@ -270,6 +285,14 @@ impl Emitter {
             .filter(|b| buffers_used.contains(&b.name))
         {
             self.emit_byte_buffer(b);
+            any_const = true;
+        }
+        for t in file
+            .tables
+            .iter()
+            .filter(|t| buffers_used.contains(&t.name))
+        {
+            self.emit_table(t);
             any_const = true;
         }
         for c in file.consts.iter().filter(|c| used.contains(&c.name)) {
@@ -461,6 +484,46 @@ impl Emitter {
         ));
     }
 
+    /// `static T name[N] = { ... };`: an `embed(...)` table, decoded from
+    /// the file's little-endian elements (RFC 0026). Eight values per
+    /// line; an empty table is a zeroed one-element array (C has no empty
+    /// arrays) whose slice has length 0.
+    fn emit_table(&mut self, t: &crate::lower::CTable) {
+        if t.count == 0 {
+            self.line(&format!(
+                "static {};",
+                self.declare(&CType::Array(Box::new(t.elem.clone()), 1), &t.name)
+            ));
+            return;
+        }
+        self.line(&format!(
+            "static {} = {{",
+            self.declare(&CType::Array(Box::new(t.elem.clone()), t.count), &t.name)
+        ));
+        let size = crate::embed::element_size(&t.scalars);
+        let per_line = if t.record { 4 } else { 8 };
+        let mut line = String::new();
+        for (i, chunk) in t.data.chunks_exact(size).take(t.count).enumerate() {
+            let mut at = 0;
+            let mut vals = Vec::with_capacity(t.scalars.len());
+            for s in &t.scalars {
+                vals.push(s.c_literal(&chunk[at..at + s.bytes]));
+                at += s.bytes;
+            }
+            if t.record {
+                line.push_str(&format!("{{{}}}, ", vals.join(", ")));
+            } else {
+                line.push_str(&vals[0]);
+                line.push_str(", ");
+            }
+            if (i + 1) % per_line == 0 || i + 1 == t.count {
+                self.line(&format!("    {}", line.trim_end()));
+                line.clear();
+            }
+        }
+        self.line("};");
+    }
+
     fn emit_const(&mut self, c: &CConst) {
         // `static T const name`: the trailing `const` qualifies the object
         // itself, so a pointer-typed const reads `const uint8_t* const`.
@@ -502,6 +565,24 @@ impl Emitter {
 
         let decl = self.declare(&proto.return_type, &format!("{}({})", proto.name, params));
         self.line(&format!("{decl};"));
+    }
+
+    /// The comment above an `@export_checked` function's prototype in a
+    /// header (RFC 0024): what the host must meet, and what happens when
+    /// it does not.
+    fn emit_checked_entry_doc(&mut self, def: &CFnDef) {
+        if def.checked_entry.is_empty() {
+            return;
+        }
+        self.line("/* Checked entry point (fastC @export_checked). The caller must meet");
+        self.line(" * every precondition below. Each is checked on entry in every build,");
+        self.line(" * at every verification level; a call that violates one does not run");
+        self.line(" * the function: it prints the clause to stderr and aborts the process.");
+        for clause in &def.checked_entry {
+            // A clause can't end the comment early.
+            self.line(&format!(" *   @requires({})", clause.replace("*/", "* /")));
+        }
+        self.line(" */");
     }
 
     fn emit_fn_forward_decl(&mut self, def: &CFnDef) {
@@ -719,6 +800,19 @@ impl Emitter {
             CStmt::Goto(label) => {
                 self.line(&format!("goto {};", label));
             }
+            CStmt::TailCall { call, void } => {
+                let call = self.expr_to_string(call);
+                if *void {
+                    // C Wpedantic objects to `return` of a void call, the
+                    // only form `musttail` takes.
+                    self.line("_Pragma(\"GCC diagnostic push\")");
+                    self.line("_Pragma(\"GCC diagnostic ignored \\\"-Wpedantic\\\"\")");
+                    self.line(&format!("FC_MUSTTAIL return {};", call));
+                    self.line("_Pragma(\"GCC diagnostic pop\")");
+                } else {
+                    self.line(&format!("FC_MUSTTAIL return {};", call));
+                }
+            }
             CStmt::Label(label) => {
                 // Labels are outdented
                 let old_indent = self.indent;
@@ -861,6 +955,14 @@ impl Emitter {
             CExpr::Paren(inner) => {
                 format!("({})", self.expr_to_string(inner))
             }
+            CExpr::InitList(items) => format!(
+                "{{{}}}",
+                items
+                    .iter()
+                    .map(|v| self.expr_to_string(v))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             CExpr::Compound { ty, fields } => {
                 let fields_str = fields
                     .iter()
@@ -1298,6 +1400,11 @@ fn idents_in_expr(e: &CExpr, acc: &mut std::collections::HashSet<String>) {
                 idents_in_expr(v, acc);
             }
         }
+        CExpr::InitList(items) => {
+            for v in items {
+                idents_in_expr(v, acc);
+            }
+        }
         CExpr::IntLit(_)
         | CExpr::FloatLit(_)
         | CExpr::BoolLit(_)
@@ -1353,7 +1460,9 @@ fn collect_used_idents(file: &CFile) -> std::collections::HashSet<String> {
                     walk_stmt(s, acc);
                 }
             }
-            CStmt::Return(Some(e)) | CStmt::Expr(e) => walk_expr(e, acc),
+            CStmt::Return(Some(e)) | CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => {
+                walk_expr(e, acc)
+            }
             CStmt::Block(body) => {
                 for s in body {
                     walk_stmt(s, acc);

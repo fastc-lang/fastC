@@ -47,6 +47,92 @@ impl Fixit {
     }
 }
 
+/// Migrate pre-1.6 identifiers in one file. Let the parser distinguish
+/// calls like `untrusted(x)` from type constructors, even when nested.
+/// Only offer the edits together, once the entire file parses.
+pub fn rename_untrusted(source: &str, filename: &str) -> Vec<Fixit> {
+    use crate::diag::CompileError;
+    use crate::lexer::{Lexer, Token, strip_comments};
+    use crate::parser::Parser;
+
+    let mut tokens = strip_comments(Lexer::tokenize(source));
+    if !tokens.iter().any(|t| t.node == Token::Untrusted) {
+        return Vec::new();
+    }
+    let mut suffix = 2;
+    let mut name = format!("untrusted_{suffix}");
+    while tokens
+        .iter()
+        .any(|t| matches!(&t.node, Token::Ident(id) if *id == name))
+    {
+        suffix += 1;
+        name = format!("untrusted_{suffix}");
+    }
+
+    let mut edits = Vec::new();
+    loop {
+        let mut parser = Parser::new(&tokens, source, filename);
+        let parsed = if filename.ends_with(".fcs") {
+            parser.parse_spec_file()
+        } else {
+            parser.parse_file()
+        };
+        let span = match parsed {
+            Ok(_) => return edits,
+            Err(CompileError::Parse { span, .. }) => span,
+            Err(_) => return Vec::new(),
+        };
+        let Some(token) = tokens
+            .iter_mut()
+            .find(|t| t.span == span && t.node == Token::Untrusted)
+        else {
+            return Vec::new();
+        };
+        token.node = Token::Ident(name.clone());
+        edits.push(Fixit::new(
+            span,
+            &name,
+            format!("rename `untrusted` to `{name}`"),
+        ));
+    }
+}
+
+/// The fixits `fastc fix` applies to `source`, and the source after them.
+///
+/// A file with pre-1.6 `untrusted` identifiers gets only that migration
+/// (the rest of the file is checked again once it parses as 1.6). Otherwise
+/// the check runs again after each round of edits, because a parse stops at
+/// its first error: every round groups an operator, ends a statement or
+/// moves a call or annotation already in the file, and the rounds are
+/// bounded for a fix that does not converge.
+pub fn collect(source: &str, filename: &str) -> (String, Vec<Fixit>) {
+    if source.contains("untrusted") {
+        let migration = rename_untrusted(source, filename);
+        // Discard incidental suggestions from migration parse attempts.
+        registry::clear();
+        if !migration.is_empty() {
+            return (apply_all(source, migration.clone()), migration);
+        }
+    }
+    let mut fixed = source.to_string();
+    let mut fixits = Vec::new();
+    for _ in 0..=source.len() {
+        registry::clear();
+        let _ = crate::check(&fixed, filename);
+        let pass = registry::drain();
+        if pass.is_empty() {
+            break;
+        }
+        let next = apply_all(&fixed, pass.clone());
+        if next == fixed {
+            break;
+        }
+        fixed = next;
+        fixits.extend(pass);
+    }
+    (fixed, fixits)
+}
+
 /// Apply a batch of fixits to source text. Sorts by span end in
 /// descending order so applying an earlier edit doesn't shift the
 /// indices of a later one. Returns the new source.

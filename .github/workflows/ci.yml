@@ -330,7 +330,7 @@ jobs:
 
       - name: Generated C compiles (accepted => valid C)
         if: env.QUEUE_SKIP != 'true'
-        run: cargo test --locked --no-fail-fast -p fastc --test accepted_emits_valid_c --test c_names_audit
+        run: cargo test --locked --no-fail-fast -p fastc --test accepted_emits_valid_c --test c_names_audit --test embedded_tables
 
       - name: Stdlib runtime tests
         if: env.QUEUE_SKIP != 'true'
@@ -445,14 +445,24 @@ jobs:
         with:
           persist-credentials: false
 
-      # Broken links, missing nav entries and bad anchors fail the build.
-      # The fastC code blocks themselves are compiled by
+      # Broken links, pages missing from the nav and bad anchors fail the
+      # build: the `validation:` block in documentation/mkdocs.yml turns
+      # them into warnings, and --strict fails on any warning. The fastC
+      # code blocks themselves are compiled by
       # crates/fastc/tests/doc_guides.rs in the Test job.
       - name: Build the documentation site (strict)
+        env:
+          NO_MKDOCS_2_WARNING: "1"
         run: |
           python3 -m venv /tmp/mkdocs
           /tmp/mkdocs/bin/pip install --quiet -r documentation/requirements.txt
           cd documentation && /tmp/mkdocs/bin/mkdocs build --strict -d /tmp/site
+
+      # Absolute links to https://docs.fastc-lang.com (README, THREAT_MODEL,
+      # compiler messages, the skill) must name a page and anchor that the
+      # site just built has, with the trailing slash of directory URLs.
+      - name: Check links to docs.fastc-lang.com
+        run: python3 scripts/check_docs_urls.py /tmp/site
 
   build-release:
     name: Build Release
@@ -592,6 +602,14 @@ jobs:
       # every start file and planted-bug mutant is a defect, per toolchain.
       - name: Hard agent task tests
         run: python3 -I benchmarks/agent-tasks-hard/test_run.py
+
+      # Offline: the equal-guarantee benchmark. Cheat, contract-edit and
+      # escape-hatch detectors, verifier-output parsers, the maintenance
+      # tasks' oracles, and every reference solution passing the hidden tests
+      # (start files failing) per installed toolchain. The verifiers
+      # themselves (Frama-C, Kani, Dafny) are not installed here.
+      - name: Equal-guarantee benchmark tests
+        run: python3 -I benchmarks/equal-guarantee/test_run.py
 
   playground-frontend:
     name: Playground frontend

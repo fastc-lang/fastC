@@ -221,6 +221,24 @@ impl Parser<'_> {
                 })
             }
 
+            Token::Untrusted if self.peek_at(1) == &Token::LParen => {
+                let start = self.current_span().start;
+                self.advance();
+                self.advance();
+                let inner = self.parse_type()?;
+                self.consume(&Token::RParen, "expected ')' to close 'untrusted('")?;
+                match inner {
+                    TypeExpr::Void => Err(self.void_payload_error(
+                        start,
+                        "untrusted(void) is not a valid type: there is no data to distrust",
+                        "write the type of the data a peer sent, e.g. `untrusted(slice(u8))`",
+                    )),
+                    // `untrusted(untrusted(T))` says nothing more.
+                    TypeExpr::Untrusted(t) => Ok(TypeExpr::Untrusted(t)),
+                    t => Ok(TypeExpr::Untrusted(Box::new(t))),
+                }
+            }
+
             // Named type, optionally with type arguments: `Foo` or `Pair[i32, f64]`
             Token::Ident(name) => {
                 self.advance();
@@ -234,6 +252,10 @@ impl Parser<'_> {
                                 break;
                             }
                             self.advance();
+                            // A trailing comma (since 1.6, RFC 0022).
+                            if self.check(&Token::RBracket) {
+                                break;
+                            }
                         }
                     }
                     self.consume(&Token::RBracket, "expected ']' in type arguments")?;
@@ -243,6 +265,21 @@ impl Parser<'_> {
                 }
             }
 
+            Token::LBracket
+                if matches!(self.peek_at(2), Token::Semi)
+                    && matches!(self.peek_at(4), Token::RBracket) =>
+            {
+                Err(CompileError::parse_with_hint(
+                    "expected type",
+                    self.current_span(),
+                    self.source,
+                    format!(
+                        "write the array type as `arr({}, {})`",
+                        self.peek_at(1),
+                        self.peek_at(3)
+                    ),
+                ))
+            }
             _ => Err(self.error("expected type")),
         }
     }
@@ -321,6 +358,44 @@ impl Parser<'_> {
                 self.advance();
                 Ok(ConstExpr::IntLit(n))
             }
+            // `'a'` is the integer literal 97 (RFC 0022).
+            Token::CharLit(c) => {
+                self.advance();
+                Ok(ConstExpr::IntLit(i128::from(c)))
+            }
+            // A constant table (RFC 0022): `[a, b, c]` or `[v; N]`.
+            Token::LBracket => {
+                let start = self.current_span().start;
+                self.advance();
+                if self.check(&Token::RBracket) {
+                    return Err(CompileError::parse_with_hint(
+                        "an array literal needs at least one element",
+                        start..self.current_span().end,
+                        self.source,
+                        "an `arr(T, N)` has `N >= 1` elements",
+                    ));
+                }
+                let first = self.parse_const_expr()?;
+                if self.check(&Token::Semi) {
+                    self.advance();
+                    let count = self.parse_const_expr()?;
+                    self.consume(&Token::RBracket, "expected ']' after the array length")?;
+                    return Ok(ConstExpr::Array {
+                        elems: vec![first],
+                        count: Some(Box::new(count)),
+                    });
+                }
+                let mut elems = vec![first];
+                while self.check(&Token::Comma) {
+                    self.advance();
+                    if self.check(&Token::RBracket) {
+                        break;
+                    }
+                    elems.push(self.parse_const_expr()?);
+                }
+                self.consume(&Token::RBracket, "expected ',' or ']' in an array literal")?;
+                Ok(ConstExpr::Array { elems, count: None })
+            }
             Token::FloatLit(n) => {
                 self.advance();
                 Ok(ConstExpr::FloatLit(n))
@@ -332,6 +407,29 @@ impl Parser<'_> {
             Token::False => {
                 self.advance();
                 Ok(ConstExpr::BoolLit(false))
+            }
+            // `embed("name")` (RFC 0026). A contextual keyword: a constant
+            // expression could not call anything before, so `embed(` is new.
+            Token::Ident(name) if name == "embed" && self.peek_at(1) == &Token::LParen => {
+                self.advance();
+                self.advance();
+                let name = match self.current().clone() {
+                    Token::StringLit(s) => {
+                        self.advance();
+                        s
+                    }
+                    _ => {
+                        return Err(CompileError::parse_with_hint(
+                            "expected the name of an embedded data file",
+                            self.current_span(),
+                            self.source,
+                            "write `embed(\"name\")`, where `name` is a key of `[embed]` in \
+                             fastc.toml: `[embed] name = \"data/table.bin\"`",
+                        ));
+                    }
+                };
+                self.consume(&Token::RParen, "expected ')' to close 'embed('")?;
+                Ok(ConstExpr::Embed(crate::ast::EmbedRef { name, data: None }))
             }
             Token::Ident(name) => {
                 self.advance();

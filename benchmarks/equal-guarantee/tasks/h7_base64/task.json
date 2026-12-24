@@ -1,0 +1,23 @@
+{
+  "id": "h7_base64",
+  "base": "h7_base64",
+  "set": "a",
+  "functions": {
+    "fastc": [
+      "b64_decode"
+    ],
+    "c": [
+      "b64_decode"
+    ],
+    "rust": [
+      "b64_decode"
+    ],
+    "dafny": [
+      "B64Decode"
+    ]
+  },
+  "kani_bound": "every input of up to 16 bytes",
+  "banned": {
+    "dafny": "\\bBase64\\b|Std\\."
+  }
+}

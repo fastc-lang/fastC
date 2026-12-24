@@ -1,0 +1,9 @@
+attack = "Prove a call site whose precondition calls a function outside its own `@requires`: the call in the clause would trap on the callee's entry check, so the clause can't be taken as true."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#324"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json", "--level", "V3"]
+exit = "fail"
+obligations = [{ function = "c::call0->h", clause = "call_site", status = "not-proven" }]

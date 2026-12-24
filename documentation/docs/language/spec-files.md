@@ -97,9 +97,11 @@ Each implementation is `proven` (every `@ensures` proven), `runtime` (some check
 
 - **`spec fn name(params) -> T;`** with `@requires`, `@ensures`, `@example`, `@panics(never)` and `@verify(V0..V3)` before it. `spec` is a keyword only here, in front of `fn`. Other annotations, generics and a body are errors.
 - **Type aliases**, plain or refined: `type Pos = i32 where self > 0;`.
+- **Opaque types** (since 1.6): `type Store;`, a type the implementation defines in `src/` (see below).
+- **Constants** and **predicates** (since 1.6, RFC 0023): `const MAX_CP: u32 = 0x10FFFF;`, `pred scalar(cp: u32) = ...;`. See [Constants and predicates](#constants-and-predicates).
 - Doc comments and comments.
 
-Nothing else: no `use`, `mod`, `struct`, functions with bodies, constants or `pub`. A spec's types are primitives, pointers, slices, arrays, `opt` / `res` and function types built from them, and the aliases declared in the same file. Naming a type from `src/` is an error.
+Nothing else: no `use`, `mod`, `struct`, functions with bodies or `pub`. A spec's types are primitives, pointers, slices, arrays, `opt` / `res` and function types built from them, the prelude's `Vec[T]` and `Str` (since 1.6), and the aliases and opaque types declared in the same file. Naming a type from `src/` is an error.
 
 `fastc fmt specs/math.fcs` formats a spec file.
 
@@ -127,6 +129,87 @@ fn grow(x: i32) -> i32 {
 ```
 
 A refined alias inside another type (`ref(Pos)`, `slice(Pos)`) is an error in a spec.
+
+### Vectors, strings and opaque types
+
+*Since 1.6* ([RFC 0017](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0017-specs-over-runtime-data.md), [#270](https://github.com/fastc-lang/fastC/issues/270)). A spec can describe the functions a module is made of, not only its arithmetic: it may name `Vec[T]` and `Str`, read their length (`v.len`, `s.len`) and, for integer elements, their elements (`at(v, i)`, `at(s, i)`) in its clauses, quantify over them (`forall(k in 0..s.len, ...)`), and declare an **opaque type** for the state an implementation keeps:
+
+<!-- doc-test: spec "text" -->
+```text
+/// A table, defined by the implementation.
+type Store;
+
+/// Does `line` start with `GET `?
+@ensures(result == ((line.len >= 4) && ((at(line, 0) == 71) && ((at(line, 1) == 69) && ((at(line, 2) == 84) && (at(line, 3) == 32))))))
+spec fn is_get(line: ref(Str)) -> bool;
+
+/// Store `value` under `key`, a key of 1 to 64 bytes.
+@requires((key.len > 0) && (key.len <= 64))
+spec fn store_set(s: mref(Store), key: ref(Str), value: ref(Str)) -> bool;
+```
+
+Each implementation binds `Store` to a struct of its own at the same position, and every implementation of every spec in the file must bind it to the same struct (`binds the opaque type text::Store to A, but ... binds it to B` otherwise). A spec can't read an opaque type's fields: they are the implementation's.
+
+<!-- doc-test: project -->
+```fastc
+@implements(text::is_get)
+fn is_get(line: ref(Str)) -> bool {
+    if (line.len < 4) {
+        return false;
+    }
+    if (str::byte_at(line, 0) != 71) {
+        return false;
+    }
+    if (str::byte_at(line, 1) != 69) {
+        return false;
+    }
+    if (str::byte_at(line, 2) != 84) {
+        return false;
+    }
+    return str::byte_at(line, 3) == 32;
+}
+
+struct Table {
+    count: u32,
+}
+
+@implements(text::store_set)
+fn store_set(s: mref(Table), key: ref(Str), value: ref(Str)) -> bool {
+    discard(key);
+    discard(value);
+    if (deref(s).count >= 64) {
+        return false;
+    }
+    deref(s).count = deref(s).count + 1;
+    return true;
+}
+```
+
+`is_get` is proven at V3: the verifier models a `ref(Str)` or `ref(Vec[T])` parameter's length and elements (see [Contracts](contracts.md#vectors-and-strings-in-contracts)). For a spec over `slice(u8)`, a caller passes a vector's bytes with `str::as_bytes(addrm(line))` / `vec::as_bytes(addrm(v))` (see [Arrays and slices](arrays-slices.md#slice-views-of-vectors-and-strings)).
+
+### Constants and predicates
+
+*Since 1.6, [#324](https://github.com/fastc-lang/fastC/issues/324).* A spec file can name a value or a condition once and use it in every clause:
+
+<!-- doc-test: spec "text" -->
+```text
+/// The largest code point.
+const MAX_CP: u32 = 0x10FFFF;
+
+/// A Unicode scalar value: not a surrogate.
+pred scalar(cp: u32) = (cp <= MAX_CP) && !in(cp, 0xD800, 0xDFFF);
+pred in(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);
+
+@requires(scalar(cp))
+@ensures(scalar(result))
+spec fn keep(cp: u32) -> u32;
+```
+
+A constant has an integer or `bool` type and a value fastC computes from literals and the file's other constants. A predicate is a `bool` expression over its parameters, the file's constants and predicates, with quantifiers allowed; it can't reach itself, and its parameters can't be refined types. The file is type-checked as a whole first, so a predicate's arguments have its parameters' types.
+
+Both are expanded where a spec uses them: a constant becomes `cast(T, value)`, a predicate call its expression with the arguments in place of the parameters (its quantifier variables renamed apart). The implementation's contract is therefore the expanded clause; nothing from the spec file becomes a function in `src/`.
+
+Constants and predicates are spec items: `specs.lock` approves them (kinds `const` and `pred`), and `fastc spec list` lists them. A change to one is weighed by the specs it changes: if any spec fn of the file is weaker with the new definition (an `@ensures` no longer implied, a `@requires` tightened), the item is `weakened`; otherwise `changed`.
 
 ### Requiring proofs
 
@@ -212,7 +295,7 @@ Every spec item (each `spec fn` and `type`) has an approved version in `specs.lo
 
 Since 1.5, every `spec fn` must also have an implementation: removing the last `@implements(module::name)` of a spec (or never writing one) unbinds it, so nothing has to meet it, and `fastc build` and `fastc run` fail at every level, as `fastc spec check` does ([#213](https://github.com/fastc-lang/fastC/issues/213)). For spec-first work, where a spec is approved before it is implemented, `[specs] unimplemented = "warn"` makes it a warning.
 
-The settings that decide what the gate and a passing build mean (`[specs]`, the `[verification]` levels, `allow_unknown` and, since 1.6 (unreleased), `solver` and `allow_runtime_checks`, `[lints] misleading_contracts`) are approved too, since 1.5 ( [#214](https://github.com/fastc-lang/fastC/issues/214)): `fastc spec approve` records them in `specs.lock`, and a different setting, such as `[specs] weakened = "warn"` added in the same change that weakens a spec, is an unapproved item `policy` that fails the build, whatever its own modes say ([The gate settings](../cli/spec.md#the-gate-settings)).
+The settings that decide what the gate and a passing build mean (`[specs]`, the `[verification]` levels, `allow_unknown` and, since 1.6, `solver` and `allow_runtime_checks`, `[lints] misleading_contracts`) are approved too, since 1.5 ( [#214](https://github.com/fastc-lang/fastC/issues/214)): `fastc spec approve` records them in `specs.lock`, and a different setting, such as `[specs] weakened = "warn"` added in the same change that weakens a spec, is an unapproved item `policy` that fails the build, whatever its own modes say ([The gate settings](../cli/spec.md#the-gate-settings)).
 
 After reviewing a change (`fastc spec check` shows the approved and the current version, and how it got weaker), a person runs `fastc spec approve`. It asks for confirmation on the terminal and writes `specs.lock`, which is committed with the spec change. Doc comments and formatting are not part of the approved form.
 
@@ -222,7 +305,7 @@ On its own the lock is a record, not a lock against an agent with write access: 
 
 ## Limitations
 
-- No helper predicates: a spec clause cannot call a function. As everywhere in fastC 1.x, a function call in a contract is a compile error.
+- A spec clause calls only the spec file's own predicates (since 1.6); it can't call a function from `src/`.
 - Spec files cannot import each other, and their types are not visible from `src/`.
 - No generic specs, and no `@implements` on impl methods.
 - `@implements` in a dependency's modules is bound against the root project's `specs/`.

@@ -79,6 +79,8 @@ mod smt;
 mod spec;
 pub(crate) mod suggest;
 mod syntactic;
+mod termination;
+pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 
 #[cfg(test)]
 mod tests;
@@ -249,10 +251,111 @@ pub enum Status {
 /// ([`Status::is_disagreement`]).
 pub const DISAGREEMENT: &str = "solver disagreement";
 
+/// The start of the reason of an obligation Z3 found a model for while
+/// one of its function's `@requires` was left out of the query, because
+/// the verifier can't encode it (#386). The model may be an input that
+/// precondition excludes, so the obligation is `unknown`, never
+/// `disproved`; it keeps its runtime check and, like the disproved
+/// obligation it would otherwise be, blocks V3 whatever `allow_unknown`
+/// and `allow_runtime_checks` say ([`Status::is_unencoded_assumption`]).
+pub const UNENCODED_ASSUMPTION: &str = "not disproved";
+
 impl Status {
     /// Did the solvers disagree on this obligation (#90)?
     pub fn is_disagreement(&self) -> bool {
         matches!(self, Status::Unknown { reason, .. } if reason.starts_with(DISAGREEMENT))
+    }
+
+    /// Is this obligation `unknown` because Z3's model ignored a
+    /// `@requires` the verifier can't encode (#386)?
+    pub fn is_unencoded_assumption(&self) -> bool {
+        matches!(self, Status::Unknown { reason, .. } if reason.starts_with(UNENCODED_ASSUMPTION))
+    }
+}
+
+/// A `@requires` clause the verifier can't encode (#386), so no query
+/// assumes it: the function's other goals are checked without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnencodedRequires {
+    /// Zero-based index in the function's `@requires` list.
+    pub index: usize,
+    /// The clause, as fastC source.
+    pub clause: String,
+    /// Why it can't be encoded.
+    pub reason: String,
+}
+
+impl UnencodedRequires {
+    /// `@requires(p.x > 0) is not modelled (a struct field (`.x`) in a
+    /// clause)`: the clause and the first part of the reason.
+    pub fn label(&self) -> String {
+        let why = self.reason.split(": ").next().unwrap_or(&self.reason);
+        format!("@requires({}) is not modelled ({})", self.clause, why)
+    }
+
+    fn json(&self) -> String {
+        format!(
+            "{{\"clause\": \"requires\", \"index\": {}, \"goal\": \"{}\", \"reason\": \"{}\"}}",
+            self.index,
+            json_escape(&self.clause),
+            json_escape(&self.reason)
+        )
+    }
+}
+
+/// The `@requires` of `lw` the verifier can't encode (#386).
+fn unencoded_requires(lw: &Lowered<'_>) -> Vec<UnencodedRequires> {
+    lw.vir
+        .requires
+        .iter()
+        .zip(&lw.decl.requires)
+        .enumerate()
+        .filter_map(|(index, (r, clause))| {
+            r.as_ref().err().map(|why| UnencodedRequires {
+                index,
+                clause: crate::fmt::expr_to_source(clause),
+                reason: why.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The status of an obligation Z3 disproved without the `@requires` in
+/// `missing` (#386): `unknown`, naming them.
+fn unencoded_status(missing: &[UnencodedRequires]) -> Status {
+    let labels: Vec<String> = missing.iter().map(UnencodedRequires::label).collect();
+    Status::Unknown {
+        reason: format!(
+            "{}: Z3 found a model, but {}, so the query left it out and the model may be an \
+             input the precondition excludes. The runtime check stays. Restate the clause \
+             over what the verifier models (integer and bool parameters, `.len`, fields \
+             behind a `ref`) to have it assumed",
+            UNENCODED_ASSUMPTION,
+            labels.join(", ")
+        ),
+        timed_out: false,
+    }
+}
+
+/// Never report an obligation disproved when its query left out one of
+/// its function's `@requires` (#386): every goal of a function assumes
+/// its `@requires`, except the `@requires` obligations themselves.
+/// Applied to the finished lists, so a status restored from a cache is
+/// treated the same as a fresh one.
+fn qualify_unencoded<'a>(
+    obs: impl Iterator<Item = &'a mut ContractObligation>,
+    unencoded: &std::collections::BTreeMap<String, Vec<UnencodedRequires>>,
+) {
+    for ob in obs {
+        if ob.kind == ObligationKind::Requires || !matches!(ob.status, Status::Disproved { .. }) {
+            continue;
+        }
+        if let Some(missing) = unencoded.get(&crate::verify::owner(ob)) {
+            ob.status = unencoded_status(missing);
+            // A precondition derived from the model may be one the
+            // function already has, in the clause left out.
+            ob.suggestion = None;
+        }
     }
 }
 
@@ -307,6 +410,15 @@ pub enum ObligationKind {
     /// A shift's count is in range and, for a signed `<<`, its result
     /// fits (#163). A safety check.
     Shift,
+    /// A `@decreases` measure is defined and non-negative where it is
+    /// compared: at the start of each iteration of its loop, or on entry
+    /// to its recursive function (#294). A termination obligation.
+    DecreasesBound,
+    /// A loop's measure (its `@decreases`, or the gap its condition
+    /// gives) gets smaller at every back edge (#294).
+    DecreasesStep,
+    /// A call around a recursive cycle makes the measure smaller (#294).
+    DecreasesCall,
 }
 
 impl ObligationKind {
@@ -326,7 +438,21 @@ impl ObligationKind {
             ObligationKind::DivByZero => "div_by_zero",
             ObligationKind::Bounds => "bounds",
             ObligationKind::Shift => "shift",
+            ObligationKind::DecreasesBound => "decreases_bound",
+            ObligationKind::DecreasesStep => "decreases_step",
+            ObligationKind::DecreasesCall => "decreases_call",
         }
+    }
+
+    /// Is this a termination obligation (#294)? Those are listed under
+    /// `termination` in `discharge.json`; they own no runtime check.
+    pub fn is_termination(self) -> bool {
+        matches!(
+            self,
+            ObligationKind::DecreasesBound
+                | ObligationKind::DecreasesStep
+                | ObligationKind::DecreasesCall
+        )
     }
 
     /// Is this a safety check (overflow, division by zero, bounds, shift) rather
@@ -517,7 +643,10 @@ impl ContractObligation {
     pub fn keeps_runtime_check(&self) -> Option<bool> {
         let proven = matches!(self.status, Status::Proven { .. });
         match self.kind {
-            ObligationKind::CallSite => None,
+            ObligationKind::CallSite
+            | ObligationKind::DecreasesBound
+            | ObligationKind::DecreasesStep
+            | ObligationKind::DecreasesCall => None,
             ObligationKind::Refinement
             | ObligationKind::Overflow
             | ObligationKind::DivByZero
@@ -540,6 +669,7 @@ pub struct ObligationParam {
 /// Top-level discharge result for a whole compilation unit.
 #[derive(Debug, Clone, Default)]
 pub struct DischargeReport {
+    pub stack: crate::stack::Report,
     pub obligations: Vec<ContractObligation>,
     /// Safety-check obligations (#63, #88): signed overflow, division by
     /// zero and bounds checks the verifier tried to prove, so lowering
@@ -563,6 +693,14 @@ pub struct DischargeReport {
     /// driver from the monomorphised program; empty from the bare
     /// discharge entry points.
     pub alloc: Vec<crate::alloc_check::FnAlloc>,
+    /// Termination obligations (#294): every loop's measure, and every
+    /// call around a recursive cycle. Kept apart from `obligations`, like
+    /// `checks`, so they never change contract counts; the V3 gate
+    /// requires the ones a `@decreases` states.
+    pub termination: Vec<ContractObligation>,
+    /// Every function's termination verdict (#294), user functions and
+    /// library ones, in program order.
+    pub terminates: Vec<crate::termination::FnTermination>,
     /// The verdict on every `@panics(never)` function (#179). Filled in by
     /// the compiler driver after lowering ([`crate::panics::analyze`]),
     /// which needs the generated C; empty until then.
@@ -592,6 +730,16 @@ pub struct DischargeReport {
     /// [`crate::panics`]), and a build at V3 or a release build fails
     /// while any is left ([`crate::verify::stub_gate`]).
     pub stubs: std::collections::BTreeMap<String, StubFn>,
+    /// Prelude functions proven when fastC is built (RFC 0021,
+    /// [`crate::prelude::is_proven_by_build`]), by mangled name: their
+    /// `@ensures` hold by proof, though their obligations are not in this
+    /// report. Set by the compiler driver.
+    pub proven_by_build: std::collections::BTreeSet<String>,
+    /// The `@requires` clauses the verifier can't encode (#386), by
+    /// mangled function name: the function's goals were checked without
+    /// them. Listed on each of its unproven obligations as
+    /// `unencoded_assumptions`.
+    pub unencoded_requires: std::collections::BTreeMap<String, Vec<UnencodedRequires>>,
 }
 
 /// Which solvers decided a report's SMT verdicts (#90).
@@ -758,6 +906,29 @@ impl DischargeReport {
 
     /// Is the entry check of `function`'s `@requires[index]` removed
     /// because every call site proves it (#87)?
+    /// The `@requires` of `ob`'s function its query left out because the
+    /// verifier can't encode them (#386). Empty for a `@requires`
+    /// obligation, which assumes none.
+    pub fn unencoded_for(&self, ob: &ContractObligation) -> &[UnencodedRequires] {
+        if ob.kind == ObligationKind::Requires {
+            return &[];
+        }
+        self.unencoded_requires
+            .get(&crate::verify::owner(ob))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// `, "unencoded_assumptions": [..]` for an unproven obligation whose
+    /// query left out a `@requires` (#386), else nothing.
+    fn unencoded_json(&self, ob: &ContractObligation) -> String {
+        let missing = self.unencoded_for(ob);
+        if missing.is_empty() || matches!(ob.status, Status::Proven { .. }) {
+            return String::new();
+        }
+        let items: Vec<String> = missing.iter().map(UnencodedRequires::json).collect();
+        format!(", \"unencoded_assumptions\": [{}]", items.join(", "))
+    }
+
     pub fn entry_check_removed(&self, function: &str, index: usize) -> bool {
         self.entry_checks_removed
             .contains(&(function.to_string(), index))
@@ -915,6 +1086,7 @@ impl DischargeReport {
             if !reason.is_empty() {
                 s.push_str(&format!(", \"reason\": \"{}\"", reason));
             }
+            s.push_str(&self.unencoded_json(o));
             if let Some(effort) = o.effort {
                 s.push_str(&format!(
                     ", \"effort\": {{\"rlimit\": {}, \"base\": {}}}",
@@ -974,11 +1146,12 @@ impl DischargeReport {
             if self.solver.is_some() && !o.solvers.is_empty() {
                 s.push_str(&format!(", \"solvers\": {}", answers_json(&o.solvers)));
             }
-            if o.status.is_disagreement()
+            if (o.status.is_disagreement() || o.status.is_unencoded_assumption())
                 && let Status::Unknown { reason, .. } = &o.status
             {
                 s.push_str(&format!(", \"reason\": \"{}\"", json_escape(reason)));
             }
+            s.push_str(&self.unencoded_json(o));
             s.push('}');
             if i + 1 < self.checks.len() {
                 s.push(',');
@@ -998,6 +1171,10 @@ impl DischargeReport {
             s.push_str(&items.join(",\n"));
             s.push_str("\n  ]");
         }
+        if !self.stack.is_empty() {
+            s.push_str(",\n  \"stack\": ");
+            s.push_str(&serde_json::to_string(&self.stack).unwrap());
+        }
         // `@panics(never)` verdicts (#179) and `@example` results (#180),
         // likewise only when there are any.
         // Allocation claims (#295), only when a user function makes one.
@@ -1006,6 +1183,20 @@ impl DischargeReport {
                 .unwrap_or_default()
                 .replace('\n', "\n  ");
             s.push_str(&format!(",\n  \"alloc\": {}", text));
+        }
+        // Termination (#294), only when a user function has a loop, is
+        // recursive or claims `@terminates`, so other reports are
+        // unchanged.
+        if !self.termination.is_empty()
+            || crate::termination::reported(&self.terminates)
+                .next()
+                .is_some()
+        {
+            let t = crate::termination::to_json(&self.termination, &self.terminates);
+            let text = serde_json::to_string_pretty(&t)
+                .unwrap_or_default()
+                .replace('\n', "\n  ");
+            s.push_str(&format!(",\n  \"termination\": {}", text));
         }
         for (key, items) in [
             (
@@ -1039,6 +1230,9 @@ impl DischargeReport {
     /// when it is proven and its check removed, else `"runtime_check"`
     /// (the check at the callee's `return` stays in).
     pub fn ensures_holds_by(&self, callee: &str, index: usize) -> &'static str {
+        if self.proven_by_build.contains(callee) {
+            return "proof";
+        }
         let proven = self.obligations.iter().any(|o| {
             o.kind == ObligationKind::Ensures
                 && o.function == callee
@@ -1158,6 +1352,9 @@ impl ReportIndex {
         callee: &str,
         index: usize,
     ) -> &'static str {
+        if report.proven_by_build.contains(callee) {
+            return "proof";
+        }
         let proven = Self::of(
             &self.obligations,
             &report.obligations,
@@ -1592,6 +1789,16 @@ fn discharge_program_for(
     // nothing, so its clauses are never assumed. Bodies are lowered again
     // with the table, so their calls carry the assumptions.
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
+    // Calls in specifications (RFC 0023) are inlined: the clauses are
+    // lowered again with the inlined callees before the callee `@ensures`
+    // table is built from them.
+    let inlined = inline_table(file, &program, &mut ctx, &level_of);
+    if inlined {
+        for name in &program.order {
+            let lw = program.fns.get_mut(name).expect("collected");
+            lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+        }
+    }
     let table: std::collections::HashMap<String, crate::vir::CalleeEnsures> = program
         .order
         .iter()
@@ -1603,7 +1810,7 @@ fn discharge_program_for(
             crate::vir::lower::callee_ensures(lw.decl, &lw.vir).map(|c| (name.clone(), c))
         })
         .collect();
-    if !table.is_empty() {
+    if !table.is_empty() || inlined {
         ctx.callee_ensures = table;
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
@@ -1719,6 +1926,7 @@ fn discharge_program_for(
                         consts_text: &consts_text,
                         assumed: &lw.vir.assumed,
                         pure_callees: &lw.vir.pure_callees,
+                        inlined: &lw.vir.inlined,
                         checks: with_checks,
                     },
                 );
@@ -1833,6 +2041,7 @@ fn discharge_program_for(
                         own: p.own.clone(),
                         sites: p.sites.clone(),
                         safety: p.safety.clone(),
+                        unmodelled: p.unmodelled.clone(),
                         ..FnOutcome::default()
                     },
                 );
@@ -1857,6 +2066,7 @@ fn discharge_program_for(
                         &out.own,
                         &out.sites,
                         &out.safety,
+                        out.unmodelled.as_deref(),
                     );
                 }
                 out
@@ -1900,6 +2110,12 @@ fn discharge_program_for(
         "duplicate obligation IDs in a discharge report: {:?}",
         own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
     );
+    // Termination (#294): a whole-program pass, over the call graph.
+    let (termination, terminates) = if lints_only {
+        (Vec::new(), Vec::new())
+    } else {
+        termination::run(file, &program, cfg, smt.as_ref(), base, skip)
+    };
     let lints = {
         let fns: Vec<&Lowered<'_>> = program
             .order
@@ -1920,22 +2136,45 @@ fn discharge_program_for(
             smt.as_ref().filter(|_| cfg.lint_smt),
         )
     };
+    // #386: a goal checked without a `@requires` the verifier can't
+    // encode is never reported disproved.
+    let unencoded_requires: std::collections::BTreeMap<String, Vec<UnencodedRequires>> = program
+        .order
+        .iter()
+        .filter(|n| !skip(n))
+        .filter_map(|name| {
+            let missing = unencoded_requires(&program.fns[name]);
+            (!missing.is_empty()).then(|| (name.clone(), missing))
+        })
+        .collect();
+    let mut termination = termination;
+    qualify_unencoded(
+        own.iter_mut()
+            .chain(safety.iter_mut())
+            .chain(termination.iter_mut()),
+        &unencoded_requires,
+    );
     DischargeReport {
+        stack: Default::default(),
         obligations: own,
         checks: safety,
         entry_checks_removed: Default::default(),
         lints,
         examples,
         alloc: Vec::new(),
+        termination,
+        terminates,
         panics: Vec::new(),
         residual: Vec::new(),
         unmodelled,
         trust: Default::default(),
+        proven_by_build: Default::default(),
         solver: smt
             .as_ref()
             .filter(|b| b.solver() != Solver::Z3)
             .map(SolverReport::of),
         stubs,
+        unencoded_requires,
     }
 }
 
@@ -1957,17 +2196,53 @@ fn names_for_ranges<'p>(program: &'p Program<'_>) -> Vec<(&'p String, usize)> {
         .collect()
 }
 
+/// Build `ctx.inline` (RFC 0023): every function a specification may call,
+/// as the verifier inlines it, callees first. A function at V1 or above
+/// checks its `@requires` on entry, so the inlined call traps unless they
+/// hold. Whether any function was inlined.
+fn inline_table(
+    file: &File,
+    program: &Program<'_>,
+    ctx: &mut crate::vir::Ctx<'_>,
+    level_of: &dyn Fn(&FnDecl) -> crate::verify::VerifyLevel,
+) -> bool {
+    let order = crate::spec_calls::SpecFns::new(&file.items).inline_order();
+    for name in order {
+        let Some(lw) = program.fns.get(&name) else {
+            continue;
+        };
+        let guarded =
+            level_of(lw.decl).checks_contracts() || crate::fault::active("inline-v0-guarded");
+        match crate::vir::lower::inline_def(lw.decl, &name, lw.types, ctx, guarded) {
+            Ok(def) => {
+                ctx.inline.insert(name, def);
+            }
+            Err(why) => {
+                ctx.inline_why.insert(name, why);
+            }
+        }
+    }
+    !ctx.inline.is_empty()
+}
+
 /// Every function of `file` in VIR as [`discharge_program`] proves it:
 /// lowered with the callee `@ensures` a call may assume (#87) for a
 /// build at `base`. In declaration order, prelude and other `skip`ped
 /// functions included only when `skip` says no. For the VIR reference
 /// evaluator ([`crate::vir::eval`], #187).
+///
+/// With `contract_stubs`, each `skip`ped function the others call that
+/// has a `@requires` the C checks on entry follows them as a
+/// [`crate::vir::eval::contract_stub`]: its `@requires` and an unknown
+/// result, so the evaluator checks the precondition of a prelude call
+/// such as `vec::get` rather than passing over it.
 pub fn vir_functions(
     file: &File,
     types: Option<&crate::typecheck::TypeTable>,
     refinements: Option<&crate::refine::Refinements>,
     base: crate::verify::VerifyLevel,
     skip: &dyn Fn(&str) -> bool,
+    contract_stubs: bool,
 ) -> Vec<crate::vir::Function> {
     let mut ctx = crate::vir::Ctx::new(file, types, refinements);
     let mut program = Program {
@@ -1976,6 +2251,12 @@ pub fn vir_functions(
     };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
+    if inline_table(file, &program, &mut ctx, &level_of) {
+        for name in &program.order {
+            let lw = program.fns.get_mut(name).expect("collected");
+            lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+        }
+    }
     ctx.callee_ensures = program
         .order
         .iter()
@@ -1987,7 +2268,7 @@ pub fn vir_functions(
             crate::vir::lower::callee_ensures(lw.decl, &lw.vir).map(|c| (name.clone(), c))
         })
         .collect();
-    program
+    let mut fns: Vec<crate::vir::Function> = program
         .order
         .iter()
         .filter(|n| !skip(n))
@@ -1995,7 +2276,28 @@ pub fn vir_functions(
             let lw = &program.fns[name];
             crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx))
         })
-        .collect()
+        .collect();
+    if contract_stubs {
+        let mut called = std::collections::BTreeSet::new();
+        for f in &fns {
+            if let Ok(body) = &f.body {
+                crate::vir::eval::callees(body, &mut called);
+            }
+        }
+        for name in program
+            .order
+            .iter()
+            .filter(|n| skip(n) && called.contains(*n))
+        {
+            let lw = &program.fns[name];
+            if lw.decl.requires.is_empty() || !level_of(lw.decl).checks_contracts() {
+                continue;
+            }
+            let f = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+            fns.push(crate::vir::eval::contract_stub(f));
+        }
+    }
+    fns
 }
 
 /// Record, on every obligation whose query runs through `lw`'s modelled
@@ -2217,7 +2519,10 @@ fn collect_for_fn(
             effort: None,
         };
         run_pipeline(&mut ob, cfg, smt);
+        // Not when a `@requires` is left out (#386): the obligation is
+        // not reported disproved, and the suggestion may be in that clause.
         if matches!(ob.status, Status::Disproved { .. })
+            && lw.vir.requires.iter().all(Result::is_ok)
             && let Some(backend) = smt
         {
             ob.suggestion = suggest::precondition(lw, i, cfg, backend);
@@ -2415,6 +2720,12 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             runtime check at this point stays in.",
             base, ob.function
         ),
+        ObligationKind::DecreasesBound
+        | ObligationKind::DecreasesStep
+        | ObligationKind::DecreasesCall => format!(
+            "{} (in {}). The termination measure does not hold for these inputs.",
+            base, ob.function
+        ),
         ObligationKind::Overflow
         | ObligationKind::DivByZero
         | ObligationKind::Bounds
@@ -2438,6 +2749,9 @@ fn kind_label(ob: &ContractObligation) -> &'static str {
         ObligationKind::DivByZero => "division check",
         ObligationKind::Bounds => "bounds check",
         ObligationKind::Shift => "shift check",
+        ObligationKind::DecreasesBound => "@decreases bound",
+        ObligationKind::DecreasesStep => "@decreases step",
+        ObligationKind::DecreasesCall => "recursive call measure",
     }
 }
 

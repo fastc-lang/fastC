@@ -21,6 +21,26 @@ struct Rectangle {
 }
 ```
 
+### Documenting fields
+
+*Since 1.6.* A `///` doc comment documents the field below it, as it
+documents an item. `fastc fmt` keeps it with the field, and the language
+server shows it when you hover the field:
+
+```fastc
+/// A token of the tokenizer.
+struct Token {
+    /// The token's kind.
+    kind: u8,
+    /// Byte offset of its first byte.
+    start: usize,
+}
+```
+
+`///` with no field after it, before the closing `}`, is an error; write
+`//` for a comment that documents nothing. Enum variants, trait and impl
+methods and the items of an `extern` block take `///` the same way.
+
 ### Creating Instances
 
 Use struct literals. Every field must be given:
@@ -113,6 +133,10 @@ This is required when:
 
 ## Enums
 
+`use inventory::Event;` imports the enum type alone. Construct a variant with
+`inventory::Event_Added(4)`, or import it explicitly with
+`use inventory::{Event, Event_Added};` and write `Event_Added(4)`.
+
 Enums define a type with a fixed set of variants.
 
 ### Simple Enums
@@ -129,6 +153,17 @@ enum Direction {
     South,
     East,
     West,
+}
+```
+
+A variant can be documented with `///` (since 1.6):
+
+```fastc
+enum Kind {
+    /// A run of letters.
+    Word,
+    /// A run of digits.
+    Number,
 }
 ```
 
@@ -180,7 +215,7 @@ fn color_code(c: Color) -> i32 {
 
 ### Enums with Data
 
-Since 1.6 (unreleased) a variant can carry data: a list of payload types
+Since 1.6 a variant can carry data: a list of payload types
 in parentheses ([RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md)).
 A payload variant is built by calling it, `E_V(a, b)`; a variant without
 data is still the value `E_W`. A value is inspected with

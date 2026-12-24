@@ -561,6 +561,10 @@ impl Inner {
             {
                 return Some(crate::hover::render_alias(alias));
             }
+            // A struct field or an enum variant, with its doc comment.
+            if let Some(text) = crate::hover::render_member(&file.items, content, w) {
+                return Some(text);
+            }
         }
 
         // One declared in another file of the workspace (a module).
@@ -652,6 +656,11 @@ impl FastcLanguageServer {
             ),
             ("return", "Return statement", "return ${1:value};"),
             (
+                "become",
+                "Guaranteed tail call",
+                "become ${1:f}(${2:args});",
+            ),
+            (
                 "struct",
                 "Struct declaration",
                 "struct ${1:Name} {\n    $0\n}",
@@ -717,6 +726,11 @@ impl FastcLanguageServer {
             ("mref", "Non-null mutable reference", "mref(${1:T})"),
             ("raw", "Nullable raw pointer (immutable)", "raw(${1:T})"),
             ("rawm", "Nullable raw pointer (mutable)", "rawm(${1:T})"),
+            (
+                "untrusted",
+                "Data controlled by a peer",
+                "untrusted(${1:T})",
+            ),
             ("slice", "View over contiguous elements", "slice(${1:T})"),
             ("arr", "Fixed-size array", "arr(${1:T}, ${2:N})"),
             ("opt", "Optional value", "opt(${1:T})"),
@@ -1676,6 +1690,7 @@ fn format_type(ty: &fastc::ast::TypeExpr) -> String {
         fastc::ast::TypeExpr::Slice(inner) => format!("slice({})", format_type(inner)),
         fastc::ast::TypeExpr::Arr(inner, _) => format!("arr({}, N)", format_type(inner)),
         fastc::ast::TypeExpr::Opt(inner) => format!("opt({})", format_type(inner)),
+        fastc::ast::TypeExpr::Untrusted(inner) => format!("untrusted({})", format_type(inner)),
         fastc::ast::TypeExpr::Res(ok, err) => {
             format!("res({}, {})", format_type(ok), format_type(err))
         }
@@ -1731,6 +1746,9 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
         "raw" => Some("**raw(T)**\n\nNullable raw pointer (immutable) to T"),
         "rawm" => Some("**rawm(T)**\n\nNullable raw pointer (mutable) to T"),
         "own" => Some("**own**\n\nReserved word: `own(T)` has no constructor yet and is rejected"),
+        "untrusted" => Some(
+            "**untrusted(T)**\n\nData controlled by a peer. Validate it with an `@validator` before using it to make decisions.",
+        ),
         "slice" => Some("**slice(T)**\n\nView over contiguous elements of type T"),
         "arr" => Some("**arr(T, N)**\n\nFixed-size array of N elements of type T"),
         "opt" => Some("**opt(T)**\n\nOptional value of type T"),
@@ -1759,6 +1777,10 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
         "case" => Some("**case**\n\nCase label in switch statement"),
         "default" => Some("**default**\n\nDefault case in switch statement"),
         "return" => Some("**return**\n\nReturn from function"),
+        "become" => Some(
+            "**become f(args);**\n\nGuaranteed tail call (RFC 0024): returns `f(args)` \
+             without growing the stack",
+        ),
         "break" => Some("**break**\n\nBreak out of loop"),
         "continue" => Some("**continue**\n\nContinue to next loop iteration"),
         "defer" => Some("**defer**\n\nDefer execution until scope exit"),
@@ -1768,8 +1790,20 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
         // Builtins
         "addr" => Some("**addr(x)**\n\nTake the address of x"),
         "deref" => Some("**deref(p)**\n\nDereference pointer p"),
-        "at" => Some("**at(arr, i)**\n\nIndex into array or slice with bounds checking"),
+        "at" => Some(
+            "**at(arr, i)**\n\nIndex into array or slice with bounds checking\n\n\
+             **at(s, lo..hi)**\n\nThe elements `lo` to `hi - 1` as a slice (since 1.6); \
+             checked `lo <= hi <= len`",
+        ),
         "cast" => Some("**cast(T, x)**\n\nCast x to type T"),
+        "bit_cast" => Some(
+            "**bit_cast(T, x)**\n\nThe bits of the integer x read as the integer type T of \
+             the same width (RFC 0024)",
+        ),
+        "mul_hi" => Some(
+            "**mul_hi(a, b)**\n\nHigh half of the exact double-width product of two \
+             unsigned integers; `a * b` is the low half (RFC 0024)",
+        ),
         "cstr" => Some("**cstr(\"...\")**\n\nC string literal (null-terminated)"),
         "bytes" => Some("**bytes(\"...\")**\n\nByte slice literal"),
         "none" => Some("**none(T)**\n\nEmpty optional of type T"),

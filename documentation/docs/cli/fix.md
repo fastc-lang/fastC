@@ -29,19 +29,28 @@ fix-it that binds the call to a local on the line before:
                                     @assert(got == 6);
 ```
 
+Since 1.6, `untrusted` is a hard keyword. `fastc fix FILE`
+renames old identifiers to `untrusted_2`, increasing the suffix if that
+name already occurs in the file, and leaves types such as
+`untrusted(i32)` intact. It applies the renames together only if the
+file then parses, and runs the other fixes on a later run. It works on
+one file: references from other files (`use untrusted::f;`, a call to a
+function or a field named `untrusted` declared elsewhere) and compound
+enum names such as `E_untrusted` must be renamed separately.
+
 `fastc verify` says when the errors of its check step have fix-its.
 
 ## Usage
 
 ```bash
-fastc fix <INPUT> [OPTIONS]
+fastc fix [INPUT] [OPTIONS]
 ```
 
 ## Arguments
 
 | Argument  | Description                   |
 |-----------|-------------------------------|
-| `<INPUT>` | Input FastC source file (.fc) |
+| `[INPUT]` | Source file. Without a file, both plain `fix` and `fix --v3` process every `.fc` file under `src/` in the nearest enclosing project with a `fastc.toml`, skipping symlinks. With multiple files, `--v3 --output-format json` returns an array of reports. |
 
 ## Options
 

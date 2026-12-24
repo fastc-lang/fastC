@@ -1,0 +1,9 @@
+attack = "Hand a `ref(Vec)` parameter's raw buffer to a callee that writes through it, hoping the elements on entry are assumed at the `return`."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#270"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

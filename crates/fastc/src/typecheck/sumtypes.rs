@@ -231,7 +231,9 @@ impl TypeChecker<'_> {
                     .iter()
                     .any(|f| self.contains_by_value(f, target, seen))
             }
-            TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.contains_by_value(t, target, seen),
+            TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                self.contains_by_value(t, target, seen)
+            }
             TypeExpr::Res(a, b) => {
                 self.contains_by_value(a, target, seen) || self.contains_by_value(b, target, seen)
             }
@@ -335,7 +337,11 @@ impl TypeChecker<'_> {
 
     /// `is(e, E_V)`: a `bool`.
     pub(super) fn check_is_variant(&mut self, value: &Expr, variant: &str, span: &Span) {
-        let ty = self.infer_expr(value);
+        let mut ty = self.infer_expr(value);
+        // Which variant a peer sent is a decision on its data (RFC 0025).
+        if self.reject_untrusted_enum(&ty, value, "the value of `is`") {
+            ty = crate::untrusted::erase(&ty);
+        }
         let Some((enum_name, _, _)) = enum_of(&self.enum_decls, &ty) else {
             if !matches!(ty, TypeExpr::Void) {
                 self.error_with_hint(
@@ -377,7 +383,18 @@ impl TypeChecker<'_> {
         if_let: bool,
         span: &Span,
     ) {
-        let scr_ty = self.infer_expr(scrutinee);
+        let mut scr_ty = self.infer_expr(scrutinee);
+        // Which arm runs is a decision on the value, like `switch` (RFC
+        // 0025). Past the error, the binders are untrusted too.
+        let what = if if_let {
+            "the value of an `if let`"
+        } else {
+            "a `match` value"
+        };
+        let untrusted = self.reject_untrusted_enum(&scr_ty, scrutinee, what);
+        if untrusted {
+            scr_ty = crate::untrusted::erase(&scr_ty);
+        }
         let Some((enum_name, decl, _)) = enum_of(&self.enum_decls, &scr_ty) else {
             if !matches!(scr_ty, TypeExpr::Void) {
                 let hint = if self.is_integer(&scr_ty) {
@@ -523,6 +540,11 @@ impl TypeChecker<'_> {
                     }
                 }
             }
+            if untrusted {
+                for (_, t) in &mut binders {
+                    *t = crate::untrusted::wrap(t.clone());
+                }
+            }
             self.check_arm_body(&arm.body, &binders, &pspan);
         }
         if if_let {
@@ -592,6 +614,18 @@ impl TypeChecker<'_> {
             self.check_stmt(stmt);
         }
         self.symbols.exit_scope();
+    }
+
+    /// [`Self::reject_untrusted`] for the value of a `match`, `if let` or
+    /// `is`, which may also be an `mref` to untrusted data. True when
+    /// reported.
+    fn reject_untrusted_enum(&mut self, ty: &TypeExpr, expr: &Expr, what: &str) -> bool {
+        match ty {
+            TypeExpr::Mref(inner) if crate::untrusted::is_untrusted(inner) => {
+                self.reject_untrusted(inner, expr, what)
+            }
+            _ => self.reject_untrusted(ty, expr, what),
+        }
     }
 
     /// `switch` on an enum with payloads, or `==` between such values:

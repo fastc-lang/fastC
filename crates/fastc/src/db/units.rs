@@ -14,10 +14,11 @@
 //! - **`unit(text)`** ([`UnitInfo`], keyed by the file's bytes): where the
 //!   bodies of the file's functions are, the file's *function interface*
 //!   (each function's attributes, contracts and signature, the whole text
-//!   of a generic function), the *rest of its interface* (every other item
-//!   with its function bodies cut out: structs, enums, constants, type
-//!   aliases, `impl` and `trait` blocks, `extern` blocks, `use` and `mod`
-//!   declarations), and the module names its paths mention.
+//!   of a generic or `@purity(pure)` function), the *rest of its
+//!   interface* (every other item with its function bodies cut out:
+//!   structs, enums, constants, type aliases, `impl` and `trait` blocks,
+//!   `extern` blocks, `use` and `mod` declarations), and the module names
+//!   its paths mention.
 //! - **`deps(u)`**: the units `u` may see through a path: the units a path
 //!   in `u` mentions, the entry file and `u`'s enclosing modules, closed
 //!   over the paths in those units' interfaces (a signature in `a` that
@@ -29,7 +30,8 @@
 //!   misleading-contract lints of `fastc check`. Keyed by `u`'s bytes, the
 //!   function interfaces of `deps(u)`, the rest-of-interface of *every*
 //!   unit (types, impls and constants are looked up program-wide, some by
-//!   bare name), the project's specs and manifest, the compiler and the
+//!   bare name), the project's specs and manifest and the embedded data
+//!   files it declares (RFC 0026), the compiler and the
 //!   check configuration.
 //!
 //! ## Eliding bodies
@@ -44,8 +46,9 @@
 //! module, and a contract edit the modules that may call it.
 //!
 //! What may be elided is decided conservatively: a function with type
-//! parameters keeps its body (it is instantiated into its callers), a file
-//! that holds a closure is never elided (desugaring numbers closures across
+//! parameters keeps its body (it is instantiated into its callers), so
+//! does a pure one (specifications inline it, RFC 0023), a file that
+//! holds a closure is never elided (desugaring numbers closures across
 //! the program), and only a successful check is recorded: a failing one is
 //! re-run in full on the next check, so its diagnostics are those of a
 //! clean run.
@@ -62,7 +65,7 @@ use crate::discharge::record::{Files, ObRec, SpanRec};
 use crate::lexer::{Span, Spanned, Token};
 
 /// Bumped whenever the key inputs or a record format change.
-pub(crate) const FORMAT: &str = "fastc-query-v4";
+pub(crate) const FORMAT: &str = "fastc-query-v5";
 
 /// A body (the span of its block, braces included) that may be elided,
 /// relative to the start of its file.
@@ -154,6 +157,64 @@ pub struct ProveSummary {
     /// surface (#178).
     unsafe_blocks: usize,
     uses: Vec<String>,
+    /// Why the verifier does not model its body, when that is recorded
+    /// (`DischargeReport::unmodelled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unmodelled: Option<String>,
+    /// The calls in its body as the allocation pass reads them (#295).
+    alloc: Vec<CallRec>,
+    /// What the termination pass found in its body (#294).
+    term: TermRec,
+    /// The instantiations of generic functions its body asks for, as
+    /// monomorphisation found them: `(function, type arguments)`. A body
+    /// proven from its record is blank, so they are asked for from here
+    /// (the allocation and termination passes and the proofs of generic
+    /// functions read the specialisations).
+    instances: Vec<(String, Vec<String>)>,
+}
+
+/// A call in a body, as the allocation and termination passes found it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CallRec {
+    /// The callee as written, `None` for a call through a function
+    /// pointer.
+    #[serde(rename = "n", default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// What the callee was when recorded (see [`BodyCall::kind`]).
+    #[serde(rename = "k")]
+    kind: char,
+    #[serde(rename = "x")]
+    span: SpanRec,
+    #[serde(rename = "l", default, skip_serializing_if = "is_false")]
+    in_loop: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// A termination blocker (`crate::termination::Blocker`) as stored.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlockerRec {
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    goal: String,
+    detail: String,
+    span: SpanRec,
+}
+
+/// What the termination pass found in a body (#294), as stored.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TermRec {
+    calls: Vec<CallRec>,
+    user: bool,
+    loops: usize,
+    loops_proven: usize,
+    blocking: Vec<BlockerRec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scc: Option<Vec<String>>,
+    obligations: Vec<ObRec>,
 }
 
 /// The `check(u)` query's record: one summary per [`UnitInfo::fns`]
@@ -228,6 +289,75 @@ impl LintRec {
     }
 }
 
+/// Calls as stored; `None` when a span is outside every file.
+fn store_calls(calls: &[BodyCall], files: &Files) -> Option<Vec<CallRec>> {
+    calls
+        .iter()
+        .map(|c| {
+            Some(CallRec {
+                name: c.name.clone(),
+                kind: c.kind,
+                span: files.store(&c.span)?,
+                in_loop: c.in_loop,
+            })
+        })
+        .collect()
+}
+
+/// Stored calls back in this compilation's offsets.
+fn load_calls(calls: &[CallRec], files: &Files) -> Option<Vec<BodyCall>> {
+    calls
+        .iter()
+        .map(|c| {
+            Some(BodyCall {
+                name: c.name.clone(),
+                kind: c.kind,
+                span: files.load(&c.span)?,
+                in_loop: c.in_loop,
+            })
+        })
+        .collect()
+}
+
+impl BlockerRec {
+    fn of(b: &crate::termination::Blocker, files: &Files) -> Option<Self> {
+        Some(Self {
+            kind: b.kind.to_string(),
+            id: b.id.clone(),
+            goal: b.goal.clone(),
+            detail: b.detail.clone(),
+            span: files.store(&b.span)?,
+        })
+    }
+
+    fn load(&self, files: &Files) -> Option<crate::termination::Blocker> {
+        Some(crate::termination::Blocker {
+            kind: intern(
+                &self.kind,
+                &["loop", "recursion", "indirect_call", "callee", "level"],
+            )?,
+            id: self.id.clone(),
+            goal: self.goal.clone(),
+            detail: self.detail.clone(),
+            span: files.load(&self.span)?,
+        })
+    }
+}
+
+/// Parse a stored type.
+fn parse_type(src: &str) -> Option<crate::ast::TypeExpr> {
+    let tokens = crate::lexer::strip_comments(crate::lexer::Lexer::new(src).collect());
+    crate::parser::Parser::new(&tokens, src, "<cache>")
+        .parse_type()
+        .ok()
+}
+
+/// `t` as source, if parsing it gives `t` back.
+fn type_source(t: &crate::ast::TypeExpr) -> Option<String> {
+    let text = crate::fmt::type_to_source(t);
+    (parse_type(&text).as_ref() == Some(t)).then_some(text)
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
@@ -254,11 +384,17 @@ fn item_span(item: &Item) -> Span {
     }
 }
 
-/// Is `f`'s body elidable: no type parameters, and no clause of its
-/// signature inside the body (a misplaced contract is moved out of the
-/// body by the parser, with an error, but be safe).
+/// Is `f`'s body elidable: no type parameters, not `@purity(pure)`, and
+/// no clause of its signature inside the body (a misplaced contract is
+/// moved out of the body by the parser, with an error, but be safe).
+///
+/// A pure function (a `pred` is one) may be called from a specification
+/// (RFC 0023): the verifier inlines its body into its callers' contracts,
+/// and `crate::spec_calls` reads the body to decide that it terminates.
+/// Like a generic body, it is part of the function interface, so editing
+/// it re-checks the modules that may call it.
 fn elidable_fn(f: &crate::ast::FnDecl) -> bool {
-    if !f.generics.is_empty() {
+    if !f.generics.is_empty() || f.purity == Some(crate::ast::PurityLevel::Pure) {
         return false;
     }
     let body = &f.body.span;
@@ -441,10 +577,54 @@ pub struct ElidedProof {
     pub values: Vec<String>,
     pub unsafe_blocks: usize,
     pub uses: Vec<String>,
+    pub unmodelled: Option<String>,
+    /// The calls of its body for the allocation pass.
+    pub alloc: Vec<BodyCall>,
+    pub term: ElidedTermination,
+    /// The generic instantiations its body asks for.
+    pub instances: Vec<(String, Vec<crate::ast::TypeExpr>)>,
 }
 
 /// `(span, callee, last segment)` of each direct call in a body.
 pub type Calls = Vec<(Span, String, String)>;
+
+/// A call in a body, as the allocation and termination passes classify
+/// it: recorded with the function, so a body proven from its record still
+/// has its calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyCall {
+    /// The callee as written, `None` for a call through a function
+    /// pointer (a local, a parameter, or any other expression).
+    pub name: Option<String>,
+    /// What the callee was when the call was found: `f` a function of the
+    /// program, `e` an `extern` function, `b` anything else, `i` a call
+    /// through a function pointer. A pass classifies a recorded call
+    /// again, and the record does not hold ([`Elision::mark_stale`]) when
+    /// the kind differs.
+    pub kind: char,
+    pub span: Span,
+    /// Inside a loop (the allocation pass).
+    pub in_loop: bool,
+}
+
+/// What the termination pass found in a body (#294): its calls, its
+/// loops and recursion and their obligations, before the verdicts are
+/// decided over the call graph.
+#[derive(Debug, Clone, Default)]
+pub struct ElidedTermination {
+    pub calls: Vec<BodyCall>,
+    /// A user function (its obligations are reported).
+    pub user: bool,
+    pub loops: usize,
+    pub loops_proven: usize,
+    /// Its loops' and recursive calls' blockers, in order.
+    pub blocking: Vec<crate::termination::Blocker>,
+    /// The functions of its recursive cycle, sorted, if it is in one: its
+    /// recursion obligations hold only for the same cycle.
+    pub scc: Option<Vec<String>>,
+    /// Its termination obligations, as reported.
+    pub obligations: Vec<crate::discharge::ContractObligation>,
+}
 
 /// What the passes contributed for a function of a unit being recorded.
 #[derive(Debug, Clone, Default)]
@@ -457,9 +637,13 @@ struct Collected {
         Vec<crate::discharge::ContractObligation>,
         Vec<crate::discharge::ContractObligation>,
     )>,
+    unmodelled: Option<String>,
     params_stable: Option<bool>,
     calls: Option<(Calls, Vec<String>)>,
     trust: Option<(usize, Vec<String>)>,
+    alloc: Option<Vec<BodyCall>>,
+    term: Option<ElidedTermination>,
+    instances: Option<Vec<(String, Vec<crate::ast::TypeExpr>)>>,
 }
 
 /// The elided functions of the program being checked, by the start of
@@ -477,6 +661,11 @@ pub struct Elision {
     files: Files,
     /// A proof (`fastc prove`) rather than a check.
     prove: bool,
+    /// A record did not hold for this program (a pass found the program
+    /// around an elided function changed in a way its record can't
+    /// answer for): the proof runs again without eliding
+    /// ([`Session::validate`]).
+    stale: std::cell::Cell<bool>,
 }
 
 /// The prelude's items for the check running on this thread: with its
@@ -540,21 +729,66 @@ impl Elision {
     }
 
     /// Record the obligations discharge produced for the function at
-    /// `start`: contract obligations, call sites, safety checks.
+    /// `start`: contract obligations, call sites, safety checks, and why
+    /// its body is not modelled, when that is recorded.
     pub fn note_outcome(
         &self,
         start: usize,
         own: &[crate::discharge::ContractObligation],
         sites: &[crate::discharge::ContractObligation],
         safety: &[crate::discharge::ContractObligation],
+        unmodelled: Option<&str>,
+    ) {
+        if self.prove && self.collecting(start) {
+            let mut c = self.collected.borrow_mut();
+            let c = c.entry(start).or_default();
+            c.outcome = Some((own.to_vec(), sites.to_vec(), safety.to_vec()));
+            c.unmodelled = unmodelled.map(str::to_string);
+        }
+    }
+
+    /// Record the calls the allocation pass found in the body of the
+    /// function at `start`.
+    pub fn note_alloc(&self, start: usize, calls: &[BodyCall]) {
+        if self.prove && self.collecting(start) {
+            self.collected.borrow_mut().entry(start).or_default().alloc = Some(calls.to_vec());
+        }
+    }
+
+    /// Record what the termination pass found in the body of the
+    /// function at `start`.
+    pub fn note_termination(&self, start: usize, t: ElidedTermination) {
+        if self.prove && self.collecting(start) {
+            self.collected.borrow_mut().entry(start).or_default().term = Some(t);
+        }
+    }
+
+    /// Record the generic instantiations the body of the function at
+    /// `start` asks for.
+    pub fn note_instances(
+        &self,
+        start: usize,
+        instances: Vec<(String, Vec<crate::ast::TypeExpr>)>,
     ) {
         if self.prove && self.collecting(start) {
             self.collected
                 .borrow_mut()
                 .entry(start)
                 .or_default()
-                .outcome = Some((own.to_vec(), sites.to_vec(), safety.to_vec()));
+                .instances = Some(instances);
         }
+    }
+
+    /// A record does not hold for this program: the proof must run again
+    /// without eliding. Passes that read recorded facts call it when the
+    /// facts no longer fit the program around them.
+    pub fn mark_stale(&self) {
+        self.stale.set(true);
+    }
+
+    /// Is the function at `start` collected for its unit's record?
+    pub fn collects(&self, start: usize) -> bool {
+        self.prove && self.collecting(start)
     }
 
     /// Record whether the function at `start` keeps its parameters
@@ -907,7 +1141,8 @@ impl Session {
     }
 
     /// The program-wide part of every key: the rest-of-interface of every
-    /// unit, the module tree, the project's spec files and manifest.
+    /// unit, the module tree, the project's spec files and manifest, and
+    /// its embedded data files.
     fn global_key(&self) -> String {
         let mut text = String::new();
         for u in self.units.iter().filter(|u| !u.prelude) {
@@ -928,6 +1163,21 @@ impl Session {
         }
         let manifest = std::fs::read(self.root.join("fastc.toml")).unwrap_or_default();
         text.push_str(&format!("manifest {}\n", hash_hex(&manifest)));
+        // Embedded data files (RFC 0026): verification reads a table's
+        // length and the C holds its bytes, but no unit's text changes
+        // with the file.
+        if let Ok(m) = crate::deps::Manifest::load(&self.root.join("fastc.toml"))
+            && !m.embed.is_empty()
+        {
+            match crate::embed::load_all(&self.root, &m) {
+                Ok(entries) => {
+                    for e in entries {
+                        text.push_str(&format!("embed {}\0{}\0{}\n", e.name, e.path, e.sha256));
+                    }
+                }
+                Err(why) => text.push_str(&format!("embed error {}\n", why)),
+            }
+        }
         hash_hex(text.as_bytes())
     }
 
@@ -1024,6 +1274,7 @@ impl Session {
                                         .map(|o| o.load(&files, parse))
                                         .collect::<Option<Vec<_>>>()
                                 };
+                                let t = &p.term;
                                 Some(ElidedProof {
                                     own: obs(&p.own, &mut parse)?,
                                     sites: obs(&p.sites, &mut parse)?,
@@ -1039,6 +1290,33 @@ impl Session {
                                     values: p.values.clone(),
                                     unsafe_blocks: p.unsafe_blocks,
                                     uses: p.uses.clone(),
+                                    unmodelled: p.unmodelled.clone(),
+                                    alloc: load_calls(&p.alloc, &files)?,
+                                    term: ElidedTermination {
+                                        calls: load_calls(&t.calls, &files)?,
+                                        user: t.user,
+                                        loops: t.loops,
+                                        loops_proven: t.loops_proven,
+                                        blocking: t
+                                            .blocking
+                                            .iter()
+                                            .map(|b| b.load(&files))
+                                            .collect::<Option<_>>()?,
+                                        scc: t.scc.clone(),
+                                        obligations: obs(&t.obligations, &mut parse)?,
+                                    },
+                                    instances: p
+                                        .instances
+                                        .iter()
+                                        .map(|(name, args)| {
+                                            Some((
+                                                name.clone(),
+                                                args.iter()
+                                                    .map(|a| parse_type(a))
+                                                    .collect::<Option<_>>()?,
+                                            ))
+                                        })
+                                        .collect::<Option<_>>()?,
                                 })
                             }
                             _ => None,
@@ -1072,6 +1350,7 @@ impl Session {
             prelude,
             files,
             prove: self.prove,
+            stale: Default::default(),
         })
     }
 
@@ -1105,6 +1384,9 @@ impl Session {
     /// When it does not, the proof is run again without eliding
     /// ([`Self::without_hits`]).
     pub fn validate(&self, elision: &Elision) -> bool {
+        if elision.stale.get() {
+            return false;
+        }
         if !elision.prove {
             return true;
         }
@@ -1154,6 +1436,11 @@ impl Session {
                     };
                     let (calls, values) = c.calls.unwrap_or_default();
                     let (unsafe_blocks, uses) = c.trust.unwrap_or_default();
+                    // Every function a proof elides goes through the
+                    // allocation and termination passes and
+                    // monomorphisation: a function one of them did not see
+                    // is not recorded.
+                    let t = c.term?;
                     Some(ProveSummary {
                         own: recs(&own)?,
                         sites: recs(&sites)?,
@@ -1168,6 +1455,31 @@ impl Session {
                         values,
                         unsafe_blocks,
                         uses,
+                        unmodelled: c.unmodelled,
+                        alloc: store_calls(&c.alloc?, files)?,
+                        term: TermRec {
+                            calls: store_calls(&t.calls, files)?,
+                            user: t.user,
+                            loops: t.loops,
+                            loops_proven: t.loops_proven,
+                            blocking: t
+                                .blocking
+                                .iter()
+                                .map(|b| BlockerRec::of(b, files))
+                                .collect::<Option<_>>()?,
+                            scc: t.scc,
+                            obligations: recs(&t.obligations)?,
+                        },
+                        instances: c
+                            .instances?
+                            .iter()
+                            .map(|(name, args)| {
+                                Some((
+                                    name.clone(),
+                                    args.iter().map(type_source).collect::<Option<_>>()?,
+                                ))
+                            })
+                            .collect::<Option<_>>()?,
                     })
                 } else {
                     None

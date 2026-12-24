@@ -10,6 +10,7 @@
 // every recursive call is proven to keep them.
 @requires(low <= high)
 @requires(high <= s.len)
+@decreases(high - low)
 fn binary_search(s: slice(i32), target: i32, low: usize, high: usize) -> usize {
     if (low >= high) {
         return s.len;  // Not found
@@ -103,8 +104,16 @@ fn is_sorted(s: slice(i32)) -> bool {
     return true;
 }
 
-// Greatest common divisor using Euclidean algorithm
+// Greatest common divisor using Euclidean algorithm. The loop ends because
+// `b` stays non-negative and every iteration makes it smaller (the
+// remainder `a % b` is below `b`): `@decreases(b)` says so, and the
+// verifier proves it (#294).
+@requires(a >= 0)
+@requires(b >= 0)
 fn gcd(a: i32, b: i32) -> i32 {
+    @invariant(a >= 0)
+    @invariant(b >= 0)
+    @decreases(b)
     while (b != 0) {
         let temp: i32 = b;
         b = (a % b);
@@ -114,6 +123,8 @@ fn gcd(a: i32, b: i32) -> i32 {
 }
 
 // Least common multiple
+@requires(a >= 0)
+@requires(b >= 0)
 fn lcm(a: i32, b: i32) -> i32 {
     return ((a / gcd(a, b)) * b);
 }

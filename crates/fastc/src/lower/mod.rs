@@ -69,6 +69,14 @@ pub struct Lower {
     /// discharge check at every `return` needs to know which function
     /// it's inside. Set on `lower_fn` entry, cleared on exit.
     current_fn_name: String,
+    /// The C name and parameters of the function being lowered, for a
+    /// self tail call (`become`, RFC 0024), which jumps back to its entry
+    /// with new parameter values; and whether one did.
+    current_c_fn: Option<(String, Vec<CParam>)>,
+    tail_entry_used: bool,
+    /// A `become` to another function was lowered: the C needs
+    /// `__attribute__((musttail))` ([`CFile::needs_musttail`]).
+    needs_musttail: bool,
     /// The build's verification level. A function's own `@verify(..)`
     /// can raise it; see `crate::verify`.
     verify_level: crate::verify::VerifyLevel,
@@ -80,6 +88,15 @@ pub struct Lower {
     /// removed? False at V1 (runtime contracts only).
     current_elides_proven: bool,
     pub(crate) keep_checks: bool,
+    /// The function being lowered is a prelude function proven when fastC
+    /// is built (`@verify(V3)` in the prelude, RFC 0021): every safety and
+    /// contract check in it but its `@requires` is left out
+    /// ([`crate::prelude::is_proven_by_build`]), unless `keep_checks`.
+    current_proven_by_build: bool,
+    /// Lowering a named predicate (RFC 0023), whose expression has an
+    /// `@assert`-kind obligation that it never traps: once proven, the
+    /// expression is lowered without its safety checks.
+    current_pred: bool,
     /// Does the function being lowered check contracts, `@assert` and
     /// `@invariant` at all? False at V0.
     current_checks_contracts: bool,
@@ -157,7 +174,14 @@ pub struct Lower {
     /// Constructor C names of the unit variants of enums with payloads: a
     /// use of such a variant is a call (`E_W()`).
     unit_ctors: HashSet<String>,
+    /// The array of each `embed(...)` table lowered so far, and its C
+    /// name by (embed name, element type), so a table is emitted once.
+    tables: std::cell::RefCell<EmbedTables>,
 }
+
+/// The `embed(...)` tables lowered so far, and each one's C name by
+/// (embed name, element type).
+type EmbedTables = (Vec<CTable>, HashMap<(String, String), String>);
 
 /// What kind of construct a [`Scope`] entry stands for.
 #[derive(Debug)]
@@ -208,11 +232,16 @@ impl Lower {
             current_return_type: None,
             discharge: None,
             current_fn_name: String::new(),
+            current_c_fn: None,
+            tail_entry_used: false,
+            needs_musttail: false,
             verify_level: crate::verify::VerifyLevel::default(),
             tests: Vec::new(),
             test_names: HashMap::new(),
             current_elides_proven: true,
             keep_checks: false,
+            current_proven_by_build: false,
+            current_pred: false,
             current_checks_contracts: true,
             source_text: None,
             source_file: None,
@@ -237,6 +266,7 @@ impl Lower {
             enum_info: HashMap::new(),
             variant_index: HashMap::new(),
             unit_ctors: HashSet::new(),
+            tables: Default::default(),
         }
     }
 
@@ -266,6 +296,9 @@ impl Lower {
     /// Did discharge prove the obligation of `kind` at `span` in the
     /// current function, and may its check go?
     fn proven_at(&self, kind: crate::discharge::ObligationKind, span: &ast::Span) -> bool {
+        if self.current_proven_by_build && kind != crate::discharge::ObligationKind::Requires {
+            return true;
+        }
         self.current_elides_proven
             && self
                 .discharge
@@ -400,6 +433,9 @@ impl Lower {
         span: &ast::Span,
         detail: Option<String>,
     ) -> bool {
+        if self.current_proven_by_build && self.spec_depth == 0 && !self.in_unsafe {
+            return true;
+        }
         let Some(detail) = detail else {
             return false;
         };
@@ -491,6 +527,7 @@ impl Lower {
                             .map(|s| s.params.clone());
                         if let Some(params) = params.filter(|p| p.iter().any(Option::is_some)) {
                             let escapes = this.exported
+                                || f.is_export_checked()
                                 || (f.name == "main" && this.module_path.is_empty())
                                 || values.contains(&f.name);
                             if escapes {
@@ -688,6 +725,9 @@ impl Lower {
         kind: crate::discharge::ObligationKind,
         index: usize,
     ) -> bool {
+        if self.current_proven_by_build && kind != crate::discharge::ObligationKind::Requires {
+            return true;
+        }
         self.current_elides_proven
             && self
                 .discharge
@@ -895,8 +935,9 @@ impl Lower {
     /// so each one is a C constant expression whatever order the consts
     /// were declared in, and in whichever module.
     fn lower_consts(&self) -> Vec<CConst> {
-        // In name order: lowering a `bytes("...")` initializer numbers its
-        // static buffer, so the C must not depend on the map's order.
+        // In name order: lowering a constant may name a static buffer
+        // (`fc_bytes_N`, `fc_embed_N`), and the numbering must not depend
+        // on the hash map's order.
         let mut infos: Vec<&ConstInfo> = self.consts.values().collect();
         infos.sort_by(|a, b| a.c_name.cmp(&b.c_name));
         infos
@@ -984,6 +1025,15 @@ impl Lower {
             ast::Expr::UnwrapOr { value, default, .. } => {
                 self.has_side_effects(value) || self.has_side_effects(default)
             }
+            ast::Expr::SubSlice { base, lo, hi, .. } => {
+                self.has_side_effects(base)
+                    || self.has_side_effects(lo)
+                    || self.has_side_effects(hi)
+            }
+            // Lowered into a fresh temporary, its elements' calls first,
+            // in order: the value itself is a plain name.
+            ast::Expr::ArrayLit { .. } => false,
+            ast::Expr::IntFn { args, .. } => args.iter().any(|a| self.has_side_effects(a)),
             _ => false,
         }
     }
@@ -1008,6 +1058,7 @@ impl Lower {
             ast::Expr::Unary { operand, .. } => self.is_stable(operand),
             ast::Expr::Binary { lhs, rhs, .. } => self.is_stable(lhs) && self.is_stable(rhs),
             ast::Expr::Field { base, .. } => self.is_stable(base),
+            ast::Expr::IntFn { args, .. } => args.iter().all(|a| self.is_stable(a)),
             // The address of a local never changes.
             ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } => {
                 matches!(**operand, ast::Expr::Ident { .. })
@@ -1281,6 +1332,10 @@ impl Lower {
                     .unwrap_or(CType::Void)
             }
             ast::Expr::Field { base, field, .. } => {
+                // A `Str`'s length (RFC 0017): `s.data.len`.
+                if field == "len" && self.container_kind(base) == Some(true) {
+                    return CType::SizeT;
+                }
                 let struct_name = match self.infer_expr_type(base) {
                     CType::Named(n) => n,
                     // A slice's length (#155).
@@ -1312,11 +1367,12 @@ impl Lower {
                 CType::Res(Box::new(CType::Void), Box::new(self.infer_expr_type(value)))
             }
             ast::Expr::Is { .. } | ast::Expr::IsVariant { .. } => CType::Bool,
-            ast::Expr::FloatFn {
-                op: ast::FloatFn::BitCast(ty),
+            ast::Expr::FloatFn { .. } => CType::Bool,
+            ast::Expr::IntFn {
+                op: ast::IntFn::BitCast(ty),
                 ..
             } => self.lower_type(ty),
-            ast::Expr::FloatFn { .. } => CType::Bool,
+            ast::Expr::IntFn { args, .. } => self.infer_expr_type(&args[0]),
             ast::Expr::UnwrapOr { value, .. } => match self.infer_expr_type(value) {
                 CType::Opt(inner) | CType::Res(inner, _) => *inner,
                 _ => CType::Void,
@@ -1345,6 +1401,18 @@ impl Lower {
             // Index through pointer/slice/array peels off the element
             // type. Needed so `some(at(buf, i))` infers `opt(T)` and the
             // emitter typedef doesn't degenerate to `opt(void)`.
+            // An element of a `Vec` / `Str` in a clause (RFC 0017).
+            ast::Expr::At { base, .. }
+                if self.spec_depth > 0 && self.container_kind(base).is_some() =>
+            {
+                match self.container_kind(base) {
+                    Some(true) => CType::UInt8,
+                    _ => match self.infer_expr_type(&field_of(base, "data")) {
+                        CType::Ptr(inner) | CType::ConstPtr(inner) => *inner,
+                        _ => CType::Void,
+                    },
+                }
+            }
             ast::Expr::At { base, .. } => match self.infer_expr_type(base) {
                 CType::Ptr(inner)
                 | CType::ConstPtr(inner)
@@ -1352,6 +1420,23 @@ impl Lower {
                 | CType::Array(inner, _) => *inner,
                 _ => CType::Void,
             },
+            // `at(s, lo..hi)` (RFC 0022): a slice of the elements.
+            ast::Expr::SubSlice { base, .. } => match self.infer_expr_type(base) {
+                CType::Slice(inner) | CType::Array(inner, _) => CType::Slice(inner),
+                _ => CType::Void,
+            },
+            // `[a, b]` / `[v; N]` (RFC 0022): typechecking made every
+            // element the element type (literals are cast to it).
+            ast::Expr::ArrayLit { elems, count, .. } => {
+                let elem = elems
+                    .first()
+                    .map_or(CType::Void, |e| self.infer_expr_type(e));
+                let n = match count {
+                    Some(n) => self.eval_const_size(n),
+                    None => elems.len(),
+                };
+                CType::Array(Box::new(elem), n)
+            }
             ast::Expr::Deref { operand, .. } => match self.infer_expr_type(operand) {
                 CType::Ptr(inner) | CType::ConstPtr(inner) => *inner,
                 _ => CType::Void,
@@ -1390,6 +1475,8 @@ impl Lower {
         self.lower_items(&file.items, &mut c_file);
         c_file.consts = self.lower_consts();
         c_file.byte_buffers = self.byte_buffers.take();
+        c_file.tables = self.tables.take().0;
+        c_file.needs_musttail = self.needs_musttail;
         // Only the prelude functions the program reaches are emitted
         // (#43); this also drops the opt/res typedefs only they used.
         prune::prune_unreachable_prelude(&mut c_file);
@@ -1644,6 +1731,12 @@ impl Lower {
 
     /// Collect all slice/opt/res instantiations used in the file
     fn collect_types_from_file(&mut self, c_file: &CFile) {
+        // Constants are lowered after the functions; their types (a
+        // `slice(Rec)` table, RFC 0026) need their definitions too.
+        let const_types: Vec<CType> = self.consts.values().map(|c| c.ty.clone()).collect();
+        for t in &const_types {
+            self.collect_types_from_type(t);
+        }
         for decl in &c_file.type_defs {
             if let CDecl::Struct { fields, .. } = decl {
                 for field in fields {
@@ -1787,6 +1880,11 @@ impl Lower {
                     self.collect_types_from_expr(val);
                 }
             }
+            CExpr::InitList(items) => {
+                for val in items {
+                    self.collect_types_from_expr(val);
+                }
+            }
             _ => {}
         }
     }
@@ -1897,6 +1995,13 @@ impl Lower {
                 CParam { name, ty }
             })
             .collect();
+        let own_c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
+            "main".to_string()
+        } else {
+            self.c_item_name(&fn_decl.name)
+        };
+        let prev_c_fn = self.current_c_fn.replace((own_c_name, params.clone()));
+        let prev_tail_entry = std::mem::replace(&mut self.tail_entry_used, false);
 
         // Stash the function's @ensures clauses + return type so
         // every Return statement inside the body can inject the
@@ -1906,6 +2011,12 @@ impl Lower {
         let prev_ret = self.current_return_type.take();
         let prev_fn_name = std::mem::take(&mut self.current_fn_name);
         let prev_elides = self.current_elides_proven;
+        let prev_proven_by_build = self.current_proven_by_build;
+        // `--keep-checks` keeps their checks too, like every proven one
+        // (#335).
+        self.current_proven_by_build =
+            crate::prelude::is_proven_by_build(fn_decl) && !self.keep_checks;
+        let prev_pred = std::mem::replace(&mut self.current_pred, fn_decl.is_pred());
         let mut level = fn_decl
             .verify
             .map_or(self.verify_level, |v| v.max(self.verify_level));
@@ -1981,6 +2092,8 @@ impl Lower {
             never: matches!(fn_decl.panics, Some(ast::PanicsAnnot::Never)),
             elides_proven: level.elides_proven(),
             entry_checks: !fn_decl.requires.is_empty(),
+            // Proven, whether or not `--keep-checks` kept its checks.
+            proven_by_build: crate::prelude::is_proven_by_build(fn_decl),
             // Tests stay at V2 unless they declare a level (#190), as in
             // `verify::cap_test_levels`.
             program_level: (fn_decl.span.start < crate::diag::files::PRELUDE_BASE).then(|| {
@@ -2001,7 +2114,11 @@ impl Lower {
         self.current_return_type = prev_ret;
         self.current_fn_name = prev_fn_name;
 
-        if !fn_decl.requires.is_empty() && level.checks_contracts() {
+        // `@export_checked` (RFC 0024): a host can call the function with
+        // any arguments, so its `@requires` are checked on entry at every
+        // level, V0 included, and no call-site proof removes them.
+        let export_checked = fn_decl.is_export_checked();
+        if !fn_decl.requires.is_empty() && (level.checks_contracts() || export_checked) {
             let mut prologue: Vec<CStmt> = Vec::with_capacity(fn_decl.requires.len() * 2);
             // Walk in reverse so when we prepend each clause to the
             // prologue, earlier-declared clauses still execute first.
@@ -2020,6 +2137,7 @@ impl Lower {
                     crate::discharge::ObligationKind::Requires,
                     original_idx,
                 ) || (self.current_elides_proven
+                    && !(export_checked && !crate::fault::active("export-checked-entry-removed"))
                     && self
                         .discharge
                         .as_ref()
@@ -2064,8 +2182,17 @@ impl Lower {
             body = array_param_copies;
         }
         self.current_elides_proven = prev_elides;
+        self.current_proven_by_build = prev_proven_by_build;
+        self.current_pred = prev_pred;
         self.current_checks_contracts = prev_checks;
         self.keep_ghosts = prev_ghosts;
+        // A self tail call (`become`, RFC 0024) jumps back here, before
+        // the entry checks, as a call would run them. The body goes in a
+        // block: a C11 label must be followed by a statement.
+        self.current_c_fn = prev_c_fn;
+        if std::mem::replace(&mut self.tail_entry_used, prev_tail_entry) {
+            body = vec![CStmt::Label(TAIL_ENTRY.to_string()), CStmt::Block(body)];
+        }
 
         // Mangle function name, except `main` in root scope
         let c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
@@ -2093,12 +2220,7 @@ impl Lower {
         // behaviour if it ever happened. End such bodies with a trap so
         // the C is well-formed and the impossible path fails loudly.
         let returns_value = !matches!(self.lower_type(&fn_decl.return_type), CType::Void);
-        let ends_in_return = matches!(
-            body.iter()
-                .rev()
-                .find(|s| !matches!(s, CStmt::SourceMark { .. })),
-            Some(CStmt::Return(_))
-        );
+        let ends_in_return = ends_in_return(&body);
         if returns_value && !ends_in_return {
             body.push(CStmt::Expr(CExpr::Call {
                 func: Box::new(CExpr::Ident("fc_trap".to_string())),
@@ -2110,6 +2232,7 @@ impl Lower {
             }
         }
         facts.entry_checks |= !entry_checks_empty;
+        facts.stack_limit = fn_decl.stack_limit();
         facts.c_name = c_name.clone();
         facts.user = !fn_decl.span.is_empty()
             && source_file
@@ -2126,6 +2249,15 @@ impl Lower {
             source_line,
             source_file,
             exported,
+            checked_entry: if export_checked {
+                fn_decl
+                    .requires
+                    .iter()
+                    .map(crate::fmt::expr_to_source)
+                    .collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -2426,12 +2558,27 @@ impl Lower {
                 });
                 pre_stmts
             }
+            ast::Stmt::Return {
+                value: Some(value),
+                tail: true,
+                ..
+            } => self.lower_become(value),
             ast::Stmt::Return { value, .. } => {
                 let mut pre_stmts = Vec::new();
                 let ret_ty = self.current_return_type.clone().unwrap_or(CType::Void);
+                // A predicate's expression proven never to trap (RFC 0023)
+                // needs none of its checks.
+                let unchecked = self.current_pred
+                    && value.as_ref().is_some_and(|v| {
+                        self.proven_at(crate::discharge::ObligationKind::Assert, &v.span())
+                            || crate::fault::active("pred-checks-dropped-unproven")
+                    });
+                let was_unsafe = self.in_unsafe;
+                self.in_unsafe = was_unsafe || unchecked;
                 let mut c_value = value
                     .as_ref()
                     .map(|v| self.lower_expr_expecting(v, &ret_ty, &mut pre_stmts));
+                self.in_unsafe = was_unsafe;
                 if let (Some(v), Some(cv)) = (value, c_value.take()) {
                     c_value = Some(match self.flow_alias(v) {
                         Some(alias) => {
@@ -2594,6 +2741,7 @@ impl Lower {
                     body: loop_body,
                 }]
             }
+            // A `@decreases` measure (#294) is proof-only: no C.
             ast::Stmt::For {
                 init,
                 cond,
@@ -2601,6 +2749,7 @@ impl Lower {
                 body,
                 invariants,
                 span,
+                ..
             } => self.lower_for(
                 init.as_ref(),
                 cond.as_ref(),
@@ -3288,6 +3437,22 @@ impl Lower {
                     .map(|(arg, (c_arg, arg_pre))| (arg, c_arg, arg_pre))
                     .collect();
                 let mut c_args = self.sequence_operands(operands, pre_stmts);
+                // A constant table passed by value: the callee copies it on
+                // entry and never writes through its argument, so the
+                // `const` of the C array is cast away (RFC 0022).
+                for (i, (arg, c_arg)) in args.iter().zip(c_args.iter_mut()).enumerate() {
+                    if let (Some(CType::Array(elem, _)), ast::Expr::Ident { name, .. }) =
+                        (param_types.get(i), arg)
+                        && !self.var_types.contains_key(name)
+                        && self.lookup_const(name, &self.module_path).is_some()
+                    {
+                        let inner = std::mem::replace(c_arg, CExpr::IntLit(String::new()));
+                        *c_arg = CExpr::Cast {
+                            ty: CType::Ptr(elem.clone()),
+                            expr: Box::new(inner),
+                        };
+                    }
+                }
 
                 // Arguments passed through a C `...` (#181): cast each to
                 // the type C's default argument promotions give it, spelled
@@ -3353,6 +3518,21 @@ impl Lower {
                     args: c_args,
                 }
             }
+            // A `Str`'s length (RFC 0017): its bytes' vector's, `s.data.len`.
+            ast::Expr::Field { base, field, span }
+                if field == "len" && self.container_kind(base) == Some(true) =>
+            {
+                let data = ast::Expr::Field {
+                    base: base.clone(),
+                    field: "data".to_string(),
+                    span: span.clone(),
+                };
+                let c_data = self.lower_expr(&data, pre_stmts);
+                CExpr::Field {
+                    base: Box::new(c_data),
+                    field: "len".to_string(),
+                }
+            }
             ast::Expr::Field { base, field, .. } => {
                 let mut c_base = self.lower_expr(base, pre_stmts);
                 // Field access auto-derefs through `ref`/`mref` (#126):
@@ -3393,6 +3573,31 @@ impl Lower {
             ast::Expr::Deref { operand, .. } => {
                 let c_operand = self.lower_expr(operand, pre_stmts);
                 CExpr::Deref(Box::new(c_operand))
+            }
+            // `at(v, i)` of a `Vec` / `Str` (or a reference to one) in a
+            // contract clause (RFC 0017): `v.data[i]`, after a bounds check
+            // against `v.len` that is always kept (clauses have no calls,
+            // so base and index are evaluated twice without effect).
+            ast::Expr::At { base, index, .. }
+                if self.spec_depth > 0 && self.container_kind(base).is_some() =>
+            {
+                let is_str = self.container_kind(base) == Some(true);
+                let vec = if is_str {
+                    field_of(base, "data")
+                } else {
+                    (**base).clone()
+                };
+                let c_len = self.lower_expr(&field_of(&vec, "len"), pre_stmts);
+                let c_data = self.lower_expr(&field_of(&vec, "data"), pre_stmts);
+                let c_index = self.lower_expr(index, pre_stmts);
+                let signed_index = Self::is_signed_integer(&self.infer_expr_type(index));
+                if !crate::fault::active("elim-container-at-unchecked") {
+                    pre_stmts.push(checks::bounds_check(c_index.clone(), c_len, signed_index));
+                }
+                CExpr::Index {
+                    base: Box::new(c_data),
+                    index: Box::new(c_index),
+                }
             }
             ast::Expr::At { base, index, span } => {
                 let base_ty = self.infer_expr_type(base);
@@ -3576,6 +3781,75 @@ impl Lower {
                 }
             }
 
+            // `mul_hi(a, b)` and `bit_cast(T, x)` between integers (RFC
+            // 0024): runtime helpers, exact on every C compiler.
+            ast::Expr::IntFn {
+                op: ast::IntFn::MulHi,
+                args,
+                ..
+            } => {
+                let ty = self.infer_expr_type(&args[0]);
+                let (a, b) = self.lower_operand_pair(&args[0], &args[1], pre_stmts);
+                let name = match ty {
+                    CType::UInt8 => "fc_mul_hi_u8",
+                    CType::UInt16 => "fc_mul_hi_u16",
+                    CType::UInt32 => "fc_mul_hi_u32",
+                    _ => "fc_mul_hi_u64",
+                };
+                CExpr::Call {
+                    func: Box::new(CExpr::Ident(name.to_string())),
+                    args: vec![a, b],
+                }
+            }
+            ast::Expr::IntFn {
+                op: ast::IntFn::BitCast(ty),
+                args,
+                ..
+            } => {
+                let from = self.infer_expr_type(&args[0]);
+                let to = self.lower_type(ty);
+                let x = self.lower_expr(&args[0], pre_stmts);
+                // A float and its bits (RFC 0020): the runtime's helpers,
+                // which read the bits with `memcpy`, exact whatever the C
+                // compiler's floating-point options. The width is the
+                // written type's.
+                if is_c_float(&to) || is_c_float(&from) {
+                    let width = if matches!(to, CType::Float | CType::FloatIeee | CType::UInt32) {
+                        "32"
+                    } else {
+                        "64"
+                    };
+                    let helper = if is_c_float(&to) {
+                        format!("fc_f{}_from_bits", width)
+                    } else {
+                        format!("fc_f{}_bits", width)
+                    };
+                    CExpr::Call {
+                        func: Box::new(CExpr::Ident(helper)),
+                        args: vec![x],
+                    }
+                } else {
+                    let helper = match (&from, &to) {
+                        (CType::UInt8, CType::Int8) => Some("fc_bits_as_i8"),
+                        (CType::UInt16, CType::Int16) => Some("fc_bits_as_i16"),
+                        (CType::UInt32, CType::Int32) => Some("fc_bits_as_i32"),
+                        (CType::UInt64, CType::Int64) => Some("fc_bits_as_i64"),
+                        _ => None,
+                    };
+                    match helper {
+                        Some(name) => CExpr::Call {
+                            func: Box::new(CExpr::Ident(name.to_string())),
+                            args: vec![x],
+                        },
+                        // To an unsigned type: a conversion, mod 2^N.
+                        None => CExpr::Cast {
+                            ty: to,
+                            expr: Box::new(CExpr::Paren(Box::new(x))),
+                        },
+                    }
+                }
+            }
+
             // is_some(e) -> (e).has_value, is_err(e) -> !(e).is_ok (#137)
             // The float builtins of RFC 0020, through the runtime's
             // helpers, which read the bits with `memcpy`: exact whatever
@@ -3583,9 +3857,9 @@ impl Lower {
             ast::Expr::FloatFn { op, value, .. } => {
                 let ty = self.infer_expr_type(value);
                 let c_value = self.lower_expr(value, pre_stmts);
-                // The width: a `bit_cast`'s from its written type; a test's
-                // from the operand (a `float` promoted to `double` keeps its
-                // class and sign, so an unknown type is safe as `double`).
+                // The width: from the operand (a `float` promoted to `double`
+                // keeps its class and sign, so an unknown type is safe as
+                // `double`).
                 let width = |t: &CType| {
                     if matches!(t, CType::Float | CType::FloatIeee | CType::UInt32) {
                         "32"
@@ -3597,14 +3871,6 @@ impl Lower {
                     ast::FloatFn::IsNan => format!("fc_f{}_is_nan", width(&ty)),
                     ast::FloatFn::IsFinite => format!("fc_f{}_is_finite", width(&ty)),
                     ast::FloatFn::Signbit => format!("fc_f{}_signbit", width(&ty)),
-                    ast::FloatFn::BitCast(to) => {
-                        let to = self.lower_type(to);
-                        if is_c_float(&to) {
-                            format!("fc_f{}_from_bits", width(&to))
-                        } else {
-                            format!("fc_f{}_bits", width(&to))
-                        }
-                    }
                 };
                 CExpr::Call {
                     func: Box::new(CExpr::Ident(helper)),
@@ -3763,6 +4029,14 @@ impl Lower {
                 body,
                 ..
             } => self.lower_quant(*kind, var, lo, hi, body, pre_stmts),
+
+            ast::Expr::ArrayLit { elems, count, .. } => {
+                let ty = self.infer_expr_type(expr);
+                self.lower_array_lit(elems, count.is_some(), ty, pre_stmts)
+            }
+            ast::Expr::SubSlice { base, lo, hi, span } => {
+                self.lower_sub_slice(base, lo, hi, span, pre_stmts)
+            }
 
             _ => {
                 // TODO: Handle other expressions
@@ -4003,6 +4277,11 @@ impl Lower {
             ast::ConstExpr::FloatLit(n) => CExpr::FloatLit(format!("{:?}", n)),
             ast::ConstExpr::BoolLit(b) => CExpr::BoolLit(*b),
             ast::ConstExpr::Ident(name) => match self.lookup_const(name, path) {
+                // A table named in another table: its initializer list (C
+                // can't cast to an array type).
+                Some(info) if depth < 64 && matches!(info.ty, CType::Array(..)) => {
+                    self.lower_const_expr_in(&info.value, &info.ty, &info.module_path, depth + 1)
+                }
                 Some(info) if depth < 64 => CExpr::Cast {
                     ty: info.ty.clone(),
                     expr: Box::new(CExpr::Paren(Box::new(self.lower_const_expr_in(
@@ -4064,6 +4343,26 @@ impl Lower {
                 expr: Box::new(CExpr::StringLit(s.clone())),
             },
             ast::ConstExpr::Bytes(s) => self.bytes_slice(s),
+            // A constant table (RFC 0022): a C initializer list, each
+            // element at the element type.
+            ast::ConstExpr::Array { elems, count } => {
+                let elem_ty = match &ty {
+                    CType::Array(t, _) => (**t).clone(),
+                    _ => CType::Void,
+                };
+                match count {
+                    Some(n) => {
+                        let n = self.eval_const_size(n);
+                        let v = elems
+                            .first()
+                            .map(|e| rec(e, &elem_ty))
+                            .unwrap_or(CExpr::IntLit("0".to_string()));
+                        CExpr::InitList(vec![v; n])
+                    }
+                    None => CExpr::InitList(elems.iter().map(|e| rec(e, &elem_ty)).collect()),
+                }
+            }
+            ast::ConstExpr::Embed(e) => self.embed_slice(e, &ty),
         }
     }
 
@@ -4210,11 +4509,336 @@ impl Lower {
     }
 
     /// Check if a CType is a signed integer type
+    /// Is `e` a `Vec` (`Some(false)`) or a `Str` (`Some(true)`), or a
+    /// pointer to one, whose length and elements a clause may read (RFC
+    /// 0017)? Judged from the C struct: `Str`, or a `Vec_*` with the
+    /// prelude vector's fields.
+    fn container_kind(&self, e: &ast::Expr) -> Option<bool> {
+        let name = match self.infer_expr_type(e) {
+            CType::Named(n) => n,
+            CType::Ptr(inner) | CType::ConstPtr(inner) => match *inner {
+                CType::Named(n) => n,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if name == crate::ast::STR_TYPE {
+            return Some(true);
+        }
+        let fields = self.struct_fields.get(&name)?;
+        let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+        (name.starts_with("Vec_") && names == ["data", "len", "cap"]).then_some(false)
+    }
+
     fn is_signed_integer(ty: &CType) -> bool {
         matches!(
             ty,
             CType::Int8 | CType::Int16 | CType::Int32 | CType::Int64 | CType::PtrDiffT
         )
+    }
+
+    /// An array literal (RFC 0022) of C type `ty` (`T[N]`), as a fresh
+    /// local array: `T tmp[N] = {a, b};` when no element calls a function
+    /// or is itself an array, else declared and filled element by element
+    /// in order (C leaves the evaluation order of an initializer list
+    /// unspecified). `[v; N]` evaluates `v` once.
+    fn lower_array_lit(
+        &mut self,
+        elems: &[ast::Expr],
+        repeat: bool,
+        ty: CType,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> CExpr {
+        let CType::Array(elem_ty, n) = ty.clone() else {
+            return CExpr::Ident("/* unknown array literal type */".to_string());
+        };
+        let tmp = self.fresh_temp();
+        self.var_types.insert(tmp.clone(), ty.clone());
+        let elem_is_array = matches!(*elem_ty, CType::Array(..));
+        // `tmp[index] = v;` (a copy for an array element).
+        let store = |index: CExpr, v: CExpr| {
+            let slot = CExpr::Index {
+                base: Box::new(CExpr::Ident(tmp.clone())),
+                index: Box::new(index),
+            };
+            if elem_is_array {
+                array_copy(slot, v, &elem_ty)
+            } else {
+                CStmt::Assign { lhs: slot, rhs: v }
+            }
+        };
+        if repeat {
+            let value = &elems[0];
+            let c = self.lower_expr_expecting(value, &elem_ty, pre_stmts);
+            if !elem_is_array && matches!(&c, CExpr::IntLit(v) if v == "0") {
+                pre_stmts.push(CStmt::VarDecl {
+                    name: tmp.clone(),
+                    ty,
+                    init: Some(CExpr::InitList(vec![CExpr::IntLit("0".to_string())])),
+                });
+                return CExpr::Ident(tmp);
+            }
+            let c = if elem_is_array {
+                c
+            } else {
+                self.capture_value(value, c, Some((*elem_ty).clone()), pre_stmts)
+            };
+            pre_stmts.push(CStmt::VarDecl {
+                name: tmp.clone(),
+                ty,
+                init: None,
+            });
+            // `size_t i = 0; while (i < N) { tmp[i] = v; i = i + 1; }`
+            let i = self.fresh_temp();
+            pre_stmts.push(CStmt::VarDecl {
+                name: i.clone(),
+                ty: CType::SizeT,
+                init: Some(CExpr::IntLit("0".to_string())),
+            });
+            pre_stmts.push(CStmt::While {
+                cond: CExpr::Binary {
+                    op: CBinOp::Lt,
+                    lhs: Box::new(CExpr::Ident(i.clone())),
+                    rhs: Box::new(CExpr::IntLit(n.to_string())),
+                },
+                body: vec![
+                    store(CExpr::Ident(i.clone()), c),
+                    CStmt::Assign {
+                        lhs: CExpr::Ident(i.clone()),
+                        rhs: CExpr::Binary {
+                            op: CBinOp::Add,
+                            lhs: Box::new(CExpr::Ident(i.clone())),
+                            rhs: Box::new(CExpr::IntLit("1".to_string())),
+                        },
+                    },
+                ],
+            });
+            return CExpr::Ident(tmp);
+        }
+        let mut lowered = Vec::with_capacity(elems.len());
+        let mut plain = !elem_is_array;
+        for e in elems {
+            let mut pre = Vec::new();
+            let c = self.lower_expr_expecting(e, &elem_ty, &mut pre);
+            if !pre.is_empty() || expr_calls_user_fn(&c) {
+                plain = false;
+            }
+            lowered.push((c, pre));
+        }
+        if plain {
+            pre_stmts.push(CStmt::VarDecl {
+                name: tmp.clone(),
+                ty,
+                init: Some(CExpr::InitList(
+                    lowered.into_iter().map(|(c, _)| c).collect(),
+                )),
+            });
+            return CExpr::Ident(tmp);
+        }
+        pre_stmts.push(CStmt::VarDecl {
+            name: tmp.clone(),
+            ty,
+            init: None,
+        });
+        for (i, (c, pre)) in lowered.into_iter().enumerate() {
+            pre_stmts.extend(pre);
+            pre_stmts.push(store(CExpr::IntLit(i.to_string()), c));
+        }
+        CExpr::Ident(tmp)
+    }
+
+    /// `at(base, lo..hi)` (RFC 0022): the slice `{ data + lo, hi - lo }`
+    /// over a slice or an array, after the check `lo <= hi <= len` (left
+    /// out when discharge proved it, as a bounds check).
+    fn lower_sub_slice(
+        &mut self,
+        base: &ast::Expr,
+        lo: &ast::Expr,
+        hi: &ast::Expr,
+        span: &ast::Span,
+        pre_stmts: &mut Vec<CStmt>,
+    ) -> CExpr {
+        let base_ty = self.infer_expr_type(base);
+        let (elem, len_detail) = match &base_ty {
+            CType::Slice(t) => ((**t).clone(), self.slice_len_detail(base)),
+            CType::Array(t, n) => ((**t).clone(), Some(format!("len {}", n))),
+            _ => return CExpr::Ident("/* unknown sub-slice base */".to_string()),
+        };
+        let checked = !self.in_unsafe
+            && !self.safety_check_removed(
+                crate::discharge::ObligationKind::Bounds,
+                span,
+                len_detail,
+            );
+        // The base, then `lo`, then `hi`, each evaluated once.
+        let mut base_pre = Vec::new();
+        let c_base = self.lower_expr(base, &mut base_pre);
+        // The elements' address: an array decays to it.
+        let (data, len) = match &base_ty {
+            CType::Array(_, n) => (c_base, CExpr::IntLit(n.to_string())),
+            _ => {
+                let c_base = if self.has_side_effects(base) || !self.is_stable(base) {
+                    self.capture_value(base, c_base, Some(base_ty.clone()), &mut base_pre)
+                } else {
+                    c_base
+                };
+                (
+                    CExpr::Field {
+                        base: Box::new(c_base.clone()),
+                        field: "data".to_string(),
+                    },
+                    CExpr::Field {
+                        base: Box::new(c_base),
+                        field: "len".to_string(),
+                    },
+                )
+            }
+        };
+        let data = match &base_ty {
+            CType::Array(..) if !self.is_stable(base) => {
+                let ptr = self.fresh_temp();
+                base_pre.push(CStmt::VarDecl {
+                    name: ptr.clone(),
+                    ty: CType::Ptr(Box::new(elem.clone())),
+                    init: Some(data),
+                });
+                CExpr::Ident(ptr)
+            }
+            _ => data,
+        };
+        let mut lo_pre = Vec::new();
+        let c_lo = self.lower_expr_expecting(lo, &CType::SizeT, &mut lo_pre);
+        let mut hi_pre = Vec::new();
+        let c_hi = self.lower_expr_expecting(hi, &CType::SizeT, &mut hi_pre);
+        pre_stmts.extend(base_pre);
+        let mut bounds =
+            self.sequence_operands(vec![(lo, c_lo, lo_pre), (hi, c_hi, hi_pre)], pre_stmts);
+        let c_hi = bounds.pop().unwrap_or(CExpr::IntLit("0".to_string()));
+        let c_lo = bounds.pop().unwrap_or(CExpr::IntLit("0".to_string()));
+        // Each bound is read twice (the check, the slice): a value a call
+        // could change is read once, into a temporary.
+        let c_lo = if self.is_stable(lo) && !self.has_side_effects(lo) {
+            c_lo
+        } else {
+            self.capture_value(lo, c_lo, Some(CType::SizeT), pre_stmts)
+        };
+        let c_hi = if self.is_stable(hi) && !self.has_side_effects(hi) {
+            c_hi
+        } else {
+            self.capture_value(hi, c_hi, Some(CType::SizeT), pre_stmts)
+        };
+        if checked {
+            // `if (lo > hi || hi > len) fc_trap();`, leaving out a
+            // comparison of a value with itself (`at(s, i..s.len)`), which
+            // can't fail and which C compilers warn about.
+            let same = |a: &CExpr, b: &CExpr| format!("{:?}", a) == format!("{:?}", b);
+            let mut parts = Vec::new();
+            let zero = |e: &CExpr| match e {
+                CExpr::IntLit(v) => v == "0",
+                CExpr::Cast { expr, .. } => matches!(&**expr, CExpr::IntLit(v) if v == "0"),
+                _ => false,
+            };
+            if !same(&c_lo, &c_hi) && !zero(&c_lo) {
+                parts.push(CExpr::Binary {
+                    op: CBinOp::Gt,
+                    lhs: Box::new(c_lo.clone()),
+                    rhs: Box::new(c_hi.clone()),
+                });
+            }
+            if !same(&c_hi, &len) {
+                parts.push(CExpr::Binary {
+                    op: CBinOp::Gt,
+                    lhs: Box::new(c_hi.clone()),
+                    rhs: Box::new(len),
+                });
+            }
+            let cond = parts.into_iter().reduce(|a, b| CExpr::Binary {
+                op: CBinOp::Or,
+                lhs: Box::new(a),
+                rhs: Box::new(b),
+            });
+            if let Some(cond) = cond {
+                pre_stmts.push(CStmt::If {
+                    cond,
+                    then: vec![CStmt::Expr(CExpr::Call {
+                        func: Box::new(CExpr::Ident("fc_trap".to_string())),
+                        args: vec![],
+                    })],
+                    else_: None,
+                });
+            }
+        }
+        CExpr::Compound {
+            ty: CType::Slice(Box::new(elem)),
+            fields: vec![
+                (
+                    "data".to_string(),
+                    CExpr::Binary {
+                        op: CBinOp::Add,
+                        lhs: Box::new(data),
+                        rhs: Box::new(c_lo.clone()),
+                    },
+                ),
+                (
+                    "len".to_string(),
+                    CExpr::Binary {
+                        op: CBinOp::Sub,
+                        lhs: Box::new(c_hi),
+                        rhs: Box::new(c_lo),
+                    },
+                ),
+            ],
+        }
+    }
+
+    /// `become f(args);` (RFC 0024). The checks of `crate::tailcall` hold:
+    /// `f` is a fastC function with this function's parameter and return
+    /// types, no `defer` is pending, and no argument points into this
+    /// frame. A call to this function itself assigns the parameters (from
+    /// temporaries, so every argument reads the old values) and jumps back
+    /// to the entry, on every C compiler; any other call is a C `return`
+    /// marked `musttail`. No `@ensures` check runs here: the frame is gone
+    /// when the callee returns, so `crate::tailcall::ensures_gate` requires
+    /// the function's `@ensures` to be proven.
+    fn lower_become(&mut self, value: &ast::Expr) -> Vec<CStmt> {
+        let mut pre = Vec::new();
+        let ret_ty = self.current_return_type.clone().unwrap_or(CType::Void);
+        let call = self.lower_expr_expecting(value, &ret_ty, &mut pre);
+        let CExpr::Call { func, args } = call else {
+            panic!("internal error: `become` lowered to something other than a call");
+        };
+        let own = self.current_c_fn.clone();
+        match (func.as_ref(), own) {
+            (CExpr::Ident(callee), Some((own, params))) if *callee == own => {
+                let mut temps = Vec::with_capacity(args.len());
+                for (arg, p) in args.into_iter().zip(&params) {
+                    let tmp = self.fresh_temp();
+                    pre.push(CStmt::VarDecl {
+                        name: tmp.clone(),
+                        ty: p.ty.clone(),
+                        init: Some(arg),
+                    });
+                    temps.push(tmp);
+                }
+                for (tmp, p) in temps.into_iter().zip(&params) {
+                    pre.push(CStmt::Assign {
+                        lhs: CExpr::Ident(p.name.clone()),
+                        rhs: CExpr::Ident(tmp),
+                    });
+                }
+                pre.push(CStmt::Goto(TAIL_ENTRY.to_string()));
+                self.tail_entry_used = true;
+                vec![CStmt::Block(pre)]
+            }
+            _ => {
+                self.needs_musttail = true;
+                pre.push(CStmt::TailCall {
+                    call: CExpr::Call { func, args },
+                    void: matches!(ret_ty, CType::Void),
+                });
+                pre
+            }
+        }
     }
 
     fn fresh_temp(&mut self) -> String {
@@ -4315,6 +4939,27 @@ fn ends_with_jump(stmts: &[CStmt]) -> bool {
 /// Does every path through `stmts` end in a `return` (syntactically: a
 /// `return`, or an `if` / `if let` with an `else` whose branches all
 /// return)? Used for the trap lowering adds at the end of a non-void body.
+/// Does the C body end in a `return` (or a tail call, RFC 0024)? A body
+/// a self tail call jumps back into is `label: { ... }`; its block counts.
+fn ends_in_return(body: &[CStmt]) -> bool {
+    let mut rest = body
+        .iter()
+        .rev()
+        .filter(|s| !matches!(s, CStmt::SourceMark { .. }));
+    match (rest.next(), rest.next()) {
+        (Some(CStmt::Return(_) | CStmt::TailCall { .. }), _) => true,
+        (Some(CStmt::Goto(l)), _) => l == TAIL_ENTRY,
+        // A self tail call's block, and the body it jumps back into.
+        (Some(CStmt::Block(inner)), Some(CStmt::Label(l))) if l == TAIL_ENTRY => {
+            ends_in_return(inner)
+        }
+        (Some(CStmt::Block(inner)), _) => {
+            matches!(inner.last(), Some(CStmt::Goto(l)) if l == TAIL_ENTRY)
+        }
+        _ => false,
+    }
+}
+
 fn always_returns(stmts: &[ast::Stmt]) -> bool {
     stmts.iter().any(|s| match s {
         ast::Stmt::Return { .. } => true,
@@ -4366,6 +5011,7 @@ fn expr_calls_user_fn(e: &CExpr) -> bool {
             CExpr::Index { base, index } => expr(base) || expr(index),
             CExpr::Cast { expr: e, .. } => expr(e),
             CExpr::Compound { fields, .. } => fields.iter().any(|(_, e)| expr(e)),
+            CExpr::InitList(items) => items.iter().any(expr),
             CExpr::IntLit(_)
             | CExpr::FloatLit(_)
             | CExpr::BoolLit(_)
@@ -4399,7 +5045,7 @@ fn stmt_calls_user_fn(s: &CStmt) -> bool {
                 || body.iter().any(stmt)
         }
         CStmt::Return(e) => e.as_ref().is_some_and(expr),
-        CStmt::Expr(e) => expr(e),
+        CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => expr(e),
         CStmt::Block(b) => b.iter().any(stmt),
         CStmt::Switch {
             expr: e,
@@ -4586,6 +5232,11 @@ fn collect_addr_taken_expr(expr: &ast::Expr, out: &mut HashSet<String>) {
         Expr::UnwrapOr { value, default, .. } => {
             collect_addr_taken_expr(value, out);
             collect_addr_taken_expr(default, out);
+        }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                collect_addr_taken_expr(a, out);
+            }
         }
         Expr::StructLit { fields, .. } => {
             for f in fields {
@@ -4869,6 +5520,9 @@ fn int_width(ty: &CType) -> Option<CExpr> {
 /// `@ensures` checks.
 const ENSURES_RESULT: &str = "__ensures_result";
 
+/// The label a self tail call (`become`, RFC 0024) jumps back to.
+const TAIL_ENTRY: &str = "fc_tail_entry";
+
 /// A `const` item as seen by the lowering pass.
 #[derive(Debug, Clone)]
 struct ConstInfo {
@@ -4954,6 +5608,73 @@ impl Lower {
     /// literal, one per occurrence. The slice may be stored through
     /// (`at(s, i) = v`), which a C string literal must not be; writes
     /// persist, as in any static storage.
+    /// The slice of the `embed(...)` constant `e` of type `ty`
+    /// (`slice(T)`), its table decoded into a static array (RFC 0026).
+    fn embed_slice(&self, e: &ast::EmbedRef, ty: &CType) -> CExpr {
+        let elem = match ty {
+            CType::Slice(inner) => (**inner).clone(),
+            _ => CType::UInt8,
+        };
+        let scalar = |t: &CType| {
+            use crate::embed::Scalar;
+            let (bytes, signed) = match t {
+                CType::UInt8 => (1, false),
+                CType::Int8 => (1, true),
+                CType::UInt16 => (2, false),
+                CType::Int16 => (2, true),
+                CType::UInt32 => (4, false),
+                CType::Int32 => (4, true),
+                CType::UInt64 => (8, false),
+                CType::Int64 => (8, true),
+                _ => return None,
+            };
+            Some(Scalar { bytes, signed })
+        };
+        let (scalars, record) = match &elem {
+            CType::Named(n) => (
+                self.struct_fields
+                    .get(n)
+                    .map(|fields| fields.iter().map(|(_, t)| scalar(t)).collect())
+                    .unwrap_or(None)
+                    .unwrap_or_default(),
+                true,
+            ),
+            t => (scalar(t).into_iter().collect::<Vec<_>>(), false),
+        };
+        let size = crate::embed::element_size(&scalars);
+        let data: std::sync::Arc<[u8]> = e
+            .data
+            .as_ref()
+            .map(|d| d.bytes.clone())
+            .unwrap_or_else(|| std::sync::Arc::from(Vec::new()));
+        let count = data.len().checked_div(size).unwrap_or(0);
+        let key = (e.name.clone(), Self::c_type_to_name(&elem));
+        let mut tables = self.tables.borrow_mut();
+        let name = match tables.1.get(&key) {
+            Some(n) => n.clone(),
+            None => {
+                let name = format!("fc_embed_{}", tables.0.len());
+                tables.0.push(CTable {
+                    name: name.clone(),
+                    elem: elem.clone(),
+                    scalars,
+                    record,
+                    data,
+                    count,
+                });
+                tables.1.insert(key, name.clone());
+                name
+            }
+        };
+        CExpr::Compound {
+            ty: CType::Slice(Box::new(elem)),
+            fields: vec![
+                ("data".to_string(), CExpr::Ident(name)),
+                ("len".to_string(), CExpr::IntLit(count.to_string())),
+            ],
+        }
+    }
+
     fn bytes_slice(&self, value: &str) -> CExpr {
         let mut buffers = self.byte_buffers.borrow_mut();
         let name = format!("fc_bytes_{}", buffers.len());
@@ -5107,4 +5828,13 @@ fn topo_sort_typedefs(defs: &mut [CDecl]) {
         .map(|(i, n)| (n, i))
         .collect();
     defs.sort_by_key(|d| order.get(get_name(d)).copied().unwrap_or(usize::MAX));
+}
+
+/// `e.name`, a synthetic field read (RFC 0017's container views).
+fn field_of(e: &ast::Expr, name: &str) -> ast::Expr {
+    ast::Expr::Field {
+        base: Box::new(e.clone()),
+        field: name.to_string(),
+        span: e.span(),
+    }
 }

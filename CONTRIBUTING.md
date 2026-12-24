@@ -6,14 +6,15 @@ Thank you for your interest in contributing to FastC! This document provides gui
 
 By participating in this project, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## When contributions open
+## Contributions are open
 
-Outside pull requests are accepted **after the 2.0 release**. Until then the core team is landing the verification work, which changes the compiler's foundations, so external patches would conflict constantly. Until then:
+**Outside pull requests are welcome now.**
 
-- **Bug reports, confusing errors and documentation gaps are welcome now.** Open an issue.
-- **Design feedback is welcome now.** Comment on issues, especially `verification` and `research`, or start a thread in [Discussions](https://github.com/fastc-lang/fastC/discussions).
-- **RFCs are welcome now** for language changes (see below).
-- **Issues labelled `contributor-ready`** are scoped for outside contributors once contributions open. Comment if you want one, and we'll note your interest.
+- **Start with an issue labelled [`good first issue`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [`contributor-ready`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-ready).** These are scoped for outside contributors, with the files to change and what "done" means.
+- **Claim it by commenting** on the issue before you start, so two people don't do the same work. If you stop, say so in a comment.
+- **For larger changes, ask in the issue first.** The core team is landing the verification work, which changes the compiler's foundations, so a quick check avoids conflicting work.
+- **Bug reports, confusing errors, documentation gaps and design feedback are welcome too.** Open an issue, comment on `verification` and `research` issues, or start a thread in [Discussions](https://github.com/fastc-lang/fastC/discussions).
+- **RFCs are welcome** for language changes (see below).
 
 Security and soundness reports are always welcome, privately: see [SECURITY.md](SECURITY.md).
 

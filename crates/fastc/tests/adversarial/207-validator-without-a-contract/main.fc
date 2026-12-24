@@ -1,0 +1,9 @@
+// A "validator" that says nothing about what it lets through.
+@validator
+fn parse_len(peer_len: untrusted(u32)) -> u32 {
+    return peer_len;
+}
+
+fn main() -> i32 {
+    return cast(i32, parse_len(7));
+}

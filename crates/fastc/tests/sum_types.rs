@@ -721,6 +721,64 @@ fn main() -> i32 { return 0; }
     assert_eq!(status("quantified_wrong", "ensures"), "disproved");
 }
 
+/// A `match` binder named like a local whose `Vec` length VIR tracks is
+/// another vector in its arm: an index into it is not proven by the
+/// local's length (a false "proven" before; the binder here is empty).
+/// The same read of the local itself, beside a binder of another name,
+/// stays proven.
+#[test]
+fn a_binder_shadowing_a_tracked_vector_is_another_vector() {
+    if !have_z3() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = r#"
+enum E { A(Vec[u8]), B, }
+
+fn shadowed(e: E) -> u8 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 1);
+    vec::push(addrm(v), 2);
+    vec::push(addrm(v), 3);
+    vec::push(addrm(v), 4);
+    let r: u8 = 0;
+    match e {
+        E_A(v) => { r = vec::get(addr(v), 3); }
+        E_B => { r = 0; }
+    }
+    return r;
+}
+
+fn outer(e: E) -> u8 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 1);
+    vec::push(addrm(v), 2);
+    vec::push(addrm(v), 3);
+    vec::push(addrm(v), 4);
+    let r: u8 = 0;
+    match e {
+        E_A(w) => { r = vec::get(addr(v), 3); }
+        E_B => { r = 0; }
+    }
+    return r;
+}
+
+fn main() -> i32 {
+    let w: Vec[u8] = vec::new(cast(u8, 0));
+    return cast(i32, shadowed(E_A(w)));
+}
+"#;
+    let got = verdicts(src);
+    let call_site = |f: &str| {
+        got.iter()
+            .find(|(g, c, _)| g.starts_with(&format!("{f}::")) && c == "call_site")
+            .map(|(_, _, s)| s.clone())
+            .unwrap_or_else(|| panic!("no call_site obligation for {f}: {got:?}"))
+    };
+    assert_ne!(call_site("shadowed"), "proven", "{got:?}");
+    assert_eq!(call_site("outer"), "proven", "{got:?}");
+}
+
 /// Tiny deterministic generator.
 struct Rng(u64);
 
@@ -796,4 +854,38 @@ fn floor_char(s: &str, mut i: usize) -> usize {
         i -= 1;
     }
     i
+}
+
+/// A `const` is a C constant, and a value of an enum with payloads is
+/// built by a constructor function: no constant, nor constant table
+/// (RFC 0022), holds one (the C didn't compile). A table of an enum
+/// without payloads is fine.
+#[test]
+fn a_constant_cannot_hold_an_enum_with_payloads() {
+    rejected(
+        "const_value",
+        &format!("{SHAPE}const S: Shape = Shape_Empty;\nfn main() -> i32 {{ return 0; }}\n"),
+        "a constant can't hold `Shape`, an enum with payloads",
+    );
+    rejected(
+        "const_table",
+        &format!(
+            "{SHAPE}const T: arr(Shape, 2) = [Shape_Empty, Shape_Empty];\n\
+             fn main() -> i32 {{ return 0; }}\n"
+        ),
+        "a constant can't hold `Shape`, an enum with payloads",
+    );
+    rejected(
+        "const_table_of_tables",
+        &format!(
+            "{SHAPE}const T: arr(arr(Shape, 1), 1) = [[Shape_Empty]];\n\
+             fn main() -> i32 {{ return 0; }}\n"
+        ),
+        "a constant can't hold `Shape`, an enum with payloads",
+    );
+    accepted(
+        "unit_enum_table",
+        "enum C { A, B, }\nconst T: arr(C, 2) = [C_A, C_B];\n\
+         fn main() -> i32 { if (at(T, 1) == C_B) { return 0; } return 1; }\n",
+    );
 }

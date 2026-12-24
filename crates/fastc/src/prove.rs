@@ -440,6 +440,10 @@ pub fn prove_source(
     report.examples.retain(|e| mine(&e.function));
     report.panics.retain(|p| mine(&p.function));
     report.alloc.retain(|a| mine(&a.function));
+    report.termination.retain(|o| {
+        mine(&o.function) && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
+    });
+    report.terminates.retain(|v| mine(&v.function));
     // The assumptions ledger (#183) of the selected function only.
     report
         .trust
@@ -538,6 +542,12 @@ pub fn render_text(report: &DischargeReport) -> String {
             Status::Unknown {
                 timed_out: true, ..
             } => "unknown: solver timed out (machine load?), runtime check".to_string(),
+            // #386: Z3's model ignored a `@requires` it can't encode.
+            Status::Unknown { .. } if o.status.is_unencoded_assumption() => {
+                let missing: Vec<String> =
+                    report.unencoded_for(o).iter().map(|u| u.label()).collect();
+                format!("unknown: {}, runtime check", missing.join(", "))
+            }
             Status::Unknown { .. } => "unknown (runtime check)".to_string(),
             Status::Disproved { model, .. } => {
                 let mut cx: Vec<String> =
@@ -647,6 +657,16 @@ pub fn render_text(report: &DischargeReport) -> String {
     }
     // `@alloc(..)` claims (#295).
     out.push_str(&crate::alloc_check::render_text(&report.alloc));
+    // Termination (#294): each function with a loop or recursion, or a
+    // `@terminates` claim, and what keeps the unproven ones back.
+    out.push_str(&crate::termination::render_text(&report.terminates));
+    for o in report
+        .termination
+        .iter()
+        .filter(|o| matches!(o.status, Status::Disproved { .. }))
+    {
+        out.push_str(&format!("  {}\n", crate::verify::describe(o)));
+    }
     out
 }
 

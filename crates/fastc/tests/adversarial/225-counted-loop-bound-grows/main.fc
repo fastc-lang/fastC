@@ -1,0 +1,13 @@
+fn chase(n: i32) -> i32 {
+    let i: i32 = 0;
+    let m: i32 = n;
+    while (i < m) {
+        m = m + 1;
+        i = i + 1;
+    }
+    return i;
+}
+
+fn main() -> i32 {
+    return chase(0);
+}

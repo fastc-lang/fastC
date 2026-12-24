@@ -287,6 +287,9 @@ fn check_stmts(
                 CheckGoal::InRange { .. } => {
                     return Err(fail("an index".into(), Some(site.span.clone())));
                 }
+                CheckGoal::SubRange { .. } => {
+                    return Err(fail("a sub-slice".into(), Some(site.span.clone())));
+                }
                 CheckGoal::Unproven(why) => {
                     let what = match site.kind {
                         SiteKind::Opaque => "code the verification IR leaves out",
@@ -728,9 +731,16 @@ impl<'a, 'p> FnEmit<'a, 'p> {
             // Element reads/writes and quantifiers come from slices, arrays
             // and contract quantifiers, which `fragment::check` refuses before
             // lowering (non-scalar types; an unsupported expression kind).
-            Expr::Select { .. } | Expr::Store { .. } | Expr::Quant { .. } => unreachable!(
-                "pancake: slice elements and quantifiers are outside the verified core \
-                 and are rejected by fragment::check"
+            // So do calls inlined into a contract (RFC 0023): the fragment
+            // refuses a call in a clause.
+            Expr::Select { .. }
+            | Expr::Store { .. }
+            | Expr::Quant { .. }
+            | Expr::Let { .. }
+            | Expr::Ite { .. }
+            | Expr::Guard { .. } => unreachable!(
+                "pancake: slice elements, quantifiers and calls in contracts are outside \
+                 the verified core and are rejected by fragment::check"
             ),
             // Floats (RFC 0020) are outside the verified core: Pancake has
             // no floating-point operations, and `fragment::check` refuses
@@ -783,7 +793,9 @@ impl<'a, 'p> FnEmit<'a, 'p> {
             }
             Expr::And(a, b) => self.short(a, b, true),
             Expr::Or(a, b) => self.short(a, b, false),
-            Expr::Cast(a, from, to) => {
+            // `bit_cast` between one width: the canonical word of the same
+            // bits, which is what `cast` makes of it.
+            Expr::Cast(a, from, to) | Expr::BitCast(a, from, to) => {
                 let x = self.expr(a);
                 cast(x, *from, *to)
             }
@@ -920,7 +932,7 @@ impl<'a, 'p> FnEmit<'a, 'p> {
 fn const_value(e: &Expr) -> Option<i128> {
     match e {
         Expr::Int(v, _) => Some(*v),
-        Expr::Cast(a, _, to) => {
+        Expr::Cast(a, _, to) | Expr::BitCast(a, _, to) => {
             let v = const_value(a)?;
             let m = 1i128 << to.bits;
             let r = v.rem_euclid(m);
@@ -1062,9 +1074,11 @@ fn reads(e: &Expr, names: &HashSet<String>) -> bool {
     match e {
         Expr::Var(v) => names.contains(&v.name),
         Expr::Bool(_) | Expr::Int(..) => false,
-        Expr::Not(a) | Expr::Neg(a, _) | Expr::Cast(a, _, _) | Expr::BitNot(a, _) => {
-            reads(a, names)
-        }
+        Expr::Not(a)
+        | Expr::Neg(a, _)
+        | Expr::Cast(a, _, _)
+        | Expr::BitCast(a, _, _)
+        | Expr::BitNot(a, _) => reads(a, names),
         Expr::Arith(_, a, b, _)
         | Expr::Cmp(_, a, b)
         | Expr::And(a, b)
@@ -1081,7 +1095,10 @@ fn reads(e: &Expr, names: &HashSet<String>) -> bool {
         | Expr::FCast(..)
         | Expr::FTest(..)
         | Expr::Bits(..)
-        | Expr::FromBits(..) => true,
+        | Expr::FromBits(..)
+        | Expr::Let { .. }
+        | Expr::Ite { .. }
+        | Expr::Guard { .. } => true,
     }
 }
 

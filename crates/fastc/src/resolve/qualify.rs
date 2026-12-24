@@ -157,6 +157,9 @@ impl Apply<'_> {
         for e in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
             self.expr(e);
         }
+        for e in f.decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
+            self.expr(e);
+        }
         self.block(&mut f.body);
     }
 
@@ -220,10 +223,14 @@ impl Apply<'_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.expr(cond);
                 for e in invariants {
+                    self.expr(e);
+                }
+                for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                     self.expr(e);
                 }
                 self.block(body);
@@ -234,6 +241,7 @@ impl Apply<'_> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 match init {
@@ -260,6 +268,9 @@ impl Apply<'_> {
                     None => {}
                 }
                 for e in invariants {
+                    self.expr(e);
+                }
+                for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                     self.expr(e);
                 }
                 self.block(body);
@@ -342,6 +353,11 @@ impl Apply<'_> {
                 self.expr(value);
                 self.expr(default);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
             Expr::Call { callee, args, .. } => {
                 self.expr(callee);
                 for a in args {
@@ -367,6 +383,19 @@ impl Apply<'_> {
                 }
                 self.ty(ret);
                 self.block(body);
+            }
+            Expr::ArrayLit { elems, count, .. } => {
+                for x in elems {
+                    self.expr(x);
+                }
+                if let Some(n) = count {
+                    self.const_expr(n);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.expr(base);
+                self.expr(lo);
+                self.expr(hi);
             }
             Expr::Quant { lo, hi, body, .. } => {
                 self.expr(lo);
@@ -394,12 +423,21 @@ impl Apply<'_> {
                 self.ty(ty);
                 self.const_expr(expr);
             }
+            ConstExpr::Array { elems, count } => {
+                for x in elems {
+                    self.const_expr(x);
+                }
+                if let Some(n) = count {
+                    self.const_expr(n);
+                }
+            }
             ConstExpr::IntLit(_)
             | ConstExpr::FloatLit(_)
             | ConstExpr::BoolLit(_)
             | ConstExpr::Ident(_)
             | ConstExpr::CStr(_)
-            | ConstExpr::Bytes(_) => {}
+            | ConstExpr::Bytes(_)
+            | ConstExpr::Embed(_) => {}
         }
     }
 
@@ -424,6 +462,7 @@ impl Apply<'_> {
             | TypeExpr::Own(inner)
             | TypeExpr::Slice(inner)
             | TypeExpr::Opt(inner)
+            | TypeExpr::Untrusted(inner)
             | TypeExpr::Arr(inner, _) => self.ty(inner),
             TypeExpr::Res(ok, err) => {
                 self.ty(ok);

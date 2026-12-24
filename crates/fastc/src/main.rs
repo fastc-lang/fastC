@@ -1,4 +1,5 @@
 mod package_index;
+mod telemetry;
 use clap::{Parser, Subcommand, ValueEnum};
 use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
@@ -79,6 +80,44 @@ enum CliBuildTemplate {
     Cmake,
     /// Meson
     Meson,
+}
+
+/// `fastc new --template`: a build system (as before 1.6), or since 1.6 a
+/// starter program that passes V3 as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum CliNewTemplate {
+    /// GNU Make build files
+    Make,
+    /// CMake build files
+    Cmake,
+    /// Meson build files
+    Meson,
+    /// A parser over `ref(Vec[u8])` with a cursor (passes V3)
+    Parser,
+    /// A function writing to an `mref(Vec)` out-parameter (passes V3)
+    OutParam,
+    /// A state struct with a transition function (passes V3)
+    StateMachine,
+}
+
+impl CliNewTemplate {
+    fn code(self) -> Option<fastc::scaffold::CodeTemplate> {
+        match self {
+            CliNewTemplate::Parser => Some(fastc::scaffold::CodeTemplate::Parser),
+            CliNewTemplate::OutParam => Some(fastc::scaffold::CodeTemplate::OutParam),
+            CliNewTemplate::StateMachine => Some(fastc::scaffold::CodeTemplate::StateMachine),
+            _ => None,
+        }
+    }
+
+    fn build(self) -> Option<CliBuildTemplate> {
+        match self {
+            CliNewTemplate::Make => Some(CliBuildTemplate::Make),
+            CliNewTemplate::Cmake => Some(CliBuildTemplate::Cmake),
+            CliNewTemplate::Meson => Some(CliBuildTemplate::Meson),
+            _ => None,
+        }
+    }
 }
 
 impl From<CliBuildTemplate> for fastc::BuildTemplate {
@@ -391,8 +430,8 @@ enum Commands {
     /// Formats each file in place, or with `--check` lists the files that
     /// are not formatted and exits 1 (for pre-commit hooks and CI).
     Fmt {
-        /// Input FastC source files
-        #[arg(required = true, value_name = "INPUT")]
+        /// Source files (defaults to all .fc files under the project src directory)
+        #[arg(value_name = "INPUT")]
         inputs: Vec<PathBuf>,
 
         /// Output file (use - for stdout, omit to format in place). One
@@ -422,17 +461,32 @@ enum Commands {
     },
 
     /// Create a new FastC project
+    ///
+    /// `--template parser|out-param|state-machine` (since 1.6) starts
+    /// `src/main.fc` from a program in that shape that passes
+    /// `fastc verify --level V3` as written; `--print` prints it instead.
     New {
-        /// Project name
-        name: String,
+        /// Project name (not needed with --print)
+        #[arg(required_unless_present = "print")]
+        name: Option<String>,
 
         /// Project type
         #[arg(long, short = 't', value_enum, default_value = "binary")]
         r#type: CliProjectType,
 
-        /// Build system template
+        /// A starter program (parser, out-param, state-machine; each
+        /// passes V3) or a build system (make, cmake, meson)
         #[arg(long, value_enum, default_value = "make")]
-        template: CliBuildTemplate,
+        template: CliNewTemplate,
+
+        /// Build system, with a starter-program --template
+        #[arg(long, value_enum)]
+        build: Option<CliBuildTemplate>,
+
+        /// Print the --template's program to stdout instead of creating a
+        /// project
+        #[arg(long, requires = "template")]
+        print: bool,
 
         /// Also create specs/ with an example spec file, its
         /// implementation and specs.lock
@@ -483,6 +537,28 @@ enum Commands {
         list: bool,
     },
 
+    /// Summarize local work-order telemetry
+    Report {
+        #[command(flatten)]
+        log: telemetry::Log,
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// Append one harness-supplied gate attempt to local telemetry
+    Record {
+        #[arg(long)]
+        work_order: String,
+        #[arg(long)]
+        outcome: fastc::verify_all::Outcome,
+        #[arg(long)]
+        duration_ms: u64,
+        #[command(flatten)]
+        usage: telemetry::Usage,
+        #[command(flatten)]
+        log: telemetry::Log,
+    },
+
     /// Check, prove, build, test and run the project in one step (since 1.6)
     ///
     /// Runs `fastc check`, `fastc prove`, `fastc build` (with `--cc` for a
@@ -492,9 +568,19 @@ enum Commands {
     /// obligations, failed tests, a failing `main`. Exits 0 when every
     /// step passed, 1 otherwise.
     Verify {
+        /// Arguments passed only to main, after --
+        #[arg(last = true, conflicts_with_all = ["only", "no_run"])]
+        args: Vec<String>,
         /// Verify only this approved spec function, its callees and direct tests at V3.
         #[arg(long, value_name="MODULE::ITEM", conflicts_with_all=["sanitize", "no_run", "run_timeout"])]
         only: Option<String>,
+        /// Opt into local telemetry for this work order (stored as a digest)
+        #[arg(long)]
+        work_order: Option<String>,
+        #[command(flatten)]
+        usage: telemetry::Usage,
+        #[command(flatten)]
+        log: telemetry::Log,
         /// Verification level for prove and build (e.g. V3). Defaults to
         /// the project's `[verification] default`.
         #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
@@ -523,6 +609,9 @@ enum Commands {
     /// loads into `build/` (C file, header and `fastc_runtime.h`).
     /// With `--cc`, also runs the C compiler to produce `build/main`.
     Build {
+        /// Internal channel for verify, independent of human progress messages.
+        #[arg(long, hide = true, requires = "cc")]
+        print_executable: bool,
         /// Enable optimizations and select the release verification level
         /// from fastc.toml ([verification] release). --level overrides it
         #[arg(long, conflicts_with = "dev")]
@@ -610,6 +699,9 @@ enum Commands {
     /// Exits with the program's exit code (128 + signal number if it
     /// was killed by a signal, e.g. 134 when a runtime check aborts).
     Run {
+        /// Override the project verification level for the build
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
         /// Build in release mode (optimizations enabled)
         #[arg(long, conflicts_with = "dev")]
         release: bool,
@@ -840,8 +932,8 @@ enum Commands {
     /// changes or removes a clause and never adds a `@requires` to a
     /// function that has a contract. Dry run unless `--write`.
     Fix {
-        /// Input FastC source file
-        input: PathBuf,
+        /// Source file (defaults to all .fc files under the project src directory)
+        input: Option<PathBuf>,
         /// Print the diff without writing changes back
         #[arg(long)]
         dry_run: bool,
@@ -1156,6 +1248,20 @@ enum Commands {
         per_function: bool,
     },
 
+    /// Report static stack bounds in bytes for a source file (Linux x86-64 cc)
+    Stack {
+        input: PathBuf,
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// Check build provenance and print one qualified function's record as JSON
+    Why {
+        function: String,
+        #[arg(long, default_value = "build/provenance.json")]
+        from: PathBuf,
+    },
+
     /// List what the verdict rests on; check against a baseline
     ///
     /// Proves the file (or the project and the dependencies it uses) and
@@ -1388,8 +1494,9 @@ fn main() -> Result<()> {
     match worker.join() {
         Ok(Err(report)) if is_compile_error(&report) => {
             // A compile error points at the guide (since 1.6).
-            eprintln!("Error: {report:?}");
-            eprintln!("hint: {}", fastc::guide::ERROR_HINT);
+            let text = format!("{report:?}");
+            eprintln!("Error: {text}");
+            eprintln!("hint: {}", fastc::guide::hint_for(&text));
             std::process::exit(1);
         }
         Ok(result) => result,
@@ -1436,6 +1543,7 @@ fn real_main() -> Result<()> {
             | Commands::Obligations { .. }
             | Commands::Mutate { .. }
             | Commands::Review { .. }
+            | Commands::Stack { .. }
             | Commands::Assumptions { .. }
             | Commands::Recheck { .. }
     ) && let Some(e) = fastc::discharge::SmtBackend::detect().config_error()
@@ -1572,29 +1680,30 @@ fn real_main() -> Result<()> {
                 && !timing
                 && discharge_output.is_none();
 
-            let (c_code, header, discharge_report) =
-                if cache_eligible && let Some(cached) = fastc::build_cache::lookup(&build_key) {
-                    (cached, None, fastc::discharge::DischargeReport::default())
-                } else {
-                    let result = match fastc::compile_verified(
-                        &source,
-                        &filename,
-                        emit_header,
-                        config,
-                        &discharge_cfg,
-                        &policy,
-                    ) {
-                        Ok(r) => r,
-                        Err(e) if json_mode => json_error_exit(&e, &filename),
-                        Err(e) => return Err(e.with_file_name(&filename).into()),
-                    };
-                    // A compile where a query hit the wall-clock safety net
-                    // is not stored: that verdict reflects machine load.
-                    if cache_eligible && result.2.timed_out_count() == 0 {
-                        fastc::build_cache::store(&build_key, &result.0);
-                    }
-                    result
+            let (c_code, header, discharge_report) = if cache_eligible
+                && let Some(cached) = fastc::build_cache::lookup(&build_key)
+            {
+                (cached, None, fastc::discharge::DischargeReport::default())
+            } else {
+                let result = match fastc::compile_verified(
+                    &source,
+                    &filename,
+                    emit_header,
+                    config,
+                    &discharge_cfg,
+                    &policy,
+                ) {
+                    Ok(r) => r,
+                    Err(e) if json_mode => json_error_exit(&e, &filename),
+                    Err(e) => return Err(e.with_file_name(&filename).into()),
                 };
+                // A compile where a query hit the wall-clock safety net
+                // is not stored: that verdict reflects machine load.
+                if cache_eligible && result.2.timed_out_count() == 0 && result.2.stack.is_empty() {
+                    fastc::build_cache::store(&build_key, &result.0);
+                }
+                result
+            };
 
             if timing {
                 emit_timing(timing_output.as_deref())?;
@@ -1726,6 +1835,9 @@ fn real_main() -> Result<()> {
             timing_output,
             output_format,
         } => {
+            if input.is_none() {
+                require_project_pins()?;
+            }
             let input = input.or_else(|| {
                 let root = current_project_root()?;
                 ["src/main.fc", "src/lib.fc"]
@@ -1944,10 +2056,14 @@ fn real_main() -> Result<()> {
             output_format,
         } => {
             let json_mode = matches!(output_format, CliCheckFormat::Json);
+            let inputs = source_inputs(inputs)?;
             if inputs.len() > 1 {
                 return fmt_many(&inputs, check, compact, output.is_some() || json_mode);
             }
-            let input = inputs.into_iter().next().expect("clap requires one input");
+            let input = inputs
+                .into_iter()
+                .next()
+                .expect("source_inputs is nonempty");
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
 
@@ -2017,12 +2133,42 @@ fn real_main() -> Result<()> {
             name,
             r#type,
             template,
+            build,
+            print,
             specs,
             parallel_agents,
             agents,
         } => {
+            let code = template.code();
+            if print {
+                let Some(code) = code else {
+                    return Err(miette::miette!(
+                        "--print shows a starter program: use --template parser, out-param \
+                         or state-machine"
+                    ));
+                };
+                print!("{}", code.source());
+                return Ok(());
+            }
+            let name = name.unwrap_or_default();
+            if code.is_some() && !matches!(r#type, CliProjectType::Binary) {
+                return Err(miette::miette!(
+                    "--template {} is a program with a `main`: use it with --type binary",
+                    code.map(|c| c.name()).unwrap_or_default()
+                ));
+            }
+            let build_template = build.or(template.build()).unwrap_or(CliBuildTemplate::Make);
             let current_dir = std::env::current_dir().into_diagnostic()?;
-            fastc::create_project(&name, &current_dir, r#type.into(), template.into())?;
+            fastc::create_project(&name, &current_dir, r#type.into(), build_template.into())?;
+            if let Some(code) = code {
+                std::fs::write(current_dir.join(&name).join("src/main.fc"), code.source())
+                    .into_diagnostic()?;
+                eprintln!(
+                    "src/main.fc is the {} template: `fastc verify --level V3` passes as \
+                     written; keep its shape as you change it",
+                    code.name()
+                );
+            }
             if specs {
                 fastc::scaffold::add_specs(&current_dir.join(&name), r#type.into())?;
             }
@@ -2086,8 +2232,22 @@ fn real_main() -> Result<()> {
                 }
             }
         }
+        Commands::Report { log, output_format } => {
+            log.report(matches!(output_format, CliCheckFormat::Json))?
+        }
+        Commands::Record {
+            log,
+            work_order,
+            outcome,
+            duration_ms,
+            usage,
+        } => log.append(&work_order, outcome, duration_ms, usage)?,
         Commands::Verify {
+            args,
             only,
+            usage,
+            work_order,
+            log,
             level,
             sanitize,
             no_run,
@@ -2100,6 +2260,7 @@ fn real_main() -> Result<()> {
                      directory (for one file, use `fastc check FILE` and `fastc prove FILE`)"
                 ));
             };
+            let start = std::time::Instant::now();
             let report = if let Some(id) = only {
                 if level.is_some_and(|l| l != fastc::verify::VerifyLevel::V3) {
                     return Err(miette::miette!("--only requires V3"));
@@ -2112,24 +2273,31 @@ fn real_main() -> Result<()> {
                     level,
                     sanitize,
                     run_main: !no_run,
+                    run_args: args,
                     run_timeout: std::time::Duration::from_secs(run_timeout),
                 };
                 fastc::verify_all::run(&opts)
             };
+            if let Some(id) = work_order {
+                let outcome = report
+                    .steps
+                    .iter()
+                    .find(|s| !s.ok)
+                    .map_or(fastc::verify_all::Outcome::Pass, |s| s.outcome);
+                if let Err(e) = log.append(&id, outcome, start.elapsed().as_millis() as u64, usage)
+                {
+                    eprintln!("warning: telemetry not recorded: {e}");
+                }
+            }
             match output_format {
                 CliCheckFormat::Json => {
-                    let mut v = fastc::verify_all::render_json(&report);
-                    if !report.ok {
-                        v.as_object_mut()
-                            .expect("object")
-                            .insert("hint".into(), fastc::guide::ERROR_HINT.into());
-                    }
-                    println!("{}", serde_json::to_string(&v).into_diagnostic()?);
+                    println!("{}", verify_json(&report));
                 }
                 CliCheckFormat::Text => {
-                    print!("{}", fastc::verify_all::render_text(&report));
+                    let text = fastc::verify_all::render_text(&report);
+                    print!("{}", text);
                     if !report.ok {
-                        eprintln!("hint: {}", fastc::guide::ERROR_HINT);
+                        eprintln!("hint: {}", fastc::guide::hint_for(&text));
                     }
                 }
             }
@@ -2139,6 +2307,7 @@ fn real_main() -> Result<()> {
         }
 
         Commands::Build {
+            print_executable,
             release,
             keep_checks,
             dev,
@@ -2234,7 +2403,7 @@ fn real_main() -> Result<()> {
                 let prefix_refs: Vec<&str> = plan.prefix_args.iter().map(|s| s.as_str()).collect();
                 let output_ext = target_enum.map(|t| t.output_extension()).unwrap_or("");
                 ctx.set_cc_target(target_enum);
-                fastc::timing::time_pass("cc", || {
+                let executable = fastc::timing::time_pass("cc", || {
                     ctx.cc_compile(
                         &c_file,
                         &plan.command,
@@ -2245,6 +2414,9 @@ fn real_main() -> Result<()> {
                     )
                 })
                 .map_err(build_report)?;
+                if print_executable {
+                    println!("{}", serde_json::to_string(&executable).into_diagnostic()?);
+                }
             }
             if timing {
                 emit_timing(timing_output.as_deref())?;
@@ -2252,6 +2424,7 @@ fn real_main() -> Result<()> {
         }
 
         Commands::Run {
+            level,
             release,
             dev,
             compiler,
@@ -2275,6 +2448,7 @@ fn real_main() -> Result<()> {
             }
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
+            ctx.set_level_override(level);
             ctx.set_budget_override(budget.into());
 
             ctx.fetch_dependencies().map_err(build_report)?;
@@ -2835,66 +3009,30 @@ fn real_main() -> Result<()> {
             output_format,
             ..
         } => {
-            run_fix_v3(&input, write, trials, budget.into(), output_format)?;
+            let inputs = source_inputs(input.into_iter().collect())?;
+            let budget = budget.into();
+            let mut reports = Vec::new();
+            for input in &inputs {
+                if let Some(report) = run_fix_v3(input, write, trials, budget, output_format)? {
+                    reports.push(report);
+                }
+            }
+            if !reports.is_empty() {
+                let report = if reports.len() == 1 {
+                    reports.remove(0)
+                } else {
+                    serde_json::Value::Array(reports)
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                );
+            }
         }
 
         Commands::Fix { input, dry_run, .. } => {
-            let source = std::fs::read_to_string(&input).into_diagnostic()?;
-            let filename = input.display().to_string();
-
-            // C-phase: run check and collect structured Fixits the
-            // pipeline registers via fixit::registry. Mechanical
-            // fixes (missing semicolons, wrap-in-unsafe, etc.) get
-            // applied first. After that we still run fmt for the
-            // universal mechanical fix.
-            fastc::fixit::registry::clear();
-            let _ = fastc::check(&source, &filename);
-            let fixits = fastc::fixit::registry::drain();
-            let fixed_source = if fixits.is_empty() {
-                source.clone()
-            } else {
-                fastc::fixit::apply_all(&source, fixits.clone())
-            };
-
-            // Then run fmt for the universal formatting fix.
-            let formatted = match fastc::fmt::format(&fixed_source, &filename) {
-                Ok(out) => out,
-                // fmt may fail on still-broken source even after
-                // fixit application. Fall back to the structured-fix
-                // output without formatting.
-                Err(_) => fixed_source.clone(),
-            };
-
-            if formatted == source {
-                eprintln!("{}: already up-to-date.", input.display());
-                return Ok(());
-            }
-            if dry_run {
-                println!("--- {}", input.display());
-                println!("+++ {} (after fastc fix)", input.display());
-                if !fixits.is_empty() {
-                    println!("# structured fixits applied ({}):", fixits.len());
-                    for f in &fixits {
-                        println!("#   - {} (at {}..{})", f.label, f.span.start, f.span.end);
-                    }
-                }
-                for (i, (old_line, new_line)) in source.lines().zip(formatted.lines()).enumerate() {
-                    if old_line != new_line {
-                        println!("- {}: {}", i + 1, old_line);
-                        println!("+ {}: {}", i + 1, new_line);
-                    }
-                }
-                return Ok(());
-            }
-            std::fs::write(&input, &formatted).into_diagnostic()?;
-            if fixits.is_empty() {
-                eprintln!("{}: applied formatting fixes.", input.display());
-            } else {
-                eprintln!(
-                    "{}: applied {} structured fixit(s) + formatting.",
-                    input.display(),
-                    fixits.len()
-                );
+            for input in source_inputs(input.into_iter().collect())? {
+                fix_file(input, dry_run)?;
             }
         }
 
@@ -2968,6 +3106,11 @@ fn real_main() -> Result<()> {
             }
         }
 
+        Commands::Why { function, from } => {
+            let record =
+                fastc::provenance::why(&from, &function).map_err(|e| miette::miette!("{}", e))?;
+            println!("{record}");
+        }
         Commands::Cache { action } => run_cache(action)?,
 
         Commands::Sbom {
@@ -3006,6 +3149,31 @@ fn real_main() -> Result<()> {
             baseline,
             per_function,
         } => run_caps(input, output_format, output, baseline, per_function)?,
+        Commands::Stack {
+            input,
+            output_format,
+        } => {
+            let source = std::fs::read_to_string(&input).into_diagnostic()?;
+            let filename = input.display().to_string();
+            let report = fastc::stack_report(&source, &filename)
+                .map_err(|e| miette::Report::new(e.with_file_name(&filename)))?;
+            match output_format {
+                CliCheckFormat::Json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                ),
+                CliCheckFormat::Text => {
+                    for (name, row) in report {
+                        match row.bytes {
+                            Some(bytes) => println!("{name}: <= {bytes} bytes"),
+                            None => {
+                                println!("{name}: unknown ({})", row.reason.unwrap_or_default())
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Commands::Assumptions {
             input,
             level,
@@ -3512,7 +3680,112 @@ fn write_or_print(output: Option<&std::path::Path>, text: &str) -> Result<()> {
     }
 }
 
+fn verify_json(report: &fastc::verify_all::Report) -> serde_json::Value {
+    let mut value = fastc::verify_all::render_json(report);
+    if !report.ok {
+        value["hint"] = fastc::guide::hint_for(&fastc::verify_all::render_text(report)).into();
+    }
+    value
+}
+
+fn source_inputs(mut inputs: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    if !inputs.is_empty() {
+        return Ok(inputs);
+    }
+    let root = current_project_root().ok_or_else(|| {
+        miette::miette!("no fastc.toml here or in a parent directory, specify an input file")
+    })?;
+    // In-place edits must stay within src, even with symlinks.
+    let mut dirs = vec![root.join("src")];
+    while let Some(dir) = dirs.pop() {
+        if dir.is_symlink() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).into_diagnostic()? {
+            let entry = entry.into_diagnostic()?;
+            let ty = entry.file_type().into_diagnostic()?;
+            let path = entry.path();
+            if ty.is_dir() {
+                dirs.push(path);
+            } else if ty.is_file() && path.extension().is_some_and(|ext| ext == "fc") {
+                inputs.push(path);
+            }
+        }
+    }
+    if inputs.is_empty() {
+        return Err(miette::miette!(
+            "no .fc files under {}",
+            root.join("src").display()
+        ));
+    }
+    inputs.sort();
+    Ok(inputs)
+}
+
+fn fix_file(input: PathBuf, dry_run: bool) -> Result<()> {
+    let source = std::fs::read_to_string(&input).into_diagnostic()?;
+    let filename = input.display().to_string();
+
+    // C-phase: the structured fixits the check pipeline
+    // registers (mechanical fixes such as missing semicolons,
+    // wrap-in-unsafe, parenthesization), applied to a fixpoint.
+    // After that we still run fmt for the universal fix.
+    let (fixed_source, fixits) = fastc::fixit::collect(&source, &filename);
+
+    // Then run fmt for the universal formatting fix.
+    let formatted = match fastc::fmt::format(&fixed_source, &filename) {
+        Ok(out) => out,
+        // fmt may fail on still-broken source even after
+        // fixit application. Fall back to the structured-fix
+        // output without formatting.
+        Err(_) => fixed_source.clone(),
+    };
+
+    if formatted == source {
+        eprintln!("{}: already up-to-date.", input.display());
+        return Ok(());
+    }
+    if dry_run {
+        println!("--- {}", input.display());
+        println!("+++ {} (after fastc fix)", input.display());
+        if !fixits.is_empty() {
+            println!("# structured fixits applied ({}):", fixits.len());
+            for f in &fixits {
+                println!("#   - {} (at {}..{})", f.label, f.span.start, f.span.end);
+            }
+        }
+        for (i, (old_line, new_line)) in source.lines().zip(formatted.lines()).enumerate() {
+            if old_line != new_line {
+                println!("- {}: {}", i + 1, old_line);
+                println!("+ {}: {}", i + 1, new_line);
+            }
+        }
+        return Ok(());
+    }
+    std::fs::write(&input, &formatted).into_diagnostic()?;
+    if fixits.is_empty() {
+        eprintln!("{}: applied formatting fixes.", input.display());
+    } else {
+        eprintln!(
+            "{}: applied {} structured fixit(s) + formatting.",
+            input.display(),
+            fixits.len()
+        );
+    }
+    Ok(())
+}
+
 /// The root of the project enclosing the current directory, if any.
+// Project check and prove do not fetch or update the lockfile.
+fn require_project_pins() -> Result<()> {
+    if let Some(root) = current_project_root() {
+        fastc::BuildContext::new(&root)
+            .and_then(|ctx| ctx.require_dependency_pins())
+            .map_err(build_report)?;
+    }
+    Ok(())
+}
+
 fn current_project_root() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     fastc::deps::Manifest::find(&cwd).and_then(|m| m.parent().map(|p| p.to_path_buf()))
@@ -3904,7 +4177,7 @@ const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// Short guidance sent in the `initialize` result. Clients that
 /// support `instructions` show it to the model.
 const MCP_INSTRUCTIONS: &str = "fastC tools. Paths are resolved relative to the directory the \
-server was started in (normally the project root). Run `check` after every edit, then `prove` \
+server was started in (normally the project root). Use `guide` for syntax and `verify` for the full project loop. Run `check` after every edit, then `prove` \
 with `unresolved: true` to see the contract obligations that still need work (add `level: \"V3\"` \
 to see whether a V3 build would pass). For a disproved obligation, fix the code or add a guard; \
 do not weaken the contract without asking. A verdict holds only under its \
@@ -4015,6 +4288,28 @@ fn mcp_tool_list() -> serde_json::Value {
         "description": "Verification level to check at, as `fastc build --level`. Default: the project's `[verification] default` (V2 outside a project)."
     });
     serde_json::json!([
+        {
+            "name": "verify",
+            "description": "Check, prove, build, test and run the current project. Executes project code. Returns fastc verify --output-format json, including failures.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "level": level,
+                    "no_run": {"type": "boolean", "description": "Skip main (tests still run)."},
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "Arguments for main."}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "guide",
+            "description": "Read a fastC guide topic as text (default overview).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"topic": {"type": "string", "enum": fastc::guide::topic_names()}},
+                "additionalProperties": false
+            }
+        },
         {
             "name": "check",
             "description": "Parse, resolve, type-check and capability-check a fastC source file (the same checks as `fastc compile`, without emitting C). Returns JSON {ok: bool, diagnostics: [{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}]}.",
@@ -4226,7 +4521,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
         .cloned()
         .unwrap_or(serde_json::Value::Null);
 
-    // Reads a source path argument (every tool but `stdlib` takes one).
+    // Reads a source path argument.
     let read = |key: &str| -> Result<(String, String), serde_json::Value> {
         let Some(path) = args.get(key).and_then(|p| p.as_str()) else {
             return Err(mcp_error_response(
@@ -4252,6 +4547,61 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
     };
 
     match name.as_str() {
+        "guide" => {
+            let topic = match args.get("topic") {
+                None => fastc::guide::DEFAULT_TOPIC,
+                Some(serde_json::Value::String(t)) => t,
+                _ => return mcp_error_response(id, -32602, "Expected a string topic"),
+            };
+            match fastc::guide::topic(topic) {
+                Some(text) => mcp_tool_text(id, text),
+                None => mcp_error_response(
+                    id,
+                    -32602,
+                    &format!(
+                        "Unknown guide topic '{topic}'. Topics: {}",
+                        fastc::guide::topic_names().join(", ")
+                    ),
+                ),
+            }
+        }
+        "verify" => {
+            #[derive(Default, serde::Deserialize)]
+            #[serde(default, deny_unknown_fields)]
+            struct VerifyArgs {
+                level: Option<fastc::verify::VerifyLevel>,
+                no_run: bool,
+                args: Vec<String>,
+            }
+            let params = if args.is_null() {
+                VerifyArgs::default()
+            } else {
+                match serde_json::from_value::<VerifyArgs>(args) {
+                    Ok(v) => v,
+                    Err(e) => return mcp_error_response(id, -32602, &e.to_string()),
+                }
+            };
+            if params.no_run && !params.args.is_empty() {
+                return mcp_error_response(id, -32602, "args conflicts with no_run");
+            }
+            let Some(dir) = current_project_root() else {
+                return mcp_tool_error(id, "No fastc.toml here or in a parent directory".into());
+            };
+            let exe = match std::env::current_exe() {
+                Ok(path) => path,
+                Err(e) => return mcp_tool_error(id, e.to_string()),
+            };
+            let report = fastc::verify_all::run(&fastc::verify_all::Options {
+                exe,
+                dir,
+                level: params.level,
+                sanitize: false,
+                run_main: !params.no_run,
+                run_args: params.args,
+                run_timeout: std::time::Duration::from_secs(60),
+            });
+            mcp_tool_text(id, verify_json(&report).to_string())
+        }
         "fix_v3" => {
             let (path, source) = match read("path") {
                 Ok(v) => v,
@@ -5182,6 +5532,7 @@ fn type_to_string(ty: &fastc::ast::TypeExpr) -> String {
         TypeExpr::Slice(t) => format!("slice({})", type_to_string(t)),
         TypeExpr::Arr(t, _) => format!("arr({}, ..)", type_to_string(t)),
         TypeExpr::Opt(t) => format!("opt({})", type_to_string(t)),
+        TypeExpr::Untrusted(t) => format!("untrusted({})", type_to_string(t)),
         TypeExpr::Res(a, b) => format!("res({}, {})", type_to_string(a), type_to_string(b)),
         TypeExpr::Fn { params, ret, .. } => format!(
             "fn({}) -> {}",
@@ -5315,7 +5666,7 @@ fn run_fix_v3(
     trials: usize,
     budget: fastc::verify::ProveBudget,
     format: CliCheckFormat,
-) -> miette::Result<()> {
+) -> miette::Result<Option<serde_json::Value>> {
     let json = matches!(format, CliCheckFormat::Json);
     if !fastc::discharge::SmtBackend::detect().is_available() {
         return Err(miette::miette!(
@@ -5335,8 +5686,7 @@ fn run_fix_v3(
     }
     if json {
         let v = fix_v3_report(&filename, &out, write);
-        println!("{}", serde_json::to_string_pretty(&v).into_diagnostic()?);
-        return Ok(());
+        return Ok(Some(v));
     }
     for s in &out.applied {
         println!(
@@ -5366,7 +5716,7 @@ fn run_fix_v3(
             ""
         }
     );
-    Ok(())
+    Ok(None)
 }
 
 /// `fastc fix --v3` on `source` (the file `filename`).
@@ -5433,6 +5783,9 @@ fn run_prove_command(
     fastc::verify::VerifyPolicy,
 )> {
     let json = matches!(format, CliCheckFormat::Json);
+    if input.is_none() {
+        require_project_pins()?;
+    }
     let Some(path) = fastc::prove::resolve_input(input) else {
         return Err(miette::miette!(
             "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"
@@ -5776,6 +6129,9 @@ fn run_add(
     use fastc::deps::{Cache, Dependency, Fetcher, GitVersion, Manifest};
     use std::io::Write;
 
+    if let Some(name) = name_override {
+        fastc::deps::validate_dependency_name(name).map_err(|e| miette::miette!("{e}"))?;
+    }
     let (url, path, rev) = match entry {
         Some(p) => (p.url.as_str(), p.subdir.as_deref(), Some(p.rev.as_str())),
         None => (url, path, rev),
@@ -5842,6 +6198,8 @@ fn run_add(
         .map(|s| s.to_string())
         .unwrap_or_else(|| dep_mf.package.name.clone());
 
+    fastc::deps::validate_dependency_name(&dep_name).map_err(|e| miette::miette!("{e}"))?;
+
     // 4. Scan capability surface.
     let caps = scan_capabilities(&path);
 
@@ -5899,6 +6257,65 @@ fn run_add(
     }
     eprintln!();
 
+    // 6. The same source may already be a dependency (#411): then
+    //    report it, or re-pin that entry in place. A second entry
+    //    under the same key would make fastc.toml unparseable.
+    let current = Manifest::load(&manifest_path)
+        .map_err(|e| miette::miette!("cannot read {}: {}", manifest_path.display(), e))?;
+    let repin_key = match existing_dep(
+        &current,
+        &dep_name,
+        name_override.is_some(),
+        url,
+        subdir.as_deref(),
+        &resolved_rev,
+        &sha,
+    ) {
+        ExistingDep::New => None,
+        ExistingDep::Same { key } => {
+            eprintln!(
+                "`{}` is already a dependency at this rev and sha256. Nothing changed.",
+                key
+            );
+            note_other_name(&key, name_override);
+            return Ok(());
+        }
+        ExistingDep::NameTaken { source } => {
+            miette::bail!(
+                "fastc.toml already has a dependency named `{}`, from {}. \
+                Nothing changed. Choose another name with `--name <name>`, \
+                or remove the existing entry first.",
+                dep_name,
+                source
+            );
+        }
+        ExistingDep::Repin { key, changes } => {
+            eprintln!("`{}` is already a dependency, pinned differently:", key);
+            for (field, old, new) in &changes {
+                eprintln!("  {:<8} {} -> {}", format!("{field}:"), old, new);
+            }
+            eprintln!();
+            Some(key)
+        }
+        ExistingDep::Alongside { key } => {
+            eprintln!(
+                "  `{}` comes from the same source at another pin and stays as it is; \
+                this adds `{}` as a separate dependency.",
+                key, dep_name
+            );
+            eprintln!();
+            None
+        }
+        ExistingDep::Ambiguous { keys } => {
+            let keys: Vec<String> = keys.iter().map(|k| format!("`{k}`")).collect();
+            miette::bail!(
+                "{} all come from this source, pinned differently. Nothing changed. \
+                Say which one to update with `--name <name>`.",
+                keys.join(", ")
+            );
+        }
+    };
+
     if caps
         .iter()
         .any(|c| c == "CapNetConnect" || c == "CapProcSpawn" || c == "CapFsWrite")
@@ -5909,9 +6326,12 @@ fn run_add(
         );
     }
 
-    // 6. Prompt.
+    // 7. Prompt.
     if !yes {
-        eprint!("Add `{}` to fastc.toml? [y/N] ", dep_name);
+        match &repin_key {
+            Some(key) => eprint!("Update `{}` in fastc.toml? [y/N] ", key),
+            None => eprint!("Add `{}` to fastc.toml? [y/N] ", dep_name),
+        }
         let _ = std::io::stderr().flush();
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer).into_diagnostic()?;
@@ -5922,28 +6342,245 @@ fn run_add(
         }
     }
 
-    // 7. Append to fastc.toml.
-    append_dep_to_manifest(
-        &manifest_path,
-        &dep_name,
-        url,
-        subdir.as_deref(),
-        &resolved_rev,
-        &sha,
-    )
-    .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
+    // 8. Write fastc.toml: re-pin the existing entry, or append a new one.
+    let import_name = match &repin_key {
+        Some(key) => {
+            repin_dep_in_manifest(&manifest_path, key, &resolved_rev, &sha)
+                .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
+            key.as_str()
+        }
+        None => {
+            append_dep_to_manifest(
+                &manifest_path,
+                &dep_name,
+                url,
+                subdir.as_deref(),
+                &resolved_rev,
+                &sha,
+            )
+            .map_err(|e| miette::miette!("failed to update fastc.toml: {}", e))?;
+            dep_name.as_str()
+        }
+    };
     eprintln!("Updated {}", manifest_path.display());
     eprintln!(
         "Import it with `mod {};`",
-        fastc::deps::dep_module_name(&dep_name)
+        fastc::deps::dep_module_name(import_name)
     );
 
-    // 8. Update the lockfile via BuildContext::lock_dependencies so
-    //    every dep (including the new one) ends up anchored.
+    // 9. Update the lockfile via BuildContext::lock_dependencies so
+    //    every dep (including the new one) ends up anchored. A locked
+    //    commit wins over the manifest's, so a re-pinned entry's old
+    //    lock record goes first.
+    if let Some(key) = &repin_key {
+        let lock_path = project_root.join("fastc.lock");
+        if lock_path.exists() {
+            let mut lock = fastc::deps::Lockfile::load(&lock_path)
+                .map_err(|e| miette::miette!("cannot read fastc.lock: {}", e))?;
+            lock.packages.retain(|p| &p.name != key);
+            lock.save(&lock_path)
+                .map_err(|e| miette::miette!("cannot write fastc.lock: {}", e))?;
+        }
+    }
     let mut ctx = fastc::BuildContext::new(&project_root).map_err(build_report)?;
     ctx.lock_dependencies(false).map_err(build_report)?;
 
     Ok(())
+}
+
+/// A pin field that a re-pin changes: `(field, old, new)`.
+type PinChange = (&'static str, String, String);
+
+/// What `fastc add` finds in fastc.toml for the dependency it is adding.
+#[derive(Debug, PartialEq)]
+enum ExistingDep {
+    /// Neither the name nor the source is in fastc.toml yet.
+    New,
+    /// The same source, pinned to the same commit (and hash): nothing to do.
+    Same { key: String },
+    /// The same source under `key`, pinned differently. `changes` lists
+    /// each pin field that differs as `(field, old, new)`.
+    Repin {
+        key: String,
+        changes: Vec<PinChange>,
+    },
+    /// The same source is already there under `key` at another pin, and
+    /// `--name` asked for a second, separate entry under a free name.
+    Alongside { key: String },
+    /// Several entries come from this source; `--name` must say which.
+    Ambiguous { keys: Vec<String> },
+    /// The name is taken by a dependency from another source.
+    NameTaken { source: String },
+}
+
+/// Compare a dependency about to be added (`name`, from `url` and
+/// `subdir`, at `rev` with tree hash `sha256`) with the dependencies
+/// already in `manifest`. A dependency's identity is its source, the
+/// repository URL plus the package directory, not its key, so the same
+/// source under another key is still found (#411). `explicit_name` is
+/// whether `name` came from `--name`: only then may the same source get
+/// a second entry, at another pin, under a new key.
+fn existing_dep(
+    manifest: &fastc::deps::Manifest,
+    name: &str,
+    explicit_name: bool,
+    url: &str,
+    subdir: Option<&str>,
+    rev: &str,
+    sha256: &str,
+) -> ExistingDep {
+    use fastc::deps::Dependency;
+    let mut keys: Vec<&String> = manifest.dependencies.keys().collect();
+    // The entry named `name` first, then the rest in a stable order.
+    keys.sort_by_key(|k| (k.as_str() != name, k.as_str()));
+    let mut matches: Vec<(String, Vec<PinChange>)> = Vec::new();
+    for key in keys {
+        let Dependency::Git {
+            git,
+            version,
+            subdir: dep_subdir,
+            sha256: dep_sha,
+            ..
+        } = &manifest.dependencies[key]
+        else {
+            continue;
+        };
+        let dep_subdir = dep_subdir
+            .as_deref()
+            .map(|s| fastc::deps::validate_subdir(s).unwrap_or_else(|_| s.to_string()));
+        if !same_git_source(git, url) || dep_subdir.as_deref() != subdir {
+            continue;
+        }
+        let none = || "(none)".to_string();
+        let mut changes = Vec::new();
+        if let Some(tag) = &version.tag {
+            changes.push(("tag", tag.clone(), "(removed)".to_string()));
+        }
+        if let Some(branch) = &version.branch {
+            changes.push(("branch", branch.clone(), "(removed)".to_string()));
+        }
+        if version.rev.as_deref() != Some(rev) {
+            changes.push((
+                "rev",
+                version.rev.clone().unwrap_or_else(none),
+                rev.to_string(),
+            ));
+        }
+        // An entry without a hash at the same rev is the same pin: the
+        // lockfile carries the hash.
+        if dep_sha.as_deref().is_some_and(|s| s != sha256) {
+            changes.push((
+                "sha256",
+                dep_sha.clone().unwrap_or_else(none),
+                sha256.to_string(),
+            ));
+        }
+        matches.push((key.clone(), changes));
+    }
+    // Already there at this pin, under whatever name.
+    if let Some((key, _)) = matches.iter().find(|(_, c)| c.is_empty()) {
+        return ExistingDep::Same { key: key.clone() };
+    }
+    // There at another pin: re-pin the entry that has this name, or the
+    // only entry from this source unless `--name` asked for a new one.
+    let first_key = matches.first().map(|(k, _)| k.clone());
+    let mut matches = matches.into_iter();
+    match (matches.next(), matches.next()) {
+        (Some((key, changes)), _) if key == name => {
+            return ExistingDep::Repin { key, changes };
+        }
+        (Some((key, changes)), None) if !explicit_name => {
+            return ExistingDep::Repin { key, changes };
+        }
+        (Some((first, _)), Some((second, _))) if !explicit_name => {
+            let mut keys = vec![first, second];
+            keys.extend(matches.map(|(k, _)| k));
+            return ExistingDep::Ambiguous { keys };
+        }
+        _ => {}
+    }
+    match manifest.dependencies.get(name) {
+        Some(Dependency::Git { git, subdir, .. }) => ExistingDep::NameTaken {
+            source: match subdir {
+                Some(sub) => format!("{} (directory {})", git, sub),
+                None => git.clone(),
+            },
+        },
+        Some(Dependency::Path { path }) => ExistingDep::NameTaken {
+            source: format!("path {}", path),
+        },
+        None => match first_key {
+            Some(key) => ExistingDep::Alongside { key },
+            None => ExistingDep::New,
+        },
+    }
+}
+
+/// Whether two git URLs name the same repository: equal up to trailing
+/// slashes and, for a remote URL, a trailing `.git`. Local paths and
+/// `file://` URLs compare exactly, since `repo` and `repo.git` can be
+/// two different directories.
+fn same_git_source(a: &str, b: &str) -> bool {
+    fn normalize(url: &str) -> &str {
+        let url = url.trim_end_matches('/');
+        let remote = if url.contains("://") {
+            !url.starts_with("file://")
+        } else {
+            // scp-like `git@host:owner/repo`
+            url.contains('@') && url.contains(':')
+        };
+        if remote {
+            url.strip_suffix(".git").unwrap_or(url)
+        } else {
+            url
+        }
+    }
+    normalize(a) == normalize(b)
+}
+
+/// After `fastc add` finds the dependency, at the same pin, under another
+/// key, say that it did not add it again under the `--name` it was given.
+fn note_other_name(key: &str, name_override: Option<&str>) {
+    if let Some(name) = name_override.filter(|n| *n != key) {
+        eprintln!(
+            "  (not adding it again as `{}`: rename the key in fastc.toml to change its name)",
+            name
+        );
+    }
+}
+
+/// Re-pin dependency `key` of fastc.toml to `rev` and `sha256` in place:
+/// set both, drop any `tag` or `branch`, and keep the rest of the file
+/// (comments, layout, other keys of the entry) as it was.
+fn repin_dep_in_manifest(
+    path: &std::path::Path,
+    key: &str,
+    rev: &str,
+    sha256: &str,
+) -> std::result::Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let entry = doc
+        .get_mut("dependencies")
+        .and_then(|deps| deps.get_mut(key))
+        .and_then(|dep| dep.as_table_like_mut())
+        .ok_or_else(|| format!("no `[dependencies]` entry `{key}`"))?;
+    entry.remove("tag");
+    entry.remove("branch");
+    for (field, value) in [("rev", rev), ("sha256", sha256)] {
+        match entry.get_mut(field).and_then(|item| item.as_value_mut()) {
+            // Replace the value, keeping the spacing around it.
+            Some(old) => {
+                let decor = old.decor().clone();
+                *old = toml_edit::Value::from(value);
+                *old.decor_mut() = decor;
+            }
+            None => {
+                entry.insert(field, toml_edit::value(value));
+            }
+        }
+    }
+    std::fs::write(path, doc.to_string()).map_err(|e| e.to_string())
 }
 
 /// Walk every `.fc` file under `root` and collect the set of `Cap*`

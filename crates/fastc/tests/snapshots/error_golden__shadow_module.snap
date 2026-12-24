@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "undefined name 'vec::new'", span: 35..43, src: "fn f() { let vec: i32 = 1; discard(vec::new(0)); }", hint: Some("the local `vec` shadows the module `vec`. Rename the local to use `vec::new`"), file: None }

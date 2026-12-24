@@ -8,10 +8,19 @@ Every `fastc` block here is compiled (and, where marked, proved) by
 
 - `@requires(p)` is what callers must guarantee. Several are ANDed.
 - `@ensures(p)` is what the function guarantees; `result` is the return value.
-- Predicates are pure: parameters, `result`, arithmetic, comparisons, `&&`,
-  `||`, `!`, `is_some(x)` / `is_ok(x)`, `at(s, i)`. No function calls.
-  Parenthesize every operator: contracts take none of the body shorthand
-  (`((a + b) + c)`, never `a + b + c`).
+- Clauses are pure: parameters, `result`, arithmetic, comparisons, `&&`,
+  `||`, `!`, `is_some(x)` / `is_ok(x)`, `at(s, i)`, and (since 1.6) calls to
+  a `pred` or a pure helper. Parenthesize every operator: contracts take
+  none of the body shorthand (`((a + b) + c)`, never `a + b + c`).
+- Since 1.6, name a repeated condition once:
+  `pred in_range(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);` and
+  write `@requires(in_range(cp, 0, 1114111))`. A contract may also call a
+  `@purity(pure)` function that returns a value, has no loop, recursion or
+  `unsafe`, writes nothing but its locals, takes no `mref` / raw pointer,
+  and calls only such functions; anything else is a compile error naming the
+  rule. The prover inlines the callee (its `@requires` included), so these
+  prove like the expanded condition. A spec file may declare
+  `const NAME: T = v;` and `pred`s for its clauses (approved like specs).
 - Since 1.6, `forall(k in lo..hi, p)` / `exists(k in lo..hi, p)` state `p`
   for every / some `k` with `lo <= k < hi` (half-open; `k` takes the bounds'
   type, `usize` for literals, and must be a new name). Use them for array
@@ -27,9 +36,22 @@ Every `fastc` block here is compiled (and, where marked, proved) by
   to an `f32` needs `cast(f32, 0.1)`. V3 needs every `f32` / `f64` division
   proven (`@requires(y != 0.0)`, or use `f64ieee`) and every float-to-int
   `cast` bounded.
+- Since 1.6, vectors and strings too: `v.len`, `s.len` (a `Str`'s bytes) and,
+  in clauses only, `at(v, i)` / `at(s, i)` for integer elements:
+  `@ensures(result == forall(k in 0..v.len, at(v, k) != 0))`. A `ref(Vec[T])`
+  / `ref(Str)` parameter is modelled (with `vec::len`, `vec::get`,
+  `str::byte_count`, `str::byte_at` of it) unless the function could write
+  it (an `mref` / raw pointer / slice / by-value struct parameter, `unsafe`,
+  reassigning it): then only its `@requires` see it. In code, pass a byte
+  view straight to a call: `parse(str::as_bytes(addrm(line)))`.
 - Each call to a function with `@requires` creates a **call-site
   obligation** owned by the caller (`caller::callN->callee`). The caller's own
   `@requires` are assumptions when it is proved.
+- State behind a reference parameter goes in contracts too (since 1.6):
+  `@requires(deref(g).tokens <= 10)` / `@ensures(deref(g).tokens < 10)` for
+  `g: mref(Guard)`, `deref(n)` for `n: mref(u32)`. It is proven when nothing
+  else can change it: no second parameter that may point at the same struct,
+  no `unsafe`, and the reference passed only straight to calls.
 - After a call, the caller may assume the callee's `@ensures` (since 1.3):
   a strong `@ensures` on a helper helps prove its callers. When every call
   proves a `@requires`, its entry check is dropped (`fastc prove` says
@@ -196,3 +218,91 @@ fn main() -> i32 {
 pre-sized containers (`vec::with_capacity`, ...) created outside loops, filled
 with `vec::push_within`. Both fail the build when they don't hold; fix the
 code (or ask the user), never drop the claim to get a pass.
+
+## Termination: `@decreases` and `@terminates`
+
+Since 1.6, `fastc prove` also says which functions are proven to terminate
+(JSON `termination.verdicts`). A counted loop (`while (i < n) { ...; i = i
++ 1; }`) is proven by itself. Any other loop, and every recursive function,
+needs a measure: an integer that is non-negative and gets smaller every
+iteration or call. `@terminates` makes the build fail until it is proven.
+
+<!-- expect-prove: pass -->
+```fastc
+@requires(a >= 0)
+@requires(b >= 0)
+fn gcd(a: i32, b: i32) -> i32 {
+    @invariant(a >= 0)
+    @invariant(b >= 0)
+    @decreases(b)
+    while (b != 0) {
+        let t: i32 = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+
+@terminates
+@decreases(n)
+fn fact(n: i32) -> i32 {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fact(n - 1);
+}
+
+fn main() -> i32 {
+    return gcd(12, 18) - 6;
+}
+```
+
+List several components for a lexicographic order: `@decreases(m, n)`.
+Every function of a mutually recursive cycle needs its own `@decreases`.
+A `decreases_*` obligation that is disproved comes with inputs that break
+the measure: fix the measure or the loop, never delete the `@decreases` or
+`@terminates` to get a pass (a measure has no runtime check, so V3 needs
+its proof). Calls through function pointers are never proven to terminate.
+
+## Untrusted data
+
+Data a peer controls is `untrusted(T)` (`net::recv_untrusted`,
+`fs::read_bytes_untrusted`, `io::read_line_untrusted`, an extern declared
+`-> untrusted(T)`). Outside a `@validator` you may copy it, pass it where
+`untrusted(...)` is expected, read `.len` (trusted) and project it (a
+field or element is untrusted too); everything else (a condition, an
+operator, an index, a cast, a call taking `T`, a generic call) is an
+error that names the validator to call. A validator takes untrusted
+input, returns a trusted type and has an `@ensures` saying what valid
+means; inside it the value reads as `T`.
+
+```fastc
+@validator
+@ensures(unwrap_or(result, cast(u32, 0)) < 64)
+fn tab_id(msg: untrusted(ref(Str))) -> opt(u32) {
+    if str::byte_count(msg) < 1 {
+        return none(u32);
+    }
+    let t: u32 = cast(u32, str::byte_at(msg, 0));
+    if t < 64 {
+        return some(t);
+    }
+    return none(u32);
+}
+
+fn on_message(msg: untrusted(Str)) -> u32 {
+    let m: untrusted(Str) = msg;
+    let t = tab_id(addr(m));
+    peer::release_str(addrm(m));
+    return unwrap_or(t, 64);
+}
+
+fn main() -> i32 {
+    return cast(i32, on_message(str::make()));
+}
+```
+
+Call the validator the error names. If none fits, write one, or ask the
+user: `peer::assume_valid(x)` skips validation and is listed in every
+verdict's assumptions (`assumed_valid`) and by `fastc caps`. Never use it,
+or weaken a validator's `@ensures`, to get a pass.

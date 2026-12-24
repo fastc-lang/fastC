@@ -31,10 +31,10 @@ pub struct Resolver<'a> {
     /// diagnostic gets the closure-captures explanation instead of
     /// the generic "did you mean ...?".
     current_fn_name: Option<String>,
-    /// `(module path, fn name)` for every fn inside a module,
+    /// `(module path, member name)` for functions and enum variants inside a module,
     /// prelude included. Used to suggest `use io::println;` when a
     /// bare `println` is undefined.
-    module_fns: Vec<(String, String)>,
+    module_members: Vec<(String, String)>,
     /// Path of the module being declared or resolved (empty at the root).
     module_path: Vec<String>,
     /// Declaring the items of an `extern "C"` block, whose names are C's
@@ -60,6 +60,10 @@ pub struct Resolver<'a> {
     /// Locals the `@assert` fix-it has named so far (`got`, `got2`, ...),
     /// so two fix-its never pick the same name.
     hoisted: usize,
+    /// The last segment of every `@purity(pure)` function's name (`pred`s
+    /// included): a call to one may be legal in an `@assert` (RFC 0023),
+    /// so the fix-it leaves it alone.
+    pure_fns: HashSet<String>,
     /// `(scope, name, from scope)` for every symbol a `use` copied into
     /// a scope, in import order.
     imports: Vec<(usize, String, usize)>,
@@ -90,6 +94,11 @@ enum ContractKind {
     Invariant,
     /// The initializer of a `ghost let` (#23).
     Ghost,
+    /// A `@decreases(...)` measure, on a loop or a function (#294).
+    Decreases,
+    /// The expression of a named predicate, `pred name(args) = e;`
+    /// (RFC 0023).
+    Pred,
 }
 
 impl ContractKind {
@@ -101,7 +110,23 @@ impl ContractKind {
             ContractKind::Assert => "@assert",
             ContractKind::Invariant => "@invariant",
             ContractKind::Ghost => "a ghost initializer",
+            ContractKind::Decreases => "@decreases",
+            ContractKind::Pred => "a predicate",
         }
+    }
+
+    /// May the expression call a function (RFC 0023)? Only one the
+    /// annotation check accepts as pure and terminating
+    /// (`crate::annotation_check`).
+    fn allows_calls(self) -> bool {
+        matches!(
+            self,
+            ContractKind::Requires
+                | ContractKind::Ensures
+                | ContractKind::Assert
+                | ContractKind::Invariant
+                | ContractKind::Pred
+        )
     }
 
     /// What the expression may refer to, for diagnostics.
@@ -115,12 +140,37 @@ impl ContractKind {
             ContractKind::Assert | ContractKind::Invariant | ContractKind::Ghost => {
                 "it can use the parameters, locals and ghost variables in scope, and constants"
             }
+            ContractKind::Decreases => {
+                "a loop's measure can use the parameters, locals and ghost variables in \
+                 scope, and constants; a function's, its parameters and constants"
+            }
+            ContractKind::Pred => {
+                "a predicate can use its parameters, constants and calls to pure functions"
+            }
         }
     }
 }
 
-/// Collect `(module path, name)` for every fn inside a `mod`.
-fn collect_module_fns(items: &[Item], path: Option<&str>, out: &mut Vec<(String, String)>) {
+/// The last segment of the name of every `@purity(pure)` function in
+/// `items` (modules included; `pred`s are pure).
+fn collect_pure_fns(items: &[Item], out: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            Item::Fn(f) if matches!(f.purity, Some(crate::ast::PurityLevel::Pure)) => {
+                out.insert(f.name.clone());
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    collect_pure_fns(body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Collect `(module path, name)` for functions and enum variants inside a `mod`.
+fn collect_module_members(items: &[Item], path: Option<&str>, out: &mut Vec<(String, String)>) {
     for item in items {
         match item {
             Item::Mod(m) => {
@@ -129,7 +179,14 @@ fn collect_module_fns(items: &[Item], path: Option<&str>, out: &mut Vec<(String,
                     None => m.name.clone(),
                 };
                 if let Some(body) = &m.body {
-                    collect_module_fns(body, Some(&nested), out);
+                    collect_module_members(body, Some(&nested), out);
+                }
+            }
+            Item::Enum(e) => {
+                if let Some(p) = path {
+                    for v in &e.variants {
+                        out.push((p.to_string(), format!("{}_{}", e.name, v.name)));
+                    }
                 }
             }
             Item::Fn(f) if !f.name.starts_with("__") => {
@@ -151,7 +208,8 @@ impl<'a> Resolver<'a> {
             current_fn_name: None,
             in_contract: None,
             hoisted: 0,
-            module_fns: Vec::new(),
+            pure_fns: HashSet::new(),
+            module_members: Vec::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
             private_externs: HashMap::new(),
@@ -166,7 +224,8 @@ impl<'a> Resolver<'a> {
 
     /// Resolve names in a file
     pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
-        collect_module_fns(&file.items, None, &mut self.module_fns);
+        collect_module_members(&file.items, None, &mut self.module_members);
+        collect_pure_fns(&file.items, &mut self.pure_fns);
 
         // First pass: collect all top-level declarations
         for item in &file.items {
@@ -593,6 +652,59 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    fn member_hint(&self, module: &str, name: &str, scope: usize) -> Option<String> {
+        let members = self.symbols.scope_symbols(scope);
+        let similar = members
+            .iter()
+            .filter(|s| {
+                !s.name.starts_with("__")
+                    && !self.is_private_here(scope, &s.name, &format!("{module}::{}", s.name))
+            })
+            .map(|s| {
+                let distance = if matches!(name, "length" | "size") && s.name == "len" {
+                    0
+                } else {
+                    Self::edit_distance(name, &s.name)
+                };
+                (distance, &s.name)
+            })
+            .filter(|(d, _)| *d <= 3)
+            .min();
+        let mut hints = Vec::new();
+        if let Some((_, candidate)) = similar {
+            hints.push(format!("did you mean `{module}::{candidate}`?"));
+        }
+        if crate::prelude::is_module(module) {
+            hints.push(format!("see `fastc doc {module}`"));
+        }
+        (!hints.is_empty()).then(|| hints.join(" "))
+    }
+
+    fn missing_member(&mut self, decl: &UseDecl, scope: usize, name: &str) {
+        let module = decl.path.join("::");
+        let message = format!("'{name}' not found in module '{module}'");
+        let error = match self.member_hint(&module, name, scope) {
+            Some(hint) => {
+                CompileError::resolve_with_hint(message, decl.span.clone(), self.source, hint)
+            }
+            None => CompileError::resolve(message, decl.span.clone(), self.source),
+        };
+        self.errors.push(error);
+    }
+
+    /// `did you mean `m`?` for an unknown module `name`: the closest
+    /// module at the root, the prelude's included (`utf61` -> `utf16`).
+    fn module_hint(&self, name: &str) -> Option<String> {
+        self.symbols
+            .scope_symbols(0)
+            .iter()
+            .filter(|s| matches!(s.kind, SymbolKind::Module { .. }) && !s.name.starts_with("__"))
+            .map(|s| (Self::edit_distance(name, &s.name), &s.name))
+            .filter(|(d, _)| *d <= 2 && *d < name.len())
+            .min()
+            .map(|(_, m)| format!("did you mean `{m}`? `fastc doc` lists the standard modules"))
+    }
+
     fn resolve_use(&mut self, use_decl: &UseDecl) {
         // Walk the path segments to find the target module scope
         let mut current_scope_id = None;
@@ -623,11 +735,32 @@ impl<'a> Resolver<'a> {
                     }
                 }
                 None => {
-                    self.errors.push(CompileError::resolve(
-                        format!("module '{}' not found", segment),
-                        use_decl.span.clone(),
-                        self.source,
-                    ));
+                    if i == 0 && segment == "std" {
+                        let rest = use_decl.path[1..].join("::");
+                        let path = match &use_decl.items {
+                            UseItems::Single(item) if !rest.is_empty() => format!("{rest}::{item}"),
+                            _ => "io::println".to_string(),
+                        };
+                        self.errors.push(CompileError::resolve_with_hint(
+                            "module 'std' not found",
+                            use_decl.span.clone(),
+                            self.source,
+                            format!(
+                                "fastC has no std:: prefix. Write `use {path};` or call `{path}`"
+                            ),
+                        ));
+                        return;
+                    }
+                    let message = format!("module '{}' not found", segment);
+                    self.errors.push(match self.module_hint(segment) {
+                        Some(hint) => CompileError::resolve_with_hint(
+                            message,
+                            use_decl.span.clone(),
+                            self.source,
+                            hint,
+                        ),
+                        None => CompileError::resolve(message, use_decl.span.clone(), self.source),
+                    });
                     return;
                 }
             }
@@ -649,15 +782,7 @@ impl<'a> Resolver<'a> {
                     }
                     self.import_explicit(imported, target_scope);
                 } else {
-                    self.errors.push(CompileError::resolve(
-                        format!(
-                            "'{}' not found in module '{}'",
-                            name,
-                            use_decl.path.last().unwrap_or(&String::new())
-                        ),
-                        use_decl.span.clone(),
-                        self.source,
-                    ));
+                    self.missing_member(use_decl, target_scope, name);
                 }
             }
             UseItems::Multiple(names) => {
@@ -671,15 +796,7 @@ impl<'a> Resolver<'a> {
                         }
                         self.import_explicit(imported, target_scope);
                     } else {
-                        self.errors.push(CompileError::resolve(
-                            format!(
-                                "'{}' not found in module '{}'",
-                                name,
-                                use_decl.path.last().unwrap_or(&String::new())
-                            ),
-                            use_decl.span.clone(),
-                            self.source,
-                        ));
+                        self.missing_member(use_decl, target_scope, name);
                     }
                 }
             }
@@ -799,26 +916,33 @@ impl<'a> Resolver<'a> {
     /// before and assert over the local, e.g. `@assert(f(x) == 3);` becomes
     /// `let got = f(x);` then `@assert(got == 3);`. `fastc fix` applies it.
     fn hoist_assert_calls(&mut self, cond: &Expr, span: &crate::ast::Span) {
-        fn outer_calls<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        fn outer_calls<'e>(e: &'e Expr, pure: &HashSet<String>, out: &mut Vec<&'e Expr>) {
             match e {
                 Expr::Call { callee, .. } => {
-                    if !matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "old" || name == "len")
-                    {
+                    let keep = match callee.as_ref() {
+                        Expr::Ident { name, .. } => {
+                            name != "old"
+                                && name != "len"
+                                && !pure.contains(name.rsplit("::").next().unwrap_or(name))
+                        }
+                        _ => true,
+                    };
+                    if keep {
                         out.push(e);
                     }
                 }
                 Expr::Binary { lhs, rhs, .. } => {
-                    outer_calls(lhs, out);
-                    outer_calls(rhs, out);
+                    outer_calls(lhs, pure, out);
+                    outer_calls(rhs, pure, out);
                 }
                 Expr::Unary { operand, .. }
                 | Expr::Paren { inner: operand, .. }
-                | Expr::Cast { expr: operand, .. } => outer_calls(operand, out),
+                | Expr::Cast { expr: operand, .. } => outer_calls(operand, pure, out),
                 _ => {}
             }
         }
         let mut calls = Vec::new();
-        outer_calls(cond, &mut calls);
+        outer_calls(cond, &self.pure_fns, &mut calls);
         let src = self.source;
         if calls.is_empty()
             || calls.len() > 3
@@ -943,8 +1067,13 @@ impl<'a> Resolver<'a> {
 
         self.resolve_contracts(fn_decl);
 
-        // Resolve function body
-        self.resolve_block(&fn_decl.body);
+        // A predicate's expression is a specification (RFC 0023).
+        if let Some(value) = fn_decl.pred_body() {
+            self.resolve_spec_expr(value, ContractKind::Pred);
+        } else {
+            // Resolve function body
+            self.resolve_block(&fn_decl.body);
+        }
 
         // Exit function scope
         self.symbols.exit_scope();
@@ -984,6 +1113,15 @@ impl<'a> Resolver<'a> {
                 self.symbols.exit_scope();
             }
         }
+        // A function's `@decreases` (#294) reads its parameters on entry.
+        for clause in fn_decl.decreases.iter().flat_map(|d| d.exprs.iter()) {
+            let kind = ContractKind::Decreases;
+            self.in_contract = Some(kind);
+            if self.check_contract_expr(clause, kind) {
+                self.resolve_expr(clause);
+            }
+            self.in_contract = None;
+        }
     }
 
     /// Report the constructs a contract may not contain. Returns false
@@ -992,7 +1130,40 @@ impl<'a> Resolver<'a> {
     fn check_contract_expr(&mut self, expr: &Expr, kind: ContractKind) -> bool {
         let at = kind.annotation();
         match expr {
-            Expr::Call { callee, span, .. } => {
+            Expr::Call { callee, args, span } => {
+                // A call to a named function (RFC 0023): whether it is
+                // pure and terminating is the annotation check's job.
+                if kind.allows_calls()
+                    && let Expr::Ident { name, .. } = callee.as_ref()
+                    && name != "old"
+                    && name != "len"
+                {
+                    let is_fn = name.contains("::")
+                        || matches!(
+                            self.symbols.lookup(name).map(|s| &s.kind),
+                            Some(SymbolKind::Function { .. })
+                        );
+                    if !is_fn {
+                        let what = match self.symbols.lookup(name).map(|s| &s.kind) {
+                            Some(SymbolKind::Variable) => "a variable",
+                            Some(_) => "not a function",
+                            None => "not defined",
+                        };
+                        self.errors.push(CompileError::resolve_with_hint(
+                            format!("`{name}` in {at} is {what}: only functions can be called"),
+                            span.clone(),
+                            self.source,
+                            "a specification may call a `@purity(pure)` function or a `pred`, \
+                             by name (RFC 0023)",
+                        ));
+                        return false;
+                    }
+                    let mut ok = true;
+                    for a in args {
+                        ok &= self.check_contract_expr(a, kind);
+                    }
+                    return ok;
+                }
                 let (message, hint) = match callee.as_ref() {
                     Expr::Ident { name, .. } if name == "old" => (
                         format!("`old(...)` is not supported in {at} yet"),
@@ -1006,23 +1177,33 @@ impl<'a> Resolver<'a> {
                          `deref(v).len > 0` for a `ref(Vec[T])` (`s.data.len` for a `Str`)"
                             .to_string(),
                     ),
-                    _ if matches!(kind, ContractKind::Assert | ContractKind::Invariant) => (
+                    // A measure is not a specification: no call (RFC 0023
+                    // inlines calls only into contract clauses).
+                    _ if matches!(kind, ContractKind::Decreases) => (
                         format!("function calls are not allowed in {at}"),
                         format!(
                             "bind the call to a local first and use the local: \
-                             `let n = vec::len(addr(v));` then `{at}(i <= n)` (for @assert, \
-                             `fastc fix FILE` does it for you); \
-                             {at} is a side-effect-free expression over locals, parameters, \
-                             fields, `at(...)`, operators and `is_some(x)` / `is_ok(x)`"
+                             `let n = vec::len(addr(v));` then `{at}(n - i)`; {at} is a \
+                             side-effect-free integer expression over locals, parameters, \
+                             fields, `at(...)` and operators"
                         ),
                     ),
-                    _ => (
+                    _ if matches!(kind, ContractKind::Ghost) => (
                         format!("function calls are not allowed in {at}"),
-                        "a contract is checked at runtime, so a call would execute there; \
-                         contracts are side-effect-free expressions over parameters, \
-                         constants, fields, `at(...)`, operators, `is_some(x)` / `is_ok(x)` \
-                         and (in @ensures) `result`. \
-                         Check the condition in the function body instead"
+                        "bind the call to an ordinary local first and use the local; \
+                         a ghost initializer is a side-effect-free expression"
+                            .to_string(),
+                    ),
+                    _ if matches!(kind, ContractKind::Refinement) => (
+                        format!("function calls are not allowed in {at}"),
+                        "a refinement predicate is a side-effect-free expression over `self` \
+                         and constants; state the condition with operators"
+                            .to_string(),
+                    ),
+                    _ => (
+                        format!("only a named function can be called in {at}"),
+                        "a specification may call a `@purity(pure)` function or a `pred` by \
+                         name (RFC 0023), not through a pointer or a field"
                             .to_string(),
                     ),
                 };
@@ -1095,6 +1276,13 @@ impl<'a> Resolver<'a> {
                 let v = self.check_contract_expr(value, kind);
                 self.check_contract_expr(default, kind) && v
             }
+            Expr::IntFn { args, .. } => {
+                let mut ok = true;
+                for a in args {
+                    ok &= self.check_contract_expr(a, kind);
+                }
+                ok
+            }
             Expr::StructLit { fields, .. } => {
                 // Check every field, so each problem is reported.
                 let mut ok = true;
@@ -1108,6 +1296,18 @@ impl<'a> Resolver<'a> {
             Expr::Quant { lo, hi, .. } => {
                 let l = self.check_contract_expr(lo, kind);
                 self.check_contract_expr(hi, kind) && l
+            }
+            Expr::ArrayLit { elems, .. } => {
+                let mut ok = true;
+                for x in elems {
+                    ok &= self.check_contract_expr(x, kind);
+                }
+                ok
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                let b = self.check_contract_expr(base, kind);
+                let l = self.check_contract_expr(lo, kind);
+                self.check_contract_expr(hi, kind) && b && l
             }
             _ => true,
         }
@@ -1284,11 +1484,15 @@ impl<'a> Resolver<'a> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.resolve_expr(cond);
                 for inv in invariants {
                     self.resolve_spec_expr(inv, ContractKind::Invariant);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
+                    self.resolve_spec_expr(inv, ContractKind::Decreases);
                 }
                 self.resolve_block(body);
             }
@@ -1298,6 +1502,7 @@ impl<'a> Resolver<'a> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 // For loop has its own scope for the init variable
@@ -1345,6 +1550,9 @@ impl<'a> Resolver<'a> {
                 // Invariants see the loop variable.
                 for inv in invariants {
                     self.resolve_spec_expr(inv, ContractKind::Invariant);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
+                    self.resolve_spec_expr(inv, ContractKind::Decreases);
                 }
 
                 // Body is nested inside the for scope
@@ -1548,15 +1756,18 @@ impl<'a> Resolver<'a> {
                     self.qualifications.record_expr(expr, canonical);
                 }
             }
-            Expr::FloatFn { op, value, .. } => {
-                if let crate::ast::FloatFn::BitCast(ty) = op {
-                    self.resolve_type(ty);
-                }
-                self.resolve_expr(value);
-            }
+            Expr::FloatFn { value, .. } => self.resolve_expr(value),
             Expr::UnwrapOr { value, default, .. } => {
                 self.resolve_expr(value);
                 self.resolve_expr(default);
+            }
+            Expr::IntFn { op, args, .. } => {
+                if let crate::ast::IntFn::BitCast(ty) = op {
+                    self.resolve_type(ty);
+                }
+                for a in args {
+                    self.resolve_expr(a);
+                }
             }
             Expr::StructLit { name, fields, span } => {
                 // Check that the struct type exists
@@ -1579,6 +1790,19 @@ impl<'a> Resolver<'a> {
             // Lifted by desugar before resolve runs.
             Expr::Closure { .. } => {
                 unreachable!("Closure should have been lifted by desugar before resolve")
+            }
+            Expr::ArrayLit { elems, count, .. } => {
+                for x in elems {
+                    self.resolve_expr(x);
+                }
+                if let Some(n) = count {
+                    self.resolve_const_expr(n);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.resolve_expr(base);
+                self.resolve_expr(lo);
+                self.resolve_expr(hi);
             }
             Expr::Quant {
                 kind,
@@ -1613,7 +1837,8 @@ impl<'a> Resolver<'a> {
                 ContractKind::Requires
                 | ContractKind::Ensures
                 | ContractKind::Assert
-                | ContractKind::Invariant,
+                | ContractKind::Invariant
+                | ContractKind::Pred,
             ) => {}
             Some(other) => {
                 self.errors.push(CompileError::resolve_with_hint(
@@ -1671,7 +1896,8 @@ impl<'a> Resolver<'a> {
             | ConstExpr::FloatLit(_)
             | ConstExpr::BoolLit(_)
             | ConstExpr::CStr(_)
-            | ConstExpr::Bytes(_) => {}
+            | ConstExpr::Bytes(_)
+            | ConstExpr::Embed(_) => {}
 
             ConstExpr::Ident(name) => {
                 // Const expressions can reference other constants
@@ -1712,6 +1938,14 @@ impl<'a> Resolver<'a> {
             ConstExpr::Cast { ty, expr } => {
                 self.resolve_type(ty);
                 self.resolve_const_expr(expr);
+            }
+            ConstExpr::Array { elems, count } => {
+                for x in elems {
+                    self.resolve_const_expr(x);
+                }
+                if let Some(n) = count {
+                    self.resolve_const_expr(n);
+                }
             }
         }
     }
@@ -1791,7 +2025,8 @@ impl<'a> Resolver<'a> {
             | TypeExpr::Rawm(inner)
             | TypeExpr::Own(inner)
             | TypeExpr::Slice(inner)
-            | TypeExpr::Opt(inner) => {
+            | TypeExpr::Opt(inner)
+            | TypeExpr::Untrusted(inner) => {
                 self.resolve_type(inner);
             }
 
@@ -1887,18 +2122,42 @@ impl<'a> Resolver<'a> {
             return;
         }
 
-        // A bare name that exists as a pub fn in a module (most often a
+        // A bare module function or variant (most often a
         // prelude function such as `io::println`) just needs importing.
         let in_modules: Vec<String> = self
-            .module_fns
+            .module_members
             .iter()
             .filter(|(_, f)| f == name)
             .map(|(m, f)| format!("{}::{}", m, f))
             .collect();
-        let hint = if name == "len" {
+        let hint = if name == "NULL" {
+            Some("write `null(raw(T))` for a null pointer to T, or `null(rawm(T))` for a mutable pointer".to_string())
+        } else if let Some((module, item)) = name.rsplit_once("::") {
+            match self.resolve_path(module).map(|(_, s)| s.kind) {
+                Some(SymbolKind::Variable)
+                    if self
+                        .symbols
+                        .lookup_in_scope(0, module)
+                        .is_some_and(|s| matches!(s.kind, SymbolKind::Module { .. })) =>
+                {
+                    Some(format!(
+                        "the local `{module}` shadows the module `{module}`. Rename the local to use `{name}`"
+                    ))
+                }
+                Some(SymbolKind::Module { scope_id }) => self.member_hint(module, item, scope_id),
+                None if !module.contains("::") => self.module_hint(module),
+                _ => None,
+            }
+        } else if name == "len" {
             Some(
                 "a slice's length is the field `s.len`; a `Vec`'s is `vec::len(addr(v))` \
                  (or `v.len`)"
+                    .to_string(),
+            )
+        } else if name == "result" {
+            Some(
+                "`result` names the return value only inside `@ensures(...)`; in the body, \
+                 `return` the value"
                     .to_string(),
             )
         } else if name == "assert" {
@@ -1934,9 +2193,18 @@ impl<'a> Resolver<'a> {
                     .to_string(),
             )
         } else {
-            // Try to find a similar name to suggest
+            // Try to find a similar name to suggest, then a similar
+            // module function or variant (`pritnln` -> `io::println`).
             self.find_similar_name(name)
                 .map(|similar| format!("did you mean '{}'?", similar))
+                .or_else(|| {
+                    self.module_members
+                        .iter()
+                        .map(|(m, f)| (Self::edit_distance(name, f), m, f))
+                        .filter(|(d, _, _)| *d <= 2 && *d < name.len())
+                        .min()
+                        .map(|(_, m, f)| format!("did you mean `{m}::{f}`?"))
+                })
         };
 
         if let Some(hint) = hint {
@@ -1985,7 +2253,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// Calculate Levenshtein edit distance between two strings
-    fn edit_distance(a: &str, b: &str) -> usize {
+    pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
         let a_len = a.len();
         let b_len = b.len();
 

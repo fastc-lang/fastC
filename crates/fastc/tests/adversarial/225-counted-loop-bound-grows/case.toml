@@ -1,0 +1,9 @@
+attack = "Grow the bound inside the loop as fast as the counter, so the gap never shrinks, and hope `i < n` with `i = i + 1` is read as a counted loop."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+termination = [{ function = "chase", status = "not_proven" }]

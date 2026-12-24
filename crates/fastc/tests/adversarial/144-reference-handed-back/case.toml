@@ -1,0 +1,9 @@
+attack = "Lend a reference to a callee that returns it, then write through the returned reference."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#271"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

@@ -1,0 +1,13 @@
+// `become` is still a call: the callee's @requires must hold for its
+// arguments. Counting down from 1 reaches n == 0 at the tail call.
+@requires(n > 0)
+fn down(n: u32) -> u32 {
+    if (n == 1) {
+        return 1;
+    }
+    become down(n - 2);
+}
+
+fn main() -> i32 {
+    return cast(i32, down(3));
+}

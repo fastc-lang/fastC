@@ -7,7 +7,9 @@
 
 // Read a small table and write it back out with `;` as the delimiter.
 fn main() -> i32 {
-    let text: Str = str::from_cstr(cstr("item,qty\r\nbolts,12\r\n\"nuts, hex\",30\r\n\"say \"\"hi\"\"\",5\r\n"));
+    let text: Str = str::from_cstr(
+        cstr("item,qty\r\nbolts,12\r\n\"nuts, hex\",30\r\n\"say \"\"hi\"\"\",5\r\n"),
+    );
     let r: CsvReader = csv::reader(addr(text), cast(u8, 44));
     let out: Str = str::make();
     let rows: i32 = 0;

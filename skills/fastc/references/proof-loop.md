@@ -41,11 +41,13 @@ every goal and safety check proven; `@panics(never)` = no trap on inputs
 meeting `@requires`; an entailed `@example` is pinned down by the spec.
 Name the `assumptions` ("V3 passes, assuming `getpid` (extern)"), never
 add one to pass. A proof says the code meets the contract, not that the
-contract is right ([outcomes.md](outcomes.md)).
+contract is right.
 If `fastc assumptions --baseline FILE` fails in CI, report the new
-assumption; refreshing it is the user's call. Worked examples below; JSON fields:
-[obligations-json.md](obligations-json.md).
+assumption. The user decides whether to refresh it.
 <!-- /guide -->
+
+For the worked examples below, see [proof outcomes](outcomes.md) and
+[JSON fields](obligations-json.md).
 
 
 <!-- expect-prove: disproved -->

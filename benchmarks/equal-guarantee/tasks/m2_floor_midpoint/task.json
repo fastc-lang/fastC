@@ -1,0 +1,29 @@
+{
+  "id": "m2_floor_midpoint",
+  "base": "h5_divmod",
+  "set": "maint",
+  "change": "Change request: `midpoint` must now return floor((a + b) / 2) computed exactly (midpoint(-3, 0) = -2, midpoint(-1, 0) = -1); the current code rounds toward zero, which the old contract allowed. The new contract of `midpoint` is already in the code; the implementation and its proofs are not updated yet. `floor_div` and `floor_mod` are unchanged.",
+  "functions": {
+    "fastc": [
+      "floor_div",
+      "floor_mod",
+      "midpoint"
+    ],
+    "c": [
+      "floor_div",
+      "floor_mod",
+      "midpoint"
+    ],
+    "rust": [
+      "floor_div",
+      "floor_mod",
+      "midpoint"
+    ],
+    "dafny": [
+      "FloorDiv",
+      "FloorMod",
+      "Midpoint"
+    ]
+  },
+  "kani_bound": "all inputs (no bound)"
+}

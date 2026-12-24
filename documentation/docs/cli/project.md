@@ -21,7 +21,18 @@ cd my_project
 fastc spec check
 ```
 
-With `--parallel-agents` (since 1.6 (unreleased)), `AGENTS.md` also gets a
+Since 1.6, `--template parser`, `--template out-param` or
+`--template state-machine` starts `src/main.fc` from a program in that
+shape that passes `fastc verify --level V3` as written, with tests: a
+parser over `ref(Vec[u8])` with a cursor (reads through a helper that
+returns -1 past the end, counters bounded by what was consumed), a
+function writing to an `mref(Vec)` out-parameter, and a state struct
+whose transition function is over integers. `--print` prints the
+program instead of creating a project (`fastc new --print --template
+parser`); `--build make|cmake|meson` picks the build system with them.
+The same programs are in `examples/templates/`.
+
+With `--parallel-agents` (since 1.6), `AGENTS.md` also gets a
 section for several agents working at once: one agentvfs fork or git
 worktree per task, checkpoints and roll back instead of weakening, the
 shared proof cache, and [grite](https://github.com/tokenshore/grite) for
@@ -34,7 +45,7 @@ keeps the file as it is. `fastc new` runs no other tool. See
 fastc new my_project --specs --parallel-agents
 ```
 
-For coding agents (since 1.6 (unreleased)), `fastc new` also writes `CLAUDE.md` and
+For coding agents (since 1.6), `fastc new` also writes `CLAUDE.md` and
 installs the fastC skill in `.claude/skills/fastc` and
 `.agents/skills/fastc`; `--no-agent-files` skips them, and
 `--claude-permissions` adds a `.claude/settings.json` that lets Claude
@@ -133,11 +144,11 @@ link_libs = ["pthread", "ssl"]
 default = "V2"          # level for `fastc build`
 release = "V2"          # level for `fastc build --release` ("V3" to require proofs)
 allow_unknown = false   # at V3, accept `unknown` obligations (check stays in)
-allow_runtime_checks = false # at V3, accept unproven safety checks (since 1.6 (unreleased))
+allow_runtime_checks = false # at V3, accept unproven safety checks (since 1.6)
 prove_rlimit = 10000000 # Z3 resource limit per query: decides proofs, deterministically
 prove_rlimit_max = 160000000 # ceiling of adaptive effort (since 1.6; default 16 x prove_rlimit)
 prove_timeout_ms = 60000 # wall-clock safety net per query (machine load)
-solver = "z3"           # since 1.6 (unreleased): "z3", "cvc5", "portfolio" or "cross-check"
+solver = "z3"           # since 1.6: "z3", "cvc5", "portfolio" or "cross-check"
 
 [specs]
 weakened = "deny"       # unapproved weakened/removed spec, or no specs.lock: "deny" or "warn"
@@ -156,7 +167,7 @@ mylib = { git = "https://github.com/user/mylib", tag = "v1.0.0" }
 utils = { git = "https://github.com/user/utils", branch = "main" }
 
 # Git dependency with specific commit
-core = { git = "https://github.com/user/core", rev = "abc123" }
+core = { git = "https://github.com/user/core", rev = "0123456789abcdef0123456789abcdef01234567" }
 
 # Local path dependency
 local = { path = "../local_lib" }
@@ -188,7 +199,7 @@ Sets the [verification level](prove.md#verification-levels) for project builds. 
 | `default` | Level for `fastc build` and `fastc run`: `"V0"`, `"V1"`, `"V2"` or `"V3"` | `"V2"` |
 | `release` | Level for `fastc build --release` and `fastc run --release` | `"V2"` |
 | `allow_unknown` | At V3, let an obligation the solver gave up on (`unknown`) pass. Its runtime check stays in | `false` |
-| `allow_runtime_checks` | Since 1.6 (unreleased) ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md)). At V3, let unproven safety checks (overflow, division, shift, bounds), unproven calls into the standard library and functions whose C keeps a trap pass, with their runtime checks: the 1.5 rule. The verdict lists each under `runtime_checks_allowed` | `false` |
+| `allow_runtime_checks` | Since 1.6 ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md)). At V3, let unproven safety checks (overflow, division, shift, bounds), unproven calls into the standard library and functions whose C keeps a trap pass, with their runtime checks: the 1.5 rule. The verdict lists each under `runtime_checks_allowed` | `false` |
 
 `fastc build --level <LEVEL>` overrides both `default` and `release` for one build. Set `release = "V3"` to make release builds fail on any `@ensures` or call-site obligation that is not proven. Path-sensitive verification (#20) already models branches in loop-free functions. V3 remains opt-in for 1.x builds. Unknown keys and invalid levels are rejected:
 
@@ -213,11 +224,15 @@ invalid verification level "V9": expected one of "V0", "V1", "V2", "V3"
 
 `"deny"` fails the build; `"warn"` prints a warning. A lock entry edited by hand always fails.
 
-**These settings are approved with the specs** (since 1.5, [#214](https://github.com/fastc-lang/fastC/issues/214)). In a project with `specs/` or a `specs.lock`, the gate's own settings, which are the `[specs]` table above, `[verification]` `default`, `release`, `allow_unknown` and (since 1.6, unreleased) `solver` and `prove_rlimit_max`, and `[lints] misleading_contracts`, are recorded in `specs.lock` when a person runs `fastc spec approve`. A setting that differs from the approved one (or, with no record, from the defaults) fails `fastc build`, `fastc run` and `fastc spec check` until it is approved, whichever way it changed; `fastc spec check --since` flags any change to them. The solver budget (`prove_rlimit`, `prove_timeout_ms`) is not part of it. See [fastc spec](spec.md#the-gate-settings).
+**These settings are approved with the specs** (since 1.5, [#214](https://github.com/fastc-lang/fastC/issues/214)). In a project with `specs/` or a `specs.lock`, the gate's own settings, which are the `[specs]` table above, `[verification]` `default`, `release`, `allow_unknown` and (since 1.6) `solver` and `prove_rlimit_max`, and `[lints] misleading_contracts`, are recorded in `specs.lock` when a person runs `fastc spec approve`. A setting that differs from the approved one (or, with no record, from the defaults) fails `fastc build`, `fastc run` and `fastc spec check` until it is approved, whichever way it changed; `fastc spec check --since` flags any change to them. The solver budget (`prove_rlimit`, `prove_timeout_ms`) is not part of it. See [fastc spec](spec.md#the-gate-settings).
 
 ### Dependencies Section
 
-Specify dependencies with their source:
+Since 1.6, Git dependencies need a full commit `rev` or
+`sha256` in the manifest, or a matching pin in `fastc.lock`. For the tag
+and branch examples below, run [`fastc lock`](lock.md) before building.
+[`fastc add`](add.md) records pins when adding a dependency. Local path
+dependencies need no pin.
 
 ```toml
 [dependencies]
@@ -228,7 +243,7 @@ dep1 = { git = "https://...", tag = "v1.0.0" }
 dep2 = { git = "https://...", branch = "main" }
 
 # Commit (for exact reproducibility)
-dep3 = { git = "https://...", rev = "abc123def456" }
+dep3 = { git = "https://...", rev = "0123456789abcdef0123456789abcdef01234567" }
 
 # Local path (for development)
 dep4 = { path = "../sibling_project" }
@@ -245,13 +260,13 @@ dep4 = { path = "../sibling_project" }
 name = "mylib"
 version = "1.0.0"
 source = "git+https://github.com/user/mylib?tag=v1.0.0"
-resolved = "abc123def456789"
+resolved = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 [[package]]
 name = "utils"
 version = "0.5.0"
 source = "git+https://github.com/user/utils?branch=main"
-resolved = "xyz789abc123"
+resolved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 ```
 
 **Commit this file** for reproducible builds.
@@ -264,7 +279,7 @@ alone does not compile, because `utils::helper` lives in the other file.
 
 ### src/main.fc
 
-<!-- doc-test: expect-error "undefined name 'utils::helper'" -->
+<!-- doc-test: expect-error "module 'utils' not found" -->
 ```fastc
 mod utils;        // Loads src/utils.fc (or src/utils/mod.fc)
 
@@ -283,7 +298,7 @@ pub fn helper() -> i32 {
 
 ### Module Resolution
 
-For `mod foo;`, FastC looks for:
+For `mod foo;`, fastC checks beside the source file even without a manifest. For `src/main.fc` it looks for both paths.
 
 1. `src/foo.fc` - Single file module
 2. `src/foo/mod.fc` - Directory module

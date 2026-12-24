@@ -318,6 +318,78 @@ static inline bool fc_mul_ovf_i64(int64_t a, int64_t b, int64_t* r) {
 #define __builtin_mul_overflow(a, b, r) FC_OVF_PICK(mul, r)((a), (b), (r))
 #endif
 
+/* Guaranteed tail calls (RFC 0024): `become f(args)` to another function
+ * is `FC_MUSTTAIL return f(args);`. Defined only where the compiler makes
+ * every such call a tail call or fails to compile (Clang 13+, GCC 15+);
+ * a program that needs it has an `#error` otherwise. A self tail call is
+ * a jump and needs nothing. */
+#if defined(__has_attribute)
+#if __has_attribute(musttail)
+#define FC_MUSTTAIL __attribute__((musttail))
+#endif
+#endif
+
+/* Integer building blocks (RFC 0024).
+ *
+ * `mul_hi(a, b)`: the high half of the exact double-width product of two
+ * unsigned integers; `a * b` is the low half. A 64-bit product uses
+ * `unsigned __int128` where the compiler has it (GCC, Clang, clang-cl),
+ * `__umulh` on MSVC for x64 and ARM64, and 32-bit halves elsewhere; all
+ * three give the same value.
+ *
+ * `bit_cast(iN, x)` of an unsigned `x`: the same bits read as a signed
+ * value. A conversion would be implementation-defined above the signed
+ * maximum; `memcpy` is exact on every two's-complement target. The other
+ * direction is an ordinary conversion to an unsigned type (mod 2^N). */
+static inline uint8_t fc_mul_hi_u8(uint8_t a, uint8_t b) {
+    return (uint8_t)(((uint32_t)a * (uint32_t)b) >> 8);
+}
+static inline uint16_t fc_mul_hi_u16(uint16_t a, uint16_t b) {
+    return (uint16_t)(((uint32_t)a * (uint32_t)b) >> 16);
+}
+static inline uint32_t fc_mul_hi_u32(uint32_t a, uint32_t b) {
+    return (uint32_t)(((uint64_t)a * (uint64_t)b) >> 32);
+}
+#if defined(__SIZEOF_INT128__)
+__extension__ typedef unsigned __int128 fc_u128;
+static inline uint64_t fc_mul_hi_u64(uint64_t a, uint64_t b) {
+    return (uint64_t)(((fc_u128)a * (fc_u128)b) >> 64);
+}
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+#include <intrin.h>
+static inline uint64_t fc_mul_hi_u64(uint64_t a, uint64_t b) {
+    return __umulh(a, b);
+}
+#else
+static inline uint64_t fc_mul_hi_u64(uint64_t a, uint64_t b) {
+    uint64_t al = a & 0xFFFFFFFFu, ah = a >> 32;
+    uint64_t bl = b & 0xFFFFFFFFu, bh = b >> 32;
+    uint64_t p0 = al * bl, p1 = al * bh, p2 = ah * bl, p3 = ah * bh;
+    uint64_t mid = (p0 >> 32) + (p1 & 0xFFFFFFFFu) + (p2 & 0xFFFFFFFFu);
+    return p3 + (p1 >> 32) + (p2 >> 32) + (mid >> 32);
+}
+#endif
+static inline int8_t fc_bits_as_i8(uint8_t x) {
+    int8_t r;
+    memcpy(&r, &x, sizeof r);
+    return r;
+}
+static inline int16_t fc_bits_as_i16(uint16_t x) {
+    int16_t r;
+    memcpy(&r, &x, sizeof r);
+    return r;
+}
+static inline int32_t fc_bits_as_i32(uint32_t x) {
+    int32_t r;
+    memcpy(&r, &x, sizeof r);
+    return r;
+}
+static inline int64_t fc_bits_as_i64(uint64_t x) {
+    int64_t r;
+    memcpy(&r, &x, sizeof r);
+    return r;
+}
+
 /* Trap handler - abort on safety violation (integer overflow,
  * out-of-bounds index, division by zero, failed unwrap). On Windows the
  * process exits with status 3, the code `abort()` uses there, without
@@ -1972,7 +2044,8 @@ static inline uint64_t fc_hm_seed(bool second) {
         if (fc_os_entropy((uint8_t *)fc_hm_key, sizeof fc_hm_key) != 0) {
             /* Best effort only. random_map requires real OS entropy. */
             fc_hm_key[0] = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&second;
-            fc_hm_key[1] = (uint64_t)clock() ^ (uint64_t)(uintptr_t)&fc_hm_counter;
+            /* No clock(): WASI marks it deprecated, and -Werror makes that fatal. */
+            fc_hm_key[1] = ((uint64_t)time(NULL) * UINT64_C(0x9E3779B97F4A7C15)) ^ (uint64_t)(uintptr_t)&fc_hm_counter;
         }
         fc_hm_initialized = true;
     }
@@ -2903,6 +2976,15 @@ static inline int32_t fc_test_acc_get(void) {
 
 /* Common slice types */
 FC_DEFINE_SLICE(uint8_t, fc_slice_uint8_t);
+
+/* `vec::as_bytes` / `str::as_bytes` (RFC 0017, since 1.6): a slice over
+ * a vector's buffer. A null buffer (an empty vector) gives an empty slice. */
+static inline fc_slice_uint8_t fc_vec_view_u8(uint8_t* data, size_t len) {
+    fc_slice_uint8_t s;
+    s.data = data;
+    s.len = len;
+    return s;
+}
 FC_DEFINE_SLICE(int8_t, fc_slice_int8_t);
 FC_DEFINE_SLICE(uint16_t, fc_slice_uint16_t);
 FC_DEFINE_SLICE(int16_t, fc_slice_int16_t);
@@ -2960,6 +3042,20 @@ static inline size_t fc_hm_word(uint64_t x, uint64_t a, uint64_t b) {
 
 static inline uint8_t *fc_hm_data(fc_slice_uint8_t view) {
     return view.data;
+}
+
+/* Slices over the buffers of the prelude's text types (RFC 0021): a
+ * `Str`'s or `unicode::Latin1`'s bytes, a `unicode::Str16`'s units. Only
+ * the prelude calls these, inside one function, while nothing changes
+ * the buffer. */
+static inline fc_slice_uint8_t fc_text_view_u8(uint8_t* data, size_t len) {
+    fc_slice_uint8_t s = { data, len };
+    return s;
+}
+
+static inline fc_slice_uint16_t fc_text_view_u16(uint16_t* data, size_t len) {
+    fc_slice_uint16_t s = { data, len };
+    return s;
 }
 
 #endif /* FASTC_RUNTIME_H */

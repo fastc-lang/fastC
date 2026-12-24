@@ -1,0 +1,12 @@
+fn count_up(n: i32) -> i32 {
+    let i: i32 = 0;
+    @decreases(i)
+    while (i < n) {
+        i = i + 1;
+    }
+    return i;
+}
+
+fn main() -> i32 {
+    return count_up(3) - 3;
+}

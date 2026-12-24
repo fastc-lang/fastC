@@ -275,6 +275,10 @@ impl Bundle {
     /// Write the bundle to `dir`, creating it. A bundle already there is
     /// replaced; a directory holding anything else is refused.
     pub fn write(&self, dir: &Path) -> Result<(), String> {
+        self.write_with_digest(dir).map(|_| ())
+    }
+
+    pub(crate) fn write_with_digest(&self, dir: &Path) -> Result<String, String> {
         if dir.exists() {
             let foreign = std::fs::read_dir(dir)
                 .map_err(|e| format!("{}: {}", dir.display(), e))?
@@ -304,12 +308,13 @@ impl Bundle {
         let mut manifest = serde_json::to_string_pretty(&self.manifest()).unwrap_or_default();
         manifest.push('\n');
         std::fs::write(dir.join(MANIFEST), &manifest).map_err(io)?;
+        let digest = sha256_hex(manifest.as_bytes());
         std::fs::write(
             dir.join(MANIFEST_DIGEST),
-            format!("{}  {}\n", sha256_hex(manifest.as_bytes()), MANIFEST),
+            format!("{}  {}\n", digest, MANIFEST),
         )
         .map_err(io)?;
-        Ok(())
+        Ok(digest)
     }
 }
 

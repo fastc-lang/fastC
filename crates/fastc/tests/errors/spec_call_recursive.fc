@@ -1,0 +1,17 @@
+// RFC 0023: a contract may call only a function that always returns.
+@purity(pure)
+fn even(n: u32) -> bool {
+    if (n == 0) {
+        return true;
+    }
+    return !even(n - 1);
+}
+
+@requires(even(n))
+fn half(n: u32) -> u32 {
+    return n / 2;
+}
+
+fn main() -> i32 {
+    return cast(i32, half(4)) - 2;
+}

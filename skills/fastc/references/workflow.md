@@ -94,8 +94,10 @@ spec fn clamp(x: i32, lo: i32, hi: i32) -> i32;
 fn clamp(x: i32, lo: i32, hi: i32) -> i32 { ... }
 ```
 
-The spec's contracts become the function's; do not copy them. You may add
-`@ensures`, never a `@requires` the spec does not already have. Then run
+The spec's contracts become the function's; do not copy them. A spec file's
+`const`s and `pred`s (since 1.6) are expanded into those contracts, so the
+implementation never names them. You may add `@ensures`, never a `@requires`
+the spec does not already have. Then run
 `fastc spec check` (MCP: `spec_check`): every spec implemented, met, and
 approved in `specs.lock`.
 
@@ -112,6 +114,9 @@ approved in `specs.lock`.
   `allow_runtime_checks`) or `[lints]` to get a green build.
 - If you cannot meet a spec, or it looks wrong, stop and tell the user which
   clause, why, and what you would change. Let them change and approve it.
+- Spec types (since 1.6) include `Vec[T]`, `Str` and opaque types
+  (`type Store;`): implement those with one struct of your own, the same in
+  every implementation, at the same positions.
 - A spec's `@example`s and `@panics(never)` apply to your implementation
   too. `fastc spec check` with `--run-examples` runs each implementation on the
   examples. Propose new examples to the user; never write them yourself.
@@ -165,3 +170,15 @@ writing it.
 
 Z3 must be on `PATH` for the SMT tier. Without it `fastc prove` warns and
 only the syntactic tier runs, so most `@ensures` stay `runtime`.
+
+## Embedded data tables
+
+A table of binary data (Unicode properties, a suffix list) is a constant
+`const T: slice(u16) = embed("name");` whose file `fastc.toml` declares
+under `[embed]` (`name = "data/name.bin"`). Elements are fixed-width
+integers or structs of them, little-endian, no padding; `T.len` is known
+to the verifier, so guard each index with `i < T.len` (or a `@requires`)
+and it is proven. The table is read-only. Its hash is in `fastc.lock`: if
+a build fails with "embedded data ... changed", the file differs from the
+reviewed one. Report it; never run `fastc lock --force` or edit
+`fastc.lock` or `fastc.toml` yourself to get a pass.

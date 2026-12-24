@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "dereference of raw pointer requires unsafe block", span: 34..42, src: "fn f(p: raw(i32)) -> i32 { return deref(p); }", hint: Some("after checking the pointer is valid, wrap the statement containing `deref(p)` in `unsafe { ... }`"), file: None }

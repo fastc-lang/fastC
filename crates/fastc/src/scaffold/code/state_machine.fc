@@ -1,0 +1,138 @@
+// A state machine over a struct (`fastc new --template state-machine`).
+//
+// The shape that proves at V3 with no runtime check left:
+// - the state lives in a struct passed as `mref(Session)`; contract
+//   clauses can't read struct fields yet, so the state's invariant
+//   (`payload <= limit`) is not trusted from a @requires:
+//   each function reads the fields into locals and checks it, which is
+//   cheap and never traps;
+// - arithmetic happens on those locals, after the guard that rules out
+//   overflow (`size > (limit - used)`), and the fields are written back;
+// - what callers may rely on is stated on the integer result (@ensures).
+// Keep that shape when you add states or events; run `fastc verify`.
+
+// Session states.
+const IDLE: i32 = 0;
+const OPEN: i32 = 1;
+const CLOSED: i32 = 2;
+
+// Events.
+const EV_OPEN: i32 = 1;
+const EV_DATA: i32 = 2;
+const EV_CLOSE: i32 = 3;
+
+struct Session {
+    state: i32,
+    payload: u64,
+    limit: u64,
+}
+
+// A new session that accepts up to `limit` payload bytes.
+fn session_new(limit: u64) -> Session {
+    return Session { state: IDLE, payload: 0, limit: limit };
+}
+
+// The transition function, over integers so its contract can say
+// everything: the next state for `event` in `state`, or -1 when the event
+// is not allowed there.
+@requires((state >= IDLE) && (state <= CLOSED))
+@ensures((result >= -1) && (result <= CLOSED))
+@ensures((result != CLOSED) || (event == EV_CLOSE))
+fn next_state(state: i32, event: i32) -> i32 {
+    if (state == IDLE) && (event == EV_OPEN) {
+        return OPEN;
+    }
+    if (state == OPEN) && (event == EV_DATA) {
+        return OPEN;
+    }
+    if (state == OPEN) && (event == EV_CLOSE) {
+        return CLOSED;
+    }
+    return -1;
+}
+
+// Feed one event (`size` payload bytes for EV_DATA) to the session.
+// Returns the new state, or -1 for an event the current state does not
+// allow or a payload over the limit (the session is then unchanged).
+fn on_event(s: mref(Session), event: i32, size: u64) -> i32 {
+    let state: i32 = deref(s).state;
+    let used: u64 = deref(s).payload;
+    let limit: u64 = deref(s).limit;
+    // The session's invariant, checked rather than assumed.
+    if (state < IDLE) || (state > CLOSED) || (used > limit) {
+        return -1;
+    }
+    let next: i32 = next_state(state, event);
+    if next < 0 {
+        return -1;
+    }
+    if event == EV_DATA {
+        if size > (limit - used) {
+            return -1;
+        }
+        deref(s).payload = used + size;
+    }
+    deref(s).state = next;
+    return next;
+}
+
+// The value at `i`, or `missing` past the end. It takes no `mref`, so the
+// length of `values` is known here and the read is proven in bounds.
+fn value_or(values: ref(Vec[u64]), i: usize, missing: u64) -> u64 {
+    if i < vec::len(values) {
+        return vec::get(values, i);
+    }
+    return missing;
+}
+
+// Run (event, size) pairs from `events`; returns how many were accepted
+// before the first rejected one.
+@ensures(result >= 0)
+fn run_events(s: mref(Session), events: ref(Vec[u64])) -> i64 {
+    let n: usize = vec::len(events);
+    let i: usize = 0;
+    let accepted: usize = 0;
+    @invariant(i <= n)
+    @invariant(accepted <= i)
+    while (i + 1) < n {
+        let ev: u64 = value_or(events, i, 0);
+        let size: u64 = value_or(events, i + 1, 0);
+        if (ev < 1) || (ev > 3) {
+            return cast(i64, accepted);
+        }
+        if on_event(s, cast(i32, ev), size) < 0 {
+            return cast(i64, accepted);
+        }
+        accepted += 1;
+        i += 2;
+    }
+    return cast(i64, accepted);
+}
+
+test "open, data, close" {
+    let s: Session = session_new(10);
+    let a: i32 = on_event(addrm(s), EV_OPEN, 0);
+    let b: i32 = on_event(addrm(s), EV_DATA, 4);
+    let c: i32 = on_event(addrm(s), EV_CLOSE, 0);
+    @assert(((a == OPEN) && (b == OPEN)) && (c == CLOSED));
+}
+
+test "over the limit is rejected" {
+    let s: Session = session_new(3);
+    let a: i32 = on_event(addrm(s), EV_OPEN, 0);
+    let b: i32 = on_event(addrm(s), EV_DATA, 4);
+    @assert((a == OPEN) && (b == -1));
+}
+
+fn main() -> i32 {
+    let s: Session = session_new(8);
+    let events: Vec[u64] = vec::new(cast(u64, 0));
+    vec::push(addrm(events), 1);
+    vec::push(addrm(events), 0);
+    vec::push(addrm(events), 2);
+    vec::push(addrm(events), 5);
+    if run_events(addrm(s), addr(events)) != 2 {
+        return 1;
+    }
+    return 0;
+}

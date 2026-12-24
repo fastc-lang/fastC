@@ -45,6 +45,11 @@ impl Parser<'_> {
             false
         };
 
+        if attrs.annotations.iter().any(|a| a.starts_with("stack("))
+            && !matches!(self.current(), Token::Fn | Token::Unsafe)
+        {
+            return Err(self.error("@stack requires a function"));
+        }
         let item = match self.current() {
             Token::Fn => {
                 let mut f = self.parse_fn_decl(false)?;
@@ -72,11 +77,43 @@ impl Parser<'_> {
             Token::Mod => Item::Mod(self.parse_mod_decl(is_pub)?),
             Token::Impl => Item::Impl(self.parse_impl_block()?),
             Token::Trait => Item::Trait(self.parse_trait_decl()?),
+            Token::Ident(word)
+                if word == "pred"
+                    && matches!(self.peek_at(2), Token::LParen)
+                    && !matches!(self.peek_at(1), Token::Ident(_)) =>
+            {
+                let at = self.current_span();
+                return Err(CompileError::parse_with_hint(
+                    format!(
+                        "`{}` can't name a predicate: it is a keyword",
+                        self.peek_at(1)
+                    ),
+                    at,
+                    self.source,
+                    "give the predicate a name of its own, such as `is_valid`",
+                ));
+            }
+            // `pred` is a contextual keyword (RFC 0023): `pred name(` at
+            // item position, so `pred` stays usable as a name elsewhere.
+            Token::Ident(word) if word == "pred" && self.at_pred() => {
+                if !attrs.is_empty() {
+                    return Err(CompileError::parse_with_hint(
+                        "a predicate takes no annotations",
+                        self.current_span(),
+                        self.source,
+                        "`pred name(args) = e;` is pure and checked like a contract clause; \
+                         write a `@purity(pure) fn` for anything that needs annotations",
+                    ));
+                }
+                let mut f = self.parse_pred()?;
+                f.is_pub = is_pub;
+                Item::Fn(f)
+            }
             // `type` is a contextual keyword: `type Name = ...;` at item
             // position, so `type` stays usable as a name elsewhere.
             Token::Ident(word)
                 if word == "type"
-                    && matches!(self.peek_at(1), Token::Ident(_))
+                    && matches!(self.peek_at(1), Token::Ident(_) | Token::Untrusted)
                     && matches!(self.peek_at(2), Token::Eq) =>
             {
                 Item::TypeAlias(self.parse_type_alias()?)
@@ -154,10 +191,25 @@ impl Parser<'_> {
             // `Token::Fn` rejected impl methods that had contracts on
             // them and forced users to declare every method's
             // precondition externally.
+            // `///` lines document the method (since 1.6, RFC 0022).
+            let docs = if is_unsafe {
+                Vec::new()
+            } else {
+                self.collect_doc_comments()
+            };
+            self.dangling_docs(&docs, "method")?;
+            let is_unsafe = if !docs.is_empty() && self.check(&Token::Unsafe) {
+                self.advance();
+                true
+            } else {
+                is_unsafe
+            };
             if !is_impl_method_start(self.current()) {
                 return Err(self.error("expected 'fn' (or contract annotation) inside impl block"));
             }
-            methods.push(self.parse_fn_decl(is_unsafe)?);
+            let mut method = self.parse_fn_decl(is_unsafe)?;
+            method.doc_comments = docs;
+            methods.push(method);
         }
 
         self.consume(&Token::RBrace, "expected '}' to close impl block")?;
@@ -181,6 +233,9 @@ impl Parser<'_> {
 
         let mut methods = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
+            // `///` lines document the method (since 1.6, RFC 0022).
+            let docs = self.collect_doc_comments();
+            self.dangling_docs(&docs, "method")?;
             let is_unsafe = if self.check(&Token::Unsafe) {
                 self.advance();
                 true
@@ -190,7 +245,9 @@ impl Parser<'_> {
             if !self.check(&Token::Fn) {
                 return Err(self.error("expected 'fn' inside trait declaration"));
             }
-            methods.push(self.parse_fn_proto(is_unsafe, false)?);
+            let mut proto = self.parse_fn_proto(is_unsafe, false)?;
+            proto.doc_comments = docs;
+            methods.push(proto);
         }
 
         self.consume(&Token::RBrace, "expected '}' to close trait declaration")?;
@@ -252,6 +309,77 @@ impl Parser<'_> {
         Ok(repr)
     }
 
+    /// At `pred name(` (RFC 0023)?
+    pub(super) fn at_pred(&self) -> bool {
+        matches!(self.current(), Token::Ident(w) if w == "pred")
+            && matches!(self.peek_at(1), Token::Ident(_))
+            && matches!(self.peek_at(2), Token::LParen | Token::LBracket)
+    }
+
+    /// Parse a named predicate, `pred name(params) = e;` (RFC 0023): a
+    /// `@purity(pure)` function returning `bool` whose body is `return e;`,
+    /// marked with [`crate::ast::PRED_ANNOTATION`].
+    pub(super) fn parse_pred(&mut self) -> Result<FnDecl, CompileError> {
+        let start = self.current_span().start;
+        self.advance(); // `pred`
+        let name = self.expect_ident()?;
+        if self.check(&Token::LBracket) {
+            return Err(CompileError::parse_with_hint(
+                "a predicate cannot be generic",
+                self.current_span(),
+                self.source,
+                "write one predicate per concrete type",
+            ));
+        }
+        self.consume(&Token::LParen, "expected '('")?;
+        let params = self.parse_param_list()?;
+        self.consume(&Token::RParen, "expected ')'")?;
+        if self.check(&Token::Arrow) || self.check(&Token::LBrace) {
+            return Err(CompileError::parse_with_hint(
+                "a predicate has no return type and no body",
+                self.current_span(),
+                self.source,
+                "write `pred name(x: T) = <bool expression>;`; a predicate is always a bool",
+            ));
+        }
+        self.consume(
+            &Token::Eq,
+            "expected '=' after the parameters of a predicate",
+        )?;
+        let value = self.parse_expr()?;
+        self.consume(&Token::Semi, "expected ';' after a predicate")?;
+        let end = self.previous_span().end;
+        let vspan = value.span();
+        Ok(FnDecl {
+            is_pub: false,
+            is_unsafe: false,
+            name,
+            generics: Vec::new(),
+            params,
+            return_type: crate::ast::TypeExpr::Primitive(crate::ast::PrimitiveType::Bool),
+            body: crate::ast::Block {
+                stmts: vec![Self::return_stmt(Some(value), vspan.start, vspan.end)?],
+                span: vspan,
+            },
+            span: start..end,
+            doc_comments: Vec::new(),
+            annotations: vec![crate::ast::PRED_ANNOTATION.to_string()],
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            mem: None,
+            panics: None,
+            purity: Some(PurityLevel::Pure),
+            complexity: None,
+            is_test: false,
+            test_name: None,
+            test_domains: Vec::new(),
+            verify: None,
+            implements: None,
+            examples: Vec::new(),
+            decreases: None,
+        })
+    }
+
     /// Parse function declaration
     fn parse_fn_decl(&mut self, is_unsafe: bool) -> Result<FnDecl, CompileError> {
         let start = self.current_span().start;
@@ -308,6 +436,7 @@ impl Parser<'_> {
             verify: attrs.verify,
             implements: attrs.implements,
             examples: attrs.examples,
+            decreases: attrs.decreases,
         })
     }
 
@@ -317,6 +446,23 @@ impl Parser<'_> {
     pub(super) fn parse_fn_attrs(&mut self) -> Result<FnAttrs, CompileError> {
         let mut a = FnAttrs::default();
         loop {
+            if self.check(&Token::AtStack) {
+                if a.annotations.iter().any(|s| s.starts_with("stack(")) {
+                    return Err(self.error("duplicate '@stack' on function"));
+                }
+                self.advance();
+                self.consume(&Token::LParen, "expected '(' after '@stack'")?;
+                self.consume(&Token::LtEq, "expected '<=' in '@stack'")?;
+                let Token::IntLit(value) = self.current() else {
+                    return Err(self.error("expected byte limit in '@stack'"));
+                };
+                let bytes =
+                    u64::try_from(*value).map_err(|_| self.error("invalid '@stack' byte limit"))?;
+                self.advance();
+                self.consume(&Token::RParen, "expected ')' after byte limit")?;
+                a.annotations.push(format!("stack(<= {bytes})"));
+                continue;
+            }
             let more_ann = self.parse_fn_annotations();
             let more_req = self.parse_fn_requires()?;
             let more_ens = self.parse_fn_ensures()?;
@@ -328,6 +474,11 @@ impl Parser<'_> {
             let more_verify = self.parse_fn_verify()?;
             let more_implements = self.parse_fn_implements()?;
             let more_examples = self.parse_fn_examples()?;
+            let more_decreases = if self.check(&Token::AtDecreases) {
+                Some(self.parse_decreases()?)
+            } else {
+                None
+            };
             if more_ann.is_empty()
                 && more_req.is_empty()
                 && more_ens.is_empty()
@@ -339,6 +490,7 @@ impl Parser<'_> {
                 && more_verify.is_none()
                 && more_implements.is_none()
                 && more_examples.is_empty()
+                && more_decreases.is_none()
             {
                 if self.check(&Token::AtAlloc) {
                     return Err(CompileError::parse_with_hint(
@@ -350,6 +502,15 @@ impl Parser<'_> {
                     ));
                 }
                 break;
+            }
+            if let Some(d) = more_decreases {
+                if a.decreases.is_some() {
+                    return Err(self.error(
+                        "duplicate '@decreases' on function: list a lexicographic measure's \
+                         components in one clause, `@decreases(a, b)`",
+                    ));
+                }
+                a.decreases = Some(d);
             }
             a.examples.extend(more_examples);
             a.annotations.extend(more_ann);
@@ -422,6 +583,12 @@ impl Parser<'_> {
         let mut xs = outer.examples;
         xs.append(&mut f.examples);
         f.examples = xs;
+        if let Some(d) = outer.decreases {
+            if f.decreases.is_some() {
+                return Err(self.error("duplicate '@decreases' on function"));
+            }
+            f.decreases = Some(d);
+        }
         if let Some(i) = outer.implements {
             if f.implements.is_some() {
                 return Err(self
@@ -575,6 +742,10 @@ impl Parser<'_> {
                     self.advance();
                     out.push("nodiverg".to_string());
                 }
+                Token::AtTerminates => {
+                    self.advance();
+                    out.push(crate::ast::TERMINATES.to_string());
+                }
                 Token::AtPure => {
                     self.advance();
                     out.push("pure".to_string());
@@ -599,6 +770,16 @@ impl Parser<'_> {
                         self.advance();
                     }
                     out.push(format!("alloc({})", word));
+                }
+                // RFC 0025: the function validates `untrusted(T)` input.
+                Token::AtValidator => {
+                    self.advance();
+                    out.push("validator".to_string());
+                }
+                // RFC 0024: keep every `@requires` entry check.
+                Token::AtExportChecked => {
+                    self.advance();
+                    out.push(crate::ast::EXPORT_CHECKED.to_string());
                 }
                 _ => break,
             }
@@ -805,6 +986,7 @@ impl Parser<'_> {
             variadic,
             return_type,
             span: start..end,
+            doc_comments: Vec::new(),
         })
     }
 
@@ -843,6 +1025,10 @@ impl Parser<'_> {
                     break;
                 }
                 self.advance();
+                // A trailing comma (since 1.6, RFC 0022).
+                if self.check(&Token::RBracket) {
+                    break;
+                }
             }
         }
         self.consume(&Token::RBracket, "expected ']'")?;
@@ -913,6 +1099,10 @@ impl Parser<'_> {
                     break;
                 }
                 self.advance();
+                // A trailing comma (since 1.6, RFC 0022).
+                if self.check(&Token::RParen) {
+                    break;
+                }
             }
         }
 
@@ -929,6 +1119,9 @@ impl Parser<'_> {
 
         let mut fields = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
+            // `///` lines document the field (since 1.6, RFC 0022).
+            let doc_comments = self.collect_doc_comments();
+            self.dangling_docs(&doc_comments, "field")?;
             let field_start = self.current_span().start;
             let field_name = self.expect_ident()?;
             self.consume(&Token::Colon, "expected ':'")?;
@@ -939,6 +1132,7 @@ impl Parser<'_> {
                 name: field_name,
                 ty,
                 span: field_start..field_end,
+                doc_comments,
             });
 
             if self.check(&Token::Comma) {
@@ -970,6 +1164,9 @@ impl Parser<'_> {
 
         let mut variants = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
+            // `///` lines document the variant (since 1.6, RFC 0022).
+            let doc_comments = self.collect_doc_comments();
+            self.dangling_docs(&doc_comments, "variant")?;
             let var_start = self.current_span().start;
             let var_name = self.expect_ident()?;
 
@@ -997,6 +1194,7 @@ impl Parser<'_> {
                 name: var_name,
                 fields,
                 span: var_start..var_end,
+                doc_comments,
             });
 
             if self.check(&Token::Comma) {
@@ -1052,7 +1250,7 @@ impl Parser<'_> {
     }
 
     /// Parse const declaration
-    fn parse_const_decl(&mut self) -> Result<ConstDecl, CompileError> {
+    pub(super) fn parse_const_decl(&mut self) -> Result<ConstDecl, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::Const, "expected 'const'")?;
         let name = self.expect_ident()?;
@@ -1083,6 +1281,7 @@ impl Parser<'_> {
         Ok(OpaqueDecl {
             name,
             span: start..end,
+            doc_comments: Vec::new(),
         })
     }
 
@@ -1103,12 +1302,10 @@ impl Parser<'_> {
 
         let mut items = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
-            // `///` doc comments document the declaration below them, as at
-            // the top level (#308). Extern items keep no docs.
-            self.collect_doc_comments();
-            if self.check(&Token::RBrace) {
-                break;
-            }
+            // `///` lines document the item (since 1.6, RFC 0022; before,
+            // they were a parse error here, #308).
+            let docs = self.collect_doc_comments();
+            self.dangling_docs(&docs, "item")?;
             // Check for attributes
             let repr = if self.check(&Token::AtRepr) {
                 Some(self.parse_repr_attr()?)
@@ -1117,14 +1314,32 @@ impl Parser<'_> {
             };
 
             let item = match self.current() {
-                Token::Fn => ExternItem::Fn(self.parse_fn_proto(false, true)?),
+                Token::Fn => {
+                    let mut p = self.parse_fn_proto(false, true)?;
+                    p.doc_comments = docs;
+                    ExternItem::Fn(p)
+                }
                 Token::Unsafe => {
                     self.advance();
-                    ExternItem::Fn(self.parse_fn_proto(true, true)?)
+                    let mut p = self.parse_fn_proto(true, true)?;
+                    p.doc_comments = docs;
+                    ExternItem::Fn(p)
                 }
-                Token::Struct => ExternItem::Struct(self.parse_struct_decl(repr)?),
-                Token::Enum => ExternItem::Enum(self.parse_enum_decl(repr)?),
-                Token::Opaque => ExternItem::Opaque(self.parse_opaque_decl()?),
+                Token::Struct => {
+                    let mut d = self.parse_struct_decl(repr)?;
+                    d.doc_comments = docs;
+                    ExternItem::Struct(d)
+                }
+                Token::Enum => {
+                    let mut d = self.parse_enum_decl(repr)?;
+                    d.doc_comments = docs;
+                    ExternItem::Enum(d)
+                }
+                Token::Opaque => {
+                    let mut d = self.parse_opaque_decl()?;
+                    d.doc_comments = docs;
+                    ExternItem::Opaque(d)
+                }
                 _ => return Err(self.error("expected extern item")),
             };
             items.push(item);
@@ -1355,7 +1570,7 @@ fn split_csv(s: &str) -> Vec<String> {
 }
 
 /// Attach a `Vec<String>` of doc-comment lines to whichever item variant
-/// supports them. Items that don't carry docs (Use, Opaque, Extern) drop
+/// supports them. Items that don't carry docs (Use, Extern, Mod) drop
 /// the docs silently — they predate the doc-comment feature and have no
 /// natural home for them yet.
 pub(super) fn attach_doc_comments(item: Item, docs: Vec<String>) -> Item {
@@ -1391,7 +1606,11 @@ pub(super) fn attach_doc_comments(item: Item, docs: Vec<String>) -> Item {
             d.doc_comments = docs;
             Item::TypeAlias(d)
         }
-        // Use/Opaque/Extern/Mod don't carry docs in v1.
+        Item::Opaque(mut d) => {
+            d.doc_comments = docs;
+            Item::Opaque(d)
+        }
+        // Use/Extern/Mod don't carry docs.
         other => other,
     }
 }
@@ -1412,9 +1631,14 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtEnsures
             | Token::AtPure
             | Token::AtStub
+            | Token::AtStack
             | Token::AtNoalloc
             | Token::AtNodiverg
             | Token::AtAlloc
+            | Token::AtTerminates
+            | Token::AtDecreases
+            | Token::AtValidator
+            | Token::AtExportChecked
             | Token::AtMem
             | Token::AtPanics
             | Token::AtPurity
@@ -1492,6 +1716,7 @@ pub(super) struct FnAttrs {
     pub verify: Option<VerifyLevel>,
     pub implements: Option<ImplementsAnnot>,
     pub examples: Vec<crate::ast::Expr>,
+    pub decreases: Option<crate::ast::Decreases>,
 }
 
 impl FnAttrs {
@@ -1508,5 +1733,6 @@ impl FnAttrs {
             && self.verify.is_none()
             && self.implements.is_none()
             && self.examples.is_empty()
+            && self.decreases.is_none()
     }
 }

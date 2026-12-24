@@ -1,0 +1,12 @@
+// RFC 0025: a validator must say what valid means.
+@validator
+fn parse_port(p: untrusted(u32)) -> opt(u16) {
+    if (p < 65536) {
+        return some(cast(u16, p));
+    }
+    return none(u16);
+}
+
+fn main() -> i32 {
+    return 0;
+}

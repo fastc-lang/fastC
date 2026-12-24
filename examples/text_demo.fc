@@ -1,0 +1,71 @@
+// Text in fastC (RFC 0021): decode UTF-8 lossily, count code points with a
+// proven @panics(never) function, convert to UTF-16 (WTF-16) and to a
+// one-byte string when the text fits.
+//
+// Prints each code point of a string that holds an ill-formed sequence,
+// then what the conversions give.
+
+use unicode::{CodePoint, Str16, Latin1};
+
+/// The number of code points in `s`, each ill-formed part counted once.
+@verify(V3)
+@panics(never)
+@ensures(result <= s.len)
+fn code_points(s: slice(u8)) -> usize {
+    let i: usize = 0;
+    let n: usize = 0;
+    @invariant(i <= s.len)
+    @invariant(n <= i)
+    while i < s.len {
+        i = i + utf8::len_at(s, i);
+        n = n + 1;
+    }
+    return n;
+}
+
+/// `c` as a code point, or U+FFFD when it isn't one.
+fn scalar_or_replacement(c: u32) -> CodePoint {
+    if unicode::is_scalar(c) {
+        return c;
+    }
+    return unicode::REPLACEMENT;
+}
+
+/// Print every code point of `s`, U+FFFD for each ill-formed part.
+fn print_code_points(s: slice(u8)) {
+    let i: usize = 0;
+    while i < s.len {
+        let cp = scalar_or_replacement(utf8::decode_at(s, i));
+        io::print_i64(cast(i64, cp));
+        io::put_char(32);
+        i = i + utf8::len_at(s, i);
+    }
+    io::put_char(10);
+}
+
+fn main() -> i32 {
+    // "é", then `E0 80` (an ill-formed start of a three-byte sequence and a
+    // stray continuation byte), then "x".
+    let s: Str = str::from_cstr(cstr("é"));
+    str::push_byte(addrm(s), cast(u8, 224));
+    str::push_byte(addrm(s), cast(u8, 128));
+    str::push_byte(addrm(s), cast(u8, 120));
+    let wide: Str16 = str16::from_str(addr(s));
+    io::print_i64(cast(i64, str16::unit_count(addr(wide))));
+    io::put_char(10);
+    let ascii = bytes("plain ASCII");
+    io::print_i64(cast(i64, code_points(ascii)));
+    io::put_char(10);
+    print_code_points(bytes("aé€😀"));
+    let narrow = latin1::from_str16(addr(wide));
+    let fits = is_some(narrow);
+    if let some(n) = narrow {
+        latin1::dispose(addrm(n));
+    }
+    str16::dispose(addrm(wide));
+    str::dispose(addrm(s));
+    if fits {
+        return 1;
+    }
+    return 0;
+}

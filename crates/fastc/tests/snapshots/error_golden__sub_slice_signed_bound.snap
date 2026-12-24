@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "a sub-slice bound must be a `usize`, got `i32`", span: 65..69, src: "fn tail(s: slice(u8), from: i32) -> slice(u8) {\n    return at(s, from..s.len);\n}\n", hint: Some("convert it: `cast(usize, i)`"), file: None }

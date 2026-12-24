@@ -295,6 +295,9 @@ impl Stdlib {
                 q, what
             ));
         }
+        if let Some((_, what)) = CONCEPTS.iter().find(|(names, _)| names.contains(&q)) {
+            return Err(format!("no standard library item named `{q}`: {what}"));
+        }
         let needle = base_name(q).to_ascii_lowercase();
         let mut close: Vec<&str> = self
             .functions()
@@ -331,6 +334,69 @@ fn base_name(path: &str) -> &str {
     let name = path.rsplit("::").next().unwrap_or(path);
     name.split('[').next().unwrap_or(name)
 }
+
+/// Names agents looked up that fastC spells differently, with the answer
+/// (from the transcripts of benchmarks/agent-tasks-hard, #281).
+const CONCEPTS: &[(&[&str], &str)] = &[
+    (
+        &[
+            "wrapping",
+            "wrapping_add",
+            "wrapping_mul",
+            "wrapping_sub",
+            "overflow",
+        ],
+        "unsigned arithmetic (`u8` .. `u64`, `usize`) wraps; signed arithmetic traps on \
+         overflow (and must be proven not to at V3). For a checked result use \
+         `math::checked_add_u64`, `checked_mul_u64`, `checked_add_i64`, `checked_mul_i64` \
+         (each returns an `opt`)",
+    ),
+    (
+        &["checked_mul", "checked_add", "checked_sub"],
+        "`math::checked_add_u64`, `math::checked_mul_u64`, `math::checked_add_i64` and \
+         `math::checked_mul_i64` return `none` when the result doesn't fit",
+    ),
+    (
+        &["file", "open", "fopen", "File", "close"],
+        "files are read and written whole, with a capability: `fs::read_bytes(fs_read, \
+         addr(path))`, `fs::write_bytes(fs_write, addr(path), addr(data))`, `fs::rename`, \
+         `fs::remove_file` (`fastc doc fs`); there are no file handles",
+    ),
+    (
+        &[
+            "as_slice",
+            "slice",
+            "as_bytes",
+            "str::as_bytes",
+            "vec::as_slice",
+        ],
+        "a `Vec` has no slice view: read it with `vec::get(addr(v), i)` and \
+         `vec::len(addr(v))`; `vec::from_slice(s)` copies a slice (such as `bytes(\"..\")`) \
+         into a new `Vec`",
+    ),
+    (
+        &[
+            "i64",
+            "u64",
+            "usize",
+            "i32",
+            "u32",
+            "u64_max",
+            "i64_max",
+            "usize_max",
+            "MAX",
+            "max_value",
+        ],
+        "there are no `MAX` constants: write the literal (`9223372036854775807` for `i64`, \
+         `18446744073709551615` for `u64`), with `cast(T, ..)` where the type isn't clear; \
+         every `Vec` length is at most `isize::MAX`",
+    ),
+    (
+        &["vec::from_array", "vec::of", "vec!"],
+        "build a vec with `vec::new(seed)` and `vec::push(addrm(v), x)`, or copy a slice with \
+         `vec::from_slice(s)`",
+    ),
+];
 
 /// Builtins for `opt` / `res` that are syntax, not prelude functions, so a
 /// lookup of one says what it is instead of "no such function" (#137).
@@ -411,7 +477,7 @@ pub fn to_markdown(found: &Found<'_>) -> String {
                  (MCP: the `stdlib` tool's `query`). {}\n",
                 USAGE
             );
-            let _ = writeln!(s, "| module | capabilities | functions |");
+            let _ = writeln!(s, "| module | capabilities used by functions | functions |");
             let _ = writeln!(s, "|---|---|---|");
             for m in &lib.modules {
                 let mut caps: Vec<&str> = m
@@ -429,7 +495,21 @@ pub fn to_markdown(found: &Found<'_>) -> String {
                     if caps.is_empty() {
                         "none".to_string()
                     } else {
-                        caps.join(", ")
+                        caps.iter()
+                            .map(|cap| {
+                                let mut users = m
+                                    .functions
+                                    .iter()
+                                    .filter(|f| f.capabilities.iter().any(|c| c == *cap));
+                                match (users.next(), users.next()) {
+                                    (Some(f), None) if m.functions.len() > 1 => {
+                                        format!("{cap} (`{}` only)", f.name)
+                                    }
+                                    _ => cap.to_string(),
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     },
                     names.join(", ")
                 );
@@ -631,6 +711,16 @@ mod tests {
     }
 
     #[test]
+    fn overview_scopes_capabilities_and_lookups_explain_runtime_checks() {
+        let lib = stdlib();
+        let doc = |query| to_markdown(&lib.find(query).unwrap());
+        assert!(doc(None).contains("| `hashmap` | CapRand (`random_map` only) |"));
+        assert!(doc(Some("hashmap::new_map")).contains("Capabilities: none"));
+        assert!(doc(Some("cli::arg_at")).contains("cli::is_null"));
+        assert!(doc(Some("str::byte_at")).contains("vector access traps"));
+    }
+
+    #[test]
     fn a_module_is_one_line_per_function() {
         let lib = stdlib();
         let md = to_markdown(&lib.find(Some("vec")).unwrap());
@@ -672,6 +762,29 @@ mod tests {
             " -- Ends `a.b` here."
         );
         assert_eq!(summary(&[]), "");
+    }
+
+    #[test]
+    fn names_agents_guessed_get_an_answer() {
+        let lib = stdlib();
+        for q in ["wrapping", "checked_mul", "file", "as_slice", "u64_max"] {
+            let err = lib.find(Some(q)).unwrap_err();
+            assert!(
+                err.contains(&format!("no standard library item named `{q}`")),
+                "{err}"
+            );
+        }
+        // The functions those answers name exist.
+        for path in [
+            "math::checked_add_u64",
+            "math::checked_mul_u64",
+            "math::checked_add_i64",
+            "math::checked_mul_i64",
+            "vec::from_slice",
+            "vec::dispose",
+        ] {
+            assert!(lib.find(Some(path)).is_ok(), "{path}");
+        }
     }
 
     #[test]

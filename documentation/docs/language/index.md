@@ -96,6 +96,7 @@ fn set(ptr: rawm(i32)) -> void {
 
 - [Types](types.md) - Complete type system reference
 - [Expressions](expressions.md) - Literals, operators, casts, constants
+- [Compact bodies](compact-bodies.md) - The shorter body form: inferred `let`, `+=`, conditions without parentheses
 - [Functions](functions.md) - Function declarations and calling
 - [Control Flow](control-flow.md) - Conditionals and loops
 - [Structs & Enums](structs-enums.md) - Custom data types
@@ -105,10 +106,17 @@ fn set(ptr: rawm(i32)) -> void {
 - [Results](results.md) - Error handling
 - [Pointers](pointers.md) - References and raw pointers
 - [Arrays & Slices](arrays-slices.md) - Collections
+- [Text](text.md) - Code points, UTF-8, UTF-16 and one-byte strings
+- [Embedded data tables](embedded-data.md) - Binary data files compiled in as `slice(T)` constants, pinned in `fastc.lock`
 - [Unsafe Code](unsafe.md) - Bypassing safety checks
 - [Annotations](annotations.md) - `@noalloc`, `@purity`, `@panics` and the rest
 - [Capabilities](capabilities.md) - Typed I/O permissions
+- [Untrusted data](untrusted.md) - `untrusted(T)` for data a peer controls, and the validators that admit it
 - [Contracts](contracts.md) - `@requires` / `@ensures` and how they are proven
 - [What proofs guarantee](what-proofs-guarantee.md) - The outcome and limits of each kind of proof
+- [Contracts cookbook](contracts-cookbook.md) - Recipes: the clause to write for a common intent
 - [Refinement types and invariants](refinements.md) - `type ... where`, `@assert`, `@invariant`, ghost code
+- [Spec files](spec-files.md) - Contracts a person approves, and the spec gate
+- [Capability audit](capability-audit.md) - Reviewing what an agent's change can reach
 - [Modules](modules.md) - `mod`, `use` and visibility
+- [fastc-core](fastc-core.md) - The curated standard library and its status

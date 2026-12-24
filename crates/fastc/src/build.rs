@@ -120,6 +120,8 @@ pub struct BuildContext {
     lockfile: Lockfile,
     /// Dependency fetcher
     fetcher: Fetcher,
+    // A hash-only fetch can record a new commit, changing the next cache key.
+    fetched_git: std::collections::HashMap<String, PathBuf>,
     /// Project root directory
     project_root: PathBuf,
     /// When set, embed only the source basename in `#line` directives
@@ -183,6 +185,9 @@ pub enum BuildError {
     RuntimeError(i32),
     /// A spec changed without approval (#62): the gate's message.
     SpecGate(String),
+    /// An embedded data file (RFC 0026) changed since fastc.lock recorded
+    /// it, or can't be used: the message.
+    Embed(String),
     /// Misleading-contract lints with `[lints] misleading_contracts =
     /// "deny"` (#182).
     Lints(String),
@@ -195,7 +200,9 @@ impl std::fmt::Display for BuildError {
                 write!(f, "no fastc.toml found in current directory or parents")
             }
             BuildError::Io(msg) => write!(f, "IO error: {}", msg),
-            BuildError::SpecGate(msg) | BuildError::Lints(msg) => write!(f, "{}", msg),
+            BuildError::SpecGate(msg) | BuildError::Lints(msg) | BuildError::Embed(msg) => {
+                write!(f, "{}", msg)
+            }
             BuildError::ManifestError(msg) => write!(f, "manifest error: {}", msg),
             BuildError::FetchError(msg) => write!(f, "fetch error: {}", msg),
             BuildError::CompileError(e) => write!(f, "{}", e),
@@ -250,6 +257,9 @@ impl BuildContext {
         // Load manifest
         let manifest =
             Manifest::load(&manifest_path).map_err(|e| BuildError::ManifestError(e.to_string()))?;
+        for name in manifest.dependencies.keys() {
+            crate::deps::validate_dependency_name(name).map_err(BuildError::ManifestError)?;
+        }
 
         // Load or create lockfile
         let lockfile_path = project_root.join("fastc.lock");
@@ -266,6 +276,7 @@ impl BuildContext {
             manifest,
             lockfile,
             fetcher,
+            fetched_git: Default::default(),
             project_root,
             reproducible: false,
             level_override: None,
@@ -426,6 +437,32 @@ impl BuildContext {
         &self.manifest.package.name
     }
 
+    /// Check every Git pin before any cache lookup or network access.
+    /// Only lock and add may resolve a moving selector without a pin.
+    pub fn require_dependency_pins(&self) -> Result<(), BuildError> {
+        for (name, dep) in &self.manifest.dependencies {
+            let crate::deps::Dependency::Git { sha256, .. } = dep else {
+                continue;
+            };
+            let locked_hash = self.locked(name, dep).and_then(|p| p.sha256.as_ref());
+            if sha256.as_ref().or(locked_hash).is_some_and(|h| {
+                h.trim().len() == 64 && h.trim().bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                continue;
+            }
+            if let crate::deps::Dependency::Git { version, .. } =
+                self.dependency_for_fetch(name, dep)
+                && version.pins_commit()
+            {
+                continue;
+            }
+            return Err(BuildError::FetchError(format!(
+                "dependency '{name}' has no valid Git pin in fastc.toml or fastc.lock. Run `fastc lock` to record pins or use `fastc add` to add a pinned dependency."
+            )));
+        }
+        Ok(())
+    }
+
     /// Fetch all dependencies, updating the lockfile
     pub fn fetch_dependencies(&mut self) -> Result<(), BuildError> {
         if self.manifest.dependencies.is_empty() {
@@ -433,6 +470,7 @@ impl BuildContext {
             return Ok(());
         }
 
+        self.require_dependency_pins()?;
         for (name, dep) in &self.manifest.dependencies {
             eprintln!("Fetching dependency: {}", name);
 
@@ -446,20 +484,7 @@ impl BuildContext {
 
             eprintln!("  Fetched to: {}", path.display());
 
-            // Stage 1.7 — verify content integrity before the fetched
-            // tree is allowed to influence the build. Two sources can
-            // declare the expected hash:
-            //
-            //   1. `sha256 = "..."` on the manifest dep — strict mode,
-            //      users opting into supply-chain hardening up-front.
-            //   2. `sha256 = "..."` recorded in fastc.lock by a prior
-            //      `fastc lock` run — gradual-adoption mode.
-            //
-            // If both are set we cross-check them and fail on
-            // disagreement. If only one is set we enforce it. If
-            // neither is set we warn and continue (so a fresh
-            // `fastc fetch` + `fastc lock` flow still works without
-            // hand-computed hashes).
+            // Enforce every declared content hash, including on cache hits.
             if let crate::deps::Dependency::Git { sha256, .. } = dep {
                 let manifest_hash = sha256.clone();
                 let locked_hash = self.locked(name, dep).and_then(|p| p.sha256.clone());
@@ -512,13 +537,8 @@ impl BuildContext {
                             }
                         }
                     }
-                } else {
-                    eprintln!(
-                        "  warning: dependency '{}' has no `sha256` — run `fastc lock` \
-                        to record the content hash",
-                        name
-                    );
                 }
+                self.fetched_git.insert(name.clone(), path.clone());
             }
 
             // Get source + resolved commit for lockfile
@@ -586,8 +606,11 @@ impl BuildContext {
     /// rewrote history and our hash is wrong" situations — opt-in
     /// because it discards a security signal.
     pub fn lock_dependencies(&mut self, force: bool) -> Result<(), BuildError> {
+        self.lock_embeds(force)?;
         if self.manifest.dependencies.is_empty() {
-            eprintln!("No dependencies to lock.");
+            if self.manifest.embed.is_empty() {
+                eprintln!("No dependencies to lock.");
+            }
             return Ok(());
         }
 
@@ -674,17 +697,68 @@ impl BuildContext {
     }
 
     /// The lockfile entry of dependency `name`, unless it records a
-    /// different package: a git dependency whose `subdir` changed is
+    /// different package: a git dependency whose URL or `subdir` changed is
     /// another package of the repository, so its recorded commit and hash
     /// no longer apply.
     fn locked(&self, name: &str, dep: &crate::deps::Dependency) -> Option<&LockedPackage> {
         let locked = self.lockfile.get_package(name)?;
-        if let crate::deps::Dependency::Git { subdir, .. } = dep
-            && normalized_subdir(subdir) != normalized_subdir(&locked.subdir)
+        if let crate::deps::Dependency::Git { git, subdir, .. } = dep
+            && (normalized_subdir(subdir) != normalized_subdir(&locked.subdir)
+                || !locked
+                    .source
+                    .strip_prefix(&format!("git+{git}"))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('?')))
         {
             return None;
         }
         Some(locked)
+    }
+
+    /// Record every `[embed]` file's hash in fastc.lock (RFC 0026). A file
+    /// whose hash changed is refused unless `force` accepts the change; an
+    /// entry for a name `[embed]` no longer declares is dropped.
+    fn lock_embeds(&mut self, force: bool) -> Result<(), BuildError> {
+        let declared: std::collections::BTreeSet<&String> = self.manifest.embed.keys().collect();
+        let stale = self
+            .lockfile
+            .embeds
+            .iter()
+            .any(|e| !declared.contains(&e.name));
+        if self.manifest.embed.is_empty() && !stale {
+            return Ok(());
+        }
+        let entries = crate::embed::load_all(&self.project_root, &self.manifest)
+            .map_err(BuildError::Embed)?;
+        for e in entries {
+            eprintln!("Locking embedded data: {} ({})", e.name, e.path);
+            match self.lockfile.get_embed(&e.name) {
+                Some(prev) if prev.sha256 == e.sha256 => {
+                    eprintln!("  unchanged: {}", short_hash(&e.sha256));
+                    if prev.path == e.path && prev.size == e.size {
+                        continue;
+                    }
+                }
+                Some(prev) if !force => {
+                    return Err(BuildError::Embed(format!(
+                        "embedded data `{}` ({}) changed: its sha256 is {}, fastc.lock records \
+                         {}. Re-run with `--force` if the new data was reviewed.",
+                        e.name,
+                        e.path,
+                        short_hash(&e.sha256),
+                        short_hash(&prev.sha256)
+                    )));
+                }
+                _ => eprintln!("  sha256: {}", e.sha256),
+            }
+            self.lockfile.add_embed(e);
+        }
+        self.lockfile.embeds.retain(|e| declared.contains(&e.name));
+        let lockfile_path = self.project_root.join("fastc.lock");
+        self.lockfile
+            .save(&lockfile_path)
+            .map_err(|e| BuildError::Io(e.to_string()))?;
+        eprintln!("Updated fastc.lock");
+        Ok(())
     }
 
     fn dependency_for_fetch(
@@ -692,16 +766,18 @@ impl BuildContext {
         name: &str,
         dep: &crate::deps::Dependency,
     ) -> crate::deps::Dependency {
-        let crate::deps::Dependency::Git { git, subdir, .. } = dep else {
-            return dep.clone();
+        let (git, subdir) = match dep {
+            crate::deps::Dependency::Git { git, subdir, .. } => (git, subdir),
+            crate::deps::Dependency::Path { path } => {
+                return crate::deps::Dependency::Path {
+                    path: self.project_root.join(path).to_string_lossy().into_owned(),
+                };
+            }
         };
 
         let Some(locked) = self.locked(name, dep) else {
             return dep.clone();
         };
-        if !locked.source.starts_with(&format!("git+{}", git)) {
-            return dep.clone();
-        }
 
         let locked_rev = locked
             .resolved
@@ -736,22 +812,32 @@ impl BuildContext {
         source
     }
 
+    fn git_dir(&self, name: &str, dep: &crate::deps::Dependency) -> Option<PathBuf> {
+        if let Some(path) = self.fetched_git.get(name) {
+            return Some(path.clone());
+        }
+        let crate::deps::Dependency::Git {
+            git,
+            version,
+            subdir,
+            ..
+        } = self.dependency_for_fetch(name, dep)
+        else {
+            return None;
+        };
+        Some(
+            self.fetcher
+                .package_dir(name, &git, &version, subdir.as_deref()),
+        )
+    }
+
     /// The fetched directory of every dependency that is present, by
     /// name: git dependencies in the dependency cache, path dependencies
     /// relative to the project root.
     pub fn dependency_dirs(&self) -> Vec<(String, std::path::PathBuf)> {
         let mut dirs = Vec::new();
         for (name, dep) in &self.manifest.dependencies {
-            if let crate::deps::Dependency::Git {
-                git,
-                version,
-                subdir,
-                ..
-            } = dep
-            {
-                let dep_path = self
-                    .fetcher
-                    .package_dir(name, git, version, subdir.as_deref());
+            if let Some(dep_path) = self.git_dir(name, dep) {
                 if dep_path.exists() {
                     dirs.push((name.clone(), dep_path));
                 }
@@ -887,6 +973,10 @@ impl BuildContext {
         if release && !crate::fault::active("stub-release-ok") {
             release_stub_check(&src_dir)?;
         }
+        // RFC 0026: every embedded data file must still have the hash
+        // fastc.lock records (checked here too, so a cache hit can't skip
+        // it); the ones it does not record yet are recorded after the build.
+        let unrecorded = self.check_embeds()?;
 
         let base_name = source_file.file_stem().unwrap().to_string_lossy();
         let c_file = output_dir.join(format!("{}.c", base_name));
@@ -971,6 +1061,9 @@ impl BuildContext {
                     .map(|d| Some(d.into_units())),
                 false => Some(None),
             }
+            && let Some(inventory) =
+                crate::build_cache::lookup_project_extra(project_key, "definitions")
+                    .and_then(|s| serde_json::from_str(&s).ok())
         {
             std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
             match &units {
@@ -993,6 +1086,9 @@ impl BuildContext {
             if let Ok(doc) = crate::assumptions::Document::from_json(&ledger) {
                 print_assumptions(&doc, &output_dir.join(ASSUMPTIONS));
             }
+            crate::provenance::write(&self.project_root, output_dir, &inventory, None)
+                .map_err(BuildError::Io)?;
+            self.record_embeds(&unrecorded)?;
             return Ok(c_file);
         }
 
@@ -1110,6 +1206,7 @@ impl BuildContext {
         std::fs::write(&ledger_path, &ledger).map_err(|e| BuildError::Io(e.to_string()))?;
         print_assumptions(&doc, &ledger_path);
 
+        let mut digest = None;
         // #184: the proof bundle.
         if let (Some(dir), Some(rec)) = (&self.bundle, recording) {
             let queries = rec.finish();
@@ -1126,7 +1223,7 @@ impl BuildContext {
                 &doc,
                 queries,
             );
-            bundle.write(dir).map_err(BuildError::Io)?;
+            digest = Some(bundle.write_with_digest(dir).map_err(BuildError::Io)?);
             eprintln!(
                 "  Wrote proof bundle: {} ({} SMT queries; check it with `fastc recheck {}`)",
                 dir.display(),
@@ -1134,6 +1231,10 @@ impl BuildContext {
                 dir.display()
             );
         }
+
+        let inventory = &report.trust.definitions;
+        crate::provenance::write(&self.project_root, output_dir, inventory, digest)
+            .map_err(BuildError::Io)?;
 
         // M1: stash the successful build under the project key, unless
         // a query hit the wall-clock safety net: its check stayed in
@@ -1149,7 +1250,15 @@ impl BuildContext {
                 timed_out,
                 budget.timeout_ms()
             );
-        } else if let Some(project_key) = project_key.as_deref() {
+        } else if let Some(project_key) = project_key.as_deref()
+            // A stack claim must be rechecked against the local compiler.
+            && report.stack.is_empty()
+        {
+            crate::build_cache::store_project_extra(
+                project_key,
+                "definitions",
+                &serde_json::to_string(inventory).expect("serializable inventory"),
+            );
             crate::build_cache::store_project_extra(project_key, "assumptions", &ledger);
             if let Some(units) = &units {
                 crate::build_cache::store_project_extra(
@@ -1161,8 +1270,52 @@ impl BuildContext {
             crate::build_cache::store_project(project_key, &c_code, header.as_deref());
         }
 
+        self.record_embeds(&unrecorded)?;
         eprintln!("FastC compilation complete.");
         Ok(c_file)
+    }
+
+    /// Load every `[embed]` file (RFC 0026), fail on one whose hash is not
+    /// the one fastc.lock records, and return those it records nothing
+    /// for.
+    fn check_embeds(&self) -> Result<Vec<crate::deps::LockedEmbed>, BuildError> {
+        if self.manifest.embed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let lock = crate::embed::read_lock(&self.project_root).map_err(BuildError::Io)?;
+        let entries = crate::embed::load_all(&self.project_root, &self.manifest)
+            .map_err(BuildError::Embed)?;
+        let mut missing = Vec::new();
+        for e in entries {
+            crate::embed::check_lock(&lock, &e).map_err(|why| {
+                BuildError::Embed(format!("{}. Hint: {}", why, crate::embed::CHANGED_HINT))
+            })?;
+            if lock.get_embed(&e.name).is_none() {
+                missing.push(e);
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Record embedded data files in fastc.lock (the first build that uses
+    /// them, like a dependency's first fetch).
+    fn record_embeds(&self, entries: &[crate::deps::LockedEmbed]) -> Result<(), BuildError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let path = self.project_root.join("fastc.lock");
+        let mut lock = crate::embed::read_lock(&self.project_root).map_err(BuildError::Io)?;
+        for e in entries {
+            eprintln!(
+                "Recorded embedded data `{}` ({}, {} bytes, sha256 {}) in fastc.lock",
+                e.name,
+                e.path,
+                e.size,
+                short_hash(&e.sha256)
+            );
+            lock.add_embed(e.clone());
+        }
+        lock.save(&path).map_err(|e| BuildError::Io(e.to_string()))
     }
 
     /// Lower the project to Pancake (since 1.6, #234): run [`Self::compile`]
@@ -1260,6 +1413,14 @@ impl BuildContext {
             eprintln!("--- workspace member: {} ---", member);
             let mut member_ctx = BuildContext::new(&member_root)?;
             member_ctx.set_keep_checks(self.keep_checks || self.manifest.build.kept_checks);
+            if member_ctx
+                .manifest
+                .dependencies
+                .values()
+                .any(|d| matches!(d, crate::deps::Dependency::Git { .. }))
+            {
+                member_ctx.fetch_dependencies()?;
+            }
             member_ctx.set_level_override(self.level_override);
             member_ctx.set_budget_override(self.budget_override);
             let member_output = member_root.join(output_dir);
@@ -1356,6 +1517,15 @@ impl BuildContext {
         if let Ok(bytes) = std::fs::read(self.project_root.join(crate::specgate::LOCK_FILE)) {
             buf.extend_from_slice(b"specs.lock\0");
             buf.extend_from_slice(&bytes);
+            buf.push(0);
+        }
+        // Embedded data files (RFC 0026): their contents change the C.
+        for (name, spec) in &self.manifest.embed {
+            let bytes = std::fs::read(self.project_root.join(spec.path())).ok()?;
+            buf.extend_from_slice(b"embed\0");
+            buf.extend_from_slice(name.as_bytes());
+            buf.push(0);
+            buf.extend_from_slice(&sha256(&bytes));
             buf.push(0);
         }
         let lockfile_path = self.project_root.join("fastc.lock");
@@ -1477,26 +1647,15 @@ impl BuildContext {
         let mut paths = Vec::new();
 
         for (name, dep) in &self.manifest.dependencies {
-            // Try to find the cached path
-            if let crate::deps::Dependency::Git {
-                git,
-                version,
-                subdir,
-                ..
-            } = dep
+            if let Some(dep_path) = self.git_dir(name, dep)
+                && dep_path.exists()
             {
-                let dep_path = self
-                    .fetcher
-                    .package_dir(name, git, version, subdir.as_deref());
-                if dep_path.exists() {
-                    // Add src/ subdirectory if it exists
-                    let src_path = dep_path.join("src");
-                    if src_path.exists() {
-                        paths.push(src_path);
-                    } else {
-                        paths.push(dep_path);
-                    }
-                }
+                let src_path = dep_path.join("src");
+                paths.push(if src_path.exists() {
+                    src_path
+                } else {
+                    dep_path
+                });
             }
         }
 

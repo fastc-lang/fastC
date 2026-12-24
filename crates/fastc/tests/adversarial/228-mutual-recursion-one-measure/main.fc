@@ -1,0 +1,23 @@
+@requires(n >= 0)
+@decreases(n)
+fn is_even(n: i32) -> bool {
+    if (n == 0) {
+        return true;
+    }
+    return is_odd(n - 1);
+}
+
+@requires(n >= 0)
+fn is_odd(n: i32) -> bool {
+    if (n == 0) {
+        return false;
+    }
+    return is_even(n);
+}
+
+fn main() -> i32 {
+    if (is_even(4)) {
+        return 0;
+    }
+    return 1;
+}

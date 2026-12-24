@@ -1,0 +1,10 @@
+const DIGITS: arr(u8, 4) = ['0', '1', '2', '3'];
+
+fn zero(s: slice(u8)) -> void {
+    at(s, 0) = 0;
+}
+
+fn main() -> i32 {
+    zero(at(DIGITS, 0..2));
+    return 0;
+}

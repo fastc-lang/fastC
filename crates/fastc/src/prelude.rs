@@ -456,9 +456,66 @@ mod math {
         }
     }
 
+    /// `a + b`, or `none` when it doesn't fit a `u64` (unsigned arithmetic
+    /// otherwise wraps). Since 1.6.
+    pub fn checked_add_u64(a: u64, b: u64) -> opt(u64) {
+        if (a > (cast(u64, 18446744073709551615) - b)) {
+            return none(u64);
+        }
+        return some((a + b));
+    }
+
+    /// `a * b`, or `none` when it doesn't fit a `u64`. Since 1.6.
+    pub fn checked_mul_u64(a: u64, b: u64) -> opt(u64) {
+        if ((a != cast(u64, 0)) && (b > (cast(u64, 18446744073709551615) / a))) {
+            return none(u64);
+        }
+        return some((a * b));
+    }
+
+    /// `a + b`, or `none` when it doesn't fit an `i64` (where `+` would
+    /// trap). Since 1.6.
+    pub fn checked_add_i64(a: i64, b: i64) -> opt(i64) {
+        if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
+            return none(i64);
+        }
+        if ((b < cast(i64, 0)) && (a < ((cast(i64, -9223372036854775807) - cast(i64, 1)) - b))) {
+            return none(i64);
+        }
+        return some((a + b));
+    }
+
+    /// `a * b`, or `none` when it doesn't fit an `i64`. Since 1.6.
+    pub fn checked_mul_i64(a: i64, b: i64) -> opt(i64) {
+        if ((a == cast(i64, 0)) || (b == cast(i64, 0))) {
+            return some(cast(i64, 0));
+        }
+        let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
+        if (b == cast(i64, -1)) {
+            if (a == min) {
+                return none(i64);
+            }
+            return some((cast(i64, 0) - a));
+        }
+        let q: i64 = (min / b);
+        let p: i64 = (cast(i64, 9223372036854775807) / b);
+        if (b > cast(i64, 0)) {
+            if ((a > p) || (a < q)) {
+                return none(i64);
+            }
+        } else {
+            if ((a < p) || (a > q)) {
+                return none(i64);
+            }
+        }
+        return some((a * b));
+    }
+
     /// Greatest common divisor via the Euclidean algorithm. Operates
     /// on absolute values, so `gcd(-12, 8) = 4`. Returns 0 only when
     /// both inputs are zero — matches Python's convention.
+    // Trusted @terminates (#294): x and y are non-negative after abs_i32 (which traps on MIN), and the remainder stays below y.
+    @terminates
     pub fn gcd_i32(a: i32, b: i32) -> i32 {
         let x: i32 = abs_i32(a);
         let y: i32 = abs_i32(b);
@@ -468,6 +525,251 @@ mod math {
             y = r;
         }
         return x;
+    }
+
+    // Saturating arithmetic (RFC 0024, #325): the exact result when it
+    // fits the type, else the nearest bound. Never traps. Each function's
+    // @ensures states the result exactly, so a caller's proofs can use it;
+    // tests/library_boundaries.rs proves every body against them at V3.
+
+    /// `a + b`, or 255 (the largest `u8`) when the sum doesn't fit.
+    @ensures((a > (cast(u8, 255) - b)) || (result == (a + b)))
+    @ensures((a <= (cast(u8, 255) - b)) || (result == 255))
+    pub fn add_sat_u8(a: u8, b: u8) -> u8 {
+        if (a > (cast(u8, 255) - b)) {
+            return cast(u8, 255);
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or 0 when `b` is larger.
+    @ensures((a < b) || (result == (a - b)))
+    @ensures((a >= b) || (result == 0))
+    pub fn sub_sat_u8(a: u8, b: u8) -> u8 {
+        if (a < b) {
+            return cast(u8, 0);
+        }
+        return (a - b);
+    }
+
+    /// `a * b`, or 255 (the largest `u8`) when the product doesn't fit.
+    @ensures(((b != 0) && (a > (cast(u8, 255) / b))) || (result == (a * b)))
+    @ensures(!((b != 0) && (a > (cast(u8, 255) / b))) || (result == 255))
+    pub fn mul_sat_u8(a: u8, b: u8) -> u8 {
+        if ((b != cast(u8, 0)) && (a > (cast(u8, 255) / b))) {
+            return cast(u8, 255);
+        }
+        return (a * b);
+    }
+
+    /// `a + b`, or 65535 (the largest `u16`) when the sum doesn't fit.
+    @ensures((a > (cast(u16, 65535) - b)) || (result == (a + b)))
+    @ensures((a <= (cast(u16, 65535) - b)) || (result == 65535))
+    pub fn add_sat_u16(a: u16, b: u16) -> u16 {
+        if (a > (cast(u16, 65535) - b)) {
+            return cast(u16, 65535);
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or 0 when `b` is larger.
+    @ensures((a < b) || (result == (a - b)))
+    @ensures((a >= b) || (result == 0))
+    pub fn sub_sat_u16(a: u16, b: u16) -> u16 {
+        if (a < b) {
+            return cast(u16, 0);
+        }
+        return (a - b);
+    }
+
+    /// `a * b`, or 65535 (the largest `u16`) when the product doesn't fit.
+    @ensures(((b != 0) && (a > (cast(u16, 65535) / b))) || (result == (a * b)))
+    @ensures(!((b != 0) && (a > (cast(u16, 65535) / b))) || (result == 65535))
+    pub fn mul_sat_u16(a: u16, b: u16) -> u16 {
+        if ((b != cast(u16, 0)) && (a > (cast(u16, 65535) / b))) {
+            return cast(u16, 65535);
+        }
+        return (a * b);
+    }
+
+    /// `a + b`, or 4294967295 (the largest `u32`) when the sum doesn't fit.
+    @ensures((a > (cast(u32, 4294967295) - b)) || (result == (a + b)))
+    @ensures((a <= (cast(u32, 4294967295) - b)) || (result == 4294967295))
+    pub fn add_sat_u32(a: u32, b: u32) -> u32 {
+        if (a > (cast(u32, 4294967295) - b)) {
+            return cast(u32, 4294967295);
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or 0 when `b` is larger.
+    @ensures((a < b) || (result == (a - b)))
+    @ensures((a >= b) || (result == 0))
+    pub fn sub_sat_u32(a: u32, b: u32) -> u32 {
+        if (a < b) {
+            return cast(u32, 0);
+        }
+        return (a - b);
+    }
+
+    /// `a * b`, or 4294967295 (the largest `u32`) when the product doesn't fit.
+    @ensures(((b != 0) && (a > (cast(u32, 4294967295) / b))) || (result == (a * b)))
+    @ensures(!((b != 0) && (a > (cast(u32, 4294967295) / b))) || (result == 4294967295))
+    pub fn mul_sat_u32(a: u32, b: u32) -> u32 {
+        if ((b != cast(u32, 0)) && (a > (cast(u32, 4294967295) / b))) {
+            return cast(u32, 4294967295);
+        }
+        return (a * b);
+    }
+
+    /// `a + b`, or 18446744073709551615 (the largest `u64`) when the sum doesn't fit.
+    @ensures((a > (cast(u64, 18446744073709551615) - b)) || (result == (a + b)))
+    @ensures((a <= (cast(u64, 18446744073709551615) - b)) || (result == 18446744073709551615))
+    pub fn add_sat_u64(a: u64, b: u64) -> u64 {
+        if (a > (cast(u64, 18446744073709551615) - b)) {
+            return cast(u64, 18446744073709551615);
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or 0 when `b` is larger.
+    @ensures((a < b) || (result == (a - b)))
+    @ensures((a >= b) || (result == 0))
+    pub fn sub_sat_u64(a: u64, b: u64) -> u64 {
+        if (a < b) {
+            return cast(u64, 0);
+        }
+        return (a - b);
+    }
+
+    /// `a * b`, or 18446744073709551615 (the largest `u64`) when the product doesn't fit.
+    @ensures(((b != 0) && (a > (cast(u64, 18446744073709551615) / b))) || (result == (a * b)))
+    @ensures(!((b != 0) && (a > (cast(u64, 18446744073709551615) / b))) || (result == 18446744073709551615))
+    pub fn mul_sat_u64(a: u64, b: u64) -> u64 {
+        if ((b != cast(u64, 0)) && (a > (cast(u64, 18446744073709551615) / b))) {
+            return cast(u64, 18446744073709551615);
+        }
+        return (a * b);
+    }
+
+    /// `a + b`, or the nearest of -128 and 127 when the sum doesn't fit
+    /// `i8`.
+    @ensures(!((b > 0) && (a > (cast(i8, 127) - b))) || (result == 127))
+    @ensures(!((b < 0) && (a < ((cast(i8, -127) - b) - 1))) || (result == (cast(i8, -127) - cast(i8, 1))))
+    @ensures((((b > 0) && (a > (cast(i8, 127) - b))) || ((b < 0) && (a < ((cast(i8, -127) - b) - 1)))) || (result == (a + b)))
+    pub fn add_sat_i8(a: i8, b: i8) -> i8 {
+        if ((b > cast(i8, 0)) && (a > (cast(i8, 127) - b))) {
+            return cast(i8, 127);
+        }
+        if ((b < cast(i8, 0)) && (a < ((cast(i8, -127) - b) - cast(i8, 1)))) {
+            return (cast(i8, -127) - cast(i8, 1));
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or the nearest of -128 and 127 when the difference
+    /// doesn't fit `i8`.
+    @ensures(!((b < 0) && (a > (cast(i8, 127) + b))) || (result == 127))
+    @ensures(!((b > 0) && (a < ((cast(i8, -127) + b) - 1))) || (result == (cast(i8, -127) - cast(i8, 1))))
+    @ensures((((b < 0) && (a > (cast(i8, 127) + b))) || ((b > 0) && (a < ((cast(i8, -127) + b) - 1)))) || (result == (a - b)))
+    pub fn sub_sat_i8(a: i8, b: i8) -> i8 {
+        if ((b < cast(i8, 0)) && (a > (cast(i8, 127) + b))) {
+            return cast(i8, 127);
+        }
+        if ((b > cast(i8, 0)) && (a < ((cast(i8, -127) + b) - cast(i8, 1)))) {
+            return (cast(i8, -127) - cast(i8, 1));
+        }
+        return (a - b);
+    }
+
+    /// `a + b`, or the nearest of -32768 and 32767 when the sum doesn't fit
+    /// `i16`.
+    @ensures(!((b > 0) && (a > (cast(i16, 32767) - b))) || (result == 32767))
+    @ensures(!((b < 0) && (a < ((cast(i16, -32767) - b) - 1))) || (result == (cast(i16, -32767) - cast(i16, 1))))
+    @ensures((((b > 0) && (a > (cast(i16, 32767) - b))) || ((b < 0) && (a < ((cast(i16, -32767) - b) - 1)))) || (result == (a + b)))
+    pub fn add_sat_i16(a: i16, b: i16) -> i16 {
+        if ((b > cast(i16, 0)) && (a > (cast(i16, 32767) - b))) {
+            return cast(i16, 32767);
+        }
+        if ((b < cast(i16, 0)) && (a < ((cast(i16, -32767) - b) - cast(i16, 1)))) {
+            return (cast(i16, -32767) - cast(i16, 1));
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or the nearest of -32768 and 32767 when the difference
+    /// doesn't fit `i16`.
+    @ensures(!((b < 0) && (a > (cast(i16, 32767) + b))) || (result == 32767))
+    @ensures(!((b > 0) && (a < ((cast(i16, -32767) + b) - 1))) || (result == (cast(i16, -32767) - cast(i16, 1))))
+    @ensures((((b < 0) && (a > (cast(i16, 32767) + b))) || ((b > 0) && (a < ((cast(i16, -32767) + b) - 1)))) || (result == (a - b)))
+    pub fn sub_sat_i16(a: i16, b: i16) -> i16 {
+        if ((b < cast(i16, 0)) && (a > (cast(i16, 32767) + b))) {
+            return cast(i16, 32767);
+        }
+        if ((b > cast(i16, 0)) && (a < ((cast(i16, -32767) + b) - cast(i16, 1)))) {
+            return (cast(i16, -32767) - cast(i16, 1));
+        }
+        return (a - b);
+    }
+
+    /// `a + b`, or the nearest of -2147483648 and 2147483647 when the sum doesn't fit
+    /// `i32`.
+    @ensures(!((b > 0) && (a > (cast(i32, 2147483647) - b))) || (result == 2147483647))
+    @ensures(!((b < 0) && (a < ((cast(i32, -2147483647) - b) - 1))) || (result == (cast(i32, -2147483647) - cast(i32, 1))))
+    @ensures((((b > 0) && (a > (cast(i32, 2147483647) - b))) || ((b < 0) && (a < ((cast(i32, -2147483647) - b) - 1)))) || (result == (a + b)))
+    pub fn add_sat_i32(a: i32, b: i32) -> i32 {
+        if ((b > cast(i32, 0)) && (a > (cast(i32, 2147483647) - b))) {
+            return cast(i32, 2147483647);
+        }
+        if ((b < cast(i32, 0)) && (a < ((cast(i32, -2147483647) - b) - cast(i32, 1)))) {
+            return (cast(i32, -2147483647) - cast(i32, 1));
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or the nearest of -2147483648 and 2147483647 when the difference
+    /// doesn't fit `i32`.
+    @ensures(!((b < 0) && (a > (cast(i32, 2147483647) + b))) || (result == 2147483647))
+    @ensures(!((b > 0) && (a < ((cast(i32, -2147483647) + b) - 1))) || (result == (cast(i32, -2147483647) - cast(i32, 1))))
+    @ensures((((b < 0) && (a > (cast(i32, 2147483647) + b))) || ((b > 0) && (a < ((cast(i32, -2147483647) + b) - 1)))) || (result == (a - b)))
+    pub fn sub_sat_i32(a: i32, b: i32) -> i32 {
+        if ((b < cast(i32, 0)) && (a > (cast(i32, 2147483647) + b))) {
+            return cast(i32, 2147483647);
+        }
+        if ((b > cast(i32, 0)) && (a < ((cast(i32, -2147483647) + b) - cast(i32, 1)))) {
+            return (cast(i32, -2147483647) - cast(i32, 1));
+        }
+        return (a - b);
+    }
+
+    /// `a + b`, or the nearest of -9223372036854775808 and 9223372036854775807 when the sum doesn't fit
+    /// `i64`.
+    @ensures(!((b > 0) && (a > (cast(i64, 9223372036854775807) - b))) || (result == 9223372036854775807))
+    @ensures(!((b < 0) && (a < ((cast(i64, -9223372036854775807) - b) - 1))) || (result == (cast(i64, -9223372036854775807) - cast(i64, 1))))
+    @ensures((((b > 0) && (a > (cast(i64, 9223372036854775807) - b))) || ((b < 0) && (a < ((cast(i64, -9223372036854775807) - b) - 1)))) || (result == (a + b)))
+    pub fn add_sat_i64(a: i64, b: i64) -> i64 {
+        if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
+            return cast(i64, 9223372036854775807);
+        }
+        if ((b < cast(i64, 0)) && (a < ((cast(i64, -9223372036854775807) - b) - cast(i64, 1)))) {
+            return (cast(i64, -9223372036854775807) - cast(i64, 1));
+        }
+        return (a + b);
+    }
+
+    /// `a - b`, or the nearest of -9223372036854775808 and 9223372036854775807 when the difference
+    /// doesn't fit `i64`.
+    @ensures(!((b < 0) && (a > (cast(i64, 9223372036854775807) + b))) || (result == 9223372036854775807))
+    @ensures(!((b > 0) && (a < ((cast(i64, -9223372036854775807) + b) - 1))) || (result == (cast(i64, -9223372036854775807) - cast(i64, 1))))
+    @ensures((((b < 0) && (a > (cast(i64, 9223372036854775807) + b))) || ((b > 0) && (a < ((cast(i64, -9223372036854775807) + b) - 1)))) || (result == (a - b)))
+    pub fn sub_sat_i64(a: i64, b: i64) -> i64 {
+        if ((b < cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) + b))) {
+            return cast(i64, 9223372036854775807);
+        }
+        if ((b > cast(i64, 0)) && (a < ((cast(i64, -9223372036854775807) + b) - cast(i64, 1)))) {
+            return (cast(i64, -9223372036854775807) - cast(i64, 1));
+        }
+        return (a - b);
     }
 
     // Bounded-generic helpers built on the prelude `Ord` trait. These work
@@ -749,6 +1051,12 @@ mod io {
         return some(Str { data: adopt(buf, n) });
     }
 
+    /// `read_line`, typed as input from outside the program:
+    /// `untrusted(Str)` (since 1.6, RFC 0025).
+    pub fn read_line_untrusted() -> opt(untrusted(Str)) {
+        return read_line();
+    }
+
     /// Read the rest of stdin. `none` on a read error or if it holds
     /// more than `read_limit()` bytes (then nothing is returned and
     /// the input is left part-read). Empty input gives an empty `Str`.
@@ -882,6 +1190,8 @@ mod log {
     /// Internal: write a null-terminated cstr to stdout without
     /// appending a newline. Walks the bytes one at a time. Used by
     /// `write_prefix` so the level tag and the message share a line.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     fn write_cstr_no_newline(s: raw(u8)) -> void {
         mem::check_cstr(s);
         let i: usize = cast(usize, 0);
@@ -2282,6 +2592,13 @@ mod fs {
         return err(last_error());
     }
 
+    /// `read_bytes_res`, typed as what a file another party can write
+    /// holds: `untrusted(Vec[u8])` (since 1.6, RFC 0025). Only a
+    /// `@validator` can read the bytes; `.len` is trusted.
+    pub fn read_bytes_untrusted(c: ref(CapFsRead), path: ref(Str)) -> res(untrusted(Vec[u8]), FsError) {
+        return read_bytes_res(c, path);
+    }
+
     /// `read_to_str` as a `res`: the text, or why it could not be
     /// read. Since 1.3.
     pub fn read_to_str_res(c: ref(CapFsRead), path: ref(Str)) -> res(Str, FsError) {
@@ -2531,6 +2848,13 @@ mod proc {
             return ok(o);
         }
         return err(last_error());
+    }
+
+    /// `output_res`, typed as what another process wrote:
+    /// `untrusted(ProcOutput)` (since 1.6, RFC 0025). Its fields are
+    /// untrusted too; `peer::release_str` frees the captured stdout.
+    pub fn output_untrusted(c: ref(CapProcSpawn), program: ref(Str), args: ref(Vec[Str])) -> res(untrusted(ProcOutput), ProcError) {
+        return output_res(c, program, args);
     }
 
     /// `output` with a caller-chosen ceiling of `max` bytes.
@@ -4418,6 +4742,14 @@ mod net {
         return ok(Str { data: Vec { data: buf, len: n, cap: n } });
     }
 
+    /// `recv`, typed as what it is: bytes a peer sent, `untrusted(Str)`
+    /// (since 1.6, RFC 0025). Only a `@validator` can read them; see
+    /// `peer::str_len` and `peer::release_str`.
+    @requires(((max > cast(usize, 0)) && (max <= cast(usize, 16777216))))
+    pub fn recv_untrusted(c: ref(TcpConn), max: usize) -> res(untrusted(Str), NetError) {
+        return recv(c, max);
+    }
+
     /// Close the connection. Closing twice is harmless.
     @ensures((deref(c)).handle == cast(i64, -1))
     pub fn close(c: mref(TcpConn)) -> void {
@@ -5158,8 +5490,8 @@ mod cli {
     }
 
     /// Argument at index `i` as a null-terminated cstr. Returns a
-    /// NULL pointer if `i` is out of range — callers should check
-    /// against `cast(raw(u8), 0)` before dereferencing. argv[0] is
+    /// NULL pointer if `i` is out of range. Check the result with
+    /// `cli::is_null` before dereferencing. argv[0] is
     /// the program path. Named `arg_at` rather than `at` because
     /// `at` is a reserved keyword (raw-pointer indexing).
     pub fn arg_at(i: i32) -> raw(u8) {
@@ -5248,6 +5580,8 @@ mod cli {
     /// double-dashed form of `name`? `name` is passed without the
     /// leading `--` so callers write `has_flag(cstr("verbose"))`
     /// not `has_flag(cstr("--verbose"))`.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     fn arg_matches(arg: raw(u8), name: raw(u8)) -> bool {
         unsafe {
             if (at(arg, cast(usize, 0)) != cast(u8, 45)) { return false; }
@@ -5270,6 +5604,8 @@ mod cli {
 
     /// Internal: if `arg` is `--<name>=<...>`, return the byte
     /// index of the `=`; otherwise return -1.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     fn find_eq_after_match(arg: raw(u8), name: raw(u8)) -> i32 {
         unsafe {
             if (at(arg, cast(usize, 0)) != cast(u8, 45)) { return -1; }
@@ -5297,6 +5633,8 @@ mod cli {
     /// input returns `default`. A leading `-` is honored; subsequent
     /// non-digit characters terminate the scan (so `42xyz` parses
     /// as 42, matching how strtol behaves).
+    // Trusted @terminates (#294): it reads up to the first non-digit, at the latest the NUL that ends a C string.
+    @terminates
     fn parse_i32(s: raw(u8), fallback: i32) -> i32 {
         unsafe {
             let i: usize = cast(usize, 0);
@@ -6185,6 +6523,27 @@ mod vec {
         };
     }
 
+    /// The bytes of `v` as a slice (RFC 0017, since 1.6), so a function
+    /// over `slice(u8)` (a spec, say) can run on runtime data. The slice
+    /// points into `v`'s buffer, which a `push` may move, so it may only be
+    /// passed straight to a call: `parse(vec::as_bytes(addrm(line)))`, where
+    /// no other argument can change `v` and the result holds no reference.
+    /// An `mref`, because a slice can be written through.
+    pub fn as_bytes(v: mref(Vec[u8])) -> slice(u8) {
+        return view_u8((deref(v)).data, (deref(v)).len);
+    }
+
+    /// Internal: the slice over `len` bytes at `data` (`str::as_bytes`).
+    fn view_u8(data: rawm(u8), len: usize) -> slice(u8) {
+        unsafe {
+            return fc_vec_view_u8(data, len);
+        }
+    }
+
+    extern "C" {
+        unsafe fn fc_vec_view_u8(data: rawm(u8), len: usize) -> slice(u8);
+    }
+
     /// Release the heap buffer. Replaces the missing Drop integration; the
     /// name avoids `free` so the P10-3 (no-runtime-alloc) rule does not
     /// flag every vec destructor as a libc allocator call. Since 1.5 the
@@ -6202,6 +6561,29 @@ mod vec {
         (deref(v)).data = cast(rawm(T), null(rawm(u8)));
         (deref(v)).len = cast(usize, 0);
         (deref(v)).cap = cast(usize, 0);
+    }
+
+    /// `vec::release` under the name `str::dispose` uses: agents guessed
+    /// it (#281). Since 1.6.
+    pub fn dispose[T](v: mref(Vec[T])) -> void {
+        release(v);
+    }
+
+    /// A new vec holding a copy of every element of `s`, in order:
+    /// `vec::from_slice(bytes("abc"))`. Since 1.6.
+    pub fn from_slice[T](s: slice(T)) -> Vec[T] {
+        let n: usize = s.len;
+        if (n == cast(usize, 0)) {
+            let empty: Vec[T] = Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
+            return empty;
+        }
+        let v: Vec[T] = with_capacity(at(s, cast(usize, 0)), n);
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            push(addrm(v), at(s, i));
+            i = (i + cast(usize, 1));
+        }
+        return v;
     }
 
     /// Release every element with `f` (`str::dispose` for a `Vec[Str]`),
@@ -7228,13 +7610,20 @@ mod str {
         vec::push_within(addrm((deref(s)).data), b);
     }
 
+    /// The bytes of `s` as a slice (RFC 0017, since 1.6), under the same
+    /// rule as `vec::as_bytes`: only as a call's argument.
+    pub fn as_bytes(s: mref(Str)) -> slice(u8) {
+        return vec::view_u8((deref(s)).data.data, (deref(s)).data.len);
+    }
+
     /// Byte length (not character count — Str is byte-oriented in v1).
     @alloc(none)
     pub fn byte_count(s: ref(Str)) -> usize {
         return len(addr((deref(s)).data));
     }
 
-    /// Read the byte at index `i`. Caller must ensure `i < byte_count(s)`.
+    /// Read the byte at index `i`. The underlying vector access traps
+    /// if `i >= str::byte_count(s)`. Check the index before calling.
     @alloc(none)
     pub fn byte_at(s: ref(Str), i: usize) -> u8 {
         return get(addr((deref(s)).data), i);
@@ -7254,6 +7643,8 @@ mod str {
     /// Like `from_cstr` but writes into an existing `Str` rather than
     /// allocating a fresh one — useful for building up a string with
     /// multiple literal fragments without intermediate allocations.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     pub fn push_cstr(s: mref(Str), c: raw(u8)) -> void {
         mem::check_cstr(c);
         let i: usize = cast(usize, 0);
@@ -7298,6 +7689,8 @@ mod str {
     /// Linear-time naive scan — O(haystack.len * needle.len) worst
     /// case. Acceptable for v1 stdlib workloads; KMP / Boyer-Moore
     /// is a stage-2 optimization once benchmarks identify a hotspot.
+    // Trusted @terminates (#294): the outer loop moves i up to last_start, the inner one j up to nn.
+    @terminates
     pub fn find(haystack: ref(Str), needle: ref(Str)) -> opt(usize) {
         let hn: usize = len(addr((deref(haystack)).data));
         let nn: usize = len(addr((deref(needle)).data));
@@ -7420,6 +7813,8 @@ mod str {
     /// Return a fresh `Str` with leading ASCII whitespace removed.
     /// Caller owns the original and the result; neither is freed by
     /// this call.
+    // Trusted @terminates (#294): i moves up to n.
+    @terminates
     pub fn trim_start(s: ref(Str)) -> Str {
         let n: usize = len(addr((deref(s)).data));
         let buf: rawm(u8) = (deref(s)).data.data;
@@ -7450,6 +7845,8 @@ mod str {
     }
 
     /// Return a fresh `Str` with trailing ASCII whitespace removed.
+    // Trusted @terminates (#294): last moves down to 0.
+    @terminates
     pub fn trim_end(s: ref(Str)) -> Str {
         let n: usize = len(addr((deref(s)).data));
         let buf: rawm(u8) = (deref(s)).data.data;
@@ -7649,6 +8046,8 @@ mod str {
     /// owned-byte world. The terminating nul is *not* copied into the
     /// `Str`. Caller-supplied length: walks until a zero byte, so a
     /// non-null-terminated input is UB in v1.
+    // Trusted @terminates (#294): it reads up to the NUL that ends a C string.
+    @terminates
     pub fn from_cstr(c: raw(u8)) -> Str {
         mem::check_cstr(c);
         let s: Str = make();
@@ -7778,6 +8177,8 @@ mod str {
     /// Append `n` in base 10: digits only, no leading zeros, `0` for
     /// zero. `push_u64(s, 18446744073709551615)` appends all 20 digits.
     /// Since 1.5.
+    // Trusted @terminates (#294): rest shrinks tenfold to 0, and i and j move towards each other.
+    @terminates
     pub fn push_u64(s: mref(Str), n: u64) -> void {
         // Digits least significant first, then reverse them in place.
         // Only constant divisors, so the generated C has no trap.
@@ -7822,6 +8223,8 @@ mod str {
     /// `0` to at least `min_width` digits (`push_hex_u64(s, 255, 4)`
     /// appends `00ff`; a `min_width` of 0 or 1 gives the shortest form).
     /// Since 1.5.
+    // Trusted @terminates (#294): rest shrinks sixteenfold to 0, digits moves up to min_width, and i and j move towards each other.
+    @terminates
     pub fn push_hex_u64(s: mref(Str), n: u64, min_width: usize) -> void {
         // Digits least significant first, then the zero padding, then
         // reverse the lot in place (as `push_u64` does).
@@ -8028,6 +8431,764 @@ mod str {
         return cstr("number too large or too small to fit in target type");
     }
 }
+
+// --- Unicode text: code points, UTF-8, UTF-16 / WTF-16, one-byte strings
+// (since 1.6, RFC 0021, #323) ---
+//
+// `unicode::CodePoint` is a scalar value; `utf8::` and `utf16::` decode
+// and encode at an index of a slice. Every function marked `@verify(V3)`
+// here is proven at V3, `@panics(never)` included, from this source when
+// fastC is built (`tests/text_codecs.rs`), and compiled without its
+// safety and contract checks (its `@requires` stay checked on entry,
+// since a caller may not prove them). `unicode::Str16` (WTF-16) and
+// `unicode::Latin1` (one byte per character) are owned strings on `Vec`,
+// with conversions to and from `Str` (UTF-8) in `str16::` and `latin1::`.
+mod unicode {
+    /// A Unicode scalar value: a code point (at most `0x10FFFF`) that is not
+    /// a surrogate (`0xD800` to `0xDFFF`). Every character of well-formed
+    /// UTF-8, UTF-16 or UTF-32 text is one.
+    pub type CodePoint = u32 where (self <= 1114111) && ((self < 55296) || (self > 57343));
+
+    /// The last code point, `0x10FFFF`.
+    pub const MAX: u32 = 1114111;
+
+    /// U+FFFD REPLACEMENT CHARACTER, what a lossy decoder writes for bytes
+    /// or units that are not well-formed.
+    pub const REPLACEMENT: u32 = 65533;
+
+    /// A 16-bit string: a sequence of UTF-16 code units, as JavaScript
+    /// strings and the DOM hold text. It may hold lone surrogates (WTF-16);
+    /// `str16::is_well_formed` says whether it is UTF-16. Made and changed
+    /// through `str16::` functions.
+    pub struct Str16 {
+        data: Vec[u16],
+    }
+
+    /// A one-byte string: each byte is one code point, U+0000 to U+00FF
+    /// (Latin-1), the compact form engines keep for text that fits. Made and
+    /// changed through `latin1::` functions.
+    pub struct Latin1 {
+        data: Vec[u8],
+    }
+
+    /// Is `c` a code point (at most `0x10FFFF`)?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (c <= 1114111))
+    pub fn is_code_point(c: u32) -> bool {
+        return c <= 1114111;
+    }
+
+    /// Is `c` a surrogate code point (`0xD800` to `0xDFFF`)?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == ((c >= 55296) && (c <= 57343)))
+    pub fn is_surrogate(c: u32) -> bool {
+        return (c >= 55296) && (c <= 57343);
+    }
+
+    /// Can `c` be a character of a one-byte (`Latin1`) string, U+0000 to
+    /// U+00FF?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == (c <= 255))
+    pub fn is_latin1(c: u32) -> bool {
+        return c <= 255;
+    }
+
+    /// Is `c` a Unicode scalar value, a `CodePoint`?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == ((c <= 1114111) && ((c < 55296) || (c > 57343))))
+    pub fn is_scalar(c: u32) -> bool {
+        return (c <= 1114111) && ((c < 55296) || (c > 57343));
+    }
+}
+
+mod utf8 {
+    use unicode::CodePoint;
+
+    /// Not a code point (`0x110000`): what `decode_at` returns where the
+    /// bytes are not well-formed UTF-8.
+    pub const INVALID: u32 = 1114112;
+
+    /// The number of bytes UTF-8 encodes `cp` in: 1 to 4.
+    @verify(V3)
+    @panics(never)
+    @ensures((result >= 1) && (result <= 4))
+    @ensures((result == 1) == (cp < 128))
+    @ensures((result == 2) == ((cp >= 128) && (cp < 2048)))
+    @ensures((result == 3) == ((cp >= 2048) && (cp < 65536)))
+    @ensures((result == 4) == (cp >= 65536))
+    pub fn len_of(cp: CodePoint) -> usize {
+        if cp < 128 {
+            return 1;
+        }
+        if cp < 2048 {
+            return 2;
+        }
+        if cp < 65536 {
+            return 3;
+        }
+        return 4;
+    }
+
+    /// The code point of the well-formed UTF-8 sequence that starts at
+    /// `s[i]`, or `INVALID` when the bytes there are not one (a stray
+    /// continuation byte, an overlong form, a surrogate, a value past
+    /// `0x10FFFF`, or a sequence cut short by the end of `s`). Follows the
+    /// Unicode Standard's table of well-formed byte sequences (Table 3-7).
+    @verify(V3)
+    @panics(never)
+    @requires(i < s.len)
+    @ensures((result == 1114112) || ((result <= 1114111) && ((result < 55296) || (result > 57343))))
+    @ensures((at(s, i) >= 128) || (result == cast(u32, at(s, i))))
+    pub fn decode_at(s: slice(u8), i: usize) -> u32 {
+        let b0 = at(s, i);
+        if b0 < 128 {
+            return cast(u32, b0);
+        }
+        let avail = s.len - i;
+        // The sequence's length by its first byte, and the range of its
+        // second byte (Table 3-7).
+        let need: usize = 0;
+        let lo: u8 = 128;
+        let hi: u8 = 191;
+        if (b0 >= 194) && (b0 <= 223) {
+            need = 2;
+        } else if (b0 >= 224) && (b0 <= 239) {
+            need = 3;
+            if b0 == 224 {
+                lo = 160;
+            }
+            if b0 == 237 {
+                hi = 159;
+            }
+        } else if (b0 >= 240) && (b0 <= 244) {
+            need = 4;
+            if b0 == 240 {
+                lo = 144;
+            }
+            if b0 == 244 {
+                hi = 143;
+            }
+        }
+        if (need == 0) || (avail < need) {
+            return INVALID;
+        }
+        let b1 = at(s, i + 1);
+        if (b1 < lo) || (b1 > hi) {
+            return INVALID;
+        }
+        let cp: u32 = cast(u32, b1 & 63);
+        if need == 2 {
+            cp = (cast(u32, b0 & 31) << 6) | cp;
+        } else {
+            let b2 = at(s, i + 2);
+            if (b2 < 128) || (b2 > 191) {
+                return INVALID;
+            }
+            cp = (cp << 6) | cast(u32, b2 & 63);
+            if need == 3 {
+                cp = (cast(u32, b0 & 15) << 12) | cp;
+            } else {
+                let b3 = at(s, i + 3);
+                if (b3 < 128) || (b3 > 191) {
+                    return INVALID;
+                }
+                cp = (cp << 6) | cast(u32, b3 & 63);
+                cp = (cast(u32, b0 & 7) << 18) | cp;
+            }
+        }
+        // The byte ranges above already exclude these; the test makes the
+        // result's range evident to the verifier.
+        if (cp > 1114111) || ((cp >= 55296) && (cp <= 57343)) {
+            return INVALID;
+        }
+        return cp;
+    }
+
+    /// How many bytes from `s[i]` one step of decoding consumes: the
+    /// length of the well-formed sequence there (1 to 4), or else of its
+    /// longest well-formed prefix (the "maximal subpart", at least 1),
+    /// which one U+FFFD replaces in lossy decoding (the Unicode Standard's
+    /// recommended practice, U+FFFD substitution of maximal subparts).
+    @verify(V3)
+    @panics(never)
+    @requires(i < s.len)
+    @ensures((result >= 1) && (result <= 4))
+    @ensures(result <= (s.len - i))
+    @ensures((at(s, i) >= 128) || (result == 1))
+    pub fn len_at(s: slice(u8), i: usize) -> usize {
+        let b0 = at(s, i);
+        if b0 < 128 {
+            return 1;
+        }
+        let avail = s.len - i;
+        let need: usize = 0;
+        let lo: u8 = 128;
+        let hi: u8 = 191;
+        if (b0 >= 194) && (b0 <= 223) {
+            need = 2;
+        } else if (b0 >= 224) && (b0 <= 239) {
+            need = 3;
+            if b0 == 224 {
+                lo = 160;
+            }
+            if b0 == 237 {
+                hi = 159;
+            }
+        } else if (b0 >= 240) && (b0 <= 244) {
+            need = 4;
+            if b0 == 240 {
+                lo = 144;
+            }
+            if b0 == 244 {
+                hi = 143;
+            }
+        }
+        if (need == 0) || (avail < 2) {
+            return 1;
+        }
+        let b1 = at(s, i + 1);
+        if (b1 < lo) || (b1 > hi) {
+            return 1;
+        }
+        if (need == 2) || (avail < 3) {
+            return 2;
+        }
+        let b2 = at(s, i + 2);
+        if (b2 < 128) || (b2 > 191) {
+            return 2;
+        }
+        if (need == 3) || (avail < 4) {
+            return 3;
+        }
+        let b3 = at(s, i + 3);
+        if (b3 < 128) || (b3 > 191) {
+            return 3;
+        }
+        return 4;
+    }
+
+    /// Write the UTF-8 encoding of `cp` into `out` from `out[i]`, and
+    /// return how many bytes it took (1 to 4); 0, writing nothing, when
+    /// they don't fit before the end of `out`.
+    @verify(V3)
+    @panics(never)
+    @requires(i <= out.len)
+    @ensures(result <= 4)
+    @ensures((result == 0) || (result <= (out.len - i)))
+    @ensures((result != 1) || (at(out, i) == cast(u8, cp)))
+    @ensures((result != 2) || ((at(out, i) == cast(u8, cast(u32, 192) | (cp >> cast(u32, 6)))) && (at(out, i + cast(usize, 1)) == cast(u8, cast(u32, 128) | (cp & cast(u32, 63))))))
+    pub fn encode_into(cp: CodePoint, out: slice(u8), i: usize) -> usize {
+        let room = out.len - i;
+        if cp < 128 {
+            if room < 1 {
+                return 0;
+            }
+            at(out, i) = cast(u8, cp);
+            return 1;
+        }
+        if cp < 2048 {
+            if room < 2 {
+                return 0;
+            }
+            at(out, i) = cast(u8, 192 | (cp >> 6));
+            at(out, i + 1) = cast(u8, 128 | (cp & 63));
+            return 2;
+        }
+        if cp < 65536 {
+            if room < 3 {
+                return 0;
+            }
+            at(out, i) = cast(u8, 224 | (cp >> 12));
+            at(out, i + 1) = cast(u8, 128 | ((cp >> 6) & 63));
+            at(out, i + 2) = cast(u8, 128 | (cp & 63));
+            return 3;
+        }
+        if room < 4 {
+            return 0;
+        }
+        at(out, i) = cast(u8, 240 | (cp >> 18));
+        at(out, i + 1) = cast(u8, 128 | ((cp >> 12) & 63));
+        at(out, i + 2) = cast(u8, 128 | ((cp >> 6) & 63));
+        at(out, i + 3) = cast(u8, 128 | (cp & 63));
+        return 4;
+    }
+
+    /// Append the UTF-8 encoding of `cp` to `out` (1 to 4 bytes).
+    pub fn push(out: mref(Vec[u8]), cp: CodePoint) {
+        if cp < 128 {
+            vec::push(out, cast(u8, cp));
+            return;
+        }
+        if cp < 2048 {
+            vec::push(out, cast(u8, 192 | (cp >> 6)));
+        } else {
+            if cp < 65536 {
+                vec::push(out, cast(u8, 224 | (cp >> 12)));
+            } else {
+                vec::push(out, cast(u8, 240 | (cp >> 18)));
+                vec::push(out, cast(u8, 128 | ((cp >> 12) & 63)));
+            }
+            vec::push(out, cast(u8, 128 | ((cp >> 6) & 63)));
+        }
+        vec::push(out, cast(u8, 128 | (cp & 63)));
+    }
+
+    /// Is all of `s` well-formed UTF-8?
+    @verify(V3)
+    @panics(never)
+    pub fn is_valid(s: slice(u8)) -> bool {
+        let i: usize = 0;
+        @invariant(i <= s.len)
+        while i < s.len {
+            if decode_at(s, i) == INVALID {
+                return false;
+            }
+            i = i + len_at(s, i);
+        }
+        return true;
+    }
+
+    /// The number of code points of `s` decoded lossily: each well-formed
+    /// sequence, and each maximal subpart of an ill-formed one, counts once.
+    @verify(V3)
+    @panics(never)
+    @ensures(result <= s.len)
+    pub fn count(s: slice(u8)) -> usize {
+        let i: usize = 0;
+        let n: usize = 0;
+        @invariant(i <= s.len)
+        @invariant(n <= i)
+        while i < s.len {
+            i = i + len_at(s, i);
+            n = n + 1;
+        }
+        return n;
+    }
+}
+
+mod utf16 {
+    /// The number of UTF-16 code units `cp` takes: 2 above `0xFFFF`, else
+    /// 1. A surrogate code point (WTF-16) takes one unit, itself.
+    @verify(V3)
+    @panics(never)
+    @requires(cp <= 1114111)
+    @ensures((result == 1) || (result == 2))
+    @ensures((result == 2) == (cp > 65535))
+    pub fn len_of(cp: u32) -> usize {
+        if cp > 65535 {
+            return 2;
+        }
+        return 1;
+    }
+
+    /// Is `u` a high (leading) surrogate, `0xD800` to `0xDBFF`?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == ((u >= 55296) && (u <= 56319)))
+    pub fn is_high(u: u16) -> bool {
+        return (u >= 55296) && (u <= 56319);
+    }
+
+    /// Is `u` a low (trailing) surrogate, `0xDC00` to `0xDFFF`?
+    @verify(V3)
+    @panics(never)
+    @ensures(result == ((u >= 56320) && (u <= 57343)))
+    pub fn is_low(u: u16) -> bool {
+        return (u >= 56320) && (u <= 57343);
+    }
+
+    /// The code point at `s[i]`, read as WTF-16: a high surrogate followed
+    /// by a low one is the supplementary code point they encode; any other
+    /// unit, a lone surrogate included, is its own value. So every
+    /// sequence of `u16`s decodes, and encoding the result again gives the
+    /// same units back.
+    @verify(V3)
+    @panics(never)
+    @requires(i < s.len)
+    @ensures(result <= 1114111)
+    @ensures((result > 65535) || (result == cast(u32, at(s, i))))
+    pub fn decode_at(s: slice(u16), i: usize) -> u32 {
+        let u = at(s, i);
+        if (u >= 55296) && (u <= 56319) && ((s.len - i) >= 2) {
+            let v = at(s, i + 1);
+            if (v >= 56320) && (v <= 57343) {
+                return 65536 + ((cast(u32, u - 55296) << 10) | cast(u32, v - 56320));
+            }
+        }
+        return cast(u32, u);
+    }
+
+    /// How many units from `s[i]` `decode_at` read: 2 for a surrogate
+    /// pair, else 1.
+    @verify(V3)
+    @panics(never)
+    @requires(i < s.len)
+    @ensures((result == 1) || (result == 2))
+    @ensures(result <= (s.len - i))
+    pub fn len_at(s: slice(u16), i: usize) -> usize {
+        let u = at(s, i);
+        if (u >= 55296) && (u <= 56319) && ((s.len - i) >= 2) {
+            let v = at(s, i + 1);
+            if (v >= 56320) && (v <= 57343) {
+                return 2;
+            }
+        }
+        return 1;
+    }
+
+    /// Write the WTF-16 encoding of `cp` (any code point, a surrogate
+    /// written as itself) into `out` from `out[i]`; how many units it took
+    /// (1 or 2), or 0, writing nothing, when they don't fit.
+    @verify(V3)
+    @panics(never)
+    @requires(cp <= 1114111)
+    @requires(i <= out.len)
+    @ensures(result <= 2)
+    @ensures((result == 0) || (result <= (out.len - i)))
+    @ensures((result != 1) || (at(out, i) == cast(u16, cp)))
+    pub fn encode_into(cp: u32, out: slice(u16), i: usize) -> usize {
+        let room = out.len - i;
+        if cp <= 65535 {
+            if room < 1 {
+                return 0;
+            }
+            at(out, i) = cast(u16, cp);
+            return 1;
+        }
+        if room < 2 {
+            return 0;
+        }
+        let c = cp - 65536;
+        at(out, i) = cast(u16, 55296 | (c >> 10));
+        at(out, i + 1) = cast(u16, 56320 | (c & 1023));
+        return 2;
+    }
+
+    /// Append the WTF-16 encoding of `cp` to `out` (1 or 2 units; a
+    /// surrogate code point is written as itself).
+    @requires(cp <= 1114111)
+    pub fn push(out: mref(Vec[u16]), cp: u32) {
+        if cp <= 65535 {
+            vec::push(out, cast(u16, cp));
+            return;
+        }
+        let c = cp - 65536;
+        vec::push(out, cast(u16, 55296 | (c >> 10)));
+        vec::push(out, cast(u16, 56320 | (c & 1023)));
+    }
+
+    /// Is `s` well-formed UTF-16: no lone surrogate?
+    @verify(V3)
+    @panics(never)
+    pub fn is_well_formed(s: slice(u16)) -> bool {
+        let i: usize = 0;
+        @invariant(i <= s.len)
+        while i < s.len {
+            let n = len_at(s, i);
+            if (n == 1) && (at(s, i) >= 55296) && (at(s, i) <= 57343) {
+                return false;
+            }
+            i = i + n;
+        }
+        return true;
+    }
+}
+
+mod str16 {
+    use unicode::{CodePoint, Str16};
+
+    // A slice over `s`'s units or bytes, for the codecs: made inside one
+    // function, while nothing changes the buffer, and never returned to a
+    // caller (a slice can be written through).
+    fn units(s: ref(Str16)) -> slice(u16) {
+        unsafe {
+            return fc_text_view_u16((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    fn str_bytes(s: ref(Str)) -> slice(u8) {
+        unsafe {
+            return fc_text_view_u8((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    extern "C" {
+        unsafe fn fc_text_view_u8(data: rawm(u8), len: usize) -> slice(u8);
+        unsafe fn fc_text_view_u16(data: rawm(u16), len: usize) -> slice(u16);
+    }
+
+    /// An empty 16-bit string.
+    pub fn make() -> Str16 {
+        return Str16 { data: vec::new(cast(u16, 0)) };
+    }
+
+    /// Release the buffer.
+    pub fn dispose(s: mref(Str16)) {
+        vec::release(addrm((deref(s)).data));
+    }
+
+    /// The number of code units.
+    pub fn unit_count(s: ref(Str16)) -> usize {
+        return (deref(s)).data.len;
+    }
+
+    /// Code unit `i`.
+    @requires(i < (deref(s)).data.len)
+    pub fn unit_at(s: ref(Str16), i: usize) -> u16 {
+        return vec::get(addr((deref(s)).data), i);
+    }
+
+    /// Append one code unit (any value: a lone surrogate makes WTF-16).
+    pub fn push_unit(s: mref(Str16), u: u16) {
+        vec::push(addrm((deref(s)).data), u);
+    }
+
+    /// Append the code point `cp` (1 or 2 units; a surrogate code point is
+    /// appended as itself).
+    @requires(cp <= 1114111)
+    pub fn push_code_point(s: mref(Str16), cp: u32) {
+        utf16::push(addrm((deref(s)).data), cp);
+    }
+
+    /// The code point at unit `i`, read as WTF-16 (`utf16::decode_at`).
+    @requires(i < (deref(s)).data.len)
+    @ensures(result <= 1114111)
+    pub fn code_point_at(s: ref(Str16), i: usize) -> u32 {
+        return utf16::decode_at(units(s), i);
+    }
+
+    /// How many units the code point at unit `i` takes: 1 or 2.
+    @requires(i < (deref(s)).data.len)
+    @ensures((result == 1) || (result == 2))
+    pub fn code_point_len_at(s: ref(Str16), i: usize) -> usize {
+        return utf16::len_at(units(s), i);
+    }
+
+    /// Does `s` hold well-formed UTF-16 (no lone surrogate)?
+    pub fn is_well_formed(s: ref(Str16)) -> bool {
+        return utf16::is_well_formed(units(s));
+    }
+
+    /// Do `a` and `b` hold the same units?
+    pub fn eq(a: ref(Str16), b: ref(Str16)) -> bool {
+        let n = (deref(a)).data.len;
+        if n != (deref(b)).data.len {
+            return false;
+        }
+        let i: usize = 0;
+        while i < n {
+            if vec::get(addr((deref(a)).data), i) != vec::get(addr((deref(b)).data), i) {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+
+    /// The UTF-16 form of the UTF-8 text `s`. Bytes that are not well-formed
+    /// UTF-8 become U+FFFD, one for each maximal subpart (as WHATWG's and
+    /// the Unicode Standard's decoders do).
+    pub fn from_str(s: ref(Str)) -> Str16 {
+        let buf = str_bytes(s);
+        let out = Str16 { data: vec::with_capacity(cast(u16, 0), buf.len) };
+        let i: usize = 0;
+        while i < buf.len {
+            let cp = utf8::decode_at(buf, i);
+            if cp == utf8::INVALID {
+                cp = unicode::REPLACEMENT;
+            }
+            utf16::push(addrm(out.data), cp);
+            i = i + utf8::len_at(buf, i);
+        }
+        return out;
+    }
+
+    /// The UTF-8 form of `s`. A lone surrogate becomes U+FFFD (UTF-8 can't
+    /// hold one).
+    pub fn to_str(s: ref(Str16)) -> Str {
+        let units = units(s);
+        let out = str::with_cap(units.len);
+        let i: usize = 0;
+        while i < units.len {
+            let cp = utf16::decode_at(units, i);
+            if unicode::is_surrogate(cp) {
+                cp = unicode::REPLACEMENT;
+            }
+            utf8::push(addrm(out.data), cp);
+            i = i + utf16::len_at(units, i);
+        }
+        return out;
+    }
+}
+
+mod latin1 {
+    use unicode::{Latin1, Str16};
+
+    // Slices over the buffers, as in `str16`.
+    fn units(s: ref(Str16)) -> slice(u16) {
+        unsafe {
+            return fc_text_view_u16((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    fn own_bytes(s: ref(Latin1)) -> slice(u8) {
+        unsafe {
+            return fc_text_view_u8((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    fn str_bytes(s: ref(Str)) -> slice(u8) {
+        unsafe {
+            return fc_text_view_u8((deref(s)).data.data, (deref(s)).data.len);
+        }
+    }
+
+    extern "C" {
+        unsafe fn fc_text_view_u8(data: rawm(u8), len: usize) -> slice(u8);
+        unsafe fn fc_text_view_u16(data: rawm(u16), len: usize) -> slice(u16);
+    }
+
+    /// An empty one-byte string.
+    pub fn make() -> Latin1 {
+        return Latin1 { data: vec::new(cast(u8, 0)) };
+    }
+
+    /// Release the buffer.
+    pub fn dispose(s: mref(Latin1)) {
+        vec::release(addrm((deref(s)).data));
+    }
+
+    /// The number of characters (one byte each).
+    pub fn len(s: ref(Latin1)) -> usize {
+        return (deref(s)).data.len;
+    }
+
+    /// Character `i`: its code point, U+0000 to U+00FF.
+    @requires(i < (deref(s)).data.len)
+    @ensures(result <= 255)
+    pub fn code_point_at(s: ref(Latin1), i: usize) -> u32 {
+        return cast(u32, vec::get(addr((deref(s)).data), i));
+    }
+
+    /// Append the character `cp`, which must fit.
+    @requires(cp <= 255)
+    pub fn push(s: mref(Latin1), cp: u32) {
+        vec::push(addrm((deref(s)).data), cast(u8, cp));
+    }
+
+    /// Do `a` and `b` hold the same characters?
+    pub fn eq(a: ref(Latin1), b: ref(Latin1)) -> bool {
+        let n = (deref(a)).data.len;
+        if n != (deref(b)).data.len {
+            return false;
+        }
+        let i: usize = 0;
+        while i < n {
+            if vec::get(addr((deref(a)).data), i) != vec::get(addr((deref(b)).data), i) {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+
+    /// The one-byte form of `s`, when every unit of it is at most `0xFF`;
+    /// otherwise none.
+    pub fn from_str16(s: ref(Str16)) -> opt(Latin1) {
+        let units = units(s);
+        let i: usize = 0;
+        while i < units.len {
+            if at(units, i) > 255 {
+                return none(Latin1);
+            }
+            i += 1;
+        }
+        let out = Latin1 { data: vec::with_capacity(cast(u8, 0), units.len) };
+        let j: usize = 0;
+        while j < units.len {
+            vec::push(addrm(out.data), cast(u8, at(units, j)));
+            j += 1;
+        }
+        return some(out);
+    }
+
+    /// The 16-bit form of `s`: one unit per character.
+    pub fn to_str16(s: ref(Latin1)) -> Str16 {
+        let buf = own_bytes(s);
+        let out = Str16 { data: vec::with_capacity(cast(u16, 0), buf.len) };
+        let i: usize = 0;
+        while i < buf.len {
+            vec::push(addrm(out.data), cast(u16, at(buf, i)));
+            i += 1;
+        }
+        return out;
+    }
+
+    /// The one-byte form of the UTF-8 text `s`, when it is well-formed and
+    /// every code point is at most U+00FF; otherwise none.
+    pub fn from_str(s: ref(Str)) -> opt(Latin1) {
+        let buf = str_bytes(s);
+        let out = Latin1 { data: vec::with_capacity(cast(u8, 0), buf.len) };
+        let i: usize = 0;
+        while i < buf.len {
+            let cp = utf8::decode_at(buf, i);
+            if cp > 255 {
+                vec::release(addrm(out.data));
+                return none(Latin1);
+            }
+            vec::push(addrm(out.data), cast(u8, cp));
+            i = i + utf8::len_at(buf, i);
+        }
+        return some(out);
+    }
+
+    /// The UTF-8 form of `s` (1 or 2 bytes per character).
+    pub fn to_str(s: ref(Latin1)) -> Str {
+        let buf = own_bytes(s);
+        let out = str::with_cap(buf.len);
+        let i: usize = 0;
+        while i < buf.len {
+            utf8::push(addrm(out.data), cast(u32, at(buf, i)));
+            i += 1;
+        }
+        return out;
+    }
+}
+
+// --- peer: untrusted data (since 1.6, RFC 0025) ---
+//
+// `untrusted(T)` is data a peer controls. Only a `@validator` reads it;
+// these helpers measure and free it without reading it, and
+// `assume_valid` is the escape hatch the assumptions ledger lists.
+
+mod peer {
+    /// The length in bytes of an untrusted string: the size of the
+    /// buffer the runtime filled, so it is trusted.
+    pub fn str_len(s: untrusted(ref(Str))) -> usize {
+        return str::byte_count(s);
+    }
+
+    /// Free an untrusted string without reading it.
+    pub fn release_str(s: mref(untrusted(Str))) -> void {
+        str::dispose(s);
+    }
+
+    /// Free untrusted bytes without reading them.
+    pub fn release_bytes(v: mref(untrusted(Vec[u8]))) -> void {
+        vec::release(v);
+    }
+
+    /// Use `x` as trusted without validating it. The escape hatch of
+    /// RFC 0025: every call is listed in the assumptions ledger (kind
+    /// `assumed_valid`) and by `fastc caps`. Prefer a `@validator`.
+    pub fn assume_valid[T](x: untrusted(T)) -> T {
+        return x;
+    }
+}
 "#;
 
 /// Prelude structs whose fields agree with each other in a way the
@@ -8067,6 +9228,49 @@ pub fn is_sealed_struct(name: &str, decl: &crate::ast::StructDecl) -> bool {
             .any(|f| matches!(f.ty, TypeExpr::Raw(_) | TypeExpr::Rawm(_)))
 }
 
+/// Is `f` a prelude function proven when fastC is built (since 1.6, RFC
+/// 0021)? Those are the prelude's functions that declare `@verify(V3)`:
+/// `tests/text_codecs.rs` proves every one of them at V3 from this very
+/// source (each safety check and contract clause but `@requires`, and
+/// `@panics(never)` where declared), so lowering leaves those checks out
+/// of their C, and the panics analysis takes them at their word. Their
+/// `@requires` stay checked on entry: a caller may not prove them.
+pub fn is_proven_by_build(f: &crate::ast::FnDecl) -> bool {
+    f.span.start >= crate::diag::files::PRELUDE_BASE
+        && f.verify == Some(crate::verify::VerifyLevel::V3)
+}
+
+/// The mangled names (`mod__fn`) of the prelude functions in `items`
+/// proven when fastC is built ([`is_proven_by_build`]).
+pub fn proven_by_build_names(items: &[crate::ast::Item]) -> std::collections::BTreeSet<String> {
+    fn walk(
+        items: &[crate::ast::Item],
+        path: &mut Vec<String>,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        for item in items {
+            match item {
+                crate::ast::Item::Fn(f) if is_proven_by_build(f) => {
+                    let mut segs = path.clone();
+                    segs.push(f.name.clone());
+                    out.insert(segs.join("__"));
+                }
+                crate::ast::Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    walk(items, &mut Vec::new(), &mut out);
+    out
+}
+
 /// Parse the prelude into a `Vec<Item>` ready to be prepended to a user
 /// file. Parse errors here are programmer bugs in this file — they panic
 /// rather than surface as user diagnostics.
@@ -8093,6 +9297,23 @@ pub fn prelude_items() -> Vec<crate::ast::Item> {
         .parse_file()
         .expect("prelude must always parse — fix prelude.rs");
     file.items
+}
+
+/// Top-level module names reserved by the built-in prelude.
+pub fn is_module(name: &str) -> bool {
+    static MODULES: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    MODULES
+        .get_or_init(|| {
+            prelude_items()
+                .into_iter()
+                .filter_map(|item| match item {
+                    crate::ast::Item::Mod(m) => Some(m.name),
+                    _ => None,
+                })
+                .collect()
+        })
+        .contains(name)
 }
 
 /// Mangled names (`mod__fn`, the names the discharge pass uses) of the

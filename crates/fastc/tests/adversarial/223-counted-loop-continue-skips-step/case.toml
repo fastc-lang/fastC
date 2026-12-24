@@ -1,0 +1,9 @@
+attack = "End a `while` body with `i = i + 1`, but `continue` before it on some path, so that path never moves the counter."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+termination = [{ function = "skip_odd", status = "not_proven" }]

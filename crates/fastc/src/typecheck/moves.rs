@@ -57,6 +57,7 @@ use super::table::FnTypes;
 /// the owner) a later use is still safe.
 pub(crate) const RELEASES: &[&str] = &[
     "vec__release",
+    "vec__dispose",
     "vec__release_with",
     "hashmap__release_map",
     "hashmap__release_map_with",
@@ -164,7 +165,7 @@ impl OwnInfo<'_> {
             | TypeExpr::Primitive(_)
             | TypeExpr::Void
             | TypeExpr::Infer => Own::No,
-            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => {
+            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
                 self.own_in(t, params, seen)
             }
             TypeExpr::Res(a, b) => self
@@ -774,14 +775,19 @@ impl Walker<'_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
-            } => self.looping(Some(m), invariants, Some(cond), body, None),
+            } => {
+                let specs = loop_specs(invariants, decreases);
+                self.looping(Some(m), &specs, Some(cond), body, None)
+            }
             Stmt::For {
                 init,
                 cond,
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.open_scope();
@@ -797,7 +803,8 @@ impl Walker<'_> {
                     Some(ForInit::Call(e)) => self.value(e, &mut m),
                     None => {}
                 }
-                let out = self.looping(Some(m), invariants, cond.as_ref(), body, step.as_ref());
+                let specs = loop_specs(invariants, decreases);
+                let out = self.looping(Some(m), &specs, cond.as_ref(), body, step.as_ref());
                 self.close_scope(out)
             }
             Stmt::Switch {
@@ -905,10 +912,12 @@ impl Walker<'_> {
     }
 
     /// A `while` / `for` loop, to a fixpoint over the back edge.
+    /// `invariants` are its `@invariant` clauses and `@decreases`
+    /// components, read at the head.
     fn looping(
         &mut self,
         entry: State,
-        invariants: &[Expr],
+        invariants: &[&Expr],
         cond: Option<&Expr>,
         body: &Block,
         step: Option<&ForStep>,
@@ -1073,10 +1082,26 @@ impl Walker<'_> {
                 self.value(value, m);
                 self.value(default, m);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.value(a, m);
+                }
+            }
             Expr::StructLit { fields, .. } => {
                 for f in fields {
                     self.value(&f.value, m);
                 }
+            }
+            Expr::ArrayLit { elems, .. } => {
+                for e in elems {
+                    self.value(e, m);
+                }
+            }
+            // A sub-slice (RFC 0022) borrows its base.
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.borrow(base, m);
+                self.value(lo, m);
+                self.value(hi, m);
             }
         }
     }
@@ -1472,4 +1497,16 @@ fn copy_alternative(callee: &str, ty: &TypeExpr, how: Option<&str>) -> String {
         "a bit-for-bit copy of a `{ty}` would share its heap memory with the original, and \
          releasing one would leave the other dangling{at}; {alt}"
     )
+}
+
+/// A loop's `@invariant` clauses and `@decreases` components (#294): the
+/// specification expressions read at its head.
+fn loop_specs<'e>(
+    invariants: &'e [Expr],
+    decreases: &'e Option<crate::ast::Decreases>,
+) -> Vec<&'e Expr> {
+    invariants
+        .iter()
+        .chain(decreases.iter().flat_map(|d| &d.exprs))
+        .collect()
 }

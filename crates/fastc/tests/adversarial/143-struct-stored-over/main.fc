@@ -1,0 +1,15 @@
+// The whole struct is stored over: its tracked field is not its entry value.
+struct P {
+    x: u32,
+    y: u32,
+}
+
+@requires(deref(g).x == 1)
+@ensures(deref(g).x == 1)
+fn f(g: mref(P)) {
+    deref(g) = P { x: 5, y: 0 };
+}
+
+fn main() -> i32 {
+    return 0;
+}

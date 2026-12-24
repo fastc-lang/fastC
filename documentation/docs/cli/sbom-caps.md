@@ -30,14 +30,20 @@ directory:
   property `fastc:specs-lock-sha256` and in the SPDX root package's
   comment. It pins which version of the specs the build was checked
   against;
-- since 1.6 (unreleased, #183), for the project and every dependency
+- since 1.6 (#183), for the project and every dependency
   whose source is present, how many `extern` functions it declares and
   how many `unsafe` blocks and `unsafe fn`s it has, counted from the
   source: CycloneDX properties `fastc:assumptions:extern_functions`,
   `fastc:assumptions:unsafe_blocks` and `fastc:assumptions:unsafe_fns`
   (on the component, and in the metadata for the project), and a
   sentence in each SPDX package's comment. The full ledger, which needs
-  the proofs, is [`fastc assumptions`](assumptions.md).
+  the proofs, is [`fastc assumptions`](assumptions.md);
+- since 1.6 ([RFC 0026](../language/embedded-data.md)), every
+  data file the program embeds (`[embed]` in `fastc.toml`): a CycloneDX
+  component of type `data` named by its path, with its SHA-256 and the
+  properties `fastc:embed` (its key), `fastc:size` and `fastc:locked`
+  (whether `fastc.lock` records that hash), and in SPDX a `FILE` package
+  with a `SHA256` checksum that the root package `CONTAINS`.
 
 | Option | Description |
 |--------|-------------|
@@ -116,6 +122,27 @@ timestamps, so it diffs cleanly:
 }
 ```
 
+Since 1.6 ([RFC 0025](../language/untrusted.md)) a package
+that handles untrusted data also lists its untrusted surface, so a
+reviewer sees it at once: every `@validator` (`validators`, as
+signatures), every place untrusted data enters (`untrusted_inputs`: a
+parameter of untrusted type, a call to a prelude `*_untrusted` reader or
+to an extern function declared to return untrusted data) and every
+function that uses the escape hatch `peer::assume_valid`
+(`assumed_valid`, with the number of calls). A package without untrusted
+data has none of these keys, so its report is unchanged.
+
+```json
+{
+  "assumed_valid": [{"calls": 1, "function": "trusting"}],
+  "untrusted_inputs": [
+    {"function": "on_message", "source": "param msg: untrusted(Str)"},
+    {"function": "serve", "source": "calls net::recv_untrusted"}
+  ],
+  "validators": ["parse_tab_id(untrusted(ref(Str))) -> res(u32, DecodeError)"]
+}
+```
+
 ### Baseline check
 
 Commit a baseline, then compare every change against it:
@@ -141,7 +168,9 @@ does not list fails the check (`package net: fn remove +FFI`), even when
 the package already declared other extern functions: each foreign function
 is its own grant of authority. With
 `--per-function`, a capability that reaches a function that did not take
-it before also fails, even when its package already used it. Capabilities
+it before also fails, even when its package already used it. Since 1.6
+, a function that starts using `peer::assume_valid` fails it
+too (`package ipc: fn trusting +assume_valid`). Capabilities
 that disappear are printed as notes and never fail.
 
 Accepting a new grant is a reviewed change to `caps.baseline.json`, so
@@ -175,7 +204,7 @@ jobs:
         run: |
           fastc caps --output-format markdown >> "$GITHUB_STEP_SUMMARY"
           fastc caps --baseline caps.baseline.json
-      # Since 1.6 (unreleased): fail on a new extern call, unsafe block,
+      # Since 1.6: fail on a new extern call, unsafe block,
       # runtime-only obligation or lower-level dependency (#183). Needs
       # the same Z3 the baseline was written with.
       - name: Assumptions baseline

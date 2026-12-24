@@ -1,0 +1,16 @@
+fn wait(x: i32) -> i32 {
+    let y: i32 = x;
+    while (y != 0) {
+        y = y - 2;
+    }
+    return y;
+}
+
+@terminates
+fn outer(x: i32) -> i32 {
+    return wait(x);
+}
+
+fn main() -> i32 {
+    return outer(4);
+}

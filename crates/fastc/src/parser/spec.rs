@@ -1,8 +1,9 @@
 //! Spec files (`specs/*.fcs`, #24).
 //!
 //! A spec file holds specifications only: `spec fn` declarations (a
-//! signature and its contracts, no body) and type aliases, which may be
-//! refined. It cannot import anything (`use`, `mod`), so a spec never
+//! signature and its contracts, no body), type aliases, which may be
+//! refined, and (since 1.6, RFC 0023) constants and named predicates
+//! that its clauses use. It cannot import anything (`use`, `mod`), so a spec never
 //! depends on the code that implements it:
 //!
 //! ```text
@@ -24,7 +25,9 @@ use super::decl::attach_doc_comments;
 
 /// What a spec file may contain, for error hints.
 const SPEC_ITEMS: &str = "a spec file holds `spec fn` declarations (contracts and a signature, \
-                          no body) and `type` aliases; it cannot import or define code";
+                          no body), `type` aliases and opaque types (`type Store;`), `const` \
+                          declarations and predicates (`pred name(x: T) = e;`); it cannot \
+                          import or define code";
 
 impl Parser<'_> {
     /// Parse a spec file: `spec fn` declarations and type aliases.
@@ -91,7 +94,17 @@ impl Parser<'_> {
                     // must keep (#179); the other `@panics` forms are
                     // documentation of one implementation.
                     let panics_ok = matches!(attrs.panics, None | Some(PanicsAnnot::Never));
-                    if !attrs.annotations.is_empty()
+                    // `@validator` (RFC 0025): every implementation
+                    // validates untrusted input, and the spec's `@ensures`
+                    // is what valid means.
+                    let validator = attrs
+                        .annotations
+                        .iter()
+                        .any(|a| a == crate::untrusted::VALIDATOR);
+                    if attrs
+                        .annotations
+                        .iter()
+                        .any(|a| a != crate::untrusted::VALIDATOR)
                         || attrs.mem.is_some()
                         || !panics_ok
                         || attrs.purity.is_some()
@@ -99,8 +112,8 @@ impl Parser<'_> {
                         || attrs.is_test
                     {
                         return Err(CompileError::parse_with_hint(
-                            "only '@requires', '@ensures', '@example', '@panics(never)' and \
-                             '@verify' may annotate a spec fn",
+                            "only '@requires', '@ensures', '@example', '@panics(never)', \
+                             '@validator' and '@verify' may annotate a spec fn",
                             attrs_start,
                             self.source,
                             "put other annotations on the implementation",
@@ -119,7 +132,11 @@ impl Parser<'_> {
                         },
                         span: start..end,
                         doc_comments: Vec::new(),
-                        annotations: Vec::new(),
+                        annotations: if validator {
+                            vec![crate::untrusted::VALIDATOR.to_string()]
+                        } else {
+                            Vec::new()
+                        },
                         requires: attrs.requires,
                         ensures: attrs.ensures,
                         mem: None,
@@ -132,11 +149,40 @@ impl Parser<'_> {
                         verify: attrs.verify,
                         implements: None,
                         examples: attrs.examples,
+                        decreases: attrs.decreases,
+                    })
+                }
+                // An opaque type (RFC 0017, since 1.6): `type Store;`, a
+                // type an implementation defines in src/.
+                Token::Ident(word)
+                    if word == "type"
+                        && matches!(self.peek_at(1), Token::Ident(_))
+                        && matches!(self.peek_at(2), Token::Semi) =>
+                {
+                    if !attrs.is_empty() {
+                        return Err(CompileError::parse_with_hint(
+                            "annotations must be followed by `spec fn`",
+                            attrs_start,
+                            self.source,
+                            SPEC_ITEMS,
+                        ));
+                    }
+                    let start = self.current_span().start;
+                    self.advance();
+                    let name = self.expect_ident()?;
+                    self.advance(); // `;`
+                    let end = self.previous_span().end;
+                    Item::TypeAlias(crate::ast::TypeAliasDecl {
+                        name,
+                        ty: crate::ast::TypeExpr::Infer,
+                        refinement: None,
+                        span: start..end,
+                        doc_comments: Vec::new(),
                     })
                 }
                 Token::Ident(word)
                     if word == "type"
-                        && matches!(self.peek_at(1), Token::Ident(_))
+                        && matches!(self.peek_at(1), Token::Ident(_) | Token::Untrusted)
                         && matches!(self.peek_at(2), Token::Eq) =>
                 {
                     if !attrs.is_empty() {
@@ -148,6 +194,26 @@ impl Parser<'_> {
                         ));
                     }
                     Item::TypeAlias(self.parse_type_alias()?)
+                }
+                // Constants and named predicates for the clauses (RFC 0023).
+                Token::Const | Token::Ident(_)
+                    if matches!(self.current(), Token::Const) || self.at_pred() =>
+                {
+                    if !attrs.is_empty() {
+                        return Err(CompileError::parse_with_hint(
+                            "annotations must be followed by `spec fn`",
+                            attrs_start,
+                            self.source,
+                            SPEC_ITEMS,
+                        ));
+                    }
+                    if matches!(self.current(), Token::Const) {
+                        Item::Const(self.parse_const_decl()?)
+                    } else {
+                        let mut p = self.parse_pred()?;
+                        p.is_pub = true;
+                        Item::Fn(p)
+                    }
                 }
                 Token::Use | Token::Mod => {
                     return Err(CompileError::parse_with_hint(
@@ -169,7 +235,7 @@ impl Parser<'_> {
                 }
                 _ => {
                     return Err(CompileError::parse_with_hint(
-                        "expected `spec fn` or `type` in a spec file",
+                        "expected `spec fn`, `type`, `const` or `pred` in a spec file",
                         self.current_span(),
                         self.source,
                         SPEC_ITEMS,

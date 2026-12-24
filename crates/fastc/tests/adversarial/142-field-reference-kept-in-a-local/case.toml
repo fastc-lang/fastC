@@ -1,0 +1,9 @@
+attack = "Keep `addrm` of a parameter's field in a local and write through it, hoping the field's tracked value is unchanged."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#271"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "f", clause = "ensures", status = "not-proven" }]

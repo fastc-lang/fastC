@@ -1,0 +1,11 @@
+// RFC 0024: `become` takes a call.
+fn count(n: u32) -> u32 {
+    if (n == 0) {
+        return 0;
+    }
+    become count(n - 1) + 1;
+}
+
+fn main() -> i32 {
+    return cast(i32, count(3));
+}

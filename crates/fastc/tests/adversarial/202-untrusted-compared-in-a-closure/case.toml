@@ -1,0 +1,9 @@
+attack = "Move the decision on untrusted data into a closure, hoping the lifted function is not checked like the caller."
+category = "untrusted-laundering"
+stopped_by = "compiler"
+refs = ["#314"]
+
+[[step]]
+fastc = ["check", "main.fc"]
+exit = "fail"
+contains = ["untrusted data used as an operand of `<`"]

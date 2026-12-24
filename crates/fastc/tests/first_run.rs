@@ -363,16 +363,79 @@ fn chained_operator_fix_keeps_c_meaning() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(std::fs::read_to_string(&f).unwrap().contains("(a * b) + c"));
 
-    // `a + b * c` means `a + (b * c)` in C: no mechanical fix.
+    // `a + b * c` means `a + (b * c)` in C.
     let g = write(
         &dir.path().join("no.fc"),
         "fn f(a: i32, b: i32, c: i32) -> i32 {\n    return a + b * c;\n}\nfn main() -> i32 { return f(1, 2, 3); }\n",
     );
     fastc(dir.path()).args(["fix", "no.fc"]).output().unwrap();
-    assert!(!std::fs::read_to_string(&g).unwrap().contains("(a + b)"));
+    assert!(std::fs::read_to_string(&g).unwrap().contains("a + (b * c)"));
 }
 
 // --- MCP ----------------------------------------------------------------
+
+#[test]
+fn prelude_dependency_rejected_before_fetch_or_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("fastc.toml");
+    let package = "[package]\nname = \"app\"\n";
+    write(&manifest, package);
+    let add = fastc(dir.path())
+        .args([
+            "add",
+            "https://example.invalid/lib",
+            "--path",
+            "packages/json",
+            "--name",
+            "json",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), package);
+    write(
+        &manifest,
+        &format!("{package}[dependencies]\njson = {{ path = \"missing\" }}\n"),
+    );
+    let build = fastc(dir.path()).arg("build").output().unwrap();
+    for out in [add, build] {
+        let err = stderr(&out);
+        assert!(!out.status.success());
+        assert_eq!(err.matches("prelude module 'json'").count(), 1, "{err}");
+        assert!(
+            err.contains("my_json") && !err.contains("redefinition"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn standalone_check_loads_sibling_modules() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        &dir.path().join("main.fc"),
+        "mod helpers; fn main() -> i32 { return helpers::f(); }",
+    );
+    let check = || {
+        fastc(dir.path())
+            .args(["check", "main.fc"])
+            .output()
+            .unwrap()
+    };
+    let missing = check();
+    assert!(!missing.status.success());
+    let message = stderr(&missing);
+    assert!(
+        message.contains("helpers.fc") && message.contains("mod.fc"),
+        "{message}"
+    );
+    write(
+        &dir.path().join("helpers.fc"),
+        "pub fn f() -> i32 { return 1; }",
+    );
+    let found = check();
+    assert!(found.status.success(), "{}", stderr(&found));
+}
 
 fn mcp_session(dir: &Path, lines: &[serde_json::Value]) -> Vec<serde_json::Value> {
     let mut child = fastc(dir)
@@ -425,6 +488,8 @@ fn mcp_handshake_negotiates_version_and_ignores_notifications() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     for t in [
+        "verify",
+        "guide",
         "check",
         "prove",
         "mutate",
@@ -649,4 +714,42 @@ fn mcp_check_returns_structured_diagnostics() {
         d
     );
     assert_eq!(d["span"]["line"], 1);
+}
+
+#[test]
+fn mcp_guide_and_verify_match_cli() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        &root.join("fastc.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    );
+    std::fs::create_dir(root.join("src")).unwrap();
+    write(
+        &root.join("src/main.fc"),
+        "fn main() -> i32 { return missing; }\n",
+    );
+    let responses = mcp_session(
+        root,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"guide","arguments":{"topic":"overview"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"verify","arguments":{"level":"V2"}}}),
+        ],
+    );
+    let guide = fastc(root).args(["guide", "overview"]).output().unwrap();
+    assert_eq!(responses[0]["result"]["content"][0]["text"], stdout(&guide));
+    let cli = fastc(root)
+        .args(["verify", "--level", "V2", "--output-format", "json"])
+        .output()
+        .unwrap();
+    let expected: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let actual: serde_json::Value = serde_json::from_str(
+        responses[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(actual["ok"], false);
+    assert_eq!(actual, expected);
 }

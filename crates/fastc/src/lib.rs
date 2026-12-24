@@ -36,6 +36,7 @@ pub mod desugar;
 pub mod diag;
 pub mod discharge;
 pub mod elaborate;
+pub mod embed;
 pub mod emit;
 pub mod examples;
 pub mod fault;
@@ -56,21 +57,27 @@ pub mod parser;
 pub mod plan;
 pub mod prelude;
 pub mod prove;
+pub mod provenance;
 pub mod refine;
 pub mod resolve;
 pub mod review;
 pub mod runtime;
 pub mod sbom;
 pub mod scaffold;
+pub mod spec_calls;
 pub mod spec_diff;
 pub mod specfile;
 pub mod specgate;
+pub mod stack;
 pub mod stdlib_doc;
+pub mod tailcall;
 pub mod targets;
+pub mod termination;
 pub mod testrun;
 pub mod timing;
 pub mod trust_surface;
 pub mod typecheck;
+pub mod untrusted;
 pub mod verify;
 pub mod verify_all;
 pub mod vir;
@@ -85,7 +92,8 @@ pub use driver::{
     compile_project, compile_project_report, compile_project_split, compile_project_verified,
     compile_tests, compile_verified, compile_with_options, compile_with_p10,
     compile_with_p10_and_discharge, compile_with_policy, inferred_lets, parse, parse_with_modules,
-    project_entry_for, prove_functions, spec_bindings, type_table, verify_with_policy, vir_program,
+    project_entry_for, prove_functions, spec_bindings, stack_report, type_table,
+    verify_with_policy, vir_program,
 };
 pub use fmt::{check_formatted, format};
 pub use p10::{ComplianceReport, P10Checker, P10Config, ProjectReport, SafetyLevel};

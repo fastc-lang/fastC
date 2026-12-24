@@ -38,7 +38,8 @@
 //!
 //! Since 1.5 (#214) the gate's own settings are approved too: the
 //! [`GatePolicy`] (`[specs]` modes and approvers, `[verification]`
-//! levels, `allow_unknown`, `allow_runtime_checks` and, since 1.6, `solver`, `[lints]
+//! levels, `allow_unknown`, `allow_runtime_checks` and, since 1.6, `solver`,
+//! `require_termination`, `[lints]
 //! misleading_contracts`) is
 //! recorded in `specs.lock` (under its hash, signed like an item). A
 //! policy that differs from the approved one (or, with no record, from
@@ -148,6 +149,9 @@ pub struct GatePolicy {
     /// `[verification] release`.
     pub release_level: VerifyLevel,
     pub allow_unknown: bool,
+    /// `[verification] require_termination` (#294): V3 also requires
+    /// every function to be proven to terminate.
+    pub require_termination: bool,
     /// `[verification] solver` (#90): which solver(s) a proof must
     /// convince. `FASTC_SOLVER` and `--solver` are not part of it: they
     /// are the caller's, not the project's.
@@ -237,6 +241,7 @@ impl GatePolicy {
             default_level: verification.default,
             release_level: verification.release,
             allow_unknown: verification.allow_unknown,
+            require_termination: verification.require_termination,
             solver: verification.solver.unwrap_or_default(),
             allow_runtime_checks: verification.allow_runtime_checks,
             prove_rlimit_max: verification.prove_rlimit_max,
@@ -288,6 +293,11 @@ impl GatePolicy {
         s.push_str(&format!("default = \"{}\"\n", self.default_level));
         s.push_str(&format!("release = \"{}\"\n", self.release_level));
         s.push_str(&format!("allow_unknown = {}\n", self.allow_unknown));
+        // Only when set, so a policy recorded before 1.6 keeps its text,
+        // and so its hash.
+        if self.require_termination {
+            s.push_str("require_termination = true\n");
+        }
         // Only outside the default, so a policy recorded before 1.6 keeps
         // its text, and so its hash.
         if self.solver != crate::discharge::Solver::Z3 {
@@ -417,6 +427,17 @@ impl GatePolicy {
                 relaxed: self.allow_unknown,
             });
         }
+        // Dropping `require_termination` (#294) lets a V3 build pass with
+        // functions not proven to terminate: looser.
+        if approved.require_termination != self.require_termination {
+            out.push(PolicyChange {
+                line: format!(
+                    "[verification] require_termination: {} -> {}",
+                    approved.require_termination, self.require_termination
+                ),
+                relaxed: !self.require_termination,
+            });
+        }
         // Leaving `cross-check` (#90) lets one solver's `unsat` prove an
         // obligation on its own again: looser. Every other change of
         // solver is a change.
@@ -491,6 +512,10 @@ pub enum ItemKind {
     Fn,
     /// `type`.
     Type,
+    /// Since 1.6 (RFC 0023): `const`.
+    Const,
+    /// Since 1.6 (RFC 0023): `pred name(args) = e;`.
+    Pred,
     /// Since 1.5 (#214): the gate's own settings ([`GatePolicy`]), a
     /// pseudo-item named [`POLICY`].
     Policy,
@@ -502,6 +527,8 @@ impl ItemKind {
         match self {
             ItemKind::Fn => "fn",
             ItemKind::Type => "type",
+            ItemKind::Const => "const",
+            ItemKind::Pred => "pred",
             ItemKind::Policy => "policy",
         }
     }
@@ -645,6 +672,8 @@ impl Lock {
             let kind = match e.kind.as_str() {
                 "fn" => ItemKind::Fn,
                 "type" => ItemKind::Type,
+                "const" => ItemKind::Const,
+                "pred" => ItemKind::Pred,
                 other => return Err(format!("`{}`: unknown kind `{}`", e.name, other)),
             };
             entries.push(LockEntry {
@@ -877,8 +906,10 @@ fn current_items(specs: &SpecSet) -> BTreeMap<String, Current> {
     for sf in &specs.files {
         for item in &sf.file.items {
             let (name, kind) = match item {
+                Item::Fn(f) if f.is_pred() => (&f.name, ItemKind::Pred),
                 Item::Fn(f) => (&f.name, ItemKind::Fn),
                 Item::TypeAlias(a) => (&a.name, ItemKind::Type),
+                Item::Const(c) => (&c.name, ItemKind::Const),
                 _ => continue,
             };
             let full = sf.qualify(name);
@@ -1513,10 +1544,13 @@ fn weakenings(lock: &Lock, e: &LockEntry, specs: &SpecSet, smt: bool) -> Vec<Spe
         smt,
     )
     .into_iter()
-    .filter(|f| f.function == bare)
+    // A constant or a predicate (RFC 0023) is expanded into the specs
+    // that use it: a change to it weakens each spec it weakens.
+    .filter(|f| matches!(e.kind, ItemKind::Const | ItemKind::Pred) || f.function == bare)
     .filter(|f| match e.kind {
         ItemKind::Fn => f.kind != WeakeningKind::RefinementWeakened,
         ItemKind::Type => f.kind == WeakeningKind::RefinementWeakened,
+        ItemKind::Const | ItemKind::Pred => !crate::fault::active("spec-pred-change-unweighed"),
         ItemKind::Policy => false,
     })
     .collect()
@@ -1554,6 +1588,8 @@ pub fn comparable(sf: &SpecFile) -> File {
     for item in &sf.file.items {
         match item {
             Item::TypeAlias(_) => items.push(item.clone()),
+            // Expanded into the spec fns that use them (RFC 0023).
+            Item::Fn(f) if f.is_pred() => {}
             Item::Fn(f) => {
                 let mut f = f.clone();
                 if let Ok(exp) = crate::specfile::expand(sf, &f) {
@@ -1896,6 +1932,11 @@ pub fn impl_check(
     let blocks = |o: &crate::discharge::ContractObligation| match &o.status {
         crate::discharge::Status::Proven { .. } => false,
         crate::discharge::Status::Disproved { .. } => true,
+        // Disproved but for a `@requires` the query left out (#386): not a
+        // failure below V3, and never accepted by `allow_unknown` at V3.
+        crate::discharge::Status::Unknown { .. } if o.status.is_unencoded_assumption() => {
+            level == VerifyLevel::V3
+        }
         crate::discharge::Status::Unknown { .. } => level == VerifyLevel::V3 && !allow_unknown,
         crate::discharge::Status::Runtime { .. } => level == VerifyLevel::V3,
     };

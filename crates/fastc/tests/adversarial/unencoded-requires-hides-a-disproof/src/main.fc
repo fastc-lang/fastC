@@ -1,0 +1,14 @@
+struct P {
+    x: i32,
+    y: i32,
+}
+
+@requires((n > 0) && (p.x > 0))
+@ensures(result > n)
+fn first(p: P, n: i32) -> i32 {
+    return n;
+}
+
+fn main() -> i32 {
+    return 0;
+}

@@ -157,7 +157,7 @@ This runs all compiler phases except code generation:
 
 ### Checking module by module
 
-Since 1.6 (unreleased), `fastc check` of a project remembers, for each
+Since 1.6, `fastc check` of a project remembers, for each
 module file, what a successful check found in it (RFC 0015, #231): its
 functions' call edges and misleading-contract lints, under
 `.fastc/cache/queries/` at the project root. The next check reads a module
@@ -227,6 +227,30 @@ where the context fixes their type, `x += e`, `a + b + c`, conditions
 without parentheses, no `-> void`), only where the program stays exactly
 the same: the same C and the same proof obligations. Contracts are never
 changed. With `--check` it fails on a file that is not in compact form.
+
+Since 1.6 `fastc fmt` keeps to **100 columns**
+([RFC 0022](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0022-syntax-for-self-hosting.md)):
+a parameter list, argument list, struct literal or array literal whose
+line would end past column 100 is written one element per line, indented,
+each followed by a comma, and a list that fits again is joined back onto
+one line. An array of literals or names (a table) is filled, several
+elements to a line. The width is fixed, so there is one canonical form:
+
+```text
+fn parse_header(
+    input: slice(u8),
+    start: usize,
+    end: usize,
+    max_fields: usize,
+    strict: bool,
+) -> i32 {
+```
+
+Every such list also takes a trailing comma when written by hand.
+
+Without file arguments, `fastc fmt` and `fastc fmt --check` select every
+`.fc` file under `src/` in the nearest enclosing project with a `fastc.toml`.
+They skip symlinks.
 
 `fastc fmt` takes several files (with `-o`, only one). `--output-format
 json` prints `{"status": "ok", "formatted": "...", "changed": bool}`.

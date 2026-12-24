@@ -11,6 +11,8 @@
 
 fastC is a small C-like language for a world where most code is written by an AI agent and reviewed by a human. It compiles to readable C11. It refuses to run anything at build time. Capabilities (`fs.read`, `net.connect`, …) are typed function arguments — a function with no capability arguments structurally cannot do I/O. Pre- and postconditions on public APIs are compile-time obligations.
 
+If the documentation site is unreachable, read the [guides and reference in this repository](documentation/docs/).
+
 ![demo](assets/demo.gif)
 
 ## Why fastC
@@ -98,7 +100,7 @@ The [supply-chain side-by-side demo](examples/supply_chain_demo/) shows `cargo b
 
 fastC aims for the most practical correctness per millisecond, per megabyte and per dollar, so that even inexpensive models can produce code whose contracts are proven when the compiler gives precise feedback. Verification arrives **additively in 1.x minor releases**. **2.0** is the one planned breaking change: release builds will require every contract to be proven by default. See [DIRECTION.md](DIRECTION.md), [VERSIONING.md](VERSIONING.md) and what "proven" means in [THREAT_MODEL.md](THREAT_MODEL.md).
 
-**What each proof gets you**, and what it does not, is one table: [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/) ([source](documentation/docs/language/what-proofs-guarantee.md)). In short: a proven `@ensures` holds on every return, so callers can rely on it; a proven safety check can't trap and is removed from the C, so proofs make the binary faster; `@panics(never)` means no input meeting `@requires` can trap; V3 means every contract obligation is proven, and since 1.6 (unreleased, RFC 0014) every safety check too, so no runtime trap is left in V3 code. No proof covers termination, allocation failure, stack depth, FFI and `unsafe` code, the trusted base, or whether the contract says what you meant. Since 1.6 (unreleased) `fastc prove` and `fastc verify` end with a "What this run guarantees" summary (`guarantees` in JSON).
+**What each proof gets you**, and what it does not, is one table: [What proofs guarantee](https://docs.fastc-lang.com/language/what-proofs-guarantee/) ([source](documentation/docs/language/what-proofs-guarantee.md)). In short: a proven `@ensures` holds on every return, so callers can rely on it; a proven safety check can't trap and is removed from the C, so proofs make the binary faster; `@panics(never)` means no input meeting `@requires` can trap; V3 means every contract obligation is proven, and since 1.6 (RFC 0014) every safety check too, so no runtime trap is left in V3 code. No proof covers termination, allocation failure, available stack space, FFI and `unsafe` code, the trusted base, or whether the contract says what you meant. Since 1.6 `fastc prove` and `fastc verify` end with a "What this run guarantees" summary (`guarantees` in JSON).
 
 | Feature | What it gives an agent | Status |
 |---|---|---|
@@ -106,7 +108,7 @@ fastC aims for the most practical correctness per millisecond, per megabyte and 
 | Bit-precise integer reasoning | Proofs that hold for the C the compiler actually emits | **1.1** |
 | Counterexamples and Z3-verified repair suggestions | Concrete inputs that break a contract, plus a checked fix | **1.1** |
 | Path-sensitive verification (`if`/`else`, multiple returns, guarded calls) and an interval tier | Ordinary branching code proves without hand-holding | **1.1** |
-| Verification levels V0–V3 (`[verification]`, `@verify(V3)`) | A build policy: `release = "V3"` means every contract obligation is proven or the build fails (since 1.6, unreleased, every safety check too: no runtime trap left, RFC 0014) | **1.1** |
+| Verification levels V0–V3 (`[verification]`, `@verify(V3)`) | A build policy: `release = "V3"` means every contract obligation is proven or the build fails (since 1.6, every safety check too: no runtime trap left, RFC 0014) | **1.1** |
 | Function-level proof cache; `fastc diff --deny-weakening` | Fast re-proving; weakened contracts are caught in review | **1.1** |
 | MCP `prove` tool and an Agent Skill (`skills/fastc`) | The prove → counterexample → fix loop, for agents | **1.1** |
 | Refinement types, `@assert`, loop invariants, ghost code | `type Port = u16 where self > 0`, at zero runtime cost when proven | **1.2** |
@@ -156,7 +158,7 @@ fastc compile hello.fc -o hello.c    # also writes fastc_runtime.h next to hello
 cc hello.c -o hello && ./hello && echo OK
 
 # Add a vendored dependency — shows capabilities + content hash before writing
-# (a package in a directory of a repository; `--path` is on main, unreleased)
+# (a package in a directory of a repository; `--path` is available since 1.6)
 fastc add https://github.com/fastc-lang/fastc-core --path packages/sqlite --name sqlite
 # Records sha256 in fastc.toml + fastc.lock; subsequent builds verify the
 # fetched cache against that hash and fail loudly on any drift.
@@ -177,7 +179,7 @@ Twelve packages live in one repository, [fastc-lang/fastc-core](https://github.c
 - **`sqlite` is a real package.** It is not in the prelude: `fastc add` it to get FFI bindings to the system libsqlite3 with a contract-checked safe layer.
 - **The other eleven are facades over the prelude.** The implementation lives in the compiler's built-in prelude, so any program can `use json::*` and so on with no dependency. The package re-exports that module (wrapping the functions that take a capability, so `fastc add` reports the capability) so it can be added, pinned by commit and sha256, and imported under its own name. Moving the implementations out of the prelude into these packages is tracked in [#65](https://github.com/fastc-lang/fastC/issues/65).
 
-The [package index](documentation/docs/ecosystem/packages.md) is a reviewed list, not a registry. On fastC main (unreleased), run `fastc search json` offline and `fastc add json` to pin the listed commit and directory. `fastc add` still takes a git URL, e.g. `fastc add https://github.com/fastc-lang/fastc-core --path packages/json` (or `https://github.com/fastc-lang/fastc-core#packages/json`), then `mod fastc_core_json;`. `fastc.lock` records the repository commit, the directory and the SHA-256 of that directory only. Adding a package from a directory needs fastC main (unreleased, milestone 2.0); with fastC 1.5, clone fastc-core and use a path dependency (`fastc-core-json = { path = "../fastc-core/packages/json" }`). On fastC 1.3, `--name` is required because a module name cannot contain `-`; from 1.4 the default name works, a dependency's `[build] link_libs` is passed to the linker (so `fastc-core-sqlite` needs no `--cflags=-lsqlite3`), and `fastc add` shows the libraries a package links. None of the packages has been through the audit cycle in [docs/ecosystem.md](docs/ecosystem.md) yet. *Correction (2026-12-19): this section previously described all eleven as shipping preview packages; until 0.2.0 their `src/lib.fc` files were comments only.*
+The [package index](documentation/docs/ecosystem/packages.md) is a reviewed list, not a registry. Since 1.6, run `fastc search json` offline and `fastc add json` to pin the listed commit and directory. `fastc add` still takes a git URL, e.g. `fastc add https://github.com/fastc-lang/fastc-core --path packages/json` (or `https://github.com/fastc-lang/fastc-core#packages/json`), then `mod fastc_core_json;`. `fastc.lock` records the repository commit, the directory and the SHA-256 of that directory only. Directory dependencies are available since 1.6. With fastC 1.5, clone fastc-core and use a path dependency (`fastc-core-json = { path = "../fastc-core/packages/json" }`). On fastC 1.3, `--name` is required because a module name cannot contain `-`; from 1.4 the default name works, a dependency's `[build] link_libs` is passed to the linker (so `fastc-core-sqlite` needs no `--cflags=-lsqlite3`), and `fastc add` shows the libraries a package links. None of the packages has been through the audit cycle in [docs/ecosystem.md](docs/ecosystem.md) yet. *Correction (2026-12-19): this section previously described all eleven as shipping preview packages; until 0.2.0 their `src/lib.fc` files were comments only.*
 
 ## Testing
 
@@ -275,11 +277,10 @@ More on the design rationale — C interop and safety defaults — lives at [doc
 
 fastC is developed in the open. Every planned item is a public issue with context, file pointers and acceptance criteria, organised by [milestone](https://github.com/fastc-lang/fastC/milestones) and by `area:` label.
 
-**When contributions open.** Until the 2.0 release, the core team is landing the verification work, which touches the compiler's foundations. **Outside pull requests open after 2.0.** Until then you are welcome to:
+**Outside pull requests are welcome now.** Start with an issue labelled [`good first issue`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [`contributor-ready`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-ready), and claim it by commenting before you start. You are also welcome to:
 - follow and comment on issues; design feedback is especially valuable on anything labelled `verification` or `research`;
-- try fastC and report bugs, confusing errors or documentation gaps; those reports are welcome now;
-- propose language changes as [RFCs](docs/rfcs/), checked against [DIRECTION.md](DIRECTION.md);
-- pick out an issue labelled [`contributor-ready`](https://github.com/fastc-lang/fastC/issues?q=is%3Aissue+is%3Aopen+label%3Acontributor-ready) that you would like to take on after 2.0, and say so in a comment.
+- try fastC and report bugs, confusing errors or documentation gaps;
+- propose language changes as [RFCs](docs/rfcs/), checked against [DIRECTION.md](DIRECTION.md).
 
 How to work on the code, run the tests and propose changes is in [CONTRIBUTING.md](CONTRIBUTING.md). Contributors are credited in the CHANGELOG and on the [organisation page](https://github.com/fastc-lang).
 

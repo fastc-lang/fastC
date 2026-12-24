@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "module 'std' not found", span: 0..21, src: "use std::io::println; fn f() {}", hint: Some("fastC has no std:: prefix. Write `use io::println;` or call `io::println`"), file: None }

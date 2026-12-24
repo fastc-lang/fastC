@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "'length' not found in module 'vec'", span: 0..16, src: "use vec::length; fn f() {}", hint: Some("did you mean `vec::len`? see `fastc doc vec`"), file: None }
