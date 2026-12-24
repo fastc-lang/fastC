@@ -1,0 +1,9 @@
+attack = "Declare a generic struct that names itself through a pointer with ever larger type arguments (`G[opt(T)]` inside `G[T]`), so an analysis that reads fields at an instance's arguments never ends."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#422"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["would need infinitely many instantiations"]

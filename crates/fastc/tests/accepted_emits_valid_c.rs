@@ -489,6 +489,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/generic_enum_non_exhaustive.fc",
         "error-golden fixture (RFC 0011, generic enums)",
     ),
+    (
+        "crates/fastc/tests/errors/generic_struct_type_args.fc",
+        "error-golden fixture (#422, generic structs)",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.
@@ -544,6 +548,42 @@ fn main() -> i32 {
     let many: Tree = Tree_Many(kids);
     match many { Tree_Many(v) => { vec::release(addrm(v)); } Tree_Leaf(_) => {} }
     return ((total - 5) + (code(double_char(cast(u8, 1), cast(u8, 2))) - 1));
+}
+"#,
+    ),
+    (
+        // #422: generic structs read at their type arguments: a struct of
+        // an owning instance moved once and released, a slice view
+        // passed to a call whose generic result holds no reference, the
+        // prelude's `Vec` returned from such a call, a trusted instance
+        // passed as untrusted, and recursion through a pointer with the
+        // parameters passed through or a closed argument.
+        "generic_structs.fc",
+        r#"
+struct Box[T] { v: T, }
+struct Pair[A, B] { a: A, b: B, }
+struct Node[T] { v: T, next: opt(ref(Node[T])), }
+struct Closed[T] { v: T, other: opt(ref(Closed[i32])), }
+struct Point { x: i32, y: i32, }
+fn total(s: slice(u8)) -> Box[i32] { return Box { v: cast(i32, s.len) }; }
+fn copy_out(s: slice(u8)) -> Vec[u8] { let out: Vec[u8] = vec::new(cast(u8, 0)); return out; }
+fn read(b: untrusted(Box[Point])) -> i32 { return 0; }
+fn sum(p: Pair[i32, i64]) -> i64 { return cast(i64, p.a) + p.b; }
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 7);
+    let t: Box[i32] = total(vec::as_bytes(addrm(v)));
+    let w: Vec[u8] = copy_out(vec::as_bytes(addrm(v)));
+    vec::release(addrm(w));
+    vec::release(addrm(v));
+    let p: Box[Point] = Box { v: Point { x: 1, y: 2 } };
+    let n: Node[i32] = Node { v: 1, next: none(ref(Node[i32])) };
+    let c: Closed[u8] = Closed { v: cast(u8, 0), other: none(ref(Closed[i32])) };
+    let s: Box[Str] = Box { v: str::from_cstr(cstr("ada")) };
+    let s2: Box[Str] = s;
+    str::dispose(addrm(s2.v));
+    let q: Pair[i32, i64] = Pair { a: 1, b: cast(i64, 2) };
+    return ((t.v + read(p) + n.v + cast(i32, sum(q))) - 5) + cast(i32, c.v);
 }
 "#,
     ),

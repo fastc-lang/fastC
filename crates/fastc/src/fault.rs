@@ -629,6 +629,12 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "typecheck",
         "the analyses read a generic enum's payloads without its type arguments (`T` for `Opt2[Str]`)",
     ),
+    // --- Generic structs (typecheck, #422)
+    (
+        "struct-instance-fields-unsubstituted",
+        "typecheck",
+        "the analyses read a generic struct's fields without its type arguments (`T` for `Box[Str]`)",
+    ),
     // --- Allocation claims (alloc_check.rs, #295)
     (
         "alloc-indirect-ok",

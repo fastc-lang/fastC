@@ -71,6 +71,21 @@ fn main() -> i32 {
 49
 ```
 
+The type is always written with one argument per parameter: `Pair`
+alone has no C type, so `fn f(p: Pair)` is an error (`` `Pair` needs type
+arguments: `Pair[A, B]` ``), and so are `Pair[i32]` and type arguments
+on a struct that takes none.
+
+The safety rules read an instance's fields with its type arguments in
+place: `Pair[Str, i32]` owns its string and is moved like it,
+`Pair[mref(i32), u8]` is an `mref` for the no-alias rule, and a struct
+with a `slice(u8)` field holds a slice whatever its arguments, so a view
+of a vector can't ride out of a call in it. A generic struct may name
+itself through a pointer with its own parameters
+(`next: opt(ref(Node[T]))`) or with a closed type (`ref(Node[i32])`),
+but not with a type that wraps a parameter (`ref(Node[opt(T)])` inside
+`Node[T]`), which would need infinitely many instantiations.
+
 The standard library's containers are generic structs: `Vec[T]` and
 `HashMap[K, V]` (see [fastc-core](fastc-core.md)).
 

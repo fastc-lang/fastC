@@ -165,6 +165,16 @@ fn arm_text(written_enum: &str, v: &Variant) -> String {
 impl TypeChecker<'_> {
     /// Check an enum declaration (RFC 0011). `name` is its canonical name.
     pub(super) fn check_enum(&mut self, decl: &EnumDecl, name: &str, is_extern: bool) {
+        // Its type parameters are in scope in its payloads.
+        let prev = std::mem::replace(
+            &mut self.current_generics,
+            decl.generics.iter().map(|g| g.name.clone()).collect(),
+        );
+        self.check_enum_in(decl, name, is_extern);
+        self.current_generics = prev;
+    }
+
+    fn check_enum_in(&mut self, decl: &EnumDecl, name: &str, is_extern: bool) {
         if !decl.generics.is_empty() {
             self.check_enum_generics(decl, is_extern);
         }
@@ -322,6 +332,13 @@ impl TypeChecker<'_> {
     /// inside `Tree[T]` would need `Tree[opt(opt(T))]`, and so on: no
     /// finite set of instantiations, so monomorphization (and every
     /// analysis that walks payload types) would not end.
+    ///
+    /// A cycle of generic structs alone (through pointers: `struct
+    /// G[T] { next: ref(G[opt(T)]) }`) has the same problem for the
+    /// analyses that read fields at an instance's arguments (#422), but
+    /// structs have always been allowed closed arguments on the way back
+    /// (`ref(G[i32])` inside `G[T]`), which keep the set finite: only an
+    /// argument that wraps a type parameter (`G[opt(T)]`) is refused.
     pub(super) fn check_generic_recursion(&mut self) {
         // Every generic struct or enum, with the generic types its
         // fields or payloads name (at any depth) and the arguments given.
@@ -373,9 +390,6 @@ impl TypeChecker<'_> {
             let params = d.generics.iter().map(|p| p.name.clone()).collect();
             graph.insert(n.clone(), (params, ms));
         }
-        if graph.is_empty() {
-            return;
-        }
         for (n, d) in &self.struct_decls {
             if d.generics.is_empty() {
                 continue;
@@ -388,6 +402,9 @@ impl TypeChecker<'_> {
             }
             let params = d.generics.iter().map(|p| p.name.clone()).collect();
             graph.insert(n.clone(), (params, ms));
+        }
+        if graph.is_empty() {
+            return;
         }
         let reach = |from: &str| -> HashSet<String> {
             let mut seen: HashSet<String> = HashSet::new();
@@ -405,17 +422,16 @@ impl TypeChecker<'_> {
         };
         let reaches: HashMap<String, HashSet<String>> =
             graph.keys().map(|k| (k.clone(), reach(k))).collect();
-        let mut enums: Vec<&String> = graph
-            .keys()
-            .filter(|k| self.enum_decls.contains_key(*k))
-            .collect();
-        enums.sort();
+        // Enums first: a cycle through an enum is held to the enum rule.
+        let mut nodes: Vec<&String> = graph.keys().collect();
+        nodes.sort_by_key(|k| (!self.enum_decls.contains_key(*k), k.as_str()));
         let mut reported: HashSet<String> = HashSet::new();
         let mut errors: Vec<(String, Span, String)> = Vec::new();
-        for e in enums {
+        for e in nodes {
             if !reaches[e].contains(e) {
                 continue; // not recursive
             }
+            let is_enum = self.enum_decls.contains_key(e);
             // The types on a cycle through `e`.
             let mut cycle: Vec<&String> = reaches[e]
                 .iter()
@@ -428,9 +444,16 @@ impl TypeChecker<'_> {
                     if !reaches[g].contains(e) && g != e {
                         continue;
                     }
-                    let regular = args
-                        .iter()
-                        .all(|a| matches!(a, TypeExpr::Named(p) if params.contains(p)));
+                    let bare = |a: &TypeExpr| matches!(a, TypeExpr::Named(p) if params.contains(p));
+                    let regular = if is_enum {
+                        args.iter().all(bare)
+                    } else {
+                        // Structs: a parameter passed through, or a type
+                        // that mentions none.
+                        let names: Vec<&String> = params.iter().collect();
+                        args.iter()
+                            .all(|a| bare(a) || !super::mentions_any(a, &names))
+                    };
                     let shown = TypeExpr::NamedGeneric(g.clone(), args.clone()).to_string();
                     if !regular && reported.insert(format!("{}:{}", x, shown)) {
                         let short = |n: &str| n.rsplit("::").next().unwrap_or(n).to_string();
@@ -460,36 +483,64 @@ impl TypeChecker<'_> {
         }
     }
 
-    /// A generic enum written with the wrong number of type arguments
-    /// (`Opt2` or `Opt2[i32, i32]` for `enum Opt2[T]`), or a plain enum
-    /// given some: reported at `span`.
-    pub(super) fn check_enum_type_args(&mut self, ty: &TypeExpr, span: &Span) {
+    /// A generic enum or struct written with the wrong number of type
+    /// arguments (`Opt2` or `Opt2[i32, i32]` for `enum Opt2[T]`, `Box` for
+    /// `struct Box[T]`), or a plain one given some: reported at `span`.
+    /// Without its arguments a generic struct has no C type to emit
+    /// (#422).
+    pub(super) fn check_type_args(&mut self, ty: &TypeExpr, span: &Span) {
         let Some((n, args)) = enum_type_parts(ty) else {
             return;
         };
-        let Some(decl) = self.enum_decls.get(n) else {
+        // A type parameter in scope named like a type is the parameter.
+        if args.is_empty() && self.current_generics.contains(n) {
+            return;
+        }
+        let (kind, generics) = if let Some(decl) = self.enum_decls.get(n) {
+            ("enum", &decl.generics)
+        } else if let Some(decl) = self.struct_decls.get(n) {
+            ("struct", &decl.generics)
+        } else {
             return;
         };
-        let (want, got) = (decl.generics.len(), args.len());
+        let (want, got) = (generics.len(), args.len());
         if want == got {
             return;
         }
+        let params: Vec<String> = generics.iter().map(|p| p.name.clone()).collect();
         let written = n.rsplit("::").next().unwrap_or(n).to_string();
         if want == 0 {
             self.error_with_hint(
                 format!(
-                    "enum `{}` is not generic, but `{}` gives it type arguments",
-                    written, ty
+                    "{} `{}` is not generic, but `{}` gives it type arguments",
+                    kind, written, ty
                 ),
                 span.clone(),
                 format!("write `{}`", written),
             );
             return;
         }
-        let params: Vec<String> = decl.generics.iter().map(|p| p.name.clone()).collect();
+        if kind == "struct" && got == 0 {
+            self.error_with_hint(
+                format!(
+                    "`{}` needs type arguments: `{}[{}]`",
+                    written,
+                    written,
+                    params.join(", ")
+                ),
+                span.clone(),
+                format!(
+                    "a generic struct is used with a type for each parameter, e.g. `{}[{}]`",
+                    written,
+                    vec!["i32"; want].join(", ")
+                ),
+            );
+            return;
+        }
         self.error_with_hint(
             format!(
-                "enum `{}` takes {} type argument{}, but `{}` gives {}",
+                "{} `{}` takes {} type argument{}, but `{}` gives {}",
+                kind,
                 written,
                 want,
                 if want == 1 { "" } else { "s" },
@@ -557,14 +608,12 @@ impl TypeChecker<'_> {
                 let Some(s) = self.struct_decls.get(n) else {
                     return false;
                 };
-                let params: Vec<String> = s.generics.iter().map(|g| g.name.clone()).collect();
-                let subst: HashMap<String, TypeExpr> =
-                    params.into_iter().zip(args.iter().cloned()).collect();
-                let fields: Vec<TypeExpr> = s
-                    .fields
-                    .iter()
-                    .map(|f| super::substitute(&f.ty, &subst))
-                    .collect();
+                // Once per instantiation: `struct L[T] { next: opt(L[T]) }`
+                // would otherwise be walked without end (#422).
+                if !seen.insert(format!("{}{:?}", n, args)) {
+                    return false;
+                }
+                let fields = super::field_types(s, args);
                 fields
                     .iter()
                     .any(|f| self.contains_by_value(f, target, seen))

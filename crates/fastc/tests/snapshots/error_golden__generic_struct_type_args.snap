@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`Box` needs type arguments: `Box[T]`", span: 138..144, src: "// #422: a generic struct is written with one type per parameter; without\n// them it has no C type.\nstruct Box[T] {\n    v: T,\n}\n\nfn first(b: Box) -> i32 {\n    return 0;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("a generic struct is used with a type for each parameter, e.g. `Box[i32]`"), file: None }

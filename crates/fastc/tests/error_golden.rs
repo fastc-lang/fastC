@@ -314,6 +314,14 @@ fn test_error_generic_enum_type_args() {
 }
 
 #[test]
+fn test_error_generic_struct_type_args() {
+    test_error_snapshot(
+        "generic_struct_type_args",
+        include_str!("errors/generic_struct_type_args.fc"),
+    );
+}
+
+#[test]
 fn test_error_generic_enum_unit_needs_context() {
     test_error_snapshot(
         "generic_enum_unit_needs_context",

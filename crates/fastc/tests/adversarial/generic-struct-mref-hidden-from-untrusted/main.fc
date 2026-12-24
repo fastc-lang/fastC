@@ -1,0 +1,27 @@
+struct Inner {
+    m: mref(i32),
+}
+
+struct Box[T] {
+    v: T,
+}
+
+fn sink(b: untrusted(Box[Inner]), d: untrusted(i32)) -> i32 {
+    let i = b.v;
+    deref(i.m) = d;
+    return 0;
+}
+
+fn entry(d: untrusted(i32)) -> i32 {
+    let x = 1;
+    let b: Box[Inner] = Box { v: Inner { m: addrm(x) } };
+    let r = sink(b, d);
+    if (x > 5) {
+        return 1;
+    }
+    return r;
+}
+
+fn main() -> i32 {
+    return entry(3);
+}

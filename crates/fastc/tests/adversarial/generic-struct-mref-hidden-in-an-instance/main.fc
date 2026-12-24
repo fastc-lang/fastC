@@ -1,0 +1,13 @@
+struct Box[T] {
+    v: T,
+}
+
+fn f(a: Box[mref(i32)], b: ref(i32)) -> i32 {
+    return deref(b);
+}
+
+fn main() -> i32 {
+    let x = 1;
+    let m: Box[mref(i32)] = Box { v: addrm(x) };
+    return f(m, addr(x));
+}

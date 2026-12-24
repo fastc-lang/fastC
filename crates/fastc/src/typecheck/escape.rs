@@ -154,10 +154,9 @@ impl TypeInfo<'_> {
         if args.iter().any(|a| pred(self, a, seen)) {
             return true;
         }
-        let subst = subst_of(decl, args);
-        decl.fields
+        super::field_types(decl, args)
             .iter()
-            .any(|f| pred(self, &super::substitute(&f.ty, &subst), seen))
+            .any(|t| pred(self, t, seen))
     }
 
     /// Can a callee store a reference through a value of type `ty`?
@@ -302,9 +301,8 @@ impl TypeInfo<'_> {
                     for a in args {
                         self.refs_within(a, out, seen);
                     }
-                    let subst = subst_of(decl, args);
-                    for f in &decl.fields {
-                        self.refs_within(&super::substitute(&f.ty, &subst), out, seen);
+                    for t in &super::field_types(decl, args) {
+                        self.refs_within(t, out, seen);
                     }
                 }
             }
@@ -345,23 +343,14 @@ impl TypeInfo<'_> {
                     for a in args {
                         self.components(a, out, seen);
                     }
-                    let subst = subst_of(decl, args);
-                    for f in &decl.fields {
-                        self.components(&super::substitute(&f.ty, &subst), out, seen);
+                    for t in &super::field_types(decl, args) {
+                        self.components(t, out, seen);
                     }
                 }
             }
             _ => {}
         }
     }
-}
-
-fn subst_of(decl: &StructDecl, args: &[TypeExpr]) -> HashMap<String, TypeExpr> {
-    decl.generics
-        .iter()
-        .zip(args.iter())
-        .map(|(p, a)| (p.name.clone(), a.clone()))
-        .collect()
 }
 
 /// What a diagnostic is about, before it is rendered.

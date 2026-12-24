@@ -212,18 +212,12 @@ impl OwnInfo<'_> {
         if !seen.insert(key) {
             return Own::No;
         }
-        let subst: HashMap<String, TypeExpr> = decl
-            .generics
-            .iter()
-            .zip(args.iter())
-            .map(|(p, a)| (p.name.clone(), a.clone()))
-            .collect();
         let mut out = Own::No;
-        for f in &decl.fields {
-            if matches!(f.ty, TypeExpr::Rawm(_)) {
+        for t in &super::field_types(decl, args) {
+            if matches!(t, TypeExpr::Rawm(_)) {
                 return Own::Yes;
             }
-            out = out.join(self.own_in(&super::substitute(&f.ty, &subst), params, seen));
+            out = out.join(self.own_in(t, params, seen));
             if out == Own::Yes {
                 return out;
             }

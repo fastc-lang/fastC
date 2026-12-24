@@ -500,15 +500,9 @@ impl<'a, 'f> Walker<'a, 'f> {
                 if args.iter().any(|a| self.writes_in(a, seen)) {
                     return true;
                 }
-                let subst: HashMap<String, TypeExpr> = decl
-                    .generics
+                super::field_types(decl, args)
                     .iter()
-                    .zip(args.iter())
-                    .map(|(p, a)| (p.name.clone(), a.clone()))
-                    .collect();
-                decl.fields
-                    .iter()
-                    .any(|f| self.writes_in(&super::substitute(&f.ty, &subst), seen))
+                    .any(|t| self.writes_in(t, seen))
             }
         }
     }
