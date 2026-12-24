@@ -143,10 +143,11 @@ pub fn vir_program(
         let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
         let (ast, mut typechecker) = typecheck_unit(ast, source, &symbols, &refinements)?;
         refinements.add_flows(typechecker.take_refine_flows());
-        let types = typechecker.take_types();
+        let mut types = typechecker.take_types();
         let ast = strip_test_fns(ast);
         refinements.attach(&ast);
         let mono = monomorphize(&ast, &symbols, source)?;
+        crate::mono::remap_types(&mut types, &ast, &mono);
         Ok(crate::discharge::vir_functions(
             &mono,
             Some(&types),
@@ -183,10 +184,11 @@ pub fn compile_pancake(
         let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
         let (ast, mut typechecker) = typecheck_unit(ast, source, &symbols, &refinements)?;
         refinements.add_flows(typechecker.take_refine_flows());
-        let types = typechecker.take_types();
+        let mut types = typechecker.take_types();
         let ast = strip_test_fns(ast);
         refinements.attach(&ast);
         let mono = monomorphize(&ast, &symbols, source)?;
+        crate::mono::remap_types(&mut types, &ast, &mono);
         let is_prelude = |name: &str| crate::prelude::is_prelude_fn(&names.0, &names.1, name);
         let vir = crate::discharge::vir_functions(
             &mono,
@@ -1353,7 +1355,7 @@ fn analyze_loaded(
     // (issues #114, #118, #124).
     let (ast, symbols) = time_pass("resolve", || Resolver::resolve_and_qualify(source, ast))?;
 
-    let (ast, types) = time_pass("typecheck", || {
+    let (ast, mut types) = time_pass("typecheck", || {
         let (ast, mut typechecker) = typecheck_unit(ast, source, &symbols, &refinements)?;
         refinements.add_flows(typechecker.take_refine_flows());
         Ok::<_, CompileError>((ast, typechecker.take_types()))
@@ -1376,6 +1378,8 @@ fn analyze_loaded(
     // Generic functions are erased here; every call site is rewritten to the
     // mangled specialized name. Non-generic programs see no change.
     let mono_ast = time_pass("mono", || monomorphize(&ast, &symbols, source))?;
+    // The verifier reads generic enum instances by the names mono gave them.
+    crate::mono::remap_types(&mut types, &ast, &mono_ast);
 
     // Stage 2.1 — collect contract obligations and run the three-tier
     // pipeline (syntactic → SMT → runtime). Cheap when `discharge_config.enable`

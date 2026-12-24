@@ -1,0 +1,11 @@
+// RFC 0011 (1.6): a unit variant of a generic enum holds no value to infer
+// the type argument from, so its type comes from the context.
+enum Maybe[T] {
+    Nothing,
+    Just(T),
+}
+
+fn main() -> i32 {
+    let m = Maybe_Nothing;
+    return 0;
+}

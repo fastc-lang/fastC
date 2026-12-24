@@ -67,6 +67,10 @@ pub struct Resolver<'a> {
     /// `(scope, name, from scope)` for every symbol a `use` copied into
     /// a scope, in import order.
     imports: Vec<(usize, String, usize)>,
+    /// The variant names (`E_V`) of every enum, keyed by a scope it is
+    /// visible in (where it is declared, or imported to) and its name
+    /// there: `use m::E;` brings them along (RFC 0011, since 1.6).
+    enum_variants: HashMap<(usize, String), Vec<String>>,
     /// Canonical path of every function declared without `pub` inside
     /// a module, with the path of that module. Such a function is
     /// visible only inside that module and the modules nested in it
@@ -219,6 +223,7 @@ impl<'a> Resolver<'a> {
             ambiguous: HashMap::new(),
             qualifications: Qualifications::default(),
             imports: Vec::new(),
+            enum_variants: HashMap::new(),
         }
     }
 
@@ -524,6 +529,14 @@ impl<'a> Resolver<'a> {
             self.record_canonical(&enum_decl.name);
         }
 
+        self.enum_variants.insert(
+            (self.symbols.current_scope(), enum_decl.name.clone()),
+            enum_decl
+                .variants
+                .iter()
+                .map(|v| format!("{}_{}", enum_decl.name, v.name))
+                .collect(),
+        );
         // Declare each variant as a constant (e.g., Color_Red, Color_Green)
         for variant in &enum_decl.variants {
             let variant_name = format!("{}_{}", enum_decl.name, variant.name);
@@ -780,7 +793,11 @@ impl<'a> Resolver<'a> {
                     {
                         return;
                     }
+                    let is_enum = imported.kind == SymbolKind::Enum;
                     self.import_explicit(imported, target_scope);
+                    if is_enum {
+                        self.import_variants(name, target_scope);
+                    }
                 } else {
                     self.missing_member(use_decl, target_scope, name);
                 }
@@ -794,7 +811,11 @@ impl<'a> Resolver<'a> {
                         {
                             continue;
                         }
+                        let is_enum = imported.kind == SymbolKind::Enum;
                         self.import_explicit(imported, target_scope);
+                        if is_enum {
+                            self.import_variants(name, target_scope);
+                        }
                     } else {
                         self.missing_member(use_decl, target_scope, name);
                     }
@@ -813,6 +834,15 @@ impl<'a> Resolver<'a> {
                         .is_some_and(|c| self.is_private_here(target_scope, &sym.name, c))
                     {
                         continue;
+                    }
+                    if sym.kind == SymbolKind::Enum
+                        && let Some(vs) = self
+                            .enum_variants
+                            .get(&(target_scope, sym.name.clone()))
+                            .cloned()
+                    {
+                        self.enum_variants
+                            .insert((self.symbols.current_scope(), sym.name.clone()), vs);
                     }
                     self.import_glob(sym, target_scope);
                 }
@@ -842,6 +872,36 @@ impl<'a> Resolver<'a> {
             Some(c) => self.canonical.insert(key, c),
             None => self.canonical.remove(&key),
         };
+    }
+
+    /// `use m::E;` of an enum brings its variants `E_V` along (RFC 0011,
+    /// since 1.6, #292), as a glob would: an item declared here, or an
+    /// explicit import, under a variant's name takes precedence, and a
+    /// variant that is already imported (`use m::{E, E_V};`, the 1.5
+    /// spelling) is not imported twice.
+    fn import_variants(&mut self, enum_name: &str, from_scope: usize) {
+        let Some(variants) = self
+            .enum_variants
+            .get(&(from_scope, enum_name.to_string()))
+            .cloned()
+        else {
+            return;
+        };
+        let here = self.symbols.current_scope();
+        for v in &variants {
+            let Some(sym) = self.symbols.lookup_in_scope(from_scope, v).cloned() else {
+                continue;
+            };
+            if self.symbols.lookup_in_scope(here, v).is_some()
+                && self.canonical_of(here, v).is_some()
+                && self.canonical_of(here, v) == self.canonical_of(from_scope, v)
+            {
+                continue;
+            }
+            self.import_glob(sym, from_scope);
+        }
+        self.enum_variants
+            .insert((here, enum_name.to_string()), variants);
     }
 
     /// `use m::*;`: define one glob-imported symbol in the current scope.
@@ -876,11 +936,24 @@ impl<'a> Resolver<'a> {
             Item::Struct(struct_decl) => self.resolve_struct(struct_decl),
             // Payload types (RFC 0011) name other types.
             Item::Enum(enum_decl) => {
+                // A generic enum's payloads may name its type parameters.
+                self.symbols.enter_scope();
+                for tp in &enum_decl.generics {
+                    let _ = self.symbols.define(Symbol {
+                        name: tp.name.clone(),
+                        kind: SymbolKind::TypeParam {
+                            bounds: tp.bounds.clone(),
+                        },
+                        ty: TypeExpr::Named(tp.name.clone()),
+                        span: tp.span.clone(),
+                    });
+                }
                 for v in &enum_decl.variants {
                     for ty in v.fields.iter().flatten() {
                         self.resolve_type(ty);
                     }
                 }
+                self.symbols.exit_scope();
             }
             Item::Const(const_decl) => self.resolve_const(const_decl),
             Item::Opaque(_) => {} // Opaque types don't reference other names

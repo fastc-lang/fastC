@@ -473,6 +473,22 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "crates/fastc/tests/errors/become_ensures_unproven.fc",
         "error-golden fixture (RFC 0024)",
     ),
+    (
+        "crates/fastc/tests/errors/generic_enum_type_args.fc",
+        "error-golden fixture (RFC 0011, generic enums)",
+    ),
+    (
+        "crates/fastc/tests/errors/generic_enum_unit_needs_context.fc",
+        "error-golden fixture (RFC 0011, generic enums)",
+    ),
+    (
+        "crates/fastc/tests/errors/generic_enum_recursion_without_end.fc",
+        "error-golden fixture (RFC 0011, generic enums)",
+    ),
+    (
+        "crates/fastc/tests/errors/generic_enum_non_exhaustive.fc",
+        "error-golden fixture (RFC 0011, generic enums)",
+    ),
 ];
 
 /// Regression programs for the bugs that used to break the invariant.
@@ -528,6 +544,58 @@ fn main() -> i32 {
     let many: Tree = Tree_Many(kids);
     match many { Tree_Many(v) => { vec::release(addrm(v)); } Tree_Leaf(_) => {} }
     return ((total - 5) + (code(double_char(cast(u8, 1), cast(u8, 2))) - 1));
+}
+"#,
+    ),
+    (
+        // RFC 0011 (1.6, #292): generic enums lower to one tagged union
+        // per instantiation, with deterministic mangled names, also for
+        // an enum and variants named like C keywords, instances nested in
+        // each other, in generic and plain structs, `opt` / `res` / `Vec`
+        // and arrays, a module's enum (its variants imported with it) at
+        // a module's struct, and a recursive instance through a `Vec`.
+        "generic_enums.fc",
+        r#"
+enum double[T] { int(T), char(u8, u8), printf, }
+enum Maybe[T] { Nothing, Just(T), }
+enum Either[L, R] { Left(L), Right(R), }
+enum Tree[T] { Leaf(T), Many(Vec[Tree[T]]), }
+struct Box[T] { m: Maybe[T], n: i32, }
+struct Plain { e: Either[u8, bool], o: opt(Maybe[i64]), }
+mod geo {
+    pub struct P { x: i32, }
+    pub enum Shape[T] { At(T, P), Nowhere, }
+    pub fn origin() -> Shape[i32] { return Shape_At(0, P { x: 0 }); }
+}
+use geo::{Shape};
+fn code(d: double[i64]) -> i64 {
+    match d {
+        double_int(x) => { return x; }
+        double_char(a, _) => { return cast(i64, a); }
+        double_printf => { return cast(i64, 0); }
+    }
+}
+fn depth(t: ref(Tree[u16])) -> i32 {
+    match t { Tree_Leaf(_) => { return 1; } Tree_Many(_) => { return 2; } }
+}
+fn wrap[T](x: T) -> Maybe[T] { return Maybe_Just(x); }
+fn main() -> i32 {
+    let nested: Maybe[Maybe[i32]] = Maybe_Just(Maybe_Nothing);
+    let b: Box[i32] = Box { m: Maybe_Just(2), n: 1 };
+    let p: Plain = Plain { e: Either_Left(cast(u8, 3)), o: some(Maybe_Nothing) };
+    let r: res(Maybe[u8], double[i64]) = err(double_printf);
+    let xs: arr(Maybe[i32], 2) = [Maybe_Nothing, wrap(4)];
+    let s: Shape[i32] = geo::origin();
+    let t: Tree[u16] = Tree_Leaf(cast(u16, 9));
+    let kids: Vec[Tree[u16]] = vec::new(Tree_Leaf(cast(u16, 0)));
+    let many: Tree[u16] = Tree_Many(kids);
+    let total: i32 = depth(addr(t)) + depth(addr(many));
+    match many { Tree_Many(v) => { vec::release(addrm(v)); } Tree_Leaf(_) => {} }
+    if (is(nested, Maybe_Just) && is(b.m, Maybe_Just) && is(p.e, Either_Left)) { total = total + 1; }
+    match r { ok(_) => { total = total + 10; } err(e) => { total = total + cast(i32, code(e)); } }
+    match at(xs, 1) { Maybe_Just(n) => { total = total + n; } Maybe_Nothing => {} }
+    if let Shape_At(x, _) = s { total = total + x; }
+    return (total - 8) + cast(i32, code(double_int(cast(i64, 0))));
 }
 "#,
     ),

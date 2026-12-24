@@ -1160,6 +1160,7 @@ impl Parser<'_> {
         let start = self.current_span().start;
         self.consume(&Token::Enum, "expected 'enum'")?;
         let name = self.expect_ident()?;
+        let generics = self.parse_optional_type_params()?;
         self.consume(&Token::LBrace, "expected '{'")?;
 
         let mut variants = Vec::new();
@@ -1210,6 +1211,7 @@ impl Parser<'_> {
         Ok(EnumDecl {
             repr,
             name,
+            generics,
             variants,
             span: start..end,
             doc_comments: Vec::new(),

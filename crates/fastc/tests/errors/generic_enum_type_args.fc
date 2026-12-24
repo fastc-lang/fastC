@@ -1,0 +1,13 @@
+// RFC 0011 (1.6): a generic enum is written with one type per parameter.
+enum Maybe[T] {
+    Nothing,
+    Just(T),
+}
+
+fn first(m: Maybe) -> i32 {
+    return 0;
+}
+
+fn main() -> i32 {
+    return 0;
+}

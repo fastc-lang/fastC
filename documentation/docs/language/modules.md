@@ -62,6 +62,10 @@ the module and suggests `pub fn`, and `use helper::*;` does not import
 it. Earlier versions accepted such calls. Methods in `impl` blocks are
 not affected.
 
+Since 1.6, `use m::Event;` (or `use m::{Event, ...}`) also imports the
+enum's variants, so `Event_Added(4)` works as in `m` itself; see
+[Importing an enum imports its variants](structs-enums.md#importing-an-enum-imports-its-variants).
+
 ## Module headers
 
 The full shape of a header-bearing module:

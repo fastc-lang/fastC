@@ -24,7 +24,7 @@ pub use context::*;
 pub(crate) use contracts::literal_value;
 pub use safety::*;
 pub(crate) use shorthand::mentions as mentions_any;
-pub(crate) use sumtypes::{binder_types, find_variant, has_payload};
+pub(crate) use sumtypes::{binder_types, find_variant, has_payload, instantiate, payload_types};
 pub use table::{FnTypes, TypeTable};
 
 use crate::ast::{
@@ -320,6 +320,13 @@ impl<'a> TypeChecker<'a> {
     pub fn check(&mut self, file: &File) -> Result<(), CompileError> {
         // First pass: collect type declarations for validation (including from modules)
         self.collect_type_decls(&file.items, &mut Vec::new());
+        // A generic enum that recurses with new type arguments has no
+        // finite set of instantiations: every analysis below that walks
+        // payload types (ownership, references, views) would not end.
+        self.check_generic_recursion();
+        if !self.errors.is_empty() {
+            return Err(CompileError::multiple(std::mem::take(&mut self.errors)));
+        }
         self.const_table = crate::consteval::Table::new(&file.items);
         self.validators =
             crate::untrusted::validators(&file.items, crate::diag::files::PRELUDE_BASE);
@@ -731,7 +738,12 @@ impl<'a> TypeChecker<'a> {
             let escaped = !found.is_empty();
             self.errors.extend(found);
             // Slice views of vectors are passed straight to a call (RFC 0017).
-            let found = views::check_fn(fn_decl, self.types.function(&name), self.source);
+            let found = views::check_fn(
+                fn_decl,
+                self.types.function(&name),
+                &self.enum_decls,
+                self.source,
+            );
             self.errors.extend(found);
 
             // An `mref` is exclusive (#286, RFC 0016). After an escape
@@ -1269,6 +1281,25 @@ impl<'a> TypeChecker<'a> {
             (Expr::StructLit { name, fields, span }, TypeExpr::NamedGeneric(..)) => {
                 self.infer_struct_lit(name, fields, span, Some(expected))
             }
+            // A generic enum's variant takes its type arguments from the
+            // context (RFC 0011): `let o: Opt2[i64] = Opt2_Some2(5);`,
+            // `return Opt2_None2;`.
+            (Expr::Call { callee, args, span }, TypeExpr::NamedGeneric(..))
+                if matches!(callee.as_ref(), Expr::Ident { name, .. }
+                    if self.generic_variant(name).is_some()) =>
+            {
+                let Expr::Ident { name, .. } = callee.as_ref() else {
+                    unreachable!("matched above")
+                };
+                self.check_constructor(name, callee, args, span, Some(expected))
+                    .unwrap_or(TypeExpr::Void)
+            }
+            (Expr::Ident { name, span }, TypeExpr::NamedGeneric(..))
+                if self.generic_variant(name).is_some() =>
+            {
+                self.check_generic_unit_variant(name, span, expected)
+                    .unwrap_or(TypeExpr::Void)
+            }
             // An array literal takes its element type and length from the
             // context (RFC 0022).
             (Expr::ArrayLit { elems, count, span }, TypeExpr::Arr(..)) => {
@@ -1671,7 +1702,7 @@ impl<'a> TypeChecker<'a> {
 
                 // `E_V(a, b)`: a variant constructor (RFC 0011).
                 if let Expr::Ident { name, .. } = callee.as_ref()
-                    && let Some(ty) = self.check_constructor(name, callee, args, span)
+                    && let Some(ty) = self.check_constructor(name, callee, args, span, None)
                 {
                     return ty;
                 }
@@ -2443,17 +2474,30 @@ impl<'a> TypeChecker<'a> {
             }
             _ => return false,
         };
-        if self.sealed.contains(name) || !seen.insert(name.clone()) {
+        // A generic enum is seen once per instantiation: `Opt2[Opt2[mref(i32)]]`
+        // holds an `mref` in its inner `Opt2`.
+        let key = match ty {
+            TypeExpr::NamedGeneric(_, args) if self.enum_decls.contains_key(name) => {
+                format!("{}{:?}", name, args)
+            }
+            _ => name.clone(),
+        };
+        if self.sealed.contains(name) || !seen.insert(key) {
             return false;
         }
         // An enum payload is a field too (RFC 0011): `E_W(mref(i32))`.
         let tys: Vec<&TypeExpr> = if let Some(decl) = self.struct_decls.get(name) {
             decl.fields.iter().map(|f| &f.ty).collect()
         } else if let Some(decl) = self.enum_decls.get(name) {
-            decl.variants
-                .iter()
-                .flat_map(|v| v.fields.iter().flatten())
-                .collect()
+            // A generic enum's payloads at the type's arguments.
+            let args: &[TypeExpr] = match ty {
+                TypeExpr::NamedGeneric(_, a) => a,
+                _ => &[],
+            };
+            let payloads = payload_types(decl, args);
+            return payloads.iter().any(|t| {
+                crate::untrusted::has_writable_pointer(t) || self.holds_mref_field_in(t, seen)
+            });
         } else {
             return false;
         };
@@ -2931,6 +2975,7 @@ impl<'a> TypeChecker<'a> {
     /// can't be returned, held by an `opt`/`res` or be a generic type
     /// argument (#153). Rejects such a type anywhere inside `ty`.
     fn reject_array_types(&mut self, ty: &TypeExpr, span: &Span) {
+        self.check_enum_type_args(ty, span);
         let is_arr = |t: &TypeExpr| matches!(t, TypeExpr::Arr(..));
         match ty {
             TypeExpr::Opt(t) if is_arr(t) => self.reject_array_payload("held by an `opt`", span),

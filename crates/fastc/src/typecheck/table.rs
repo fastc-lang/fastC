@@ -150,6 +150,41 @@ impl TypeTable {
         }
     }
 
+    /// Rewrite every recorded type with `f` (after monomorphization, a
+    /// generic enum instance `Opt2[i32]` is the enum `Opt2_i32` the
+    /// monomorphized program declares).
+    pub(crate) fn map_types(&mut self, mut f: impl FnMut(&TypeExpr) -> TypeExpr) {
+        for t in self.fns.values_mut() {
+            for ty in t.map.values_mut().flatten() {
+                *ty = f(ty);
+            }
+        }
+    }
+
+    /// Does the struct or enum `name` hold a `rawm` pointer, by the sets
+    /// [`Self::set_rawm_types`] recorded?
+    pub(crate) fn holds_rawm(&self, name: &str) -> bool {
+        self.fns.values().next().is_some_and(|t| t.holds_rawm(name))
+    }
+
+    /// Add enums with payloads, and types that hold a `rawm` pointer, to
+    /// the sets recorded in every function's table.
+    pub(crate) fn extend_type_sets(
+        &mut self,
+        data_enums: std::collections::HashSet<String>,
+        rawm_types: std::collections::HashSet<String>,
+    ) {
+        let Some(first) = self.fns.values().next() else {
+            return;
+        };
+        let mut data = (*first.data_enums).clone();
+        data.extend(data_enums);
+        let mut rawm = (*first.rawm_types).clone();
+        rawm.extend(rawm_types);
+        self.set_data_enums(data);
+        self.set_rawm_types(rawm);
+    }
+
     /// Record the program's structs and enums that hold a `rawm` pointer
     /// in every function's table (see [`FnTypes::holds_rawm`]).
     pub(crate) fn set_rawm_types(&mut self, names: std::collections::HashSet<String>) {

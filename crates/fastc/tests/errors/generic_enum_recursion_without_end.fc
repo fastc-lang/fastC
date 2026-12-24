@@ -1,0 +1,10 @@
+// RFC 0011 (1.6): a generic enum refers to itself only with its own
+// parameters, or it would need infinitely many instantiations.
+enum Nest[T] {
+    Leaf(T),
+    Deeper(Vec[Nest[opt(T)]]),
+}
+
+fn main() -> i32 {
+    return 0;
+}

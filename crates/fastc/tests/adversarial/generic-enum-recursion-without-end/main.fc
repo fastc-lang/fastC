@@ -1,0 +1,10 @@
+enum Nest[T] {
+    Leaf(T),
+    Deeper(Vec[Nest[opt(T)]]),
+}
+
+fn main() -> i32 {
+    let n: Nest[i32] = Nest_Leaf(1);
+    discard(n);
+    return 0;
+}

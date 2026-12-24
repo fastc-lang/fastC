@@ -477,22 +477,22 @@ impl<'a, 'f> Walker<'a, 'f> {
                 }
                 // An enum writes through what its payloads can (RFC 0011);
                 // a unit enum holds nothing.
+                let args: &[TypeExpr] = match ty {
+                    TypeExpr::NamedGeneric(_, a) => a,
+                    _ => &[],
+                };
+                // A generic enum's payloads are read at the type's
+                // arguments (`Opt2[mref(i32)]` can write).
                 if let Some(e) = self.info.enums.get(n) {
-                    if !seen.insert(n.clone()) {
+                    if !seen.insert(format!("{}{:?}", n, args)) {
                         return false;
                     }
-                    return e
-                        .variants
+                    return crate::typecheck::payload_types(e, args)
                         .iter()
-                        .flat_map(|v| v.fields.iter().flatten())
                         .any(|t| self.writes_in(t, seen));
                 }
                 let Some(decl) = self.info.structs.get(n) else {
                     return true;
-                };
-                let args: &[TypeExpr] = match ty {
-                    TypeExpr::NamedGeneric(_, a) => a,
-                    _ => &[],
                 };
                 if !seen.insert(format!("{}{:?}", n, args)) {
                     return false;

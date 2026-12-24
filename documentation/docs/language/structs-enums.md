@@ -252,8 +252,9 @@ fn main() -> i32 {
 
 A payload can be any value type: integers, floats, `bool`, structs, other
 enums, `opt` / `res`, references and slices, and owning types such as
-`Str` or `Vec[T]`. It can't be `void` or an array by value. Enums are not
-generic, and `@repr` only applies to enums without data.
+`Str` or `Vec[T]`. It can't be `void` or an array by value. `@repr` only
+applies to enums without data. An enum can take type parameters: see
+[Generic enums](#generic-enums).
 
 #### Recursive data: arenas
 
@@ -477,6 +478,126 @@ fn main() -> i32 {
 Values of an enum with data can't be compared with `==` (the payload
 might be a float or a `Str`); use `match` or `is`. (`is` is contextual: a
 program that defines its own function `is` calls that.)
+
+### Generic enums
+
+Since 1.6 (unreleased) an enum can take type parameters, like a generic
+struct: `enum Maybe[T] { Nothing, Just(T) }`. Each instantiation the
+program uses (`Maybe[i32]`, `Maybe[Str]`) becomes its own tagged union in
+C, named after the enum and its type arguments (`Maybe_i32`, with the
+constructor `Maybe_i32_Just`). The source always writes the variant as
+`Maybe_Just`:
+
+```fastc
+enum Maybe[T] {
+    Nothing,
+    Just(T),
+}
+
+enum Either[L, R] {
+    Left(L),
+    Right(R),
+}
+
+fn or_else[T](m: Maybe[T], fallback: T) -> T {
+    match m {
+        Maybe_Just(x) => {
+            return x;
+        }
+        Maybe_Nothing => {
+            return fallback;
+        }
+    }
+}
+
+fn main() -> i32 {
+    let a: Maybe[i64] = Maybe_Just(5);
+    let b: Maybe[i64] = Maybe_Nothing;
+    let c = Maybe_Just(true);
+    let e: Either[i32, bool] = Either_Left(2);
+    if (is(c, Maybe_Just) && is(e, Either_Left)) {
+        return cast(i32, or_else(a, cast(i64, 0)) + or_else(b, cast(i64, 0))) - 5;
+    }
+    return 1;
+}
+```
+
+A constructor takes its type arguments from what the context expects (a
+`let` with a type, a return type, a parameter, a field) or else from its
+values, as a call to a generic function does (`Maybe_Just(true)` is a
+`Maybe[bool]`). A unit variant holds no value, so it needs the context:
+`let m = Maybe_Nothing;` is an error that asks for a type
+(`let m: Maybe[i32] = Maybe_Nothing;`). A type parameter no value fixes
+(`Either_Left(2)` leaves `R` open) needs the context too.
+
+`match`, `if let` and `is` work on every instantiation, and a `match` on
+one is exhaustive like any other. The rules for payloads apply after
+substitution: `Maybe[Str]` owns its string and is moved like it,
+`Maybe[ref(i32)]` holds a reference, and `Maybe[mref(i32)]` is an `mref`
+for the no-alias rule. Inside a generic function, binding a `T` payload
+through a reference copies a `T`, so such a function can't be called with
+an owning `T` (as for any generic function that copies its `T`).
+
+Each type parameter must appear in some payload, takes no bound, and the
+enum is written with one type argument per parameter (`Maybe` alone, or
+`Maybe[i32, u8]`, is an error). A generic enum recurses only through a
+pointer type, with its own parameters: `Branch(Vec[Tree[T]])` inside
+`enum Tree[T]` is fine, while `Tree[opt(T)]` there would need
+infinitely many instantiations and is rejected:
+
+<!-- doc-test: expect-error "infinitely many instantiations" -->
+```fastc
+enum Nest[T] {
+    Leaf(T),
+    Deeper(Vec[Nest[opt(T)]]),
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+The verifier models an instance's tag like any enum's, so
+`@ensures(is(result, Maybe_Just))` is proven or disproved at V3 (its
+report names the variant of the instance, `Maybe_i32_Just`).
+
+### Importing an enum imports its variants
+
+`use m::Event;` (or `use m::{Event, ...}`) also brings the variants
+`Event_Added`, `Event_Removed`, ... into scope, so they are written as in
+the module that declares them:
+
+```fastc
+mod inventory {
+    pub enum Event {
+        Added(i32),
+        Removed,
+    }
+}
+
+use inventory::{Event};
+
+fn count(e: Event) -> i32 {
+    match e {
+        Event_Added(n) => {
+            return n;
+        }
+        Event_Removed => {
+            return 0;
+        }
+    }
+}
+
+fn main() -> i32 {
+    return count(Event_Added(4)) - 4;
+}
+```
+
+The variants come in as a glob import would bring them: an item declared
+under a variant's name, or an explicit import of that name, wins. Listing
+the variants too (`use inventory::{Event, Event_Added};`, the 1.5
+spelling) still works, and without any `use`, `inventory::Event_Added(4)`
+names the variant by its path.
 
 ## Examples
 

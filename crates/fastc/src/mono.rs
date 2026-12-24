@@ -18,8 +18,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    Block, Case, ElseBranch, Expr, FieldInit, File, FnDecl, ForInit, ForStep, Item, Param,
-    PrimitiveType, Stmt, StructDecl, TypeExpr, TypeParam,
+    Block, Case, ElseBranch, EnumDecl, Expr, FieldInit, File, FnDecl, ForInit, ForStep, Item,
+    Param, PrimitiveType, Stmt, StructDecl, TypeExpr, TypeParam,
 };
 use crate::diag::CompileError;
 use crate::resolve::SymbolTable;
@@ -178,27 +178,161 @@ pub fn monomorphize(
         return Err(CompileError::multiple(errors));
     }
 
-    // Final pass: specialize generic structs. Walk `new_items`, mangle
-    // every `NamedGeneric(...)` type reference to `Named(<mangled>)`,
-    // rewrite `Pair { ... }` struct-literal names when the typecheck
-    // inferred the struct as generic, drop the original generic-struct
-    // declarations, and emit one specialized struct decl per instantiation.
-    run_struct_mono(File { items: new_items }, &ctx.generic_structs, source)
+    // Final pass: specialize generic structs and enums. Walk `new_items`,
+    // mangle every `NamedGeneric(...)` type reference to `Named(<mangled>)`,
+    // rewrite `Pair { ... }` struct-literal names and generic enum
+    // variants (`Opt2_Some2(x)` -> `Opt2_i32_Some2(x)`, in patterns and
+    // `is` too), drop the original generic declarations, and emit one
+    // specialized declaration per instantiation.
+    let generic_enums = collect_generic_enums(&file.items);
+    run_struct_mono(
+        File { items: new_items },
+        &GenericTypes {
+            structs: &ctx.generic_structs,
+            enums: &generic_enums,
+        },
+        source,
+    )
 }
 
-/// Post-fn-mono pass that specializes generic structs. Walks the file,
-/// collecting `NamedGeneric` instantiations into `struct_insts`, rewriting
-/// every type and struct-literal name to the mangled concrete form,
-/// dropping the original generic struct declarations, and appending one
-/// `Item::Struct` per unique instantiation.
+/// After monomorphization, name generic enum instances in the type
+/// checker's expression types (`Opt2[i32]`) as the monomorphized program
+/// does (`Opt2_i32`), so the verifier, which reads both, models a value of
+/// one by its tag like any enum with payloads. Each instance `mono`
+/// declares joins the table's enums with payloads, and its types that
+/// hold a `rawm` pointer when a payload does. `pre_mono` is the program
+/// before monomorphization.
+pub fn remap_types(types: &mut crate::typecheck::TypeTable, pre_mono: &File, mono: &File) {
+    let enums = collect_generic_enums(&pre_mono.items);
+    if enums.is_empty() {
+        return;
+    }
+    let no_structs = HashMap::new();
+    let generics = GenericTypes {
+        structs: &no_structs,
+        enums: &enums,
+    };
+    let mut sink: HashMap<String, (String, Vec<TypeExpr>)> = HashMap::new();
+    types.map_types(|t| mangle_type_refs(t, &generics, &mut sink));
+    // The instances: top-level enums of `mono` the program didn't declare.
+    let declared: HashSet<&str> = pre_mono
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Enum(e) => Some(e.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let instances: Vec<&EnumDecl> = mono
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Enum(e) if !declared.contains(e.name.as_str()) => Some(e),
+            _ => None,
+        })
+        .collect();
+    let data: HashSet<String> = instances
+        .iter()
+        .filter(|e| crate::typecheck::has_payload(e))
+        .map(|e| e.name.clone())
+        .collect();
+    fn holds(t: &TypeExpr, set: &HashSet<String>, types: &crate::typecheck::TypeTable) -> bool {
+        let h = |t: &TypeExpr| holds(t, set, types);
+        match t {
+            TypeExpr::Rawm(_) => true,
+            TypeExpr::Ref(t)
+            | TypeExpr::Mref(t)
+            | TypeExpr::Raw(t)
+            | TypeExpr::Own(t)
+            | TypeExpr::Slice(t)
+            | TypeExpr::Opt(t)
+            | TypeExpr::Untrusted(t)
+            | TypeExpr::Arr(t, _) => h(t),
+            TypeExpr::Res(a, b) => h(a) || h(b),
+            TypeExpr::NamedGeneric(n, args) => {
+                set.contains(n) || types.holds_rawm(n) || args.iter().any(h)
+            }
+            TypeExpr::Fn { params, ret, .. } => params.iter().any(h) || h(ret),
+            TypeExpr::Named(n) => set.contains(n) || types.holds_rawm(n),
+            TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
+        }
+    }
+    // To a fixpoint: an instance may hold another (`Opt2[Opt2[rawm(u8)]]`).
+    let mut rawm: HashSet<String> = HashSet::new();
+    loop {
+        let before = rawm.len();
+        for e in &instances {
+            if !rawm.contains(&e.name)
+                && e.variants
+                    .iter()
+                    .flat_map(|v| v.fields.iter().flatten())
+                    .any(|t| holds(t, &rawm, types))
+            {
+                rawm.insert(e.name.clone());
+            }
+        }
+        if rawm.len() == before {
+            break;
+        }
+    }
+    types.extend_type_sets(data, rawm);
+}
+
+/// Every generic enum declaration of `items` (modules included), by the
+/// canonical name references to it use (`E`, `m::E`).
+pub(crate) fn collect_generic_enums(items: &[Item]) -> HashMap<String, EnumDecl> {
+    fn walk(items: &[Item], path: &mut Vec<String>, out: &mut HashMap<String, EnumDecl>) {
+        for item in items {
+            match item {
+                Item::Enum(e) if !e.generics.is_empty() => {
+                    let key = if path.is_empty() {
+                        e.name.clone()
+                    } else {
+                        format!("{}::{}", path.join("::"), e.name)
+                    };
+                    out.insert(key, e.clone());
+                }
+                Item::Mod(m) => {
+                    if let Some(body) = &m.body {
+                        path.push(m.name.clone());
+                        walk(body, path, out);
+                        path.pop();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    walk(items, &mut Vec::new(), &mut out);
+    out
+}
+
+/// Is `item` a generic struct or enum declaration (dropped by the type
+/// pass, which emits its instantiations instead)?
+fn is_generic_type_decl(item: &Item) -> bool {
+    match item {
+        Item::Struct(s) => !s.generics.is_empty(),
+        Item::Enum(e) => !e.generics.is_empty(),
+        _ => false,
+    }
+}
+
+/// Post-fn-mono pass that specializes generic structs and enums. Walks
+/// the file, collecting `NamedGeneric` instantiations into
+/// `struct_insts`, rewriting every type, struct-literal name and generic
+/// enum variant to the mangled concrete form, dropping the original
+/// generic declarations, and appending one declaration per unique
+/// instantiation (to a fixpoint: an instantiation's fields or payloads
+/// may name further ones, `Tree[i32]` holding a `Vec[Tree[i32]]`).
 fn run_struct_mono(
     file: File,
-    generic_structs: &HashMap<String, StructDecl>,
+    generics: &GenericTypes<'_>,
     source: &str,
 ) -> Result<File, CompileError> {
     use crate::ast::Field;
 
-    if generic_structs.is_empty() {
+    if generics.structs.is_empty() && generics.enums.is_empty() {
         return Ok(file);
     }
 
@@ -215,12 +349,15 @@ fn run_struct_mono(
         &mut fns,
         &mut HashMap::new(),
     );
+    let mut consts = HashMap::new();
+    collect_const_types(&file.items, &[], &mut consts);
     let mut errors = Vec::new();
     let mut cx = StructCx {
-        generic_structs,
+        generics,
         struct_insts: &mut struct_insts,
         structs: &structs,
         fns: &fns,
+        consts: &consts,
         errors: &mut errors,
         source,
     };
@@ -230,16 +367,16 @@ fn run_struct_mono(
         .items
         .into_iter()
         .filter_map(|item| match item {
-            Item::Struct(s) if !s.generics.is_empty() => None,
+            item if is_generic_type_decl(&item) => None,
             Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(f, &mut cx))),
             Item::Enum(e) => Some(Item::Enum(rewrite_enum_payload_refs(
                 e,
-                generic_structs,
+                generics,
                 cx.struct_insts,
             ))),
             Item::Struct(s) => Some(Item::Struct(rewrite_struct_field_refs(
                 s,
-                generic_structs,
+                generics,
                 cx.struct_insts,
             ))),
             Item::Mod(m) => Some(Item::Mod(rewrite_mod_struct_refs(m, &mut cx))),
@@ -250,100 +387,109 @@ fn run_struct_mono(
         return Err(CompileError::multiple(errors));
     }
 
-    // Pass B: emit one specialized struct per unique instantiation, in
-    // deterministic mangled-name order. Run mangle_type_refs again on
-    // each specialized field type so nested generics (Pair[Vec[i32], _])
-    // resolve all the way down.
-    let mut emit_order: Vec<(String, (String, Vec<TypeExpr>))> = struct_insts
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    emit_order.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut nested_insts: HashMap<String, (String, Vec<TypeExpr>)> = struct_insts.clone();
-    let mut specialized: Vec<Item> = Vec::with_capacity(emit_order.len());
-    for (mangled, (orig_name, type_args)) in emit_order {
-        if let Some(decl) = generic_structs.get(&orig_name) {
-            let subst: HashMap<String, TypeExpr> = decl
-                .generics
-                .iter()
-                .zip(type_args.iter())
-                .map(|(p, a)| (p.name.clone(), a.clone()))
-                .collect();
-            let new_fields: Vec<Field> = decl
-                .fields
-                .iter()
-                .map(|f| {
-                    let after_subst = substitute(&f.ty, &subst);
-                    Field {
-                        doc_comments: f.doc_comments.clone(),
-                        name: f.name.clone(),
-                        ty: mangle_type_refs(&after_subst, generic_structs, &mut nested_insts),
-                        span: f.span.clone(),
+    // Pass B: emit one specialized declaration per unique instantiation,
+    // to a fixpoint (specializing may name new instantiations, which are
+    // specialized in the next round). Generic enums recurse regularly
+    // (checked by the type checker), and generic structs hold their own
+    // parameters, so the set of instantiations is finite.
+    let mut emitted: HashSet<String> = HashSet::new();
+    let mut specialized: Vec<Item> = Vec::new();
+    for rounds in 0.. {
+        let mut round: Vec<(String, (String, Vec<TypeExpr>))> = struct_insts
+            .iter()
+            .filter(|(k, _)| !emitted.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if round.is_empty() {
+            break;
+        }
+        round.sort_by(|a, b| a.0.cmp(&b.0));
+        // A generic struct whose fields name itself with ever larger type
+        // arguments (`struct S[T] { next: raw(S[opt(T)]) }`) has no
+        // finite set of instantiations.
+        if rounds == MAX_TYPE_ROUNDS {
+            let (_, (name, args)) = &round[0];
+            let span = generics
+                .structs
+                .get(name)
+                .map(|d| d.span.clone())
+                .or_else(|| generics.enums.get(name).map(|d| d.span.clone()))
+                .unwrap_or(0..0);
+            return Err(CompileError::type_error_with_hint(
+                format!(
+                    "`{}` needs instantiations without end (reached `{}` after {} levels)",
+                    name.replace("__", "::"),
+                    TypeExpr::NamedGeneric(name.clone(), args.clone()),
+                    MAX_TYPE_ROUNDS
+                ),
+                span,
+                source,
+                "a generic type may refer to itself only with its own type parameters \
+                 (`S[T]` inside `S[T]`)",
+            ));
+        }
+        for (mangled, (orig_name, type_args)) in round {
+            emitted.insert(mangled.clone());
+            if let Some(decl) = generics.structs.get(&orig_name) {
+                let subst = build_subst(&decl.generics, &type_args);
+                let new_fields: Vec<Field> = decl
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        let after_subst = substitute(&f.ty, &subst);
+                        Field {
+                            doc_comments: f.doc_comments.clone(),
+                            name: f.name.clone(),
+                            ty: mangle_type_refs(&after_subst, generics, &mut struct_insts),
+                            span: f.span.clone(),
+                        }
+                    })
+                    .collect();
+                specialized.push(Item::Struct(StructDecl {
+                    repr: decl.repr.clone(),
+                    name: mangled,
+                    generics: Vec::new(),
+                    fields: new_fields,
+                    span: decl.span.clone(),
+                    doc_comments: decl.doc_comments.clone(),
+                }));
+            } else if let Some(decl) = generics.enums.get(&orig_name) {
+                let mut inst = crate::typecheck::instantiate(decl, &type_args);
+                inst.name = mangled;
+                for v in &mut inst.variants {
+                    for ty in v.fields.iter_mut().flatten() {
+                        *ty = mangle_type_refs(ty, generics, &mut struct_insts);
                     }
-                })
-                .collect();
-            specialized.push(Item::Struct(StructDecl {
-                repr: decl.repr.clone(),
-                name: mangled,
-                generics: Vec::new(),
-                fields: new_fields,
-                span: decl.span.clone(),
-                doc_comments: decl.doc_comments.clone(),
-            }));
+                }
+                specialized.push(Item::Enum(inst));
+            }
         }
     }
+    // Deterministic order whatever the rounds were: by mangled name.
+    specialized.sort_by(|a, b| item_name(a).cmp(item_name(b)));
 
-    // If specializing introduced *new* nested instantiations, do a single
-    // additional round. For the v1 stdlib (Pair, vec-style) one extra
-    // round suffices; deeper nesting would need a fixpoint loop. Punt for
-    // now and emit any newly-discovered instantiations as well.
-    for (mangled, (orig_name, type_args)) in &nested_insts {
-        if struct_insts.contains_key(mangled) {
-            continue;
-        }
-        if let Some(decl) = generic_structs.get(orig_name) {
-            let subst: HashMap<String, TypeExpr> = decl
-                .generics
-                .iter()
-                .zip(type_args.iter())
-                .map(|(p, a)| (p.name.clone(), a.clone()))
-                .collect();
-            let new_fields: Vec<Field> = decl
-                .fields
-                .iter()
-                .map(|f| {
-                    let after_subst = substitute(&f.ty, &subst);
-                    let mut sink: HashMap<String, (String, Vec<TypeExpr>)> = HashMap::new();
-                    Field {
-                        doc_comments: f.doc_comments.clone(),
-                        name: f.name.clone(),
-                        ty: mangle_type_refs(&after_subst, generic_structs, &mut sink),
-                        span: f.span.clone(),
-                    }
-                })
-                .collect();
-            specialized.push(Item::Struct(StructDecl {
-                repr: decl.repr.clone(),
-                name: mangled.clone(),
-                generics: Vec::new(),
-                fields: new_fields,
-                span: decl.span.clone(),
-                doc_comments: decl.doc_comments.clone(),
-            }));
-        }
-    }
-
-    // Emit specialized struct typedefs *before* the user's other items
-    // so any non-generic struct that holds a specialized one as a field
-    // (e.g. `struct Str { data: Vec[u8] }` -> `Str { Vec_u8 data; }`)
-    // sees its dependency declared first. Within the specialized group
-    // we keep mangled-name order, which is the longest-existing
-    // deterministic key.
+    // Emit specialized typedefs *before* the user's other items so any
+    // non-generic struct that holds a specialized one as a field (e.g.
+    // `struct Str { data: Vec[u8] }` -> `Str { Vec_u8 data; }`) sees its
+    // dependency declared first; lowering then orders type definitions
+    // topologically.
     let mut out_items: Vec<Item> = Vec::with_capacity(rewritten.len() + specialized.len());
     out_items.extend(specialized);
     out_items.extend(rewritten);
     Ok(File { items: out_items })
+}
+
+/// Rounds of nested instantiation the type pass makes before it reports
+/// a generic type that expands without end.
+const MAX_TYPE_ROUNDS: usize = 64;
+
+/// The name of a specialized struct or enum.
+fn item_name(item: &Item) -> &str {
+    match item {
+        Item::Struct(s) => &s.name,
+        Item::Enum(e) => &e.name,
+        _ => "",
+    }
 }
 
 /// Walk an FnDecl's type-bearing positions (params, return type, body type
@@ -355,8 +501,12 @@ fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
         .iter()
         .map(|p| (p.name.clone(), p.ty.clone()))
         .collect();
+    let mut env = env;
+    for (k, v) in cx.consts {
+        env.entry(k.clone()).or_insert_with(|| v.clone());
+    }
     let mut pass = StructPass {
-        generic_structs: cx.generic_structs,
+        generics: cx.generics,
         struct_insts: &mut *cx.struct_insts,
         structs: cx.structs,
         fns: cx.fns,
@@ -365,6 +515,13 @@ fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
         env,
         ret: f.return_type.clone(),
     };
+    // Contract clauses name variants too (`@ensures(is(result, Opt2_Some2))`):
+    // read with the parameters (and `result`) in scope.
+    let requires = f.requires.into_iter().map(|e| pass.contract(e)).collect();
+    let saved = pass.env.clone();
+    pass.env.insert("result".to_string(), f.return_type.clone());
+    let ensures = f.ensures.into_iter().map(|e| pass.contract(e)).collect();
+    pass.env = saved;
     FnDecl {
         is_pub: f.is_pub,
         is_unsafe: f.is_unsafe,
@@ -372,8 +529,8 @@ fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
         generics: f.generics,
         doc_comments: f.doc_comments,
         annotations: f.annotations,
-        requires: f.requires,
-        ensures: f.ensures,
+        requires,
+        ensures,
         params: f
             .params
             .into_iter()
@@ -402,10 +559,12 @@ fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
 
 /// What the struct pass shares across the file.
 struct StructCx<'a> {
-    generic_structs: &'a HashMap<String, StructDecl>,
+    generics: &'a GenericTypes<'a>,
     struct_insts: &'a mut HashMap<String, (String, Vec<TypeExpr>)>,
     structs: &'a HashMap<String, StructDecl>,
     fns: &'a HashMap<String, FnDecl>,
+    /// The type of every `const` and unit variant, by qualified name.
+    consts: &'a HashMap<String, TypeExpr>,
     errors: &'a mut Vec<CompileError>,
     source: &'a str,
 }
@@ -414,7 +573,7 @@ struct StructCx<'a> {
 /// types (`struct Str { data: Vec[u8] }` -> `Vec_u8`).
 fn rewrite_struct_field_refs(
     s: StructDecl,
-    generic_structs: &HashMap<String, StructDecl>,
+    generics: &GenericTypes<'_>,
     struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
 ) -> StructDecl {
     StructDecl {
@@ -426,7 +585,7 @@ fn rewrite_struct_field_refs(
             .into_iter()
             .map(|f| crate::ast::Field {
                 name: f.name,
-                ty: mangle_type_refs(&f.ty, generic_structs, struct_insts),
+                ty: mangle_type_refs(&f.ty, generics, struct_insts),
                 span: f.span,
                 doc_comments: f.doc_comments,
             })
@@ -440,12 +599,12 @@ fn rewrite_struct_field_refs(
 /// mangled to their specializations (RFC 0011).
 fn rewrite_enum_payload_refs(
     mut e: crate::ast::EnumDecl,
-    generic_structs: &HashMap<String, StructDecl>,
+    generics: &GenericTypes<'_>,
     struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
 ) -> crate::ast::EnumDecl {
     for v in &mut e.variants {
         for ty in v.fields.iter_mut().flatten() {
-            *ty = mangle_type_refs(ty, generic_structs, struct_insts);
+            *ty = mangle_type_refs(ty, generics, struct_insts);
         }
     }
     e
@@ -459,11 +618,11 @@ fn rewrite_mod_struct_refs(m: crate::ast::ModDecl, cx: &mut StructCx<'_>) -> cra
             items
                 .into_iter()
                 .filter_map(|item| match item {
-                    Item::Struct(s) if !s.generics.is_empty() => None,
+                    item if is_generic_type_decl(&item) => None,
                     Item::Fn(f) => Some(Item::Fn(rewrite_fn_struct_refs(f, cx))),
                     Item::Enum(e) => Some(Item::Enum(rewrite_enum_payload_refs(
                         e,
-                        cx.generic_structs,
+                        cx.generics,
                         cx.struct_insts,
                     ))),
                     // A module's own structs need their generic field
@@ -471,7 +630,7 @@ fn rewrite_mod_struct_refs(m: crate::ast::ModDecl, cx: &mut StructCx<'_>) -> cra
                     // unknown generic and emits a `void` field.
                     Item::Struct(s) => Some(Item::Struct(rewrite_struct_field_refs(
                         s,
-                        cx.generic_structs,
+                        cx.generics,
                         cx.struct_insts,
                     ))),
                     Item::Mod(inner) => Some(Item::Mod(rewrite_mod_struct_refs(inner, cx))),
@@ -491,7 +650,7 @@ fn rewrite_mod_struct_refs(m: crate::ast::ModDecl, cx: &mut StructCx<'_>) -> cra
 /// expects or from its field values' types (#151), not only from
 /// literal fields.
 struct StructPass<'a> {
-    generic_structs: &'a HashMap<String, StructDecl>,
+    generics: &'a GenericTypes<'a>,
     struct_insts: &'a mut HashMap<String, (String, Vec<TypeExpr>)>,
     structs: &'a HashMap<String, StructDecl>,
     fns: &'a HashMap<String, FnDecl>,
@@ -505,7 +664,7 @@ struct StructPass<'a> {
 
 impl StructPass<'_> {
     fn ty(&mut self, ty: &TypeExpr) -> TypeExpr {
-        mangle_type_refs(ty, self.generic_structs, self.struct_insts)
+        mangle_type_refs(ty, self.generics, self.struct_insts)
     }
 
     /// The type of `expr` (before rewriting), or `None` when unknown.
@@ -624,18 +783,23 @@ impl StructPass<'_> {
                 if_let,
                 span,
             } => {
+                let scr_ty = self.approx(&scrutinee).unwrap_or(TypeExpr::Void);
                 let scrutinee = self.expr(scrutinee, None);
                 let arms = arms
                     .into_iter()
                     .map(|arm| {
                         let saved = self.env.clone();
-                        for (n, t) in arm_binders(&arm.pattern, self.fns) {
+                        for (n, t) in arm_binders(&arm.pattern, &scr_ty, self.fns) {
                             self.env.insert(n, t);
                         }
                         let body = self.block(arm.body);
                         self.env = saved;
+                        let mut pattern = arm.pattern;
+                        if let crate::ast::PatternKind::Variant { name, .. } = &mut pattern.kind {
+                            *name = self.variant_at(name, &scr_ty, &pattern.span);
+                        }
                         crate::ast::MatchArm {
-                            pattern: arm.pattern,
+                            pattern,
                             body,
                             span: arm.span,
                         }
@@ -822,13 +986,27 @@ impl StructPass<'_> {
                 span,
             },
             Expr::Call { callee, args, span } => {
-                // A struct literal passed to a fn takes the parameter's type.
+                if let Expr::Ident { name, span: at } = callee.as_ref()
+                    && let Some((enum_name, idx)) = self.generic_variant(name)
+                {
+                    return self.generic_ctor(&enum_name, idx, at.clone(), args, span, expected);
+                }
+                // A struct literal (or a generic enum's variant) passed to a
+                // fn takes the parameter's type; a method's receiver is
+                // the first parameter.
                 let params: Vec<TypeExpr> = match callee.as_ref() {
                     Expr::Ident { name, .. } => self
                         .fns
                         .get(name)
                         .filter(|f| f.generics.is_empty())
                         .map(|f| f.params.iter().map(|p| p.ty.clone()).collect())
+                        .unwrap_or_default(),
+                    Expr::Field { base, field, .. } => self
+                        .approx(base)
+                        .and_then(|recv| struct_name_of(&recv))
+                        .and_then(|t| self.fns.get(&format!("{}_{}", t, field)))
+                        .filter(|f| f.generics.is_empty())
+                        .map(|f| f.params.iter().skip(1).map(|p| p.ty.clone()).collect())
                         .unwrap_or_default(),
                     _ => Vec::new(),
                 };
@@ -918,11 +1096,32 @@ impl StructPass<'_> {
                 value,
                 variant,
                 span,
-            } => Expr::IsVariant {
-                value: self.boxed(*value, None),
-                variant,
-                span,
-            },
+            } => {
+                let ty = self.approx(&value).unwrap_or(TypeExpr::Void);
+                let variant = self.variant_at(&variant, &ty, &span);
+                Expr::IsVariant {
+                    value: self.boxed(*value, None),
+                    variant,
+                    span,
+                }
+            }
+            Expr::Ident { name, span } if self.generic_variant(&name).is_some() => {
+                self.generic_unit(name, span, expected)
+            }
+            Expr::ArrayLit { elems, count, span } => {
+                let elem = match expected {
+                    Some(TypeExpr::Arr(t, _)) => Some((**t).clone()),
+                    _ => None,
+                };
+                Expr::ArrayLit {
+                    elems: elems
+                        .into_iter()
+                        .map(|e| self.expr(e, elem.as_ref()))
+                        .collect(),
+                    count,
+                    span,
+                }
+            }
             Expr::FloatFn { op, value, span } => Expr::FloatFn {
                 op,
                 value: self.boxed(*value, None),
@@ -944,7 +1143,174 @@ impl StructPass<'_> {
                     span,
                 }
             }
-            other => other,
+            // Everything else (sub-slices, integer builtins, quantifiers):
+            // its operands, with no type expected.
+            other => other.map_children(|c| self.expr(c.clone(), None)),
+        }
+    }
+
+    /// A contract clause: variants named in it (`is(result, Opt2_Some2)`)
+    /// are rewritten like in a body.
+    fn contract(&mut self, e: Expr) -> Expr {
+        self.expr(e, None)
+    }
+
+    /// The generic enum (canonical name) and index of the variant `name`
+    /// names, unless `name` is a local.
+    fn generic_variant(&self, name: &str) -> Option<(String, usize)> {
+        if self.env.contains_key(name) {
+            return None;
+        }
+        crate::typecheck::find_variant(self.generics.enums, name)
+            .map(|(e, idx, _)| (e.to_string(), idx))
+    }
+
+    /// The generic enum instantiation `ty` names (through a reference),
+    /// as `(enum, mangled instantiation)`; registers the instantiation.
+    fn instance_of(&mut self, ty: &TypeExpr) -> Option<(String, String)> {
+        let inner = match ty {
+            TypeExpr::Ref(t) | TypeExpr::Mref(t) => t.as_ref(),
+            t => t,
+        };
+        let TypeExpr::NamedGeneric(n, args) = inner else {
+            return None;
+        };
+        let decl = self.generics.enums.get(n)?;
+        if decl.generics.len() != args.len() {
+            return None;
+        }
+        match self.ty(inner) {
+            TypeExpr::Named(m) => Some((n.clone(), m)),
+            _ => None,
+        }
+    }
+
+    /// The variant `name` (in a pattern or `is`) of a value of type
+    /// `ty`: for a variant of a generic enum, the variant of the
+    /// instantiation `ty` names (`Opt2_Some2` -> `Opt2_i32_Some2`).
+    fn variant_at(&mut self, name: &str, ty: &TypeExpr, span: &crate::ast::Span) -> String {
+        let Some((enum_name, idx, _)) = crate::typecheck::find_variant(self.generics.enums, name)
+            .map(|(e, i, v)| (e.to_string(), i, v.clone()))
+        else {
+            return name.to_string();
+        };
+        let variant = self.generics.enums[&enum_name].variants[idx].name.clone();
+        match self.instance_of(ty) {
+            Some((e, mangled)) if e == enum_name => format!("{}_{}", mangled, variant),
+            _ => {
+                self.cannot_tell(&enum_name, span);
+                name.to_string()
+            }
+        }
+    }
+
+    /// Report a generic enum value whose instantiation the pass can't
+    /// tell (the type checker accepted it, so this is a limit of the
+    /// pass's own inference, not an error in the program's types).
+    fn cannot_tell(&mut self, enum_name: &str, span: &crate::ast::Span) {
+        let short = enum_name.rsplit("::").next().unwrap_or(enum_name);
+        let params = self.generics.enums[enum_name].generics.len();
+        self.errors.push(CompileError::type_error_with_hint(
+            format!("can't tell which `{short}[...]` this is"),
+            span.clone(),
+            self.source,
+            format!(
+                "give the value a declared type first: `let v: {short}[{}] = ...;`, then use `v`",
+                vec!["..."; params].join(", ")
+            ),
+        ));
+    }
+
+    /// `E_V(args)` for variant `idx` of the generic enum `enum_name`: the
+    /// constructor of the instantiation the context expects, else the one
+    /// the arguments' types fix (as the type checker inferred it).
+    fn generic_ctor(
+        &mut self,
+        enum_name: &str,
+        idx: usize,
+        callee_span: crate::ast::Span,
+        args: Vec<Expr>,
+        span: crate::ast::Span,
+        expected: Option<&TypeExpr>,
+    ) -> Expr {
+        let decl = &self.generics.enums[enum_name];
+        let variant = decl.variants[idx].clone();
+        let params: Vec<String> = decl.generics.iter().map(|p| p.name.clone()).collect();
+        let fields = variant.fields.clone().unwrap_or_default();
+        let type_args: Option<Vec<TypeExpr>> = match expected {
+            Some(TypeExpr::NamedGeneric(n, a)) if n == enum_name && a.len() == params.len() => {
+                Some(a.clone())
+            }
+            _ => {
+                let mut subst: HashMap<String, TypeExpr> = HashMap::new();
+                for (arg, formal) in args.iter().zip(&fields) {
+                    if let Some(t) = self.approx(arg) {
+                        unify_generic(formal, &t, &params, &mut subst);
+                    }
+                }
+                params.iter().map(|p| subst.get(p).cloned()).collect()
+            }
+        };
+        let unknown = |t: &TypeExpr| match t {
+            TypeExpr::Void => true,
+            TypeExpr::Named(n) => params.contains(n),
+            _ => false,
+        };
+        let type_args = type_args.filter(|a| !a.iter().any(|t| holds_by_value(t, &unknown)));
+        let Some(type_args) = type_args else {
+            self.cannot_tell(enum_name, &span);
+            let args = args.into_iter().map(|a| self.expr(a, None)).collect();
+            return Expr::Call {
+                callee: Box::new(Expr::Ident {
+                    name: format!("{}_{}", enum_name, variant.name),
+                    span: callee_span,
+                }),
+                args,
+                span,
+            };
+        };
+        let subst = build_subst(&self.generics.enums[enum_name].generics, &type_args);
+        let payload: Vec<TypeExpr> = fields.iter().map(|t| substitute(t, &subst)).collect();
+        let args = args
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| self.expr(a, payload.get(i)))
+            .collect();
+        let mangled = match self.ty(&TypeExpr::NamedGeneric(enum_name.to_string(), type_args)) {
+            TypeExpr::Named(m) => m,
+            other => other.to_string(),
+        };
+        Expr::Call {
+            callee: Box::new(Expr::Ident {
+                name: format!("{}_{}", mangled, variant.name),
+                span: callee_span,
+            }),
+            args,
+            span,
+        }
+    }
+
+    /// A unit variant `E_W` of a generic enum: the one of the
+    /// instantiation the context expects (the type checker required one).
+    fn generic_unit(
+        &mut self,
+        name: String,
+        span: crate::ast::Span,
+        expected: Option<&TypeExpr>,
+    ) -> Expr {
+        let Some((enum_name, idx)) = self.generic_variant(&name) else {
+            return Expr::Ident { name, span };
+        };
+        let variant = self.generics.enums[&enum_name].variants[idx].name.clone();
+        match expected.and_then(|t| self.instance_of(t)) {
+            Some((e, mangled)) if e == enum_name => Expr::Ident {
+                name: format!("{}_{}", mangled, variant),
+                span,
+            },
+            _ => {
+                self.cannot_tell(&enum_name, &span);
+                Expr::Ident { name, span }
+            }
         }
     }
 
@@ -959,7 +1325,7 @@ impl StructPass<'_> {
         span: crate::ast::Span,
         expected: Option<&TypeExpr>,
     ) -> Expr {
-        let Some(decl) = self.generic_structs.get(&name) else {
+        let Some(decl) = self.generics.structs.get(&name) else {
             // A plain struct: its fields' declared types are expected.
             let decl_fields = self
                 .structs
@@ -1181,13 +1547,26 @@ struct MonoCtx<'a> {
     requests: Option<Vec<(String, Vec<TypeExpr>)>>,
 }
 
+/// The program's generic structs and enums, by canonical name: the types
+/// the type pass specializes per instantiation.
+pub(crate) struct GenericTypes<'a> {
+    pub(crate) structs: &'a HashMap<String, StructDecl>,
+    pub(crate) enums: &'a HashMap<String, EnumDecl>,
+}
+
+impl GenericTypes<'_> {
+    fn contains(&self, name: &str) -> bool {
+        self.structs.contains_key(name) || self.enums.contains_key(name)
+    }
+}
+
 /// Rewrite a `TypeExpr` so every `NamedGeneric(name, args)` referring to a
-/// generic struct in `generic_structs` becomes `Named(mangled)`. Also
-/// registers each instantiation in `struct_insts` so pass 2 can emit a
-/// specialized struct definition.
+/// generic struct or enum becomes `Named(mangled)`. Also registers each
+/// instantiation in `struct_insts` (structs and enums alike, keyed by
+/// mangled name) so pass 2 can emit a specialized definition.
 fn mangle_type_refs(
     ty: &TypeExpr,
-    generic_structs: &HashMap<String, StructDecl>,
+    generics: &GenericTypes<'_>,
     struct_insts: &mut HashMap<String, (String, Vec<TypeExpr>)>,
 ) -> TypeExpr {
     match ty {
@@ -1195,9 +1574,9 @@ fn mangle_type_refs(
             // First, recurse into args so nested generics are mangled too.
             let new_args: Vec<TypeExpr> = args
                 .iter()
-                .map(|a| mangle_type_refs(a, generic_structs, struct_insts))
+                .map(|a| mangle_type_refs(a, generics, struct_insts))
                 .collect();
-            if generic_structs.contains_key(name) {
+            if generics.contains(name) {
                 let mangled = mangled_name(name, &new_args);
                 struct_insts
                     .entry(mangled.clone())
@@ -1207,53 +1586,37 @@ fn mangle_type_refs(
                 TypeExpr::NamedGeneric(name.clone(), new_args)
             }
         }
-        TypeExpr::Ref(inner) => TypeExpr::Ref(Box::new(mangle_type_refs(
-            inner,
-            generic_structs,
-            struct_insts,
-        ))),
-        TypeExpr::Mref(inner) => TypeExpr::Mref(Box::new(mangle_type_refs(
-            inner,
-            generic_structs,
-            struct_insts,
-        ))),
-        TypeExpr::Raw(inner) => TypeExpr::Raw(Box::new(mangle_type_refs(
-            inner,
-            generic_structs,
-            struct_insts,
-        ))),
-        TypeExpr::Rawm(inner) => TypeExpr::Rawm(Box::new(mangle_type_refs(
-            inner,
-            generic_structs,
-            struct_insts,
-        ))),
-        TypeExpr::Own(inner) => TypeExpr::Own(Box::new(mangle_type_refs(
-            inner,
-            generic_structs,
-            struct_insts,
-        ))),
-        TypeExpr::Slice(inner) => TypeExpr::Slice(Box::new(mangle_type_refs(
-            inner,
-            generic_structs,
-            struct_insts,
-        ))),
+        TypeExpr::Ref(inner) => {
+            TypeExpr::Ref(Box::new(mangle_type_refs(inner, generics, struct_insts)))
+        }
+        TypeExpr::Mref(inner) => {
+            TypeExpr::Mref(Box::new(mangle_type_refs(inner, generics, struct_insts)))
+        }
+        TypeExpr::Raw(inner) => {
+            TypeExpr::Raw(Box::new(mangle_type_refs(inner, generics, struct_insts)))
+        }
+        TypeExpr::Rawm(inner) => {
+            TypeExpr::Rawm(Box::new(mangle_type_refs(inner, generics, struct_insts)))
+        }
+        TypeExpr::Own(inner) => {
+            TypeExpr::Own(Box::new(mangle_type_refs(inner, generics, struct_insts)))
+        }
+        TypeExpr::Slice(inner) => {
+            TypeExpr::Slice(Box::new(mangle_type_refs(inner, generics, struct_insts)))
+        }
         TypeExpr::Arr(inner, n) => TypeExpr::Arr(
-            Box::new(mangle_type_refs(inner, generic_structs, struct_insts)),
+            Box::new(mangle_type_refs(inner, generics, struct_insts)),
             n.clone(),
         ),
-        TypeExpr::Opt(inner) => TypeExpr::Opt(Box::new(mangle_type_refs(
-            inner,
-            generic_structs,
-            struct_insts,
-        ))),
-        TypeExpr::Untrusted(inner) => TypeExpr::Untrusted(Box::new(mangle_type_refs(
-            inner,
-            generic_structs,
-            struct_insts,
-        ))),
+        TypeExpr::Opt(inner) => {
+            TypeExpr::Opt(Box::new(mangle_type_refs(inner, generics, struct_insts)))
+        }
+        TypeExpr::Untrusted(inner) => {
+            TypeExpr::Untrusted(Box::new(mangle_type_refs(inner, generics, struct_insts)))
+        }
         TypeExpr::Res(a, b) => TypeExpr::Res(
-            Box::new(mangle_type_refs(a, generic_structs, struct_insts)),
-            Box::new(mangle_type_refs(b, generic_structs, struct_insts)),
+            Box::new(mangle_type_refs(a, generics, struct_insts)),
+            Box::new(mangle_type_refs(b, generics, struct_insts)),
         ),
         TypeExpr::Fn {
             is_unsafe,
@@ -1263,9 +1626,9 @@ fn mangle_type_refs(
             is_unsafe: *is_unsafe,
             params: params
                 .iter()
-                .map(|p| mangle_type_refs(p, generic_structs, struct_insts))
+                .map(|p| mangle_type_refs(p, generics, struct_insts))
                 .collect(),
-            ret: Box::new(mangle_type_refs(ret, generic_structs, struct_insts)),
+            ret: Box::new(mangle_type_refs(ret, generics, struct_insts)),
         },
         TypeExpr::Named(_) | TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => {
             ty.clone()
@@ -1456,8 +1819,9 @@ fn collect_const_types(
                 };
                 out.insert(key, c.ty.clone());
             }
-            // A unit variant is a value of its enum.
-            Item::Enum(e) => {
+            // A unit variant is a value of its enum (of a generic enum, its
+            // type comes from the context).
+            Item::Enum(e) if e.generics.is_empty() => {
                 let q = |n: &str| {
                     if module_path.is_empty() {
                         n.to_string()
@@ -1633,11 +1997,14 @@ impl<'a> MonoCtx<'a> {
                 scrutinee, arms, ..
             } => {
                 self.collect_in_expr(scrutinee, subst, env);
+                let scr_ty =
+                    approx_expr_type(scrutinee, subst, env, &self.all_structs, &self.all_fns);
                 for arm in arms {
-                    let binders: Vec<(String, TypeExpr)> = arm_binders(&arm.pattern, &self.all_fns)
-                        .into_iter()
-                        .map(|(n, t)| (n, substitute(&t, subst)))
-                        .collect();
+                    let binders: Vec<(String, TypeExpr)> =
+                        arm_binders(&arm.pattern, &scr_ty, &self.all_fns)
+                            .into_iter()
+                            .map(|(n, t)| (n, substitute(&t, subst)))
+                            .collect();
                     with_bindings(env, &binders, |env| {
                         self.collect_in_block(&arm.body, subst, env)
                     });
@@ -2183,6 +2550,7 @@ fn if_let_binding_types(
 /// registers in `fns` for each payload variant.
 fn arm_binders(
     pattern: &crate::ast::Pattern,
+    scrutinee: &TypeExpr,
     fns: &HashMap<String, FnDecl>,
 ) -> Vec<(String, TypeExpr)> {
     let crate::ast::PatternKind::Variant {
@@ -2195,11 +2563,21 @@ fn arm_binders(
     let Some(ctor) = fns.get(name) else {
         return Vec::new();
     };
+    // A generic enum's payload types at the scrutinee's type arguments.
+    let mut subst: HashMap<String, TypeExpr> = HashMap::new();
+    if !ctor.generics.is_empty() {
+        let params: Vec<String> = ctor.generics.iter().map(|p| p.name.clone()).collect();
+        let scrutinee = match scrutinee {
+            TypeExpr::Ref(t) | TypeExpr::Mref(t) => t.as_ref(),
+            t => t,
+        };
+        unify_generic(&ctor.return_type, scrutinee, &params, &mut subst);
+    }
     binders
         .iter()
         .zip(&ctor.params)
         .filter(|(b, _)| b.as_str() != "_")
-        .map(|(b, p)| (b.clone(), p.ty.clone()))
+        .map(|(b, p)| (b.clone(), substitute(&p.ty, &subst)))
         .collect()
 }
 
@@ -2234,13 +2612,26 @@ fn variant_ctors(e: &crate::ast::EnumDecl, module_path: &[String]) -> Vec<(Strin
         .filter_map(|v| {
             let fields = v.fields.as_ref()?;
             let name = format!("{}_{}", e.name, v.name);
+            // A generic enum's constructor is generic in its parameters:
+            // `Opt2_Some2[T](_0: T) -> Opt2[T]`.
+            let return_type = if e.generics.is_empty() {
+                TypeExpr::Named(q(&e.name))
+            } else {
+                TypeExpr::NamedGeneric(
+                    q(&e.name),
+                    e.generics
+                        .iter()
+                        .map(|p| TypeExpr::Named(p.name.clone()))
+                        .collect(),
+                )
+            };
             Some((
                 q(&name),
                 FnDecl {
                     is_pub: true,
                     is_unsafe: false,
                     name,
-                    generics: Vec::new(),
+                    generics: e.generics.clone(),
                     params: fields
                         .iter()
                         .enumerate()
@@ -2250,7 +2641,7 @@ fn variant_ctors(e: &crate::ast::EnumDecl, module_path: &[String]) -> Vec<(Strin
                             span: v.span.clone(),
                         })
                         .collect(),
-                    return_type: TypeExpr::Named(q(&e.name)),
+                    return_type,
                     body: Block {
                         stmts: Vec::new(),
                         span: v.span.clone(),
@@ -2597,7 +2988,9 @@ fn rewrite_stmt(
             arms: arms
                 .iter()
                 .map(|arm| {
-                    let binders = arm_binders(&arm.pattern, &ctx.all_fns);
+                    let scr_ty =
+                        approx_expr_type(scrutinee, subst, env, &ctx.all_structs, &ctx.all_fns);
+                    let binders = arm_binders(&arm.pattern, &scr_ty, &ctx.all_fns);
                     crate::ast::MatchArm {
                         pattern: arm.pattern.clone(),
                         body: with_bindings(env, &binders, |env| {

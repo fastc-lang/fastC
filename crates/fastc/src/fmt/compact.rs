@@ -144,7 +144,9 @@ impl Env {
                     self.plain_types.insert(e.name.clone());
                     // A payload variant is called like a function
                     // (RFC 0011): `E_V(cast(i64, 1))` is `E_V(1)`.
-                    if fns {
+                    // A generic enum's constructors are typed by their
+                    // arguments, like a generic fn's calls: left alone.
+                    if fns && e.generics.is_empty() {
                         for v in &e.variants {
                             if let Some(payload) = &v.fields {
                                 self.fns.insert(

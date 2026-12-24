@@ -2,7 +2,7 @@
 
 - Author(s): fastC maintainers
 - Discussion: [#292](https://github.com/fastc-lang/fastC/issues/292) (found by the sum-types work, [#241](https://github.com/fastc-lang/fastC/pull/241)), [#307](https://github.com/fastc-lang/fastC/issues/307) item 1, [#308](https://github.com/fastc-lang/fastC/issues/308) B.10
-- Status: draft (implemented for 1.6 on the `feat/text-and-syntax` branch for review). Generic enums and variants imported with their enum (#292 items 5 and 6) build on RFC 0011 and follow in a separate change.
+- Status: draft (implemented for 1.6 on the `feat/text-and-syntax` branch for review). Generic enums and variants imported with their enum (#292 items 5 and 6) build on RFC 0011 and are specified in its 1.6 amendment (implemented on `feat/generic-enums`).
 
 ## Summary
 

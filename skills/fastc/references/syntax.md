@@ -298,6 +298,12 @@ fn main() -> i32 {
   with data have no `==` and no `switch`.
 - Recursive data (trees, ASTs): keep nodes in a `Vec[Node]` and use `usize`
   indices for children; `Add(Expr, Expr)` is rejected (no finite size).
+- Generic enums: `enum Maybe[T] { Nothing, Just(T), }`, used as `Maybe[i32]`.
+  `Maybe_Just(5)` takes `T` from the expected type or from its value;
+  `Maybe_Nothing` needs a typed context (`let m: Maybe[i32] = Maybe_Nothing;`).
+  Every parameter must appear in a payload; recursion is `Vec[Tree[T]]`
+  inside `Tree[T]`, with the same parameters.
+- `use m::E;` (or `use m::{E}`) imports `E`'s variants too: write `E_V(1)`.
 
 | Write | Not |
 |---|---|
@@ -307,6 +313,8 @@ fn main() -> i32 {
 | `if let E_V(x, y) = e { } else { }` | `if let E_V(x, y) = e { } else if ...` |
 | `is(e, E_V)` | `e == E_V` (no `==` on enums with data) |
 | `Vec[Node]` + `usize` child indices | `enum Expr { Add(Expr, Expr) }` (infinite size) |
+| `enum Maybe[T] { Just(T), Nothing, }` | `enum Maybe<T>`, `Maybe::Just` |
+| `let m: Maybe[i32] = Maybe_Nothing;` | `let m = Maybe_Nothing;` (no `T` to infer) |
 <!-- /guide -->
 
 ## Capability-gated stdlib

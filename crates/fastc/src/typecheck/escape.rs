@@ -135,14 +135,13 @@ impl TypeInfo<'_> {
     ) -> bool {
         // An enum holds what its payloads hold (RFC 0011); a unit enum
         // holds nothing.
+        // A generic enum's payloads are read at the type's arguments.
         if let Some(e) = self.enums.get(name) {
-            if !seen.insert(name.to_string()) {
+            if !seen.insert(format!("{}{:?}", name, args)) {
                 return false;
             }
-            return e
-                .variants
+            return crate::typecheck::payload_types(e, args)
                 .iter()
-                .flat_map(|v| v.fields.iter().flatten())
                 .any(|t| pred(self, t, seen));
         }
         let Some(decl) = self.structs.get(name) else {
@@ -289,8 +288,8 @@ impl TypeInfo<'_> {
                     _ => &[],
                 };
                 if let Some(e) = self.enums.get(n) {
-                    if seen.insert(n.clone()) {
-                        for t in e.variants.iter().flat_map(|v| v.fields.iter().flatten()) {
+                    if seen.insert(format!("{}{:?}", n, args)) {
+                        for t in &crate::typecheck::payload_types(e, args) {
                             self.refs_within(t, out, seen);
                         }
                     }
@@ -332,8 +331,8 @@ impl TypeInfo<'_> {
                     _ => &[],
                 };
                 if let Some(e) = self.enums.get(n) {
-                    if seen.insert(n.clone()) {
-                        for t in e.variants.iter().flat_map(|v| v.fields.iter().flatten()) {
+                    if seen.insert(format!("{}{:?}", n, args)) {
+                        for t in &crate::typecheck::payload_types(e, args) {
                             self.components(t, out, seen);
                         }
                     }

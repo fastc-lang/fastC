@@ -1,0 +1,23 @@
+enum Carry[T] {
+    Value(T),
+    View(slice(u8)),
+}
+
+fn keep(s: slice(u8)) -> Carry[i32] {
+    return Carry_View(s);
+}
+
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 7);
+    let c: Carry[i32] = keep(vec::as_bytes(addrm(v)));
+    vec::release(addrm(v));
+    match c {
+        Carry_View(s) => {
+            return cast(i32, at(s, 0));
+        }
+        Carry_Value(n) => {
+            return n;
+        }
+    }
+}

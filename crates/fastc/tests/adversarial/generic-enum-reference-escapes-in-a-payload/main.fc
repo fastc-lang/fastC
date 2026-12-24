@@ -1,0 +1,20 @@
+enum Maybe[T] {
+    Nothing,
+    Just(T),
+}
+
+fn make() -> Maybe[ref(i32)] {
+    let x: i32 = 7;
+    return Maybe_Just(addr(x));
+}
+
+fn main() -> i32 {
+    match make() {
+        Maybe_Just(r) => {
+            return deref(r);
+        }
+        Maybe_Nothing => {
+            return 0;
+        }
+    }
+}

@@ -189,12 +189,14 @@ impl OwnInfo<'_> {
         }
         let Some(decl) = self.structs.get(name) else {
             // An enum owns what its payloads own (RFC 0011).
+            // A generic enum's payloads are read at the type's arguments
+            // (`Opt2[Str]` owns a `Str`), once per instantiation.
             if let Some(e) = self.enums.get(name) {
-                if !seen.insert(name.to_string()) {
+                if !seen.insert(format!("{}{:?}", name, args)) {
                     return Own::No;
                 }
                 let mut out = Own::No;
-                for t in e.variants.iter().flat_map(|v| v.fields.iter().flatten()) {
+                for t in &crate::typecheck::payload_types(e, args) {
                     out = out.join(self.own_in(t, params, seen));
                 }
                 return out;
@@ -696,6 +698,19 @@ impl Walker<'_> {
                                          match on indices"
                                             .to_string(),
                                     );
+                                } else if let Own::Maybe(ps) = &own
+                                    && !crate::fault::active("moves-borrowed-copy-ok")
+                                {
+                                    // A generic enum's payload of type `T`
+                                    // (RFC 0011): binding it copies a `T`
+                                    // out of borrowed memory, so a call
+                                    // with an owning `T` is refused (#217).
+                                    let span = arm.pattern.span.clone();
+                                    let how = format!(
+                                        "binds a payload out of borrowed memory in a `match` arm{}",
+                                        self.line_of((span.start, span.end))
+                                    );
+                                    self.copy(ps, &span, how);
                                 }
                             }
                             Place::Temp => {}

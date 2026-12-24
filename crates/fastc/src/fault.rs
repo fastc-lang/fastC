@@ -623,6 +623,12 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "moves",
         "a generic function that copies its `T` may be instantiated with an owning type",
     ),
+    // --- Generic enums (typecheck/sumtypes.rs, RFC 0011)
+    (
+        "enum-instance-payloads-unsubstituted",
+        "typecheck",
+        "the analyses read a generic enum's payloads without its type arguments (`T` for `Opt2[Str]`)",
+    ),
     // --- Allocation claims (alloc_check.rs, #295)
     (
         "alloc-indirect-ok",
