@@ -207,6 +207,49 @@ fn main() -> i32 {
 }
 
 #[test]
+fn an_unencoded_requires_is_not_suggested_again() {
+    // #386: `@requires(n > 0)` would make the `@ensures` hold, but the
+    // function already requires it, inside a clause the verifier can't
+    // encode. Neither `fastc prove` nor `fastc fix --v3` suggests it again,
+    // and the goal keeps blocking V3 (it is not proven).
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    const UNENCODED: &str = "\
+struct P {
+    x: i32,
+    y: i32,
+}
+
+@requires((n > 0) && (p.x > 0))
+@ensures(result > 0)
+fn first(p: P, n: i32) -> i32 {
+    return n;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+";
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write(tmp.path(), "u.fc", UNENCODED);
+    let out = fastc(tmp.path())
+        .args(["prove", "u.fc", "--level", "V3", "--output-format", "json"])
+        .output()
+        .unwrap();
+    let v = json(&out);
+    assert_eq!(v["verdict"]["passes"], false, "{v:#}");
+    let text = v.to_string();
+    assert!(!text.contains("\"suggestion\""), "{text}");
+    assert!(!text.contains("@requires(n > 0)"), "{text}");
+    let out = fix(tmp.path(), "u.fc", &["--write"]);
+    assert_eq!(out["added"].as_array().map_or(0, Vec::len), 0, "{out}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNENCODED);
+    assert!(!passes_v3(tmp.path(), "u.fc"));
+}
+
+#[test]
 fn requires_are_exactly_the_no_trap_condition() {
     if !z3_available() {
         eprintln!("skipping: z3 not on PATH");

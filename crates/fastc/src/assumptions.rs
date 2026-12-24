@@ -273,7 +273,9 @@ pub fn ledger(
         let accepted = report
             .obligations
             .iter()
-            .filter(|o| matches!(o.status, Status::Unknown { .. }))
+            .filter(|o| {
+                matches!(o.status, Status::Unknown { .. }) && !o.status.is_unencoded_assumption()
+            })
             .count();
         add(
             None,

@@ -36,6 +36,7 @@ Same shape from `fastc prove`, `fastc obligations` and the MCP `prove` tool.
 | `prelude_callee` | On a `call_site` into a standard-library (prelude) function: `true` (since 1.4). The prelude always checks its own `@requires` on entry. Since 1.6 (unreleased) such a call site blocks V3 like any other unless it is `proven` (before, only when `disproved`), unless the project sets `allow_runtime_checks = true`. |
 | `assumes` | Callee `@ensures` clauses the proof may use (since 1.3), each with `holds_by` (`proof` or `runtime_check`). |
 | `timed_out` | Only on an `unknown` that hit the wall-clock safety net (machine load), not the resource limit. |
+| `unencoded_assumptions` | Since 1.6 (#386): on an obligation that is not `proven`, the function's `@requires` clauses the verifier can't encode (for example one reading a field of a struct passed by value), so the query was checked without them: `[{"clause": "requires", "index": 0, "goal": "p.x > 0", "reason": "..."}]`. A goal Z3 finds a model for while such a clause is left out is `unknown`, never `disproved`, with a `reason` starting `not disproved:`: the model may be an input the precondition excludes, so there is no `counterexample` or `suggestion`. It still blocks V3, even with `allow_unknown` or `allow_runtime_checks`. To have the clause assumed, restate it over what the verifier models (integer and bool parameters, `.len`, fields behind a `ref`). |
 | `solvers` | Only with `--solver` other than `z3` (since 1.6): what each solver answered, e.g. `{"z3": "unsat", "cvc5": "unsat"}`. An `unknown` whose `reason` starts `solver disagreement` means Z3 and cvc5 gave opposite answers under `--solver cross-check`: the build fails at every level. Do not work around it; report it with the saved query the reason names. |
 | `effort`, `expensive` | Since 1.6: the obligation needed more than the resource limit (`{"rlimit": N, "base": B}`), or is still `unknown` at the ceiling; `expensive` says what makes it cheaper. |
 
@@ -65,6 +66,7 @@ Report them with the verdict.
 | `proven` | Holds on every execution; runtime check removed | Nothing |
 | `runtime` | Not proven; checked at runtime. Normal for `@requires` and for `@ensures` on bodies with loops or other unmodelled code | Nothing required |
 | `unknown` | Z3 spent its resource limit (the same on every run), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine | It was already retried at 16x the limit: follow its `expensive` hint (split the clause, add `@invariant` bounds); for `timed_out`, run it again |
+| `unknown`, `reason` starting `not disproved:` | Z3 found a model, but a `@requires` the verifier can't encode was left out of the query (listed in `unencoded_assumptions`), so the model may break it | Do not act on the model. Restate that `@requires` over what the verifier models so it is assumed |
 | `disproved` | Z3 found a counterexample | Fix code or add `@requires` (see SKILL.md) |
 
 Since 1.5, a file with `@panics(never)` functions has a `panics` array:

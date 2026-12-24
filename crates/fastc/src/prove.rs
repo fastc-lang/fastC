@@ -542,6 +542,12 @@ pub fn render_text(report: &DischargeReport) -> String {
             Status::Unknown {
                 timed_out: true, ..
             } => "unknown: solver timed out (machine load?), runtime check".to_string(),
+            // #386: Z3's model ignored a `@requires` it can't encode.
+            Status::Unknown { .. } if o.status.is_unencoded_assumption() => {
+                let missing: Vec<String> =
+                    report.unencoded_for(o).iter().map(|u| u.label()).collect();
+                format!("unknown: {}, runtime check", missing.join(", "))
+            }
             Status::Unknown { .. } => "unknown (runtime check)".to_string(),
             Status::Disproved { model, .. } => {
                 let mut cx: Vec<String> =

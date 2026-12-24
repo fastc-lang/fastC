@@ -38,7 +38,7 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 |---|---|---|
 | `proven` | Holds on every execution that reaches it (tier `syntactic`, `interval` or `smt`) | Removed |
 | `runtime` | Not proven; for a `@requires` this is normal | Kept |
-| `unknown` | Z3 spent its resource limit (`--prove-rlimit`), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine | Kept |
+| `unknown` | Z3 spent its resource limit (`--prove-rlimit`), or, with `"timed_out": true`, hit the wall-clock safety net on a busy machine. Since 1.6 (#386), also a goal Z3 found a model for while one of the function's `@requires` was left out of the query because the verifier can't encode it: the `reason` starts `not disproved:` and `unencoded_assumptions` names the clause. Such a goal blocks V3 even with `allow_unknown` | Kept |
 | `disproved` | Z3 found inputs that violate it; see `counterexample` | Kept |
 
 `fastc obligations --unresolved` lists everything not proven, including each `@requires`, whose check at function entry is normal. `--hide-entry-checks` (since 1.3) leaves those out: callers are held to a `@requires` by their call-site obligations, which stay listed. The MCP `prove` tool takes `hide_entry_checks: true` for the same filter.
