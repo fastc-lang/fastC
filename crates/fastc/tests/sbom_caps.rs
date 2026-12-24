@@ -36,8 +36,8 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// A project `app` with a vendored path dependency `net` and, when
-/// `with_git` is set, a git dependency `json` pinned in `fastc.lock`
+/// A project `app` with a vendored path dependency `netkit` and, when
+/// `with_git` is set, a git dependency `jsonkit` pinned in `fastc.lock`
 /// (the SBOM needs no fetch; `fastc caps` does, so it uses `with_git =
 /// false`).
 fn project(with_git: bool) -> (tempfile::TempDir, PathBuf) {
@@ -47,16 +47,16 @@ fn project(with_git: bool) -> (tempfile::TempDir, PathBuf) {
         .unwrap();
     let root = tmp.path().join("app");
     let mut manifest = String::from(
-        "[package]\nname = \"app\"\nversion = \"0.3.0\"\n\n[dependencies]\nnet = { path = \"../vendor/net\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.3.0\"\n\n[dependencies]\nnetkit = { path = \"../vendor/net\" }\n",
     );
     if with_git {
         manifest.push_str(
-            "json = { git = \"https://github.com/acme/fastc-json\", tag = \"v0.2.0\" }\n",
+            "jsonkit = { git = \"https://github.com/acme/fastc-json\", tag = \"v0.2.0\" }\n",
         );
         write(
             &root.join("fastc.lock"),
             &format!(
-                "[[package]]\nname = \"json\"\nversion = \"0.2.0\"\nsource = \"git+https://github.com/acme/fastc-json?rev={c}\"\nresolved = \"{c}\"\nsha256 = \"{s}\"\n",
+                "[[package]]\nname = \"jsonkit\"\nversion = \"0.2.0\"\nsource = \"git+https://github.com/acme/fastc-json?rev={c}\"\nresolved = \"{c}\"\nsha256 = \"{s}\"\n",
                 c = GIT_COMMIT,
                 s = GIT_SHA
             ),
@@ -69,7 +69,7 @@ fn project(with_git: bool) -> (tempfile::TempDir, PathBuf) {
     );
     write(
         &tmp.path().join("vendor/net/fastc.toml"),
-        "[package]\nname = \"net\"\nversion = \"0.2.0\"\ntype = \"library\"\n",
+        "[package]\nname = \"netkit\"\nversion = \"0.2.0\"\ntype = \"library\"\n",
     );
     write(
         &tmp.path().join("vendor/net/src/lib.fc"),
@@ -192,7 +192,7 @@ fn sbom_records_pins_and_can_require_them() {
     std::fs::remove_file(root.join("fastc.lock")).unwrap();
     let o = fastc(&root, &["sbom"]);
     assert!(o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("without a recorded sha256: json"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("without a recorded sha256: jsonkit"));
     let o = fastc(&root, &["sbom", "--require-pinned"]);
     assert!(!o.status.success());
 }
@@ -225,7 +225,7 @@ fn caps_report_is_per_package_and_matches_golden() {
         "{}",
         md
     );
-    assert!(md.contains("- package net: CapRand (1 fn)"), "{}", md);
+    assert!(md.contains("- package netkit: CapRand (1 fn)"), "{}", md);
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn baseline_check_fails_when_a_dependency_gains_cap_net_connect() {
     let o = fastc(&root, &["caps", "--baseline", "caps.baseline.json"]);
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(o.status.code(), Some(1), "{}", err);
-    assert!(err.contains("package net: +CapNetConnect"), "{}", err);
+    assert!(err.contains("package netkit: +CapNetConnect"), "{}", err);
     let o = fastc(&root, &["caps", "--fail-on-new-caps", "caps.baseline.json"]);
     assert_eq!(o.status.code(), Some(1));
 
@@ -290,7 +290,7 @@ fn new_extern_and_per_function_grants_are_reported() {
     );
     let o = fastc(&root, &["caps", "--baseline", "base.json"]);
     assert_eq!(o.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("package net: +FFI"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("package netkit: +FFI"));
 }
 
 #[test]

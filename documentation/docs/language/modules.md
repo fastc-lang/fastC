@@ -12,6 +12,10 @@ declare every required key.
 
 ## Basic module shapes
 
+`use inventory::Event;` imports the enum type alone. Construct a variant with
+`inventory::Event_Added(4)`, or import it explicitly with
+`use inventory::{Event, Event_Added};` and write `Event_Added(4)`.
+
 An inline module body lives in the same file:
 
 ```fastc

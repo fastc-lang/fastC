@@ -133,6 +133,10 @@ This is required when:
 
 ## Enums
 
+`use inventory::Event;` imports the enum type alone. Construct a variant with
+`inventory::Event_Added(4)`, or import it explicitly with
+`use inventory::{Event, Event_Added};` and write `Event_Added(4)`.
+
 Enums define a type with a fixed set of variants.
 
 ### Simple Enums

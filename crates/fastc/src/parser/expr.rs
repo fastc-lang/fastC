@@ -96,6 +96,7 @@ impl Parser<'_> {
 
         // Check for binary operator
         if let Some(op) = self.try_parse_binop() {
+            let mut right_start = self.current_span().start;
             let right = self.parse_unary()?;
             let mut end = self.previous_span().end;
             let mut expr = Expr::Binary {
@@ -110,6 +111,7 @@ impl Parser<'_> {
                 let next = binop_of(self.current());
                 if next == Some(op) && chainable(op) && !self.spec_expr {
                     self.advance();
+                    right_start = self.current_span().start;
                     let right = self.parse_unary()?;
                     end = self.previous_span().end;
                     let inner_span = expr.span();
@@ -124,10 +126,9 @@ impl Parser<'_> {
                     };
                     continue;
                 }
-                // Grouping the left pair keeps C's meaning only when the
-                // left operator binds at least as tightly as the next one
-                // (`a * b + c`, `a + b + c`). Otherwise (`a + b * c`) the
-                // right pair needs grouping, so no mechanical fix is offered.
+                // Reduce the first pair that binds at least as tightly as
+                // both neighbours. Rechecking handles the rest of the chain.
+                let error_span = self.current_span();
                 let left_first = next.is_some_and(|n| c_precedence(op) >= c_precedence(n));
                 let note = if next == Some(op) && chainable(op) {
                     " Inside a contract each operator keeps its own parentheses."
@@ -157,6 +158,27 @@ impl Parser<'_> {
                         note
                     )
                 } else {
+                    let mut pair_start = right_start;
+                    while let Some(operator) = self.try_parse_binop() {
+                        let operand_start = self.current_span().start;
+                        if self.parse_unary().is_err() {
+                            break;
+                        }
+                        if binop_of(self.current())
+                            .is_none_or(|after| c_precedence(operator) >= c_precedence(after))
+                        {
+                            for (pos, text) in [(pair_start, "("), (self.previous_span().end, ")")]
+                            {
+                                crate::fixit::registry::push(crate::fixit::Fixit::new(
+                                    pos..pos,
+                                    text,
+                                    "parenthesise chained binary operators",
+                                ));
+                            }
+                            break;
+                        }
+                        pair_start = operand_start;
+                    }
                     format!(
                         "fastC requires explicit grouping instead of operator precedence: \
                          parenthesise each pair, e.g. `a + (b * c)`.{}",
@@ -165,7 +187,7 @@ impl Parser<'_> {
                 };
                 return Err(CompileError::parse_with_hint(
                     "chained binary operators require parentheses",
-                    self.current_span(),
+                    error_span,
                     self.source,
                     hint,
                 ));
@@ -284,41 +306,87 @@ impl Parser<'_> {
         })
     }
 
-    /// Parse primary expression
     /// At `null ( <type keyword>`: the start of `null(T)`.
     fn starts_null_type(&self) -> bool {
-        self.peek_at(1) == &Token::LParen
-            && matches!(
-                self.peek_at(2),
-                Token::Raw
-                    | Token::Rawm
-                    | Token::Ref
-                    | Token::Mref
-                    | Token::Own
-                    | Token::Untrusted
-                    | Token::Slice
-                    | Token::Arr
-                    | Token::Opt
-                    | Token::Res
-                    | Token::Void
-                    | Token::Bool
-                    | Token::I8
-                    | Token::I16
-                    | Token::I32
-                    | Token::I64
-                    | Token::U8
-                    | Token::U16
-                    | Token::U32
-                    | Token::U64
-                    | Token::F32
-                    | Token::F64
-                    | Token::F32Ieee
-                    | Token::F64Ieee
-                    | Token::Usize
-                    | Token::Isize
-            )
+        self.peek_at(1) == &Token::LParen && is_type_keyword(self.peek_at(2))
     }
 
+    /// At a type keyword where an expression was expected, right after
+    /// `name(`: `name` was meant to be one of the builtins that take a
+    /// type (a misspelt `bit_cast`, C's `sizeof` spelt otherwise, ...).
+    fn type_argument_hint(&self) -> Option<String> {
+        if !is_type_keyword(self.current()) || self.pos < 2 {
+            return None;
+        }
+        let Token::Ident(name) = &self.tokens[self.pos - 2].node else {
+            return None;
+        };
+        if self.tokens[self.pos - 1].node != Token::LParen {
+            return None;
+        }
+        const BUILTINS: [(&str, &str); 5] = [
+            ("cast", "cast(T, x)"),
+            ("bit_cast", "bit_cast(T, x)"),
+            ("sizeof", "sizeof(T)"),
+            ("none", "none(T)"),
+            ("null", "null(raw(T))"),
+        ];
+        let closest = BUILTINS
+            .iter()
+            .map(|(b, form)| {
+                let squashed = name.replace('_', "").to_lowercase();
+                let d = crate::resolve::Resolver::edit_distance(&squashed, &b.replace('_', ""));
+                (d, *form)
+            })
+            .filter(|(d, _)| *d <= 2)
+            .min();
+        let all = BUILTINS.map(|(_, form)| format!("`{form}`")).join(", ");
+        Some(match closest {
+            Some((_, form)) => format!(
+                "`{name}` is not a builtin and a call's argument can't be a type: did you mean `{form}`? (the builtins that take a type: {all})"
+            ),
+            None => {
+                format!("a call's argument can't be a type; the builtins that take one are {all}")
+            }
+        })
+    }
+}
+
+/// A token that can only start a type.
+fn is_type_keyword(tok: &Token) -> bool {
+    matches!(
+        tok,
+        Token::Raw
+            | Token::Rawm
+            | Token::Ref
+            | Token::Mref
+            | Token::Own
+            | Token::Untrusted
+            | Token::Slice
+            | Token::Arr
+            | Token::Opt
+            | Token::Res
+            | Token::Void
+            | Token::Bool
+            | Token::I8
+            | Token::I16
+            | Token::I32
+            | Token::I64
+            | Token::U8
+            | Token::U16
+            | Token::U32
+            | Token::U64
+            | Token::F32
+            | Token::F64
+            | Token::F32Ieee
+            | Token::F64Ieee
+            | Token::Usize
+            | Token::Isize
+    )
+}
+
+impl Parser<'_> {
+    /// Parse primary expression
     fn parse_primary(&mut self) -> Result<Expr, CompileError> {
         let start = self.current_span().start;
 
@@ -751,7 +819,8 @@ impl Parser<'_> {
                 format!(
                     "wrap it: `cstr(\"{}\")` gives a NUL-terminated C string (`raw(u8)`), \
                      `bytes(\"{}\")` a byte slice",
-                    s, s
+                    s.escape_debug(),
+                    s.escape_debug()
                 ),
             )),
             tok => match reserved_builtin_hint(&tok) {
@@ -761,7 +830,15 @@ impl Parser<'_> {
                     self.source,
                     hint,
                 )),
-                None => Err(self.error("expected expression")),
+                None => match self.type_argument_hint() {
+                    Some(hint) => Err(CompileError::parse_with_hint(
+                        "expected expression",
+                        self.current_span(),
+                        self.source,
+                        hint,
+                    )),
+                    None => Err(self.error("expected expression")),
+                },
             },
         }
     }

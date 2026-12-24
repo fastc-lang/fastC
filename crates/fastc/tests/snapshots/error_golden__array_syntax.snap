@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "expected type", span: 8..9, src: "fn f(a: [i32; 3]) {}", hint: Some("write the array type as `arr(i32, 3)`"), file: None }

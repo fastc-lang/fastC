@@ -2,7 +2,7 @@
   "bomFormat": "CycloneDX",
   "components": [
     {
-      "bom-ref": "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
+      "bom-ref": "pkg:generic/jsonkit@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
       "externalReferences": [
         {
           "type": "vcs",
@@ -15,7 +15,7 @@
           "content": "4f2a9c0d1e3b5a7c9e1f3a5b7c9d1e3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d"
         }
       ],
-      "name": "json",
+      "name": "jsonkit",
       "properties": [
         {
           "name": "fastc:source",
@@ -34,19 +34,19 @@
           "value": "0123456789abcdef0123456789abcdef01234567"
         }
       ],
-      "purl": "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
+      "purl": "pkg:generic/jsonkit@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
       "type": "library",
       "version": "0.2.0"
     },
     {
-      "bom-ref": "pkg:generic/net@0.2.0",
+      "bom-ref": "pkg:generic/netkit@0.2.0",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "b5208b1f2e5a21326d1d9c7736dcad9d46620a83a74eceff929334a73513d219"
+          "content": "45b2fed3e1206020a4bc329dc83aa45212a31fd0aaf470dea86bb78f6870bbe4"
         }
       ],
-      "name": "net",
+      "name": "netkit",
       "properties": [
         {
           "name": "fastc:source",
@@ -77,7 +77,7 @@
           "value": "../vendor/net"
         }
       ],
-      "purl": "pkg:generic/net@0.2.0",
+      "purl": "pkg:generic/netkit@0.2.0",
       "type": "library",
       "version": "0.2.0"
     },
@@ -98,17 +98,17 @@
   "dependencies": [
     {
       "dependsOn": [
-        "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
-        "pkg:generic/net@0.2.0",
+        "pkg:generic/jsonkit@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567",
+        "pkg:generic/netkit@0.2.0",
         "fastc-runtime"
       ],
       "ref": "pkg:generic/app@0.3.0"
     },
     {
-      "ref": "pkg:generic/json@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567"
+      "ref": "pkg:generic/jsonkit@0.2.0?vcs_url=git+https://github.com/acme/fastc-json@0123456789abcdef0123456789abcdef01234567"
     },
     {
-      "ref": "pkg:generic/net@0.2.0"
+      "ref": "pkg:generic/netkit@0.2.0"
     },
     {
       "ref": "fastc-runtime"

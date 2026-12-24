@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "type mismatch: expected `raw(u8)`, got `i32`", span: 34..40, src: "fn f(p: raw(u8)) -> bool { return p == 0; }", hint: Some("compare with a typed null pointer: `ptr == null(raw(u8))` or `cli::is_null(ptr)`"), file: None }

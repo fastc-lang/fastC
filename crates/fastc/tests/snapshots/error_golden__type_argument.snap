@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "expected expression", span: 31..34, src: "fn f() -> i32 { return bitcast(i32, 1.0); }", hint: Some("`bitcast` is not a builtin and a call's argument can't be a type: did you mean `bit_cast(T, x)`? (the builtins that take a type: `cast(T, x)`, `bit_cast(T, x)`, `sizeof(T)`, `none(T)`, `null(raw(T))`)"), file: None }

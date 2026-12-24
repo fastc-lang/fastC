@@ -257,6 +257,9 @@ impl BuildContext {
         // Load manifest
         let manifest =
             Manifest::load(&manifest_path).map_err(|e| BuildError::ManifestError(e.to_string()))?;
+        for name in manifest.dependencies.keys() {
+            crate::deps::validate_dependency_name(name).map_err(BuildError::ManifestError)?;
+        }
 
         // Load or create lockfile
         let lockfile_path = project_root.join("fastc.lock");

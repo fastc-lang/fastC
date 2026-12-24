@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "undefined name 'NULL'", span: 27..31, src: "fn f() -> raw(u8) { return NULL; }", hint: Some("write `null(raw(T))` for a null pointer to T, or `null(rawm(T))` for a mutable pointer"), file: None }

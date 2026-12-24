@@ -1730,6 +1730,15 @@ fn expand_modules_in(
             crate::module_graph::check_strict(ast, source, &in_project)
                 .map_err(|e| e.relocate(&files))?;
         }
+    } else if ast
+        .items
+        .iter()
+        .any(|i| matches!(i, crate::ast::Item::Mod(_)))
+    {
+        let source_dir = source_path.parent().unwrap_or(Path::new("."));
+        let mut loader = ModuleLoader::with_dep_dirs(source_dir, dep_dirs);
+        loader.expand_modules(ast, source_dir)?;
+        files = loader.take_files();
     }
     // `embed("name")` constants (RFC 0026): read each declared data file,
     // check its size and its hash against fastc.lock.

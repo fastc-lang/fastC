@@ -314,8 +314,29 @@ impl TypeChecker<'_> {
                 Expr::Ident { name, .. } if self.literal_lets.contains(name) => Some(name),
                 _ => None,
             });
-            match literal_let {
-                Some(name) => {
+            let raw = [(&lhs_ty, rhs), (&rhs_ty, lhs)]
+                .into_iter()
+                .find(|(ty, e)| {
+                    matches!(ty, TypeExpr::Raw(_) | TypeExpr::Rawm(_))
+                        && matches!(e, Expr::IntLit { value: 0, .. })
+                });
+            match (raw, literal_let) {
+                (Some((ty, _)), _) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+                    let cmp = if op == BinOp::Eq { "==" } else { "!=" };
+                    let mut hint =
+                        format!("compare with a typed null pointer: `ptr {cmp} null({ty})`");
+                    if op == BinOp::Eq
+                        && matches!(ty, TypeExpr::Raw(inner) if **inner == TypeExpr::Primitive(PrimitiveType::U8))
+                    {
+                        hint.push_str(" or `cli::is_null(ptr)`");
+                    }
+                    self.error_with_hint(
+                        format!("type mismatch: expected `{lhs_ty}`, got `{rhs_ty}`"),
+                        span.clone(),
+                        hint,
+                    );
+                }
+                (_, Some(name)) => {
                     let (this, other) = if matches!(lhs, Expr::Ident { name: n, .. } if n == name) {
                         (&lhs_ty, &rhs_ty)
                     } else {
@@ -332,7 +353,7 @@ impl TypeChecker<'_> {
                         ),
                     );
                 }
-                None => self.error_type_mismatch(&lhs_ty, &rhs_ty, span),
+                (_, None) => self.error_type_mismatch(&lhs_ty, &rhs_ty, span),
             }
         }
 

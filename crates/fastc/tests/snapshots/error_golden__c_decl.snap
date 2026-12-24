@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "C-style variable declaration", span: 9..12, src: "fn f() { int total = 0; }", hint: Some("declare variables with `let total: i32 = 0;`"), file: None }

@@ -97,6 +97,42 @@ pub fn rename_untrusted(source: &str, filename: &str) -> Vec<Fixit> {
     }
 }
 
+/// The fixits `fastc fix` applies to `source`, and the source after them.
+///
+/// A file with pre-1.6 `untrusted` identifiers gets only that migration
+/// (the rest of the file is checked again once it parses as 1.6). Otherwise
+/// the check runs again after each round of edits, because a parse stops at
+/// its first error: every round groups an operator, ends a statement or
+/// moves a call or annotation already in the file, and the rounds are
+/// bounded for a fix that does not converge.
+pub fn collect(source: &str, filename: &str) -> (String, Vec<Fixit>) {
+    if source.contains("untrusted") {
+        let migration = rename_untrusted(source, filename);
+        // Discard incidental suggestions from migration parse attempts.
+        registry::clear();
+        if !migration.is_empty() {
+            return (apply_all(source, migration.clone()), migration);
+        }
+    }
+    let mut fixed = source.to_string();
+    let mut fixits = Vec::new();
+    for _ in 0..=source.len() {
+        registry::clear();
+        let _ = crate::check(&fixed, filename);
+        let pass = registry::drain();
+        if pass.is_empty() {
+            break;
+        }
+        let next = apply_all(&fixed, pass.clone());
+        if next == fixed {
+            break;
+        }
+        fixed = next;
+        fixits.extend(pass);
+    }
+    (fixed, fixits)
+}
+
 /// Apply a batch of fixits to source text. Sorts by span end in
 /// descending order so applying an earlier edit doesn't shift the
 /// indices of a later one. Returns the new source.

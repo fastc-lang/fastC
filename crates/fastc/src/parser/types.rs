@@ -265,6 +265,21 @@ impl Parser<'_> {
                 }
             }
 
+            Token::LBracket
+                if matches!(self.peek_at(2), Token::Semi)
+                    && matches!(self.peek_at(4), Token::RBracket) =>
+            {
+                Err(CompileError::parse_with_hint(
+                    "expected type",
+                    self.current_span(),
+                    self.source,
+                    format!(
+                        "write the array type as `arr({}, {})`",
+                        self.peek_at(1),
+                        self.peek_at(3)
+                    ),
+                ))
+            }
             _ => Err(self.error("expected type")),
         }
     }

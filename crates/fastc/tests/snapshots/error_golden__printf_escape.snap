@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "a bare string literal is not an expression", span: 16..25, src: "fn f() { printf(\"hello\\n\"); }", hint: Some("wrap it: `cstr(\"hello\\n\")` gives a NUL-terminated C string (`raw(u8)`), `bytes(\"hello\\n\")` a byte slice"), file: None }
