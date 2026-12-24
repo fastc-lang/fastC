@@ -379,6 +379,57 @@ fn float_builtins_on_untrusted_data_are_decisions() {
     assert_eq!(plain, tagged);
 }
 
+/// The integer builtins of RFC 0024 follow the same rules (integration
+/// of #362 with #363): an integer `bit_cast` is a cast, so to a trusted
+/// type it is refused and to `untrusted(T)` the bits stay untrusted, and
+/// `mul_hi` is an operator, a decision on the peer's value. Inside a
+/// validator they read the plain value.
+#[test]
+fn integer_builtins_on_untrusted_data_are_decisions() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "integer bit_cast to a trusted type",
+            "fn f(x: untrusted(u32)) -> i32 { return bit_cast(i32, x); }",
+            "untrusted data used as the operand of a `bit_cast` to `i32`",
+        ),
+        (
+            "integer bit_cast bits returned as trusted",
+            "fn f(x: untrusted(u32)) -> i32 { return bit_cast(untrusted(i32), x); }",
+            "untrusted data can't be used where `i32` is expected",
+        ),
+        (
+            "mul_hi",
+            "fn f(a: untrusted(u64), b: u64) -> u64 { return mul_hi(a, b); }",
+            "untrusted data used as an operand of `mul_hi`",
+        ),
+        (
+            "integer bit_cast in a contract",
+            "@requires(bit_cast(i32, x) > 0)\nfn f(x: untrusted(u32)) -> u32 { return 0; }",
+            "untrusted data used as the operand of a `bit_cast` to `i32`",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (what, src, want) in cases {
+        let got = rejected(src);
+        if !squash(&got).contains(&squash(want)) {
+            failures.push(format!("{}: want `{}`, got:\n{}", what, want, got));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+
+    let c = accepted(
+        "fn bits(x: untrusted(u32)) -> untrusted(i32) { return bit_cast(untrusted(i32), x); }\n\
+         fn mark(x: u32) -> untrusted(i32) { return bit_cast(untrusted(i32), x); }\n\
+         @validator\n@ensures(unwrap_or(result, cast(u64, 0)) < 4)\n\
+         fn high(a: untrusted(u64)) -> opt(u64) {\n\
+             let h: u64 = mul_hi(a, cast(u64, 4));\n\
+             if (bit_cast(i64, a) < 0) { return none(u64); }\n\
+             return some(h);\n\
+         }\n",
+    );
+    assert!(c.contains("high("), "{}", c);
+}
+
 /// Sum types (RFC 0011) don't launder untrusted data: which arm of a
 /// `match` runs, and what `is` says, are decisions on the value, like a
 /// `switch`; a payload declared `untrusted(T)` is untrusted like a struct
