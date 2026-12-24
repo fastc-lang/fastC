@@ -1,6 +1,6 @@
 # Work-order telemetry
 
-Unreleased. To measure repairs, give each work order a unique opaque ID.
+Since 1.6. To measure repairs, give each work order a unique opaque ID.
 Reuse it across attempts at the same gate and level.
 
 ```bash

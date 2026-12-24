@@ -1,6 +1,6 @@
 # fastc why
 
-*Unreleased, [#264](https://github.com/fastc-lang/fastC/issues/264).* Trace a function in a project build to the change, spec and proof evidence recorded for that build.
+*Since 1.6, [#264](https://github.com/fastc-lang/fastC/issues/264).* Trace a function in a project build to the change, spec and proof evidence recorded for that build.
 
 ```bash
 # In examples/specs/frame
