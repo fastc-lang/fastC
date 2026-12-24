@@ -32,6 +32,7 @@ examples/ffi_wrappers/parse_int.fc exit=0 stdout=195:0e1f7c50de5d92a1
 examples/ffi_wrappers/snprintf.fc exit=0 stdout=27:64d9e9072f03a924
 examples/fn_ptr.fc exit=50 stdout=0:cbf29ce484222325
 examples/fs_cap_demo.fc exit=0 stdout=22:b15f7f8d7306976a
+examples/generic_enums.fc exit=33 stdout=0:cbf29ce484222325
 examples/generic_id.fc exit=42 stdout=0:cbf29ce484222325
 examples/generic_struct.fc exit=49 stdout=0:cbf29ce484222325
 examples/grep_lite.fc exit=2 stdout=0:cbf29ce484222325

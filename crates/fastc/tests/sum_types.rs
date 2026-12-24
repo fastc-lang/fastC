@@ -932,6 +932,19 @@ fn generic_enums_infer_their_type_arguments() {
     );
 }
 
+/// A unit variant passed where an `untrusted(Maybe[u8])` is expected
+/// takes its type from it, as for any parameter.
+#[test]
+fn generic_enum_values_passed_as_untrusted() {
+    accepted(
+        "untrusted_parameter",
+        &format!(
+            "{MAYBE}fn f(m: untrusted(Maybe[u8])) -> i32 {{ discard(m); return 0; }}\n\
+             fn main() -> i32 {{ return f(Maybe_Nothing) + f(Maybe_Just(cast(u8, 1))); }}\n"
+        ),
+    );
+}
+
 #[test]
 fn generic_enum_diagnostics() {
     let main = "fn main() -> i32 { return 0; }\n";
@@ -1038,6 +1051,21 @@ fn generic_enum_diagnostics() {
         "constant",
         &format!("{MAYBE}const C: Maybe[i32] = 0;\n{main}"),
         "a constant can't hold `Maybe[i32]`",
+    );
+    // Each instance has its own C name.
+    rejected(
+        "instance_named_like_a_struct",
+        "enum A[T] { X(T), }\nstruct A_i32 { v: i32, }\n\
+         fn main() -> i32 { let a: A[i32] = A_X(1); discard(a); return 0; }\n",
+        "is named `A_i32` in C",
+    );
+    rejected(
+        "two_instances_one_name",
+        "enum A[T] { X(T), }\nenum A_B[T] { X(T), }\nstruct c { v: i32, }\n\
+         struct B_c { w: u8, }\n\
+         fn main() -> i32 { let a: A[B_c] = A_X(B_c { w: 1 }); \
+         let b: A_B[c] = A_B_X(c { v: 2 }); discard(a); discard(b); return 0; }\n",
+        "are both named `A_B_c` in C",
     );
     // A regular recursion through a pointer is fine.
     accepted(
