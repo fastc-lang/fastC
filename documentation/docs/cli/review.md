@@ -25,7 +25,7 @@ A proved clause is a statement about the body against the contract, not about wh
 
 ## What is listed
 
-Since 1.6 (unreleased, #183), the manifest opens with an **Assumptions** section, before any contract: the components every verdict trusts, and every [assumption](assumptions.md) the verdicts below rest on (extern functions reached, `unsafe` code, obligations left to runtime checks, callee clauses only checked at runtime, callees below V2, `allow_unknown`, `@panics(never)` assumptions), or "None". It covers the whole file, also with `--since`.
+Since 1.6 (#183), the manifest opens with an **Assumptions** section, before any contract: the components every verdict trusts, and every [assumption](assumptions.md) the verdicts below rest on (extern functions reached, `unsafe` code, obligations left to runtime checks, callee clauses only checked at runtime, callees below V2, `allow_unknown`, `@panics(never)` assumptions), or "None". It covers the whole file, also with `--since`.
 
 For every function in the file, sorted by name:
 
@@ -224,7 +224,7 @@ Since 1.4, each function also has `trust` (`unsafe_blocks`, `calls_extern`, `rea
 
 Since 1.5, a function with examples has `examples` (as in [`fastc prove`](prove.md#panics-never-and-example)), and a `@panics(never)` function has `panics` (`{function, status, blocking, assumes}`). A change flag can also be `example-removed`, `panics-removed` (breaking) or `example-added`, `panics-added`. The verdict lines count an unproven `@panics(never)` or a failing example at every level.
 
-Since 1.6 (unreleased), the top level has `assumptions` (each `{kind, function, subject, detail, via?}`, as in [`fastc assumptions`](assumptions.md)) and `trusted` (each `{component, detail}`).
+Since 1.6, the top level has `assumptions` (each `{kind, function, subject, detail, via?}`, as in [`fastc assumptions`](assumptions.md)) and `trusted` (each `{component, detail}`).
 
 Keys are printed in alphabetical order.
 

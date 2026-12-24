@@ -6,8 +6,8 @@ surface, verifies its content hash, and records it in `fastc.toml` plus
 
 `fastc add` records the Git commit and tree SHA-256, so the next build
 already has a pin. If you wrote a branch or tag in `fastc.toml` by hand,
-run [`fastc lock`](lock.md) before fetching or building (required on
-unreleased main).
+run [`fastc lock`](lock.md) before fetching or building (required since
+1.6).
 
 ## Usage
 
@@ -19,7 +19,7 @@ fastc search json
 fastc add json
 ```
 
-On fastC main (unreleased), an exact [index](search.md) name supplies the
+Since 1.6, an exact [index](search.md) name supplies the
 git URL, directory and full commit. Use a URL for `--rev` or `--path`.
 Unknown names get spelling suggestions. No online lookup follows a miss.
 A name resolves to the package's own manifest name, so `fastc add json`
@@ -181,8 +181,8 @@ fastc add https://github.com/fastc-lang/fastc-core#packages/json
 - A `git` dependency written with `path = "..."` is rejected: `path` is
   for local path dependencies; write `subdir`.
 
-Adding a package from a subdirectory needs fastC main (unreleased,
-milestone 2.0); fastC 1.5 and earlier have no `--path`. With them, clone
+Subdirectory dependencies are available since 1.6.
+fastC 1.5 and earlier have no `--path`. With them, clone
 the repository and use a path dependency on the package's directory,
 for example `fastc-core-json = { path = "../fastc-core/packages/json" }`.
 

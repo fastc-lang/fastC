@@ -99,16 +99,6 @@ fn withdraw(balance: i32, amount: i32) -> i32 {
     return (balance - amount);
 }
 
-fn sum(v: ref(Vec[i32])) -> i64 {
-    let total: i64 = 0;
-    let i: usize = 0;
-    while i < vec::len(v) {
-        total += cast(i64, vec::get(v, i));
-        i += 1;
-    }
-    return total;
-}
-
 @requires(i < s.len)
 fn byte_at(s: slice(u8), i: usize) -> u8 {
     return at(s, i);
@@ -124,16 +114,10 @@ fn first_positive(v: ref(Vec[i32])) -> opt(i32) {
     return none(i32);
 }
 
-fn report(n: i64) {
-    print_int(cast(i32, n));
-}
-
 fn main() -> i32 {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 1);
     vec::push(addrm(v), 2);
-    let s = sum(addr(v));
-    report(s);
     if let some(x) = first_positive(addr(v)) {
         discard(x);
     }
@@ -141,10 +125,9 @@ fn main() -> i32 {
     if b.len > 4 {
         discard(byte_at(b, 4));
     }
-    if (s > 0) && (s < 100) {
-        return withdraw(10, 3);
-    }
-    return 1;
+    vec::release(addrm(v));
+    print_int(withdraw(10, 3));
+    return 0;
 }
 ```
 

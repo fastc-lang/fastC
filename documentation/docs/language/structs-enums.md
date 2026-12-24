@@ -211,7 +211,7 @@ fn color_code(c: Color) -> i32 {
 
 ### Enums with Data
 
-Since 1.6 (unreleased) a variant can carry data: a list of payload types
+Since 1.6 a variant can carry data: a list of payload types
 in parentheses ([RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md)).
 A payload variant is built by calling it, `E_V(a, b)`; a variant without
 data is still the value `E_W`. A value is inspected with

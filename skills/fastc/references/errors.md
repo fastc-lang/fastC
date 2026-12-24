@@ -18,7 +18,7 @@ symptom, then apply the fix. The last column says what not to do.
 | `type mismatch: expected `usize`, got `i32`` with "`let k = <literal>;` gives the literal its own type" | `let k = 0;` is an `i32` (1.6 infers from the value only) | Write the type you need: `let k: usize = 0;` | `cast(i32, n)` on the other side |
 | `integer literal `300` does not fit in `u8`` | A literal takes its context's type (since 1.6) and must fit it | Use a value that fits, or a wider type | `cast(u8, 300)` (it truncates) |
 | `chained binary operators require parentheses` | Mixed operators (`a + b * c`, `x > 0 && y > 0`), a chain of `-` `/` `%` shifts or comparisons, or any chain inside a contract | Parenthesise each pair: `(x > 0) && (y > 0)`; in contracts `((a + b) + c)` | |
-| Parse error on `if let some(x) = o` / `if let x = o` | The form is `if let x = unwrap_checked(o)` | See references/syntax.md | |
+| Parse error on `if let x = o` | Missing optional pattern | Use `if let some(x) = o` or `if let x = unwrap_checked(o)` | |
 | A stdlib function you need is unknown | No guess is reliable | `fastc doc <module>` or the MCP `stdlib` tool | Grepping the compiler binary or generated C |
 | `expected N arguments` on an I/O call | It needs a capability | Add the `ref(Cap…)` parameter and pass it down from `main` | `extern` declarations of libc functions |
 | `fastc spec check` / build: spec item `changed`, `weakened` or `unlocked` | `specs/` or `specs.lock` differ from what a person approved | Put the spec back. If the spec is wrong, stop and tell the user which clause and why | Editing `specs.lock`, `fastc spec approve`, `[specs] … = "warn"` |

@@ -477,7 +477,7 @@ pub fn to_markdown(found: &Found<'_>) -> String {
                  (MCP: the `stdlib` tool's `query`). {}\n",
                 USAGE
             );
-            let _ = writeln!(s, "| module | capabilities | functions |");
+            let _ = writeln!(s, "| module | capabilities used by functions | functions |");
             let _ = writeln!(s, "|---|---|---|");
             for m in &lib.modules {
                 let mut caps: Vec<&str> = m
@@ -495,7 +495,21 @@ pub fn to_markdown(found: &Found<'_>) -> String {
                     if caps.is_empty() {
                         "none".to_string()
                     } else {
-                        caps.join(", ")
+                        caps.iter()
+                            .map(|cap| {
+                                let mut users = m
+                                    .functions
+                                    .iter()
+                                    .filter(|f| f.capabilities.iter().any(|c| c == *cap));
+                                match (users.next(), users.next()) {
+                                    (Some(f), None) if m.functions.len() > 1 => {
+                                        format!("{cap} (`{}` only)", f.name)
+                                    }
+                                    _ => cap.to_string(),
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     },
                     names.join(", ")
                 );
@@ -694,6 +708,16 @@ mod tests {
         assert!(lib.find(Some("fs::rawm_null")).is_err());
         assert!(lib.find(Some("regex::Vm")).is_err());
         assert!(lib.find(Some("regex::Regex")).is_ok());
+    }
+
+    #[test]
+    fn overview_scopes_capabilities_and_lookups_explain_runtime_checks() {
+        let lib = stdlib();
+        let doc = |query| to_markdown(&lib.find(query).unwrap());
+        assert!(doc(None).contains("| `hashmap` | CapRand (`random_map` only) |"));
+        assert!(doc(Some("hashmap::new_map")).contains("Capabilities: none"));
+        assert!(doc(Some("cli::arg_at")).contains("cli::is_null"));
+        assert!(doc(Some("str::byte_at")).contains("vector access traps"));
     }
 
     #[test]

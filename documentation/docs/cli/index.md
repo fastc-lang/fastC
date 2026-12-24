@@ -11,6 +11,8 @@ release it first shipped in.
 |---------|-------------|------|-------|
 | `compile` | Transpile one file to C | [Compile](compile.md) | 1.0 |
 | `check` | Type-check without generating code (a file, or the current project) | [Compile](compile.md#check-command) | 1.0 |
+| `verify` | Check, prove, build, test and run the project | [Verify](agents.md#fastc-verify) | 1.6 |
+| `guide` | Read built-in language and workflow help | [Guide](agents.md#fastc-guide) | 1.6 |
 | `fmt` | Format source code (`--check` for CI and [pre-commit](../getting-started/pre-commit.md)) | [Compile](compile.md#format-command) | 1.0 |
 | `p10-rules` | List the Power of 10 rules enforced at a safety level | [Power of 10](../reference/power-of-10.md) | 1.0 |
 | `cert-report` | Compliance certification report | [Cert report](cert-report.md) | 1.0 |
@@ -22,7 +24,7 @@ release it first shipped in.
 | `target` | List cross-compile targets, check a backend | [Target](target.md) | 1.0 |
 | `fetch` | Fetch dependencies without building | [Build & Run](build-run.md) | 1.0 |
 | `lock` | Record dependency hashes in `fastc.lock` | [Lock](lock.md) | 1.0 |
-| `search` | Search the bundled package index offline | [Search](search.md) | unreleased |
+| `search` | Search the bundled package index offline | [Search](search.md) | 1.6 |
 | `add` | Add a git dependency after showing its capabilities | [Add](add.md) | 1.0 |
 | `bench` | Compile-time budget benchmark | [Bench](bench.md) | 1.0 |
 | `explain` | JSON summary of every function | [Explain](explain.md) | 1.0 |
@@ -35,13 +37,17 @@ release it first shipped in.
 | `mutate` | Mutation-test contracts | [Mutate](mutate.md) | 1.2 |
 | `review` | Reviewer manifest of capabilities and contracts | [Review](review.md) | 1.2 |
 | `doc` | Standard library lookup | [Doc](doc.md) | 1.3 |
-| `plan` | Work orders for approved spec functions | [Plan](plan.md) | 1.7 |
+| `plan` | Work orders for approved spec functions | [Plan](plan.md) | 1.6 |
 | `spec` | Spec files: check, list, approve | [Spec](spec.md) | 1.4 |
 | `cache` | Show or clean the build, proof and dependency caches | [Cache](cache.md) | 1.4 |
 | `sbom` | Software bill of materials, CycloneDX or SPDX | [SBOM & capabilities](sbom-caps.md) | 1.4 |
 | `caps` | Per-package capability report and baseline check | [SBOM & capabilities](sbom-caps.md) | 1.4 |
-| `assumptions` | What a verdict rests on, per package, and a baseline check | [Assumptions](assumptions.md) | 1.6 (unreleased) |
-| `recheck` | Re-run a proof bundle's SMT queries with no cache | [Proof bundles & recheck](recheck.md) | 1.6 (unreleased) |
+| `assumptions` | What a verdict rests on, per package, and a baseline check | [Assumptions](assumptions.md) | 1.6 |
+| `recheck` | Re-run a proof bundle's SMT queries with no cache | [Proof bundles & recheck](recheck.md) | 1.6 |
+| `stack` | Static stack bounds per function (Linux x86-64 `cc`) | [Stack](stack.md) | 1.6 |
+| `why` | Build provenance of one function, as JSON | [Why](why.md) | 1.6 |
+| `report` | Summarize local work-order telemetry | [Telemetry](telemetry.md) | 1.6 |
+| `record` | Append one harness-supplied gate attempt to telemetry | [Telemetry](telemetry.md#harnesses-and-mcp-clients) | 1.6 |
 
 The language server is a separate binary, `fastc-lsp`; see
 [Language Server](../getting-started/language-server.md).

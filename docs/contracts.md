@@ -257,7 +257,7 @@ Anything that survives tiers 1 and 2 lowers to a runtime assert, exactly as in v
 
 - `--no-prove` — skip tier 2 entirely, run tier 1 + tier 3. Default in `fastc check` for fast inner-loop development. Agent workflows use this.
 - `--prove-rlimit=<N>` — Z3's deterministic resource limit per query (default 10000000; `prove_rlimit` under `[verification]`). It decides every verdict. An obligation that is `unknown` at it is retried at 4x and 16x, up to `--prove-rlimit-max=<N>` (default 16 x the limit; `prove_rlimit_max`), and reports the `effort` it needed (since 1.6). `--prove-timeout-ms=<ms>` is the wall-clock safety net (default 60000; `prove_timeout_ms`); a query that hits it is `unknown` with `"timed_out": true`, never cached. `--prove-budget` is a deprecated alias of `--prove-timeout-ms` (#141).
-- `--solver=<z3|cvc5|portfolio|cross-check>` — which SMT solver decides (#90, since 1.6, unreleased; `solver` under `[verification]`, or `FASTC_SOLVER`). `cross-check` proves an obligation only when Z3 and cvc5 both answer `unsat`, and fails the build on a disagreement; `portfolio` asks cvc5 only when Z3 gives no verdict. See documentation/docs/cli/prove.md#solvers.
+- `--solver=<z3|cvc5|portfolio|cross-check>` — which SMT solver decides (#90, since 1.6; `solver` under `[verification]`, or `FASTC_SOLVER`). `cross-check` proves an obligation only when Z3 and cvc5 both answer `unsat`, and fails the build on a disagreement; `portfolio` asks cvc5 only when Z3 gives no verdict. See documentation/docs/cli/prove.md#solvers.
 - `--prove-cache=<dir>` — override the cache directory.
 
 CI runs full discharge (no `--no-prove`). Developer inner loops use `--no-prove`. SMT discharge runs as a separate CI job in parallel with tests.
@@ -314,14 +314,14 @@ A verification level fixes how much of the contract surface must be proven. It i
 | `V0` | None emitted | Not used | Never (types and capabilities only) |
 | `V1` | Every clause, proven or not | Runs and reports; never removes a check | Never |
 | `V2` (default) | Kept unless proven | Syntactic tier, plus Z3 when it is installed | Never |
-| `V3` | Kept unless proven | Syntactic tier and Z3 | Any `@ensures` or call-site obligation is not proven, and since 1.6 (unreleased, RFC 0014) any safety check |
+| `V3` | Kept unless proven | Syntactic tier and Z3 | Any `@ensures` or call-site obligation is not proven, and since 1.6 (RFC 0014) any safety check |
 
 ```toml
 [verification]
 default = "V2"        # fastc build
 release = "V2"        # fastc build --release ("V3" to require proofs)
 allow_unknown = false # at V3, accept `unknown` (solver budget exhausted); the check stays in
-allow_runtime_checks = false # at V3, accept unproven safety checks (the 1.5 rule; since 1.6 (unreleased))
+allow_runtime_checks = false # at V3, accept unproven safety checks (the 1.5 rule; since 1.6)
 ```
 
 Rules:
@@ -330,7 +330,7 @@ Rules:
 - **At V3, `@requires` is the interface, not a goal.** Its check stays at function entry unless the clause is universally true, or (since 1.3, at V2 too) every call in the program proves it and nothing else can enter the function. In-program callers prove it through call-site obligations, which V3 does require.
 - **Proven safety checks go at V2 and V3** (since 1.3). A signed overflow, division-by-zero or bounds check the verifier proves can't fire is left out of the C. They are reported under `checks`; below V3 an unproven one stays in the C and fails nothing.
 - **`unknown` fails V3** unless `allow_unknown = true`. The obligation then keeps its runtime check.
-- **Safety checks fail V3 too** (since 1.6 (unreleased), [RFC 0014](rfcs/0014-v3-no-runtime-traps.md)): an unproven overflow, division, shift or bounds check, an unproven call into the standard library, and a V3 function whose C keeps a trap no obligation describes. `allow_runtime_checks = true` accepts them (the 1.5 rule) and lists them in the verdict.
+- **Safety checks fail V3 too** (since 1.6, [RFC 0014](rfcs/0014-v3-no-runtime-traps.md)): an unproven overflow, division, shift or bounds check, an unproven call into the standard library, and a V3 function whose C keeps a trap no obligation describes. `allow_runtime_checks = true` accepts them (the 1.5 rule) and lists them in the verdict.
 - **Z3.** V3 needs Z3 for anything the syntactic tier cannot prove. Without it, the build fails with an "install z3" error, unless every V3 obligation is syntactically proven. At V2, a missing Z3 is a one-line warning.
 - **V3 is opt-in for now.** Both `default` and `release` default to V2. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included ([vir.md](vir.md)), so moving the `release` default to V3 is the next step. That is a separate change. An `@ensures` that relates variables a loop changes stays inconclusive, and fails V3, unless the loop has `@invariant` clauses (#23) that state the relation; bounds on loop counters are inferred by the interval tier (#94).
 - **`--strict` is unrelated.** It turns Power-of-10 warnings into errors and does not change contract handling.
@@ -393,7 +393,7 @@ Contracts are about *what the caller must guarantee and what the function will t
 These are flagged for the 1.5 and 2.1 implementation:
 
 - **Quantifiers in v1.** Currently disallowed. The minimum viable form is `forall i in 0..s.len, P(i)`. Decision: revisit after 1.5 ships and we see how often users want it. If it lands, syntax should not allow unbounded quantification.
-- **Predicate functions.** A `@pure` function with a `bool` return type could be called inside a contract predicate. Decision: not in v1, evaluate for v2 once SMT integration is real (calls complicate SMT encoding significantly). *Since 1.6 (unreleased), RFC 0023:* a contract may call a named predicate (`pred name(args) = e;`) or a `@purity(pure)` function that returns a value, only reads its arguments and has no loop or recursion; the verifier inlines it.
+- **Predicate functions.** A `@pure` function with a `bool` return type could be called inside a contract predicate. Decision: not in v1, evaluate for v2 once SMT integration is real (calls complicate SMT encoding significantly). *Since 1.6, RFC 0023:* a contract may call a named predicate (`pred name(args) = e;`) or a `@purity(pure)` function that returns a value, only reads its arguments and has no loop or recursion; the verifier inlines it.
 - **`old()` semantics.** In v1, `old(e)` is captured at function entry. In v2 with SMT, `old(e)` becomes an explicit existential in the encoding. Verify the v1 → v2 path leaves user code unchanged.
 - **Contract inheritance through trait methods.** When traits land (stage 1.0), should a `trait Foo { fn bar(...); }` impl carry the contract from the trait declaration? Decision: yes; trait declarations can include contracts, implementations must satisfy them. Implementation detail for the 1.0 → 1.5 integration pass.
 - **Counter-example quality.** When Z3 returns a counter-example, the variable values may not map cleanly back to source-visible names. UX work needed in stage 2.1.

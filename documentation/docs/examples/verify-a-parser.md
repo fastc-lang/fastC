@@ -598,7 +598,7 @@ $ grep -c 'fc_trap();' step6_v3.c
 
 No contract check is left in the C, and no `fc_trap()`: the overflow
 checks and the bounds checks on `at(s, i)` were all proven. Since 1.6
-(unreleased, RFC 0014) V3 requires that: a V3 build fails while any
+(RFC 0014) V3 requires that: a V3 build fails while any
 safety check is unproven, so no runtime trap is left in V3 code. For
 comparison, `push_digit` compiles to a single unchecked expression:
 

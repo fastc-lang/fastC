@@ -96,7 +96,7 @@ A string literal on its own is not an expression. Wrap it:
 - `bytes("text")` is a `slice(u8)` over the bytes, without a NUL.
 
 Both take the escapes `\n` (newline), `\r`, `\t`, `\0`, `\\` and `\"`. Any
-other escape is a compile error (since 1.6 (unreleased); before, `"\xff"` was kept as
+other escape is a compile error (since 1.6; before, `"\xff"` was kept as
 its four characters): there is no `\x`, so build other bytes as values
 (`vec::push(addrm(v), cast(u8, 255))`), and a backslash meant literally,
 as in a regex pattern, is written `\\` (`"a\\.b"`).
@@ -225,7 +225,7 @@ discard(f);
 
 ## Integer building blocks
 
-Since 1.6 (unreleased) (RFC 0024). Three things that are easy to get wrong
+Since 1.6 (RFC 0024). Three things that are easy to get wrong
 by hand:
 
 - `mul_hi(a, b)`: the high half of the exact double-width product of two

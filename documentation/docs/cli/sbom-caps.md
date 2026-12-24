@@ -30,7 +30,7 @@ directory:
   property `fastc:specs-lock-sha256` and in the SPDX root package's
   comment. It pins which version of the specs the build was checked
   against;
-- since 1.6 (unreleased, #183), for the project and every dependency
+- since 1.6 (#183), for the project and every dependency
   whose source is present, how many `extern` functions it declares and
   how many `unsafe` blocks and `unsafe fn`s it has, counted from the
   source: CycloneDX properties `fastc:assumptions:extern_functions`,
@@ -38,7 +38,7 @@ directory:
   (on the component, and in the metadata for the project), and a
   sentence in each SPDX package's comment. The full ledger, which needs
   the proofs, is [`fastc assumptions`](assumptions.md);
-- since 1.6 (unreleased, [RFC 0026](../language/embedded-data.md)), every
+- since 1.6 ([RFC 0026](../language/embedded-data.md)), every
   data file the program embeds (`[embed]` in `fastc.toml`): a CycloneDX
   component of type `data` named by its path, with its SHA-256 and the
   properties `fastc:embed` (its key), `fastc:size` and `fastc:locked`
@@ -122,7 +122,7 @@ timestamps, so it diffs cleanly:
 }
 ```
 
-Since 1.6 (unreleased, [RFC 0025](../language/untrusted.md)) a package
+Since 1.6 ([RFC 0025](../language/untrusted.md)) a package
 that handles untrusted data also lists its untrusted surface, so a
 reviewer sees it at once: every `@validator` (`validators`, as
 signatures), every place untrusted data enters (`untrusted_inputs`: a
@@ -169,7 +169,7 @@ the package already declared other extern functions: each foreign function
 is its own grant of authority. With
 `--per-function`, a capability that reaches a function that did not take
 it before also fails, even when its package already used it. Since 1.6
-(unreleased), a function that starts using `peer::assume_valid` fails it
+, a function that starts using `peer::assume_valid` fails it
 too (`package ipc: fn trusting +assume_valid`). Capabilities
 that disappear are printed as notes and never fail.
 
@@ -204,7 +204,7 @@ jobs:
         run: |
           fastc caps --output-format markdown >> "$GITHUB_STEP_SUMMARY"
           fastc caps --baseline caps.baseline.json
-      # Since 1.6 (unreleased): fail on a new extern call, unsafe block,
+      # Since 1.6: fail on a new extern call, unsafe block,
       # runtime-only obligation or lower-level dependency (#183). Needs
       # the same Z3 the baseline was written with.
       - name: Assumptions baseline

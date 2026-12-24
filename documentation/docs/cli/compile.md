@@ -157,7 +157,7 @@ This runs all compiler phases except code generation:
 
 ### Checking module by module
 
-Since 1.6 (unreleased), `fastc check` of a project remembers, for each
+Since 1.6, `fastc check` of a project remembers, for each
 module file, what a successful check found in it (RFC 0015, #231): its
 functions' call edges and misleading-contract lints, under
 `.fastc/cache/queries/` at the project root. The next check reads a module

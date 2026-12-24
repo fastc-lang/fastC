@@ -358,7 +358,10 @@ fn approvals(
     specs: &specfile::SpecSet,
     since: Option<&str>,
 ) -> Result<(specgate::Lock, BTreeSet<String>), String> {
-    let lock = specgate::Lock::read(root)?.ok_or("no approved specs.lock")?;
+    let lock = specgate::Lock::read(root)?.ok_or(
+        "no approved specs.lock. Start with `fastc new --specs <name>` or see \
+         https://docs.fastc-lang.com/language/spec-files/ for an existing project",
+    )?;
     let mut cfg = crate::deps::Manifest::load(&root.join("fastc.toml"))
         .map_err(|e| e.to_string())?
         .specs;

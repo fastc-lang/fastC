@@ -37,7 +37,7 @@ Four facts shape every recipe:
   `fastc prove` exits 1 on a disproved clause, and a V3 build fails
   unless every `@ensures` and call site is proven
   ([verification levels](../cli/prove.md#verification-levels); since 1.1).
-  Since 1.6 (unreleased, RFC 0014) V3 also requires every overflow,
+  Since 1.6 (RFC 0014) V3 also requires every overflow,
   bounds, division and shift check to be proven, so no runtime trap is
   left in V3 code
   ([What proofs guarantee](what-proofs-guarantee.md)).
@@ -475,7 +475,7 @@ main::call1->nth call_site[0] disproved
 fastc: contract violated: PO-7ec29fd104: @requires(i < deref(v).len) in nth
 ```
 
-**What fastC does.** Since 1.6 (unreleased) the verifier models the length of a
+**What fastC does.** Since 1.6 the verifier models the length of a
 `ref(Vec[T])` or `ref(Deque[T])` parameter (#245), as long as nothing the
 function receives could change it: no `mref`, raw pointer or user struct
 parameter, and no `unsafe` code. `deref(v).len`, `v.len` and
@@ -483,11 +483,11 @@ parameter, and no `unsafe` code. `deref(v).len`, `v.len` and
 to `vec::get` from their own `@requires`. The length of a local `Vec`
 that is only lent to calls (`addr(v)`, `addrm(v)`) is followed through
 `vec::push`, `vec::pop`, `vec::clear` and the other `vec::` calls that
-change it (since 1.6 (unreleased)), so `main`'s call to `first` is
+change it (since 1.6), so `main`'s call to `first` is
 proven, and its call `nth(addr(v), 3)` on a two-element vector is
 disproved: `fastc prove` reports the bug before the program runs (and
 the runtime check fails when it does). A call left to its entry check
-fails V3 (since 1.6 (unreleased)), as does any call into the standard library whose precondition
+fails V3 (since 1.6), as does any call into the standard library whose precondition
 fails V3, as does any call into the standard library whose precondition
 is left to its entry check (RFC 0014); before, a call marked
 `"prelude_callee": true` did not block V3 unless it was disproved.
@@ -646,7 +646,7 @@ it, a large negative number. That is not necessarily something
 not modelled at all and all three clauses were `runtime`. The call site
 in `main` is proven: `main` takes the address of a capability
 (`addr(caps.fs_read)`), a value the verifier does not model, so its body
-is still modelled (since 1.6 (unreleased); before, any `addr` left the body
+is still modelled (since 1.6; before, any `addr` left the body
 unmodelled and the call site `runtime`).
 
 To get the proof, make the body establish the range itself instead of
@@ -1171,7 +1171,7 @@ How to read it:
 - **`checks`** (since 1.3) lists the overflow, division-by-zero and
   bounds checks the verifier tried to prove, with `check_removed`, and
   `safety_checks` counts them (recipe 21). Below V3 they fail nothing;
-  since 1.6 (unreleased) an unproven one fails V3 (RFC 0014), unless
+  since 1.6 an unproven one fails V3 (RFC 0014), unless
   `allow_runtime_checks = true`.
 - **Verdicts are cached** in `.fastc/cache/` at the project root (next
   to `fastc.toml`), or in the user cache directory for a file outside a
@@ -1202,7 +1202,7 @@ yet**:
 - **Verification levels** ([#18](https://github.com/fastc-lang/fastC/issues/18)):
   V0 unchecked, V1 runtime, V2 (default) proven checks removed, V3
   every contract, assertion, invariant, refinement and call-site
-  obligation proven or the build fails (since 1.6, unreleased, every
+  obligation proven or the build fails (since 1.6, every
   safety check too, RFC 0014); configured in `fastc.toml`, with
   `--level`, or per function with `@verify(V3)`.
 - **Clauses are checked** ([#19](https://github.com/fastc-lang/fastC/issues/19),
@@ -1440,7 +1440,7 @@ removed too.
 
 ## 22. Every element: `forall` and `exists`
 
-*Since 1.6 (unreleased).*
+*Since 1.6.*
 
 **Problem.** The contract of array code is about every element of a
 slice (all written, none equal to `x`, sorted), or about one element

@@ -162,7 +162,7 @@ The capability scan is implemented in `crates/fastc/src/main.rs`'s `scan_capabil
 - **Postinstall hooks.** There is no install lifecycle; `fastc fetch` clones and hashes, nothing else.
 - **Custom build commands.** No `[scripts]` section.
 
-A dep that wants to ship pre-generated code must commit that code into the repo. Data is the same: since 1.6 (unreleased, [RFC 0026](rfcs/0026-embedded-tables.md)) a program includes binary tables with `const T: slice(u16) = embed("name");` from a file declared under `[embed]` in `fastc.toml`; the compiler decodes it (no generator runs during the build), records its SHA-256 in `fastc.lock`, fails the build when the file changes until `fastc lock --force` accepts it, and lists it in `fastc sbom`. A dep that wants to depend on a C library must declare it via `extern "C"` and link normally — same as user code.
+A dep that wants to ship pre-generated code must commit that code into the repo. Data is the same: since 1.6 ([RFC 0026](rfcs/0026-embedded-tables.md)) a program includes binary tables with `const T: slice(u16) = embed("name");` from a file declared under `[embed]` in `fastc.toml`; the compiler decodes it (no generator runs during the build), records its SHA-256 in `fastc.lock`, fails the build when the file changes until `fastc lock --force` accepts it, and lists it in `fastc sbom`. A dep that wants to depend on a C library must declare it via `extern "C"` and link normally — same as user code.
 
 This is the structural rebuttal: there is no code-execution surface during install or build that the user did not write themselves.
 
