@@ -9,9 +9,11 @@ Every `fastc` block on this page is compiled in CI, and the verdicts
 and runtime messages shown below are checked against the compiler on
 `main` (see [How this page is tested](#how-this-page-is-tested)).
 
-!!! note "1.0 and 1.1"
-    This page describes `main`, which has the 1.x verifier: the next
-    release, 1.1, is not out yet. Where the released 1.0 behaves
+!!! note "Releases"
+    This page describes `main`; the current release is 1.5. A recipe
+    or behaviour marked "since 1.x" needs that release, and one marked
+    "since 1.6 (unreleased)" needs a build from `main`.
+    Where 1.0 behaves
     differently, a recipe says "since 1.1" and what 1.0
     did. The short version: 1.0 proved only clauses over a function whose
     body is a single `return`, never touched unsigned arithmetic, and did
@@ -1182,8 +1184,7 @@ How to read it:
 
 ## 18. What is new since 1.0
 
-Everything in this list is on `main` for 1.1, which is **not released
-yet**:
+Everything in this list shipped in 1.1:
 
 - **`fastc prove` and `fastc obligations`** ([#16](https://github.com/fastc-lang/fastC/issues/16)),
   and MCP tools for proving and listing obligations
