@@ -1576,15 +1576,32 @@ fn exact_requires(
             }
             _ => return None,
         },
-        ObligationKind::Bounds => {
-            let len: i128 = o.detail.as_deref()?.strip_prefix("len ")?.parse().ok()?;
-            match strip(node_at(f, &o.span)?) {
-                Expr::At { index, .. } => {
-                    let i = paren_src(&at(index)?);
-                    format!("({} >= 0) && ({} < {})", i, i, len)
+        ObligationKind::Bounds => match strip(node_at(f, &o.span)?) {
+            Expr::At { base, index, .. } => {
+                let i = paren_src(&at(index)?);
+                if let Some(len) = o
+                    .detail
+                    .as_deref()?
+                    .strip_prefix("len ")
+                    .and_then(|n| n.parse::<i128>().ok())
+                {
+                    format!("({i} >= 0) && ({i} < {len})")
+                } else {
+                    format!("{i} < {}.len", paren_src(&at(base)?))
                 }
-                _ => return None,
             }
+            _ => return None,
+        },
+        ObligationKind::CallSite if o.prelude_callee && o.function.contains("->vec__get_") => {
+            // Contracts allow the length field, but not a vec::len call.
+            // Use the implicit dereference so only_params sees a field.
+            let Expr::Call { args, .. } = node_at(f, &o.span)? else {
+                return None;
+            };
+            let [base, index] = args.as_slice() else {
+                return None;
+            };
+            format!("{} < {}.len", paren_src(&at(index)?), paren_src(&at(base)?))
         }
         ObligationKind::CallSite => crate::fmt::expr_to_source(&at(&o.expr)?),
         _ => return None,

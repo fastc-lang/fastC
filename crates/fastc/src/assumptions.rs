@@ -978,6 +978,7 @@ mod tests {
             status: Status::Runtime {
                 reason: "may fire".to_string(),
             },
+            runtime_model: Default::default(),
             suggestion: None,
             level: VerifyLevel::V3,
             span: 0..0,

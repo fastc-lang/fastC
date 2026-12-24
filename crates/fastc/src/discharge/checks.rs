@@ -102,8 +102,9 @@ pub(super) fn run_fn(
             vc: crate::vir::vc::check_query(&lw.vir, site).map(Arc::new),
             unsigned_param_names: Vec::new(),
             status: Status::Runtime {
-                reason: "not proven: the check stays in".to_string(),
+                reason: "static discharge is disabled; enable proof checking".to_string(),
             },
+            runtime_model: Default::default(),
             suggestion: None,
             level: crate::verify::VerifyLevel::default(),
             span: site.span.clone(),
@@ -174,6 +175,9 @@ fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&Sm
         return;
     }
     let Some(backend) = smt else {
+        ob.status = Status::Runtime {
+            reason: "no SMT solver available; install Z3 and put it on PATH".into(),
+        };
         return;
     };
     let (result, answers, effort) =
@@ -183,16 +187,19 @@ fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&Sm
     ob.status = match result {
         SmtResult::Proven => Status::Proven { tier: Tier::Smt },
         SmtResult::Disagreement(why) => super::disagreement(ob, &why),
-        SmtResult::Failed { model, .. } if !model.is_empty() => Status::Runtime {
-            reason: format!(
-                "it may fire on some path that reaches it (for example {}), so it stays in",
-                model
-                    .iter()
-                    .map(|(k, v)| format!("{}={}", k, v))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
-        },
+        SmtResult::Failed { model, .. } if !model.is_empty() => {
+            ob.runtime_model = model;
+            Status::Runtime {
+                reason: format!(
+                    "it may fire on some path that reaches it (for example {}), so it stays in",
+                    ob.runtime_model
+                        .iter()
+                        .map(|(k, v)| format!("{}={}", k, v))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+            }
+        }
         SmtResult::Failed { .. } => Status::Runtime {
             reason: "the check may fire on some path that reaches it, so it stays in".into(),
         },
@@ -208,8 +215,10 @@ fn run_check(ob: &mut ContractObligation, cfg: &DischargeConfig, smt: Option<&Sm
             reason: super::hint_for_timed_out(ob, cfg.smt_budget_ms),
             timed_out: true,
         },
-        SmtResult::Unsupported(reason) | SmtResult::Inconclusive(reason) => {
+        SmtResult::Inconclusive(reason, model) => {
+            ob.runtime_model = model;
             Status::Runtime { reason }
         }
+        SmtResult::Unsupported(reason) => Status::Runtime { reason },
     };
 }

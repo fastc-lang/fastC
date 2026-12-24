@@ -520,7 +520,7 @@ impl SmtBackend {
         match (&q.exact, &first.0) {
             (
                 Some(exact),
-                SmtResult::Failed { .. } | SmtResult::Timeout | SmtResult::Inconclusive(_),
+                SmtResult::Failed { .. } | SmtResult::Timeout | SmtResult::Inconclusive(..),
             ) if !crate::fault::active("smt-instantiated-sat-is-final") => {
                 self.run_escalating(exact, timeout_ms, cache_root, minimise, escalate, effort)
             }
@@ -875,7 +875,7 @@ fn cross_check(a: SmtResult, b: SmtResult, describe: impl FnOnce() -> String) ->
 fn solver_word(r: &SmtResult) -> &'static str {
     match r {
         SmtResult::Proven => "unsat",
-        SmtResult::Failed { .. } | SmtResult::Inconclusive(_) => "sat",
+        SmtResult::Failed { .. } | SmtResult::Inconclusive(..) => "sat",
         SmtResult::Timeout => "unknown",
         SmtResult::TimedOut => "timed_out",
         SmtResult::Unsupported(_) | SmtResult::Disagreement(_) => "error",
@@ -1052,7 +1052,9 @@ pub fn answer_word(result: &SmtResult) -> Option<&'static str> {
         SmtResult::Failed { .. } => Some("sat"),
         SmtResult::Timeout => Some("unknown"),
         SmtResult::TimedOut => Some("timed_out"),
-        SmtResult::Unsupported(_) | SmtResult::Inconclusive(_) | SmtResult::Disagreement(_) => None,
+        SmtResult::Unsupported(_) | SmtResult::Inconclusive(..) | SmtResult::Disagreement(_) => {
+            None
+        }
     }
 }
 
@@ -1290,7 +1292,7 @@ pub enum SmtResult {
     Unsupported(String),
     /// `sat`, but only because something the goal depends on (`result`)
     /// was left unconstrained. Treated like `Unsupported` downstream.
-    Inconclusive(String),
+    Inconclusive(String, std::collections::BTreeMap<String, String>),
     /// Cross-check (#90): one solver answered `unsat` and the other `sat`,
     /// so one of them is wrong. The message says which answered what and
     /// where the query was saved. Never cached, never proven, and a build
@@ -1327,13 +1329,16 @@ fn elements(result: SmtResult, q: &Query) -> SmtResult {
             // (A model of a query about contracts alone, not a run, can
             // just leave the other elements out.)
             Some(n) if n > crate::vir::vc::ELEMENT_PROBES as u128 && read && q.body_modelled => {
-                return SmtResult::Inconclusive(format!(
-                    "Z3's counterexample has a slice `{}` of {} elements, more than the {} \
+                return SmtResult::Inconclusive(
+                    format!(
+                        "Z3's counterexample has a slice `{}` of {} elements, more than the {} \
                      a counterexample shows, so it is inconclusive, and the runtime check stays",
-                    base,
-                    n,
-                    crate::vir::vc::ELEMENT_PROBES
-                ));
+                        base,
+                        n,
+                        crate::vir::vc::ELEMENT_PROBES
+                    ),
+                    model,
+                );
             }
             _ => {}
         }
@@ -1360,10 +1365,19 @@ fn elements(result: SmtResult, q: &Query) -> SmtResult {
 /// rules out.
 fn qualify(result: SmtResult, result_free: Option<&str>) -> SmtResult {
     match (result, result_free) {
-        (SmtResult::Failed { .. }, Some(why)) => SmtResult::Inconclusive(format!(
-            "{}: Z3's model is inconclusive, and the runtime check stays",
-            why
-        )),
+        (SmtResult::Failed { model, .. }, Some(why)) => {
+            let values = model
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let example = if values.is_empty() {
+                String::new()
+            } else {
+                format!(" (solver model: {values})")
+            };
+            SmtResult::Inconclusive(format!("{why}{example}; the runtime check stays"), model)
+        }
         (other, _) => other,
     }
 }

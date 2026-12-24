@@ -109,12 +109,18 @@ fn run(cmd: &str, dir: &Path, path: &str, last: i32) -> (String, i32) {
     (s, status)
 }
 
-/// Counterexamples (and the repairs derived from them) may differ
-/// between Z3 versions; everything else must match exactly.
+/// Counterexamples, the solver models a runtime check's reason carries
+/// (and the repairs derived from them) may differ between Z3 versions;
+/// everything else must match exactly.
 fn without_models(s: &str) -> String {
     s.lines()
         .map(|l| {
-            for key in ["DISPROVED", "counterexample", "help: add `@requires"] {
+            for key in [
+                "DISPROVED",
+                "counterexample",
+                "help: add `@requires",
+                "(solver model:",
+            ] {
                 if let Some(i) = l.find(key) {
                     return l[..i + key.len()].to_string();
                 }

@@ -98,7 +98,7 @@
   ],
   "passes": true,
   "proven": 3,
-  "runtime": 4,
+  "runtime": 3,
   "safety_checks": {
     "kept": 2,
     "removed": 3

@@ -749,6 +749,7 @@ fn obligation(
         status: Status::Runtime {
             reason: "not proven".to_string(),
         },
+        runtime_model: Default::default(),
         suggestion: None,
         level: VerifyLevel::default(),
         span,
@@ -1260,6 +1261,8 @@ fn prove_confirmed(
     ob.solvers = answers;
     ob.effort = super::Effort::above(backend, effort);
     let free = ob.vc.as_ref().ok().and_then(|q| q.result_free.clone());
+    // Solver evidence behind a status that stays runtime (not a run).
+    let mut evidence = BTreeMap::new();
     ob.status = match result {
         SmtResult::Proven => Status::Proven { tier: Tier::Smt },
         SmtResult::Disagreement(why) => super::disagreement(ob, &why),
@@ -1284,12 +1287,15 @@ fn prove_confirmed(
                     ),
                     model: inputs,
                 },
-                None => Status::Runtime {
-                    reason: format!(
-                        "not proven: Z3 found a model, but {} (it may not be a real run)",
-                        why
-                    ),
-                },
+                None => {
+                    evidence = model;
+                    Status::Runtime {
+                        reason: format!(
+                            "not proven: Z3 found a model, but {} (it may not be a real run)",
+                            why
+                        ),
+                    }
+                }
             },
         },
         SmtResult::Timeout => Status::Unknown {
@@ -1306,23 +1312,27 @@ fn prove_confirmed(
         },
         // A model through a loop's havoc: the backend reports it as
         // inconclusive. Running the function may still confirm it.
-        SmtResult::Inconclusive(reason) => match confirm
-            .and_then(|(c, span, bound)| c.breaks(&ob.function, span, bound, &BTreeMap::new()))
-        {
-            Some(inputs) => Status::Disproved {
-                reason: format!(
-                    "running the function on these inputs breaks the {} (Z3 found a loop \
+        SmtResult::Inconclusive(reason, model) => {
+            match confirm.and_then(|(c, span, bound)| c.breaks(&ob.function, span, bound, &model)) {
+                Some(inputs) => Status::Disproved {
+                    reason: format!(
+                        "running the function on these inputs breaks the {} (Z3 found a loop \
                      state that does; the reference evaluator confirmed it on these inputs)",
-                    what(ob.kind)
-                ),
-                model: inputs,
-            },
-            None => Status::Runtime {
-                reason: format!("not proven: {}", reason),
-            },
-        },
+                        what(ob.kind)
+                    ),
+                    model: inputs,
+                },
+                None => {
+                    evidence = model;
+                    Status::Runtime {
+                        reason: format!("not proven: {}", reason),
+                    }
+                }
+            }
+        }
         SmtResult::Unsupported(reason) => Status::Runtime { reason },
     };
+    ob.runtime_model = evidence;
 }
 
 /// What an obligation of `kind` says, for messages.

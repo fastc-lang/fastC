@@ -60,8 +60,8 @@ fn encode(result: &SmtResult) -> String {
         // would read it as a miss.
         SmtResult::TimedOut => serde_json::json!({"r": "timed_out"}),
         SmtResult::Unsupported(reason) => serde_json::json!({"r": "unsupported", "reason": reason}),
-        SmtResult::Inconclusive(reason) => {
-            serde_json::json!({"r": "inconclusive", "reason": reason})
+        SmtResult::Inconclusive(reason, model) => {
+            serde_json::json!({"r": "inconclusive", "reason": reason, "model": model})
         }
         // Never stored either: it is the combination of two solvers'
         // answers, each cached on its own. `decode` reads it as a miss.
@@ -85,7 +85,10 @@ fn decode(text: &str) -> Option<SmtResult> {
         }),
         "timeout" => Some(SmtResult::Timeout),
         "unsupported" => Some(SmtResult::Unsupported(reason())),
-        "inconclusive" => Some(SmtResult::Inconclusive(reason())),
+        "inconclusive" => Some(SmtResult::Inconclusive(
+            reason(),
+            serde_json::from_value(v["model"].clone()).ok()?,
+        )),
         _ => None,
     }
 }

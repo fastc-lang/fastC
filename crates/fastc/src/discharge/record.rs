@@ -265,6 +265,7 @@ impl ObRec {
             },
             Status::Runtime { reason } => StatusRec {
                 status: "r".to_string(),
+                model: ob.runtime_model.clone(),
                 reason: reason.clone(),
                 ..StatusRec::default()
             },
@@ -376,6 +377,11 @@ impl ObRec {
             vc,
             unsigned_param_names: self.unsigned.clone(),
             status,
+            runtime_model: if r.status == "r" {
+                r.model.clone()
+            } else {
+                BTreeMap::new()
+            },
             suggestion: match &self.suggestion {
                 Some(s) => Some(parse(s)?),
                 None => None,

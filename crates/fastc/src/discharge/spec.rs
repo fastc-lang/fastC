@@ -30,7 +30,10 @@ use super::{
 };
 use crate::ast::{Block, ElseBranch, Expr, ForInit, ForStep, Span, Stmt};
 use crate::refine::{FlowKind, Refinements};
-use crate::vir::{Ctx, Site, SiteKind};
+use crate::vir::{
+    Ctx, Site, SiteKind,
+    vc::{InvariantMode, invariant_vc},
+};
 
 /// One point to prove, found in the AST.
 enum Point {
@@ -143,6 +146,25 @@ pub(super) fn run_fn(
                         &mut counters,
                     );
                     run_pipeline(&mut ob, cfg, smt);
+                    if kind == ObligationKind::InvariantPreserved
+                        && matches!(ob.status, Status::Runtime { .. })
+                        && let Ok(q) =
+                            invariant_vc(&lw.vir, &inv.span(), true, InvariantMode::Independent)
+                        && ob.vc.as_ref().is_ok_and(|old| old.vc != q.vc)
+                    {
+                        let mut single = ob.clone();
+                        single.vc = Ok(Arc::new(q));
+                        single.runtime_model.clear();
+                        run_pipeline(&mut single, cfg, smt);
+                        if matches!(single.status, Status::Proven { .. })
+                            || single.status.is_disagreement()
+                        {
+                            ob = single;
+                        }
+                    }
+                    if let Some(backend) = smt {
+                        explain_cast(lw, &mut ob, cfg, backend);
+                    }
                     out.push(ob);
                 }
             }
@@ -235,6 +257,51 @@ pub(super) fn run_fn(
         }
     }
     out
+}
+
+fn explain_cast(
+    lw: &Lowered<'_>,
+    ob: &mut ContractObligation,
+    cfg: &DischargeConfig,
+    backend: &SmtBackend,
+) {
+    use crate::vir::Ty;
+    let preserved = ob.kind == ObligationKind::InvariantPreserved;
+    let reason = match &mut ob.status {
+        Status::Runtime { reason }
+        | Status::Unknown { reason, .. }
+        | Status::Disproved { reason, .. } => reason,
+        Status::Proven { .. } => return,
+    };
+    let mut casts = Vec::new();
+    crate::vir::lower::visit(&ob.expr, &mut |e| {
+        if let Expr::Cast { ty, expr, .. } = e
+            && let Some(Ty::Int(to)) = Ty::of(ty)
+            && let Some(Ty::Int(from)) = lw.types.and_then(|types| types.get(expr)).and_then(Ty::of)
+            && to.signed
+            && (from.min() < to.min() || from.max() > to.max())
+        {
+            casts.push((
+                crate::fmt::expr_to_source(e),
+                crate::fmt::expr_to_source(expr),
+            ));
+        }
+    });
+    if casts.is_empty()
+        || invariant_vc(&lw.vir, &ob.span, preserved, InvariantMode::Definedness).is_ok_and(|q| {
+            matches!(
+                backend.try_query(&q, cfg.smt_budget_ms, cfg.cache_root.as_deref()),
+                super::smt::SmtResult::Proven
+            )
+        })
+    {
+        return;
+    }
+    for (cast, operand) in casts {
+        reason.push_str(&format!(
+            "; the {cast} in this invariant may not fit; bound {operand} or use matching types"
+        ));
+    }
 }
 
 /// Does assuming `candidate` on entry (over the parameters, which the
@@ -362,6 +429,7 @@ fn obligation(
         status: Status::Runtime {
             reason: "no tier matched".to_string(),
         },
+        runtime_model: Default::default(),
         suggestion: None,
         level: crate::verify::VerifyLevel::default(),
         span,

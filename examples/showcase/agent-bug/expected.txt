@@ -59,12 +59,12 @@ PO-341458c5e4  payload_end                  requires  buf_len <= 65535          
 PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=B len=L offset=O result=R  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
-4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
+4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 proven at call sites, 0 runtime, 0 unknown, 1 disproved
 Assumptions (1): 1 runtime_check
   fn payload_end: runtime_check PO-08fd54d0c5: ensures `result >= offset`: disproved, checked at runtime
 What this run guarantees (V2, does not meet V3):
   - Contracts: 1 of 2 goals proven; a proven @ensures holds on every return, so callers may rely on it.
-  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - @requires proven at every call site: 2 (no caller passes bad input, entry check removed for this run; header builds keep it).
   - Removed from the C as proven (can't fire): 1 contract.
   - Runtime checks left: 1 contract; each aborts the program if it fails.
   - Rests on 1 assumption(s) (listed above) and the trusted base.
@@ -79,7 +79,7 @@ $ cat prove_request.jsonl
 $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(sys.stdin); print(json.dumps(json.loads(r["result"]["content"][0]["text"]), indent=2))'
 {
   "proven": 0,
-  "runtime": 2,
+  "runtime": 0,
   "unknown": 0,
   "disproved": 1,
   "tiers": {
@@ -93,36 +93,13 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
   },
   "obligations": [
     {
-      "id": "PO-341458c5e4",
-      "function": "payload_end",
-      "clause": "requires",
-      "index": 0,
-      "status": "runtime",
-      "level": "V2",
-      "runtime_check": false,
-      "proven_at_call_sites": true,
-      "goal": "buf_len <= 65535",
-      "reason": "precondition: proven at every call site, and the function is only called directly, so its entry check is removed"
-    },
-    {
-      "id": "PO-167c6c7e44",
-      "function": "payload_end",
-      "clause": "requires",
-      "index": 1,
-      "status": "runtime",
-      "level": "V2",
-      "runtime_check": false,
-      "proven_at_call_sites": true,
-      "goal": "offset <= buf_len",
-      "reason": "precondition: proven at every call site, and the function is only called directly, so its entry check is removed"
-    },
-    {
       "id": "PO-08fd54d0c5",
       "function": "payload_end",
       "clause": "ensures",
       "index": 0,
       "status": "disproved",
       "level": "V2",
+      "display_function": "payload_end",
       "runtime_check": true,
       "goal": "result >= offset",
       "reason": "Z3 found a counterexample \u2014 runtime check retained (in payload_end). Given the declared @requires and every path through the function body, Z3 found inputs for which @ensures does not hold. Two ways to fix: (a) strengthen @requires to exclude the counterexample, or (b) weaken @ensures to match what the body actually computes. The runtime check stays in until then.",
@@ -177,9 +154,9 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
     "assumptions": 1,
     "checks_removed": {
       "contract": 0,
-      "entry": 2,
+      "entry": 0,
       "safety": 0,
-      "total": 2
+      "total": 0
     },
     "contracts": {
       "proven": 0,
@@ -208,8 +185,8 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
     },
     "passes": true,
     "requires": {
-      "proven_at_call_sites": 2,
-      "total": 2
+      "proven_at_call_sites": 0,
+      "total": 0
     },
     "runtime_checks_allowed": 0,
     "runtime_checks_kept": {
@@ -236,10 +213,10 @@ PO-167c6c7e44  payload_end                  requires  offset <= buf_len         
 PO-b45365f6fc  payload_end                  requires  ((offset + len) > buf_len) || ((offset + len) >= offset) proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
-5 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 3 runtime, 0 unknown, 0 disproved
+5 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 3 proven at call sites, 0 runtime, 0 unknown, 0 disproved
 What this run guarantees (V2, meets V3):
   - Contracts: 2 of 2 goals proven; a proven @ensures holds on every return, so callers may rely on it.
-  - @requires proven at every call site: 3 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - @requires proven at every call site: 3 (no caller passes bad input, entry check removed for this run; header builds keep it).
   - Removed from the C as proven (can't fire): 2 contract.
   - Runtime checks left: none in the bodies the verifier models.
   - Assumptions: none listed; the trusted base still applies.
@@ -264,10 +241,10 @@ PO-341458c5e4  payload_end                  requires  buf_len <= 65535          
 PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
 PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
-4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 runtime, 0 unknown, 0 disproved
+4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 proven at call sites, 0 runtime, 0 unknown, 0 disproved
 What this run guarantees (V2, meets V3):
   - Contracts: 2 of 2 goals proven; a proven @ensures holds on every return, so callers may rely on it.
-  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - @requires proven at every call site: 2 (no caller passes bad input, entry check removed for this run; header builds keep it).
   - Removed from the C as proven (can't fire): 2 contract.
   - Runtime checks left: none in the bodies the verifier models.
   - Assumptions: none listed; the trusted base still applies.
@@ -409,10 +386,10 @@ PO-08fd54d0c5  payload_end                  ensures   result >= offset          
 PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
 PO-8e7bd8937f  payload_end                  ensures   (len > (buf_len - offset)) || (result == (offset + len)) proven (smt)
 PO-6d48f821d8  payload_end                  ensures   (len <= (buf_len - offset)) || (result == offset) proven (smt)
-6 obligations: 4 proven (0 syntactic, 0 interval, 4 smt), 2 runtime, 0 unknown, 0 disproved
+6 obligations: 4 proven (0 syntactic, 0 interval, 4 smt), 2 proven at call sites, 0 runtime, 0 unknown, 0 disproved
 What this run guarantees (V2, meets V3):
   - Contracts: 4 of 4 goals proven; a proven @ensures holds on every return, so callers may rely on it.
-  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - @requires proven at every call site: 2 (no caller passes bad input, entry check removed for this run; header builds keep it).
   - Removed from the C as proven (can't fire): 4 contract.
   - Runtime checks left: none in the bodies the verifier models.
   - Assumptions: none listed; the trusted base still applies.

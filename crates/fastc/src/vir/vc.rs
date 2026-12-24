@@ -243,6 +243,14 @@ enum Goal<'a> {
     },
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum InvariantMode {
+    Normal,
+    Independent,
+    // Diagnostic only. Never use this weaker query to discharge a goal.
+    Definedness,
+}
+
 struct Gen<'a> {
     goal: Goal<'a>,
     fresh: Vec<Decl>,
@@ -254,6 +262,7 @@ struct Gen<'a> {
     loops: Vec<(String, String)>,
     /// Did the VC havoc anything (go through a loop)?
     havocked: bool,
+    invariant_mode: InvariantMode,
     /// The symbols of call results the VC leaves free and reads.
     called: Vec<String>,
     /// Checking an `@ensures` one `return` at a time (RFC 0012): the
@@ -272,6 +281,7 @@ impl<'a> Gen<'a> {
             result,
             loops: Vec::new(),
             havocked: false,
+            invariant_mode: InvariantMode::Normal,
             called: Vec::new(),
             split: None,
             returns: 0,
@@ -428,6 +438,20 @@ impl Gen<'_> {
     /// A goal: [`required_in`] with this query's quantifier state.
     fn required(&self, e: &Expr) -> Result<String, String> {
         required_in(e, self.quants.as_ref())
+    }
+
+    fn invariant_goal(&self, e: &Expr) -> Result<String, String> {
+        if self.invariant_mode != InvariantMode::Definedness {
+            return self.required(e);
+        }
+        // Ask for the range side conditions without requiring the
+        // predicate itself. A false predicate need not mean a bad cast.
+        let mut enc = match &self.quants {
+            Some(q) => Encoder::with(q, Pol::Pos),
+            None => Encoder::new(),
+        };
+        enc.encode(e)?;
+        Ok(implies(&enc.defs, &and_all(&enc.ub)))
     }
 
     /// An encoder for an assumption (negative polarity, RFC 0012).
@@ -614,7 +638,7 @@ impl Gen<'_> {
                 if let Goal::InvEntry(target) = self.goal
                     && let Some((_, inv)) = l.invariants.iter().find(|(s, _)| s == target)
                 {
-                    return self.required(inv.as_ref().map_err(Clone::clone)?);
+                    return self.invariant_goal(inv.as_ref().map_err(Clone::clone)?);
                 }
                 let preserved = match self.goal {
                     Goal::InvPreserved(target) => l
@@ -651,10 +675,13 @@ impl Gen<'_> {
                     }
                     _ => {}
                 }
+                let target_loop = preserved.is_some();
                 let (post, exit, brk) = match (preserved, step_goal) {
-                    (Some(inv), _) => {
-                        (self.required(inv?)?, "true".to_string(), "true".to_string())
-                    }
+                    (Some(inv), _) => (
+                        self.invariant_goal(inv?)?,
+                        "true".to_string(),
+                        "true".to_string(),
+                    ),
                     (None, Some(goal)) => (goal, "true".to_string(), "true".to_string()),
                     (None, None) => ("true".to_string(), q.clone(), q),
                 };
@@ -678,6 +705,14 @@ impl Gen<'_> {
                     .chain(
                         l.invariants
                             .iter()
+                            // A sibling's undefined cast can fail the VC before the
+                            // actual goal. Retry without sibling assumptions only
+                            // at the target loop (a stronger induction obligation).
+                            .filter(|(span, _)| {
+                                self.invariant_mode != InvariantMode::Independent
+                                    || !target_loop
+                                    || matches!(self.goal, Goal::InvPreserved(s) if s == span)
+                            })
                             .filter_map(|(_, inv)| inv.as_ref().ok().cloned().map(Stmt::Assume)),
                     )
                     .collect();
@@ -687,7 +722,10 @@ impl Gen<'_> {
                     let h = format!("h.{}", self.fresh.len());
                     self.fresh.push(Decl {
                         symbol: h.clone(),
-                        source: None,
+                        source: Some(format!(
+                            "loop.{}",
+                            v.name.rsplit('.').next().unwrap_or(&v.name)
+                        )),
                         ty: v.ty,
                     });
                     binds.push(format!("({} {})", v.name, h));
@@ -1386,6 +1424,15 @@ pub fn check_query(f: &Function, site: &Site) -> Result<Query, String> {
 /// Does the invariant with span `inv` hold on entry to its loop
 /// (`preserved == false`), or is it preserved by every iteration?
 pub fn invariant_query(f: &Function, inv: &Span, preserved: bool) -> Result<Query, String> {
+    invariant_vc(f, inv, preserved, InvariantMode::Normal)
+}
+
+pub(crate) fn invariant_vc(
+    f: &Function,
+    inv: &Span,
+    preserved: bool,
+    invariant_mode: InvariantMode,
+) -> Result<Query, String> {
     let body = f.body.as_ref().map_err(Clone::clone)?;
     let found = count(body, &|s| match s {
         Stmt::Loop(l) => l.invariants.iter().any(|(s, _)| s == inv),
@@ -1401,6 +1448,7 @@ pub fn invariant_query(f: &Function, inv: &Span, preserved: bool) -> Result<Quer
             Goal::InvEntry(inv)
         };
         let mut g = Gen::new(goal, None);
+        g.invariant_mode = invariant_mode;
         let mut decls = param_decls(f);
         install(&mut g, &mut decls, Some(f), &[], exact);
         let vc = g.block(body, "true".to_string())?;

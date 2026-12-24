@@ -2818,6 +2818,10 @@ fn real_main() -> Result<()> {
             if !unproven.is_empty() && !matches!(output_format, CliCheckFormat::Json) {
                 eprintln!("error: {} obligation(s) not proven at V3:", unproven.len());
                 for ob in &unproven {
+                    // Already listed with source locations in the proof report.
+                    if ob.kind.is_safety_check() || ob.kind.is_invariant() {
+                        continue;
+                    }
                     eprintln!("  {}", fastc::verify::describe(ob));
                     eprintln!("    help: {}", fastc::verify::suggestion(ob, true));
                 }
@@ -5872,7 +5876,7 @@ fn run_prove_command(
             println!(
                 "brittle {} in {}: {} -> {} (seed {}, rlimit {}, ceiling {})",
                 change.id,
-                change.function,
+                fastc::prove::display_name(change.function),
                 change.baseline,
                 change.observed,
                 change.seed,
@@ -5913,6 +5917,15 @@ fn run_prove_command(
         (false, ProveMode::List) => print!("{}", fastc::prove::render_text(&report)),
         (false, ProveMode::Prove { .. }) => {
             print!("{}", fastc::prove::render_text(&report));
+            for ob in fastc::verify::unproven(&report, &policy) {
+                if ob.kind.is_safety_check() || ob.kind.is_invariant() {
+                    let location = fastc::diag::json::line_col(&source, ob.span.start)
+                        .map(|(line, column)| format!("{filename}:{line}:{column}: "))
+                        .unwrap_or_default();
+                    println!("{location}{}", fastc::verify::describe(ob));
+                    println!("    help: {}", fastc::verify::suggestion(ob, true));
+                }
+            }
             // #183: what the verdict rests on.
             let ledger = fastc::assumptions::ledger(&report, policy.level, &policy);
             if !ledger.is_empty() {

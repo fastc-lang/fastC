@@ -414,6 +414,7 @@ pub fn prove_source(
     let policy = policy_for(filename, req.level);
     let mut report =
         crate::verify_with_policy(source, filename, P10Config::standard(), &cfg, &policy)?;
+    let removed = &report.entry_checks_removed;
     report.obligations.retain(|o| {
         // Call-site obligations (`caller::callN->callee`) belong to the caller.
         let owner = crate::verify::owner(o);
@@ -423,6 +424,9 @@ pub fn prove_source(
             .as_deref()
             .is_none_or(|f| owner == f || owner == f.replace("::", "__"))
             && (!req.unresolved_only || !matches!(o.status, Status::Proven { .. }))
+            && !(req.unresolved_only
+                && o.kind == ObligationKind::Requires
+                && removed.contains(&(o.function.clone(), o.index)))
             && !(req.hide_entry_checks
                 && o.kind == ObligationKind::Requires
                 && matches!(o.status, Status::Runtime { .. }))
@@ -478,6 +482,28 @@ pub fn tier_shares(obs: &[ContractObligation]) -> [(&'static str, usize); 6] {
     ]
 }
 
+fn report_shares(
+    report: &DischargeReport,
+    obs: &[ContractObligation],
+) -> Vec<(&'static str, usize)> {
+    let mut shares = tier_shares(obs).to_vec();
+    let entries = obs
+        .iter()
+        .filter(|o| {
+            o.kind == ObligationKind::Requires && report.entry_check_removed(&o.function, o.index)
+        })
+        .count();
+    if entries > 0 {
+        for (label, n) in &mut shares {
+            if *label == "runtime" {
+                *n -= entries;
+            }
+        }
+        shares.push(("proven_at_call_sites", entries));
+    }
+    shares
+}
+
 /// `fastc obligations --stats`: the share of obligations, and of safety
 /// checks (#63, #88), each tier closed (#94), for humans.
 pub fn render_stats(report: &DischargeReport) -> String {
@@ -491,7 +517,7 @@ pub fn render_stats(report: &DischargeReport) -> String {
         }
         let total = obs.len();
         out.push_str(&format!("{} {}\n", total, what));
-        for (label, n) in tier_shares(obs) {
+        for (label, n) in report_shares(report, obs) {
             let pct = if total == 0 {
                 0.0
             } else {
@@ -510,7 +536,7 @@ pub fn render_stats(report: &DischargeReport) -> String {
 pub fn stats_json(report: &DischargeReport) -> String {
     let fields = |obs: &[ContractObligation]| {
         let mut f = vec![format!("\"total\": {}", obs.len())];
-        for (label, n) in tier_shares(obs) {
+        for (label, n) in report_shares(report, obs) {
             f.push(format!("\"{}\": {}", label, n));
         }
         f
@@ -596,8 +622,14 @@ pub fn render_text(report: &DischargeReport) -> String {
         ));
     }
     let [syn, int, smt] = report.tier_counts();
+    let entries = report.removed_entry_count();
+    let by_call = if entries == 0 {
+        String::new()
+    } else {
+        format!(", {entries} proven at call sites")
+    };
     out.push_str(&format!(
-        "{} obligations: {} proven ({} syntactic, {} interval, {} smt), {} runtime, {} unknown, \
+        "{} obligations: {} proven ({} syntactic, {} interval, {} smt){by_call}, {} runtime, {} unknown, \
          {} disproved\n",
         report.obligations.len(),
         report.proven_count(),
@@ -675,6 +707,28 @@ pub fn render_text(report: &DischargeReport) -> String {
 /// obligation's `caller::call0->callee` is rewritten on both sides.
 /// Leading underscores (`__lambda_0`) are kept.
 pub fn display_name(mangled: &str) -> String {
+    if let Some((caller, callee)) = mangled.split_once("->") {
+        return format!("{}->{}", display_name(caller), display_name(callee));
+    }
+    if let Some(method) = mangled.strip_prefix("vec__")
+        && let Some((name, ty)) = method.rsplit_once('_')
+        && matches!(
+            ty,
+            "i8" | "i16"
+                | "i32"
+                | "i64"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "usize"
+                | "bool"
+                | "f32"
+                | "f64"
+        )
+    {
+        return format!("vec::{name}[{ty}]");
+    }
     let mut out = String::with_capacity(mangled.len());
     let chars: Vec<char> = mangled.chars().collect();
     let mut i = 0;
@@ -706,6 +760,10 @@ mod display_tests {
         assert_eq!(display_name("account__withdraw"), "account::withdraw");
         assert_eq!(display_name("a__b__c"), "a::b::c");
         assert_eq!(display_name("main"), "main");
+        assert_eq!(
+            display_name("inventory__apply::call0->vec__get_i32"),
+            "inventory::apply::call0->vec::get[i32]"
+        );
         assert_eq!(display_name("__lambda_0"), "__lambda_0");
         assert_eq!(
             display_name("main::call0->account__withdraw"),
