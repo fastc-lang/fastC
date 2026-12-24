@@ -23,9 +23,9 @@
 //! storing the slice anywhere that outlives the call, and fastC has no
 //! mutable globals.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Expr, FnDecl, Span, TypeExpr};
+use crate::ast::{EnumDecl, Expr, FnDecl, Span, TypeExpr};
 use crate::diag::CompileError;
 
 use super::table::FnTypes;
@@ -59,7 +59,17 @@ fn strip_parens(e: &Expr) -> &Expr {
 
 /// Does `ty` hold a reference, pointer or slice (a view could ride out in
 /// it)?
-fn holds_reference(ty: &TypeExpr) -> bool {
+fn holds_reference(ty: &TypeExpr, enums: &HashMap<String, EnumDecl>) -> bool {
+    holds_reference_in(ty, enums, &mut HashSet::new())
+}
+
+fn holds_reference_in(
+    ty: &TypeExpr,
+    enums: &HashMap<String, EnumDecl>,
+    seen: &mut HashSet<String>,
+) -> bool {
+    let holds_reference =
+        |t: &TypeExpr, seen: &mut HashSet<String>| holds_reference_in(t, enums, seen);
     match ty {
         TypeExpr::Ref(_)
         | TypeExpr::Mref(_)
@@ -68,9 +78,17 @@ fn holds_reference(ty: &TypeExpr) -> bool {
         | TypeExpr::Slice(_)
         | TypeExpr::Own(_)
         | TypeExpr::Fn { .. } => true,
-        TypeExpr::Opt(t) | TypeExpr::Untrusted(t) | TypeExpr::Arr(t, _) => holds_reference(t),
-        TypeExpr::Res(a, b) => holds_reference(a) || holds_reference(b),
-        TypeExpr::NamedGeneric(_, args) => args.iter().any(holds_reference),
+        TypeExpr::Opt(t) | TypeExpr::Untrusted(t) | TypeExpr::Arr(t, _) => holds_reference(t, seen),
+        TypeExpr::Res(a, b) => holds_reference(a, seen) || holds_reference(b, seen),
+        // A generic enum holds what its payloads hold at these arguments,
+        // its own payload types included (RFC 0011).
+        TypeExpr::NamedGeneric(n, args) if enums.contains_key(n) => {
+            seen.insert(format!("{}{:?}", n, args))
+                && crate::typecheck::payload_types(&enums[n], args)
+                    .iter()
+                    .any(|t| holds_reference(t, seen))
+        }
+        TypeExpr::NamedGeneric(_, args) => args.iter().any(|a| holds_reference(a, seen)),
         // A struct may hold one.
         TypeExpr::Named(_) => true,
         TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => false,
@@ -78,7 +96,12 @@ fn holds_reference(ty: &TypeExpr) -> bool {
 }
 
 /// The view errors of `f`'s body.
-pub(crate) fn check_fn(f: &FnDecl, types: Option<&FnTypes>, source: &str) -> Vec<CompileError> {
+pub(crate) fn check_fn(
+    f: &FnDecl,
+    types: Option<&FnTypes>,
+    enums: &HashMap<String, EnumDecl>,
+    source: &str,
+) -> Vec<CompileError> {
     let mut exprs = Vec::new();
     crate::vir::lower::exprs_of_body(f, &mut exprs);
     let mut calls: Vec<&Expr> = Vec::new();
@@ -119,7 +142,7 @@ pub(crate) fn check_fn(f: &FnDecl, types: Option<&FnTypes>, source: &str) -> Vec
         }
         if why.is_none() {
             match ty(call) {
-                Some(t) if holds_reference(t) => {
+                Some(t) if holds_reference(t, enums) => {
                     why = Some(format!(
                         "the call returns `{}`, which could hold the view",
                         t

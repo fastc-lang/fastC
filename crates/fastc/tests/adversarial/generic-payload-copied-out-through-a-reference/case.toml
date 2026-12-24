@@ -1,0 +1,9 @@
+attack = "Bind a payload of type `T` through a reference inside a generic function and return it, then call it with `T = Str`: the caller and the enum would both own the string (the borrowed-memory rule only looked at payloads that own by their declared type)."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#292", "#217"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["copies values of its type argument `T`"]

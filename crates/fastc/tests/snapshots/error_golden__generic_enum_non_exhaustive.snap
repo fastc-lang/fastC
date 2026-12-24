@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "non-exhaustive match on `Either`: no arm for `Either_Right(_)`", span: 177..184, src: "// RFC 0011 (1.6): a match on a generic enum instance is exhaustive too.\nenum Either[L, R] {\n    Left(L),\n    Right(R),\n}\n\nfn left_or(e: Either[i32, bool], d: i32) -> i32 {\n    match e {\n        Either_Left(n) => {\n            return n;\n        }\n    }\n    return d;\n}\n\nfn main() -> i32 {\n    return left_or(Either_Right(true), 0);\n}\n", hint: Some("add the arm: `Either_Right(_) => { ... }`"), file: None }

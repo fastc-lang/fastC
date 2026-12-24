@@ -1,0 +1,130 @@
+//! Generic enums (since 1.6, RFC 0011): `enum Maybe[T] { ... }` is
+//! monomorphized like a generic struct, one tagged union per
+//! instantiation (`Maybe[i32]` and `Maybe[Str]` are two C types). A
+//! constructor takes its type arguments from the context
+//! (`let m: Maybe[i64] = Maybe_Just(5);`) or from its values, like a
+//! generic function's call; a unit variant (`Maybe_Nothing`) needs the
+//! context. `use jobs::Outcome;` brings `Outcome`'s variants along.
+
+enum Maybe[T] {
+    Nothing,
+    Just(T),
+}
+
+enum Either[L, R] {
+    Left(L),
+    Right(R),
+}
+
+// Recursion goes through a `Vec` (a pointer), with the enum's own
+// parameters: `Tree[T]` inside `Tree[T]`.
+enum Tree[T] {
+    Leaf(T),
+    Branch(Vec[Tree[T]]),
+}
+
+mod jobs {
+    pub enum Outcome[T] {
+        Done(T),
+        Failed(i32),
+    }
+
+    pub fn run(n: i32) -> Outcome[i32] {
+        if (n < 0) {
+            return Outcome_Failed(n);
+        }
+        return Outcome_Done(n * 2);
+    }
+}
+
+// Importing the enum imports `Outcome_Done` and `Outcome_Failed` too.
+use jobs::{Outcome};
+
+fn or_else[T](m: Maybe[T], fallback: T) -> T {
+    match m {
+        Maybe_Just(x) => {
+            return x;
+        }
+        Maybe_Nothing => {
+            return fallback;
+        }
+    }
+}
+
+// The tag of a generic enum's value is modelled like any enum's, so this
+// is proven at V3.
+@verify(V3)
+@ensures(is(result, Maybe_Just))
+fn positive(x: i32) -> Maybe[i32] {
+    if (x > 0) {
+        return Maybe_Just(x);
+    }
+    return Maybe_Just(1);
+}
+
+fn side(e: Either[i32, bool]) -> i32 {
+    match e {
+        Either_Left(n) => {
+            return n;
+        }
+        Either_Right(b) => {
+            if (b) {
+                return 1;
+            }
+            return 0;
+        }
+    }
+}
+
+fn leaves(t: ref(Tree[i32])) -> i32 {
+    match t {
+        Tree_Leaf(_) => {
+            return 1;
+        }
+        Tree_Branch(_) => {
+            return 0;
+        }
+    }
+}
+
+fn main() -> i32 {
+    let total: i32 = 0;
+    let a: Maybe[i64] = Maybe_Just(5);
+    let b: Maybe[i64] = Maybe_Nothing;
+    total = total + cast(i32, or_else(a, cast(i64, 0)) + or_else(b, cast(i64, 1)));
+    if (is(positive(-3), Maybe_Just)) {
+        total = total + 1;
+    }
+    total = (total + side(Either_Left(10))) + side(Either_Right(true));
+    // An owning payload: `Maybe[Str]` owns its string, and matching the
+    // value moves it out, so it is released exactly once.
+    let name: Maybe[Str] = Maybe_Just(str::from_bytes(bytes("fastc")));
+    match name {
+        Maybe_Just(s) => {
+            total = total + cast(i32, str::byte_count(addr(s)));
+            str::dispose(addrm(s));
+        }
+        Maybe_Nothing => {}
+    }
+    let kids: Vec[Tree[i32]] = vec::new(Tree_Leaf(0));
+    vec::push(addrm(kids), Tree_Leaf(7));
+    let tree: Tree[i32] = Tree_Branch(kids);
+    total = total + leaves(addr(tree));
+    match tree {
+        Tree_Branch(v) => {
+            total = total + cast(i32, vec::len(addr(v)));
+            vec::release(addrm(v));
+        }
+        Tree_Leaf(_) => {}
+    }
+    match jobs::run(4) {
+        Outcome_Done(n) => {
+            total = total + n;
+        }
+        Outcome_Failed(_) => {}
+    }
+    if (is(jobs::run(-1), Outcome_Failed)) {
+        total = total + 1;
+    }
+    return total;
+}

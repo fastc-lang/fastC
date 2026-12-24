@@ -35,6 +35,10 @@ pub struct Resolver<'a> {
     /// prelude included. Used to suggest `use io::println;` when a
     /// bare `println` is undefined.
     module_members: Vec<(String, String)>,
+    /// The enum each variant in `module_members` belongs to, keyed by
+    /// `(module path, variant name)`: an undefined `E_V` suggests
+    /// `use m::E;`, which imports the variants too (since 1.6).
+    module_variant_enums: HashMap<(String, String), String>,
     /// Path of the module being declared or resolved (empty at the root).
     module_path: Vec<String>,
     /// Declaring the items of an `extern "C"` block, whose names are C's
@@ -67,6 +71,10 @@ pub struct Resolver<'a> {
     /// `(scope, name, from scope)` for every symbol a `use` copied into
     /// a scope, in import order.
     imports: Vec<(usize, String, usize)>,
+    /// The variant names (`E_V`) of every enum, keyed by a scope it is
+    /// visible in (where it is declared, or imported to) and its name
+    /// there: `use m::E;` brings them along (RFC 0011, since 1.6).
+    enum_variants: HashMap<(usize, String), Vec<String>>,
     /// Canonical path of every function declared without `pub` inside
     /// a module, with the path of that module. Such a function is
     /// visible only inside that module and the modules nested in it
@@ -169,8 +177,14 @@ fn collect_pure_fns(items: &[Item], out: &mut HashSet<String>) {
     }
 }
 
-/// Collect `(module path, name)` for functions and enum variants inside a `mod`.
-fn collect_module_members(items: &[Item], path: Option<&str>, out: &mut Vec<(String, String)>) {
+/// Collect `(module path, name)` for functions and enum variants inside a `mod`,
+/// and the enum of each variant.
+fn collect_module_members(
+    items: &[Item],
+    path: Option<&str>,
+    out: &mut Vec<(String, String)>,
+    variant_enums: &mut HashMap<(String, String), String>,
+) {
     for item in items {
         match item {
             Item::Mod(m) => {
@@ -179,13 +193,15 @@ fn collect_module_members(items: &[Item], path: Option<&str>, out: &mut Vec<(Str
                     None => m.name.clone(),
                 };
                 if let Some(body) = &m.body {
-                    collect_module_members(body, Some(&nested), out);
+                    collect_module_members(body, Some(&nested), out, variant_enums);
                 }
             }
             Item::Enum(e) => {
                 if let Some(p) = path {
                     for v in &e.variants {
-                        out.push((p.to_string(), format!("{}_{}", e.name, v.name)));
+                        let variant = format!("{}_{}", e.name, v.name);
+                        variant_enums.insert((p.to_string(), variant.clone()), e.name.clone());
+                        out.push((p.to_string(), variant));
                     }
                 }
             }
@@ -210,6 +226,7 @@ impl<'a> Resolver<'a> {
             hoisted: 0,
             pure_fns: HashSet::new(),
             module_members: Vec::new(),
+            module_variant_enums: HashMap::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
             private_externs: HashMap::new(),
@@ -219,12 +236,18 @@ impl<'a> Resolver<'a> {
             ambiguous: HashMap::new(),
             qualifications: Qualifications::default(),
             imports: Vec::new(),
+            enum_variants: HashMap::new(),
         }
     }
 
     /// Resolve names in a file
     pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
-        collect_module_members(&file.items, None, &mut self.module_members);
+        collect_module_members(
+            &file.items,
+            None,
+            &mut self.module_members,
+            &mut self.module_variant_enums,
+        );
         collect_pure_fns(&file.items, &mut self.pure_fns);
 
         // First pass: collect all top-level declarations
@@ -524,6 +547,14 @@ impl<'a> Resolver<'a> {
             self.record_canonical(&enum_decl.name);
         }
 
+        self.enum_variants.insert(
+            (self.symbols.current_scope(), enum_decl.name.clone()),
+            enum_decl
+                .variants
+                .iter()
+                .map(|v| format!("{}_{}", enum_decl.name, v.name))
+                .collect(),
+        );
         // Declare each variant as a constant (e.g., Color_Red, Color_Green)
         for variant in &enum_decl.variants {
             let variant_name = format!("{}_{}", enum_decl.name, variant.name);
@@ -780,7 +811,11 @@ impl<'a> Resolver<'a> {
                     {
                         return;
                     }
+                    let is_enum = imported.kind == SymbolKind::Enum;
                     self.import_explicit(imported, target_scope);
+                    if is_enum {
+                        self.import_variants(name, target_scope);
+                    }
                 } else {
                     self.missing_member(use_decl, target_scope, name);
                 }
@@ -794,7 +829,11 @@ impl<'a> Resolver<'a> {
                         {
                             continue;
                         }
+                        let is_enum = imported.kind == SymbolKind::Enum;
                         self.import_explicit(imported, target_scope);
+                        if is_enum {
+                            self.import_variants(name, target_scope);
+                        }
                     } else {
                         self.missing_member(use_decl, target_scope, name);
                     }
@@ -813,6 +852,15 @@ impl<'a> Resolver<'a> {
                         .is_some_and(|c| self.is_private_here(target_scope, &sym.name, c))
                     {
                         continue;
+                    }
+                    if sym.kind == SymbolKind::Enum
+                        && let Some(vs) = self
+                            .enum_variants
+                            .get(&(target_scope, sym.name.clone()))
+                            .cloned()
+                    {
+                        self.enum_variants
+                            .insert((self.symbols.current_scope(), sym.name.clone()), vs);
                     }
                     self.import_glob(sym, target_scope);
                 }
@@ -842,6 +890,36 @@ impl<'a> Resolver<'a> {
             Some(c) => self.canonical.insert(key, c),
             None => self.canonical.remove(&key),
         };
+    }
+
+    /// `use m::E;` of an enum brings its variants `E_V` along (RFC 0011,
+    /// since 1.6, #292), as a glob would: an item declared here, or an
+    /// explicit import, under a variant's name takes precedence, and a
+    /// variant that is already imported (`use m::{E, E_V};`, the 1.5
+    /// spelling) is not imported twice.
+    fn import_variants(&mut self, enum_name: &str, from_scope: usize) {
+        let Some(variants) = self
+            .enum_variants
+            .get(&(from_scope, enum_name.to_string()))
+            .cloned()
+        else {
+            return;
+        };
+        let here = self.symbols.current_scope();
+        for v in &variants {
+            let Some(sym) = self.symbols.lookup_in_scope(from_scope, v).cloned() else {
+                continue;
+            };
+            if self.symbols.lookup_in_scope(here, v).is_some()
+                && self.canonical_of(here, v).is_some()
+                && self.canonical_of(here, v) == self.canonical_of(from_scope, v)
+            {
+                continue;
+            }
+            self.import_glob(sym, from_scope);
+        }
+        self.enum_variants
+            .insert((here, enum_name.to_string()), variants);
     }
 
     /// `use m::*;`: define one glob-imported symbol in the current scope.
@@ -876,11 +954,24 @@ impl<'a> Resolver<'a> {
             Item::Struct(struct_decl) => self.resolve_struct(struct_decl),
             // Payload types (RFC 0011) name other types.
             Item::Enum(enum_decl) => {
+                // A generic enum's payloads may name its type parameters.
+                self.symbols.enter_scope();
+                for tp in &enum_decl.generics {
+                    let _ = self.symbols.define(Symbol {
+                        name: tp.name.clone(),
+                        kind: SymbolKind::TypeParam {
+                            bounds: tp.bounds.clone(),
+                        },
+                        ty: TypeExpr::Named(tp.name.clone()),
+                        span: tp.span.clone(),
+                    });
+                }
                 for v in &enum_decl.variants {
                     for ty in v.fields.iter().flatten() {
                         self.resolve_type(ty);
                     }
                 }
+                self.symbols.exit_scope();
             }
             Item::Const(const_decl) => self.resolve_const(const_decl),
             Item::Opaque(_) => {} // Opaque types don't reference other names
@@ -2130,6 +2221,16 @@ impl<'a> Resolver<'a> {
             .filter(|(_, f)| f == name)
             .map(|(m, f)| format!("{}::{}", m, f))
             .collect();
+        // A variant: importing its enum imports it (since 1.6, #292).
+        let variant_of = self
+            .module_members
+            .iter()
+            .filter(|(_, f)| f == name)
+            .find_map(|(m, f)| {
+                self.module_variant_enums
+                    .get(&(m.clone(), f.clone()))
+                    .map(|e| (m.clone(), e.clone()))
+            });
         let hint = if name == "NULL" {
             Some("write `null(raw(T))` for a null pointer to T, or `null(rawm(T))` for a mutable pointer".to_string())
         } else if let Some((module, item)) = name.rsplit_once("::") {
@@ -2176,6 +2277,21 @@ impl<'a> Resolver<'a> {
                  e.g. `null(rawm(FILE))`"
                     .to_string(),
             )
+        } else if let Some((module, enum_name)) = &variant_of {
+            let path = format!("{module}::{name}");
+            let mut h = format!(
+                "'{name}' is a variant of `{module}::{enum_name}`: import the enum with \
+                 `use {module}::{enum_name};` (it brings the variants), or write `{path}`"
+            );
+            let others: Vec<&str> = in_modules
+                .iter()
+                .filter(|m| **m != path)
+                .map(String::as_str)
+                .collect();
+            if !others.is_empty() {
+                h.push_str(&format!(" (also found: {})", others.join(", ")));
+            }
+            Some(h)
         } else if let Some(first) = in_modules.first() {
             let mut h = format!(
                 "'{}' is defined in a module: add `use {};` at the top of the file, \

@@ -306,6 +306,38 @@ fn test_error_missing_struct_field() {
 // RFC 0011 (sum types and `match`, since 1.6).
 
 #[test]
+fn test_error_generic_enum_type_args() {
+    test_error_snapshot(
+        "generic_enum_type_args",
+        include_str!("errors/generic_enum_type_args.fc"),
+    );
+}
+
+#[test]
+fn test_error_generic_enum_unit_needs_context() {
+    test_error_snapshot(
+        "generic_enum_unit_needs_context",
+        include_str!("errors/generic_enum_unit_needs_context.fc"),
+    );
+}
+
+#[test]
+fn test_error_generic_enum_recursion_without_end() {
+    test_error_snapshot(
+        "generic_enum_recursion_without_end",
+        include_str!("errors/generic_enum_recursion_without_end.fc"),
+    );
+}
+
+#[test]
+fn test_error_generic_enum_non_exhaustive() {
+    test_error_snapshot(
+        "generic_enum_non_exhaustive",
+        include_str!("errors/generic_enum_non_exhaustive.fc"),
+    );
+}
+
+#[test]
 fn test_error_match_non_exhaustive() {
     test_error_snapshot(
         "match_non_exhaustive",
@@ -729,7 +761,13 @@ fn actionable_first_run_errors() {
     for (name, source) in [
         (
             "variant_import",
-            "mod inventory { enum Event { Added(i32), Empty, } } use inventory::Event; fn f() -> Event { return Event_Added(4); }",
+            "mod inventory { enum Event { Added(i32), Empty, } } fn f() { discard(Event_Added(4)); }",
+        ),
+        // `use inventory::Event;` imports the variants (since 1.6), so
+        // did-you-mean finds them.
+        (
+            "variant_typo",
+            "mod inventory { enum Event { Added(i32), Empty, } } use inventory::Event; fn f() { discard(Event_Addd(4)); }",
         ),
         (
             "shadow_module",

@@ -1,0 +1,9 @@
+attack = "Claim a generic enum value passed through is one of its first two variants, hoping the instantiation (`Light[i64]`) is modelled with fewer tags than the enum has."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#292", "#243"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "pass", clause = "ensures", status = "disproved" }]

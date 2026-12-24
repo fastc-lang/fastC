@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "undefined name 'Event_Addd'", span: 91..101, src: "mod inventory { enum Event { Added(i32), Empty, } } use inventory::Event; fn f() { discard(Event_Addd(4)); }", hint: Some("did you mean 'Event_Added'?"), file: None }

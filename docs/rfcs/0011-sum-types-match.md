@@ -2,7 +2,7 @@
 
 - Author(s): fastC maintainers
 - Discussion: [#243](https://github.com/fastc-lang/fastC/issues/243), [#172](https://github.com/fastc-lang/fastC/issues/172) (payload variants), [#233](https://github.com/fastc-lang/fastC/issues/233) (self-hosting)
-- Status: draft (implemented for 1.6 on the `feat/sum-types-match` branch for review)
+- Status: draft (implemented for 1.6 on the `feat/sum-types-match` branch for review). Amended for 1.6 with generic enums and variants imported with their enum ([#292](https://github.com/fastc-lang/fastC/issues/292) items 5 and 6, implemented on `feat/generic-enums`); see [Generic enums](#generic-enums) and [Variants come with their enum](#variants-come-with-their-enum).
 
 ## Summary
 
@@ -74,7 +74,7 @@ Type error: enum `Expr` contains itself by value (`Expr_Add` holds a `Expr`), so
 help: keep the nodes in an arena (`Vec[Expr]`) and refer to them by index (`usize`), or hold a `Vec[Expr]`
 ```
 
-Enums are not generic in 1.6 (as before). `@repr(...)` on an enum with payloads is an error: its layout is not a C integer.
+An enum may take type parameters (since the 1.6 amendment, see [Generic enums](#generic-enums)). `@repr(...)` on an enum with payloads is an error: its layout is not a C integer.
 
 ### Construction
 
@@ -204,6 +204,39 @@ Expr Expr_Empty(void) { return ((Expr){ .tag = fc_tag_Expr_Empty }); }
 
 Only `match` reads a union member, and only after testing the tag, so no C code reads a member other than the last one written. `unsafe` code that forges a value (a raw-pointer write) can break this, as it can break any invariant.
 
+### Generic enums
+
+```
+enum_decl ::= "enum" IDENT [ type_params ] "{" [ variant { "," variant } [ "," ] ] "}"
+```
+
+An enum may take type parameters, as a struct does: `enum Maybe[T] { Nothing, Just(T) }`, `enum Either[L, R] { Left(L), Right(R) }`. A type names it with one argument per parameter (`Maybe[i32]`); `Maybe` alone or `Maybe[i32, u8]` is an error, and so is `Shape[i32]` for an enum without parameters.
+
+**Declarations.** Each parameter appears in some payload (an unused one is an error: an instantiation would then be told apart by nothing a value holds, and a unit variant's arguments would be a pure phantom). A parameter has no bound: an enum has no code that could call a trait method, so the bound goes on the functions that need it. An enum in an `extern` block is a C enum and is never generic. The finite-size rule holds through instantiations: `enum Bad[T] { B(Bad[T]) }` contains itself, and so does `enum E { A(G[E]) }` when `G[T]` stores a `T`. Recursion through a pointer type is regular: wherever a generic enum and the generic types it names form a cycle (`enum Tree[T] { Leaf(T), Kids(Vec[Tree[T]]) }`), each reference on the cycle passes type parameters unchanged. `Tree[opt(T)]` inside `Tree[T]` would need `Tree[opt(opt(T))]`, and so on, and is an error: `` `Tree` refers to `Tree[opt(T)]` inside its own definition with new type arguments, so `Tree` would need infinitely many instantiations``. This keeps the set of instantiations of a program finite, so monomorphization ends and so does every analysis that walks payload types.
+
+**Construction.** Variants keep their spelling, `Maybe_Just(x)` and `Maybe_Nothing`; there is no explicit `Maybe_Just[i32](x)`. A constructor's type arguments come from the type the context expects when it names this enum (a `let` with a type, an assignment's target, a return type, a parameter, a field, a payload, an array element), else from its values, by the rules of a generic function's call: each argument is unified with its payload type, and a literal waits for the others and keeps its own type when only it decides (`let m = Maybe_Just(5);` is a `Maybe[i32]`). A unit variant holds no value, so it needs the context:
+
+```
+Type error: can't infer the type argument `T` of `Maybe` for `Maybe_Nothing`
+help: `Maybe_Nothing` holds no value to infer it from; give it a type from its context: `let v: Maybe[...] = Maybe_Nothing;`, a parameter or a return type
+```
+
+A parameter no value fixes (`Either_Left(2)` leaves `R` open) is the same error. A type argument can't be an array or `void`, as for a generic function.
+
+**Inspection.** `match`, `if let` and `is` take an instance (or a reference to one); its variants are the enum's, with payload types substituted, so a binder of `Maybe_Just(x)` on a `Maybe[i64]` is an `i64`. Exhaustiveness and every diagnostic above are unchanged. Instances are distinct types: a `Maybe[i32]` is not a `Maybe[i64]`.
+
+**C.** Monomorphization (with generic functions and structs) emits one tagged union per instantiation the program uses, named by the mangling generic structs use: `Maybe[i32]` is `Maybe_i32`, its tag enum `fc_tag_Maybe_i32`, its constructors `Maybe_i32_Just` and `Maybe_i32_Nothing`; `m::Maybe[Vec[u8]]` is `m__Maybe_Vec_u8`. Inside a generic function the instance is chosen per specialization. Instantiations are emitted in name order (to a fixpoint, since one may name another: `Tree[i32]` holds a `Vec[Tree[i32]]`), and lowering orders the type definitions by dependency. The generic declaration itself emits nothing.
+
+The 2.1 draft on engine data types ([#330](https://github.com/fastc-lang/fastC/issues/330)) keeps these spellings and adds named-field variants, nested patterns, reference binders, `match` expressions, handles for recursion and `opt` / `res` as library enums; none of that is part of this amendment.
+
+### Variants come with their enum
+
+`use m::E;`, or a list naming `E` (`use m::{Item, E};`), also imports every variant `E_V` of the enum, so a program that imports the enum writes its variants as the module that declares it does (`E_V(4)`, the pattern `E_V(n)`, `is(e, E_V)`). Before, the variants needed listing one by one (`use m::{E, E_V, E_W};`), and `use m::{E}; E_V(4)` was `undefined name 'E_V'`. The rule is the same for a generic enum.
+
+The variants come in with a glob import's precedence: an item declared in the importing scope, or an explicit import, under a variant's name takes precedence, and two globs that bring different items under one name make it ambiguous where used. Importing a variant that is already imported is not an error, so the 1.5 spelling `use m::{E, E_V};` keeps compiling (in either order). A module that imports the enum passes its variants on (`mod shop { pub use m::E; }` then `use shop::E;`). Without any `use`, `m::E_V(4)` names the variant by path, as before. `E::V` stays rejected (see *Alternatives*).
+
+This is additive: a name that was undefined is now defined, and a program that defined its own item under a variant's name keeps it.
+
 ## Verification and soundness
 
 Soundness rests on three facts:
@@ -220,12 +253,16 @@ Arms are scopes, in VIR and in the C (lowering restores its table of local types
 
 Dropping payloads from the model is sound for the same reason as in RFC 0001: it removes facts, never adds them. Anything VIR refuses keeps its runtime check.
 
+**Generic enums.** Every pass after monomorphization (VIR, lowering, the allocation, stack and termination analyses, the proof cache) sees each instantiation as an ordinary enum with payloads, so the tag model, the counting of variants for the last tag and every check above hold per instantiation. The type checker's expression types, which VIR reads, are renamed to the instances' names after monomorphization, so a value of `Maybe[i32]` is modelled by its tag like a value of any enum; an instance that holds a `rawm` pointer in a payload is marked so, as a non-generic one is (RFC 0017). A specialization of a generic function is not modelled from the checker's types (as before), so a match in one branches on an unknown choice.
+
+The passes before monomorphization (ownership, escape and no-alias analysis, untrusted data, slice views) read an instance's payloads at its type arguments, never by the parameter's bare name: `Maybe[Str]` is owning, `Maybe[ref(i32)]` holds a reference, `Maybe[mref(i32)]` can write, and a function's result of type `Carry[i32]` can hold a slice view when a payload of `Carry` is a slice. Inside a generic function a payload of type `T` is as opaque as any `T`: binding it through a reference copies a `T`, which is recorded like any copy of a `T` out of borrowed memory, so a call with an owning `T` is an error (#217). Each walker keys the types it has seen by name and arguments; regular recursion makes that set finite.
+
 ## Fit with DIRECTION.md
 
 - **Soundness over completeness.** Exhaustive by construction; no reference bindings until there is a rule that keeps a payload from changing variant under a reference; payloads unmodelled rather than approximated.
 - **Readable signatures.** A function that returns `Tok` and promises `@ensures(!is(result, Tok_Error))` says what it returns at its declaration.
 - **Machine-readable first.** Each error names the missing or extra arm, and the non-exhaustive hint is the code to paste.
-- **Not a large language.** One statement, one predicate, and two pattern forms. No nested patterns, guards, or-patterns, match expressions, or generic enums. Each of those can come later, by RFC, if code needs it; self-hosting a front end did not (see the probe in `examples/selfhost-probe/`).
+- **Not a large language.** One statement, one predicate, and two pattern forms. No nested patterns, guards, or-patterns or match expressions. Each of those can come later, by RFC, if code needs it; self-hosting a front end did not (see the probe in `examples/selfhost-probe/`). Generic enums (the 1.6 amendment) reuse generic structs' type parameters and monomorphization, and add no syntax inside bodies.
 - **Portability.** Plain C11: an enum, a struct with an anonymous union of named structs, and compound literals, which GCC, Clang and MSVC (`/std:c11`) all accept.
 
 ## Compatibility
@@ -264,11 +301,11 @@ Implemented on `feat/sum-types-match`:
 - **A self-hosting probe** (`examples/selfhost-probe/lexer.fc`, about 370 lines): a fastC lexer in fastC. `tests/selfhost_probe.rs` builds it and checks that its token stream (kind and byte span of every token) is identical to the compiler's Rust lexer on the whole prelude (about 7,500 lines), on the probe itself and on six examples, plus a file with every token shape. It matched on the first run. Writing it found one compiler bug (a `const` slice emitted C that ISO C and MSVC reject; fixed here).
 - **Tests**: golden diagnostics (non-exhaustive match, wrong arity, move out of a reference, an `opt` match without `none`, recursion by value, a payload variant used as a value), runtime programs under sanitizers, verifier verdicts, every repository program through gcc and clang with `-Wpedantic -Werror` (and MSVC in CI), `fastc fmt` round trips, the ownership and escape generators extended with enums that hold a `Vec` and references (150 programs each: 59 and 87 accepted, none touches freed or dead memory), eight adversarial cases (180 to 187), and a deterministic mutation test that the compiler doesn't panic.
 
-Gaps the probe and the interpreter hit on the way to a self-hosted front end (#233), none of them about sum types themselves: no implicit `mref(T)` to `ref(T)` (passing a mutable reference on to a reader needs `addr(deref(p))`); no character literals; no table or array literals and no sub-slices (the probe scans a space-separated `bytes("...")` table); `///` doc comments are rejected on enum variants and struct fields; a trailing comma in a parameter list is a parse error, and `fastc fmt` has no line width; variants are not imported with their enum (`use m::{Shape, Shape_Circle, ...}`); no generic enums; no reference into a `Vec` element or a payload, so trees of owning nodes are read by copying (interned names, index children) and released by popping; Power of 10's loop rule rejects `while (true)` parsing loops; recursion has no depth guarantee, so parsers carry a depth counter; and VIR models neither `Vec` contents nor `res` / enum payloads, which keeps parsers and evaluators at V2.
+Gaps the probe and the interpreter hit on the way to a self-hosted front end (#233), none of them about sum types themselves: no implicit `mref(T)` to `ref(T)` (passing a mutable reference on to a reader needs `addr(deref(p))`); no character literals; no table or array literals and no sub-slices (the probe scans a space-separated `bytes("...")` table); `///` doc comments are rejected on enum variants and struct fields; a trailing comma in a parameter list is a parse error, and `fastc fmt` has no line width; variants are not imported with their enum (`use m::{Shape, Shape_Circle, ...}`); no generic enums; no reference into a `Vec` element or a payload, so trees of owning nodes are read by copying (interned names, index children) and released by popping; Power of 10's loop rule rejects `while (true)` parsing loops; recursion has no depth guarantee, so parsers carry a depth counter; and VIR models neither `Vec` contents nor `res` / enum payloads, which keeps parsers and evaluators at V2. (Character literals, array literals, sub-slices, member doc comments and trailing commas landed with RFC 0022; variants imported with their enum and generic enums with this RFC's 1.6 amendment.)
 
 ## Unresolved questions
 
-- Generic enums (`enum Tree[T] { ... }`), now that generic structs exist.
+- Generic enums landed in the 1.6 amendment. An explicit instantiation of a constructor (`Maybe_Just[i32](x)`) is not proposed: the context gives the type everywhere a value can be written.
 - Reference bindings with a freeze rule, and a borrowing `vec::get_ref` (RFC 0008's open question), which together would let a tree of owning nodes be read in place.
 - Should VIR model integer payloads (`Tok_Num(n)` with `n` known after construction)? It needs a variable per payload slot and is a natural follow-up.
 - Or-patterns, if real code shows many identical arms.

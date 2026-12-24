@@ -1,0 +1,14 @@
+enum Maybe[T] {
+    Nothing,
+    Just(T),
+}
+
+fn f(a: Maybe[mref(i32)], b: ref(i32)) -> i32 {
+    return deref(b);
+}
+
+fn main() -> i32 {
+    let x = 1;
+    let m: Maybe[mref(i32)] = Maybe_Just(addrm(x));
+    return f(m, addr(x));
+}

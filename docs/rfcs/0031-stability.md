@@ -34,7 +34,10 @@ bounded quantifiers of RFC 0012. Some other 1.6 work is on separate branches.
 
 - Complete the payload enum production. Specify construction, contextual
   statement `match`, `=>`, arm blocks, binders, wildcard and trailing commas
-  (RFC 0011). Record exhaustiveness as a static rule.
+  (RFC 0011). Record exhaustiveness as a static rule. Include type
+  parameters on `enum` (RFC 0011's 1.6 amendment) and record its static
+  rules: parameters used and unbounded, regular recursion, and variants
+  imported with their enum.
 - Add predicate items, tail calls, untrusted types, `@validator` and the
   constant initializer `embed("name")` (RFCs 0023 through 0026).
 - Reconcile the broad binary expression production with the actual chain

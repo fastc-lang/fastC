@@ -1,0 +1,18 @@
+// RFC 0011 (1.6): a match on a generic enum instance is exhaustive too.
+enum Either[L, R] {
+    Left(L),
+    Right(R),
+}
+
+fn left_or(e: Either[i32, bool], d: i32) -> i32 {
+    match e {
+        Either_Left(n) => {
+            return n;
+        }
+    }
+    return d;
+}
+
+fn main() -> i32 {
+    return left_or(Either_Right(true), 0);
+}

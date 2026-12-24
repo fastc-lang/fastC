@@ -993,6 +993,7 @@ impl Formatter {
         self.write_pub(decl.span.start);
         self.write("enum ");
         self.write(&decl.name);
+        self.format_generics(&decl.generics);
         self.write(" {");
         self.newline();
 

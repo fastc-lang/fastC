@@ -727,7 +727,14 @@ pub fn render_member(items: &[Item], content: &str, w: &WordAt) -> Option<String
             if w.word == format!("{}_{}", e.name, v.name)
                 || (w.word == v.name && (v.span.start..v.span.end).contains(&w.offset))
             {
-                let mut s = format!("```fastc\nenum {} {{ {}", e.name, v.name);
+                // A generic enum shows its parameters (`enum Opt2[T] { Some2(T) }`).
+                let params = if e.generics.is_empty() {
+                    String::new()
+                } else {
+                    let names: Vec<&str> = e.generics.iter().map(|p| p.name.as_str()).collect();
+                    format!("[{}]", names.join(", "))
+                };
+                let mut s = format!("```fastc\nenum {}{} {{ {}", e.name, params, v.name);
                 if let Some(fields) = &v.fields {
                     let tys: Vec<String> = fields.iter().map(fastc::fmt::type_to_source).collect();
                     let _ = write!(s, "({})", tys.join(", "));
@@ -815,6 +822,19 @@ mod tests {
         let file2 = parse(src2, "t.fc").unwrap();
         let w = word_at(src2, Position::new(6, 11)).unwrap();
         assert!(render_member(&file2.items, src2, &w).is_none());
+    }
+
+    /// RFC 0011 (1.6): a generic enum's variant shows the parameters its
+    /// payload names.
+    #[test]
+    fn hover_on_a_generic_enum_variant_shows_its_type_parameters() {
+        let src = "enum Opt2[T] {\n    None2,\n    Some2(T),\n}\n\nfn f() -> Opt2[i32] {\n    return Opt2_Some2(1);\n}\n";
+        let file = parse(src, "t.fc").expect("parses");
+        let line = 6;
+        let col = src.lines().nth(line).unwrap().find("Opt2_Some2").unwrap() as u32;
+        let w = word_at(src, Position::new(line as u32, col + 2)).unwrap();
+        let text = render_member(&file.items, src, &w).expect("a variant hover");
+        assert!(text.contains("enum Opt2[T] { Some2(T) }"), "{}", text);
     }
 
     #[test]

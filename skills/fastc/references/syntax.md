@@ -233,9 +233,9 @@ fn main() -> i32 {
 <!-- guide:enums -->
 ## Sum types and `match` (since 1.6)
 
-`use inventory::Event;` imports the enum type alone. Construct a variant with
-`inventory::Event_Added(4)`, or import it explicitly with
-`use inventory::{Event, Event_Added};` and write `Event_Added(4)`.
+`use inventory::Event;` imports the enum and its variants (since 1.6): write
+`Event_Added(4)`. Without importing the enum, name the variant by its path,
+`inventory::Event_Added(4)`.
 
 ```fastc
 enum Tok {
@@ -298,6 +298,11 @@ fn main() -> i32 {
   with data have no `==` and no `switch`.
 - Recursive data (trees, ASTs): keep nodes in a `Vec[Node]` and use `usize`
   indices for children; `Add(Expr, Expr)` is rejected (no finite size).
+- Generic enums: `enum Maybe[T] { Nothing, Just(T), }`, used as `Maybe[i32]`.
+  `Maybe_Just(5)` takes `T` from the expected type or from its value;
+  `Maybe_Nothing` needs a typed context (`let m: Maybe[i32] = Maybe_Nothing;`).
+  Every parameter must appear in a payload; recursion is `Vec[Tree[T]]`
+  inside `Tree[T]`, with the same parameters.
 
 | Write | Not |
 |---|---|
@@ -307,6 +312,8 @@ fn main() -> i32 {
 | `if let E_V(x, y) = e { } else { }` | `if let E_V(x, y) = e { } else if ...` |
 | `is(e, E_V)` | `e == E_V` (no `==` on enums with data) |
 | `Vec[Node]` + `usize` child indices | `enum Expr { Add(Expr, Expr) }` (infinite size) |
+| `enum Maybe[T] { Just(T), Nothing, }` | `enum Maybe<T>`, `Maybe::Just` |
+| `let m: Maybe[i32] = Maybe_Nothing;` | `let m = Maybe_Nothing;` (no `T` to infer) |
 <!-- /guide -->
 
 ## Capability-gated stdlib

@@ -923,6 +923,7 @@ impl Prep<'_> {
             self.type_params = match item {
                 Item::Fn(f) => f.generics.iter().map(|g| g.name.clone()).collect(),
                 Item::Struct(s) => s.generics.iter().map(|g| g.name.clone()).collect(),
+                Item::Enum(e) => e.generics.iter().map(|g| g.name.clone()).collect(),
                 Item::Impl(b) => b
                     .methods
                     .iter()

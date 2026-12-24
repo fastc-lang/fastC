@@ -801,6 +801,7 @@ fn mutated_programs_never_panic() {
         "examples/sum_types.fc",
         "examples/expr_interpreter.fc",
         "examples/selfhost-probe/lexer.fc",
+        "examples/generic_enums.fc",
     ]
     .iter()
     .map(|p| std::fs::read_to_string(root.join(p)).unwrap())
@@ -825,6 +826,12 @@ fn mutated_programs_never_panic() {
         "err(e)",
         "enum E { A(E), }",
         ";",
+        "[T]",
+        "[i32, u8]",
+        "Maybe_Just(",
+        "Maybe_Nothing",
+        "enum G[T] { A(G[opt(T)]), }",
+        "Tree[Tree[T]]",
     ];
     let mut rng = Rng(0x5eed_5eed_1234_5678);
     let n = std::env::var("FASTC_SUMTYPES_MUTANTS")
@@ -888,4 +895,461 @@ fn a_constant_cannot_hold_an_enum_with_payloads() {
         "enum C { A, B, }\nconst T: arr(C, 2) = [C_A, C_B];\n\
          fn main() -> i32 { if (at(T, 1) == C_B) { return 0; } return 1; }\n",
     );
+}
+
+// --- Generic enums and variants imported with their enum (RFC 0011, 1.6,
+// #292 items 5 and 6).
+
+const MAYBE: &str = "enum Maybe[T] { Nothing, Just(T), }\n";
+
+/// Type arguments come from the context, else from the values, like a
+/// generic function's call; every form that reads an enum reads an
+/// instance.
+#[test]
+fn generic_enums_infer_their_type_arguments() {
+    accepted(
+        "contexts",
+        &format!(
+            "{MAYBE}enum Either[L, R] {{ Left(L), Right(R), }}\n\
+             fn give() -> Maybe[i64] {{ return Maybe_Just(5); }}\n\
+             fn none_here() -> Maybe[u8] {{ return Maybe_Nothing; }}\n\
+             fn take(m: Maybe[i64]) -> i64 {{ match m {{ Maybe_Just(x) => {{ return x; }} \
+             Maybe_Nothing => {{ return 0; }} }} }}\n\
+             fn or_else[T](m: Maybe[T], d: T) -> T {{ if let Maybe_Just(x) = m {{ return x; }} \
+             return d; }}\n\
+             fn main() -> i32 {{\n\
+                 let a = Maybe_Just(true);\n\
+                 let b: Maybe[i64] = Maybe_Nothing;\n\
+                 let c: Either[i32, bool] = Either_Right(false);\n\
+                 let d: Maybe[Maybe[i32]] = Maybe_Just(Maybe_Nothing);\n\
+                 let e = take(Maybe_Just(7));\n\
+                 if (is(a, Maybe_Just) && is(c, Either_Right) && is(d, Maybe_Just)) {{ \
+                 return cast(i32, or_else(b, e) + take(give())) - 12; }}\n\
+                 discard(none_here());\n\
+                 return 0;\n\
+             }}\n"
+        ),
+    );
+}
+
+/// A unit variant passed where an `untrusted(Maybe[u8])` is expected
+/// takes its type from it, as for any parameter.
+#[test]
+fn generic_enum_values_passed_as_untrusted() {
+    accepted(
+        "untrusted_parameter",
+        &format!(
+            "{MAYBE}fn f(m: untrusted(Maybe[u8])) -> i32 {{ discard(m); return 0; }}\n\
+             fn main() -> i32 {{ return f(Maybe_Nothing) + f(Maybe_Just(cast(u8, 1))); }}\n"
+        ),
+    );
+}
+
+#[test]
+fn generic_enum_diagnostics() {
+    let main = "fn main() -> i32 { return 0; }\n";
+    rejected(
+        "no_args",
+        &format!("{MAYBE}fn f(m: Maybe) -> i32 {{ return 0; }}\n{main}"),
+        "enum `Maybe` takes 1 type argument, but `Maybe` gives 0",
+    );
+    rejected(
+        "too_many_args",
+        &format!("{MAYBE}fn f(m: Maybe[i32, u8]) -> i32 {{ return 0; }}\n{main}"),
+        "but `Maybe[i32, u8]` gives",
+    );
+    rejected(
+        "args_on_plain",
+        &format!("{SHAPE}fn f(s: Shape[i32]) -> i32 {{ return 0; }}\n{main}"),
+        "enum `Shape` is not generic",
+    );
+    rejected(
+        "unit_without_context",
+        &format!("{MAYBE}fn main() -> i32 {{ let m = Maybe_Nothing; return 0; }}\n"),
+        "can't infer the type argument `T` of `Maybe`",
+    );
+    rejected(
+        "param_no_value_fixes",
+        "enum Either[L, R] { Left(L), Right(R), }\n\
+         fn main() -> i32 { let e = Either_Left(1); return 0; }\n",
+        "can't infer the type argument `R` of `Either`",
+    );
+    rejected(
+        "payload_mismatch",
+        &format!("{MAYBE}fn main() -> i32 {{ let m: Maybe[i32] = Maybe_Just(true); return 0; }}\n"),
+        "expected `i32`, got `bool`",
+    );
+    rejected(
+        "other_instance",
+        &format!(
+            "{MAYBE}fn f(m: Maybe[i64]) -> i32 {{ return 0; }}\n\
+             fn main() -> i32 {{ let m: Maybe[i32] = Maybe_Just(1); return f(m); }}\n"
+        ),
+        "expected `Maybe[i64]`, got `Maybe[i32]`",
+    );
+    rejected(
+        "unused_parameter",
+        &format!("enum P[T] {{ A, B(i32), }}\n{main}"),
+        "is not used by any variant",
+    );
+    rejected(
+        "bounded_parameter",
+        &format!("enum P[T: Ord] {{ A(T), }}\n{main}"),
+        "can't have a bound",
+    );
+    rejected(
+        "non_exhaustive",
+        &format!(
+            "{MAYBE}fn f(m: Maybe[i32]) -> i32 {{ match m {{ Maybe_Just(x) => {{ return x; }} }} \
+             return 0; }}\n{main}"
+        ),
+        "no arm for `Maybe_Nothing`",
+    );
+    rejected(
+        "itself_by_value",
+        &format!("enum Bad[T] {{ A(T), B(Bad[T]), }}\n{main}"),
+        "enum `Bad` contains itself by value",
+    );
+    rejected(
+        "through_an_instance",
+        &format!("enum G[T] {{ X(T), }}\nenum E {{ A(G[E]), B, }}\n{main}"),
+        "(`E_A` holds a `G[E]`)",
+    );
+    rejected(
+        "expanding_recursion",
+        &format!("enum X[T] {{ A(T), B(Vec[X[opt(T)]]), }}\n{main}"),
+        "infinitely many instantiations",
+    );
+    rejected(
+        "expanding_through_a_struct",
+        &format!(
+            "enum X[T] {{ A(T), B(raw(S[T])), }}\nstruct S[T] {{ x: raw(X[opt(T)]), }}\n{main}"
+        ),
+        "infinitely many instantiations",
+    );
+    rejected(
+        "extern",
+        &format!("extern \"C\" {{ enum G[T] {{ A, B, }} }}\n{main}"),
+        "can't be generic",
+    );
+    rejected(
+        "array_argument",
+        &format!(
+            "{MAYBE}fn f(a: arr(i32, 2)) -> i32 {{ let m = Maybe_Just(a); return 0; }}\n{main}"
+        ),
+        "an array can't be a type argument",
+    );
+    rejected(
+        "compare",
+        &format!(
+            "{MAYBE}fn main() -> i32 {{ let a: Maybe[i32] = Maybe_Nothing; \
+             let b: Maybe[i32] = Maybe_Nothing; if (a == b) {{ return 1; }} return 0; }}\n"
+        ),
+        "can't be compared with `==`",
+    );
+    rejected(
+        "constant",
+        &format!("{MAYBE}const C: Maybe[i32] = 0;\n{main}"),
+        "a constant can't hold `Maybe[i32]`",
+    );
+    // Each instance has its own C name.
+    rejected(
+        "instance_named_like_a_struct",
+        "enum A[T] { X(T), }\nstruct A_i32 { v: i32, }\n\
+         fn main() -> i32 { let a: A[i32] = A_X(1); discard(a); return 0; }\n",
+        "is named `A_i32` in C",
+    );
+    rejected(
+        "two_instances_one_name",
+        "enum A[T] { X(T), }\nenum A_B[T] { X(T), }\nstruct c { v: i32, }\n\
+         struct B_c { w: u8, }\n\
+         fn main() -> i32 { let a: A[B_c] = A_X(B_c { w: 1 }); \
+         let b: A_B[c] = A_B_X(c { v: 2 }); discard(a); discard(b); return 0; }\n",
+        "are both named `A_B_c` in C",
+    );
+    // A regular recursion through a pointer is fine.
+    accepted(
+        "regular_recursion",
+        &format!("enum Tree[T] {{ Leaf(T), Kids(Vec[Tree[T]]), }}\n{main}"),
+    );
+}
+
+/// The analyses read an instance's payloads at its type arguments: an
+/// owning `T` makes the instance owning, a reference `T` makes it hold a
+/// reference, an `mref` `T` makes it write, and a generic function that
+/// binds a `T` payload through a reference copies its `T`.
+#[test]
+fn analyses_see_generic_payloads() {
+    let main = "fn main() -> i32 { return 0; }\n";
+    rejected(
+        "owning_instance_copied",
+        &format!(
+            "{MAYBE}fn main() -> i32 {{ let a: Maybe[Str] = Maybe_Just(str::from_cstr(cstr(\"x\"))); \
+             let b: Maybe[Str] = a; let c: Maybe[Str] = a; return 0; }}\n"
+        ),
+        "after `a` was moved",
+    );
+    rejected(
+        "owning_instance_to_a_copying_generic",
+        &format!(
+            "{MAYBE}fn dup[T](x: T) -> T {{ let y: T = x; return x; }}\n\
+             fn main() -> i32 {{ let a: Maybe[Str] = Maybe_Just(str::from_cstr(cstr(\"x\"))); \
+             let b: Maybe[Str] = dup(a); return 0; }}\n"
+        ),
+        "copies values of its type argument `T`",
+    );
+    rejected(
+        "generic_binder_through_a_reference",
+        &format!(
+            "{MAYBE}fn peek[T](m: ref(Maybe[T]), d: T) -> T {{ match m {{ Maybe_Just(x) => {{ \
+             return x; }} Maybe_Nothing => {{ return d; }} }} }}\n\
+             fn main() -> i32 {{ let m: Maybe[Str] = Maybe_Just(str::from_cstr(cstr(\"x\"))); \
+             let s: Str = peek(addr(m), str::from_cstr(cstr(\"\"))); return 0; }}\n"
+        ),
+        "copies values of its type argument `T`",
+    );
+    accepted(
+        "generic_binder_of_a_copyable",
+        &format!(
+            "{MAYBE}fn peek[T](m: ref(Maybe[T]), d: T) -> T {{ match m {{ Maybe_Just(x) => {{ \
+             return x; }} Maybe_Nothing => {{ return d; }} }} }}\n\
+             fn main() -> i32 {{ let m: Maybe[i32] = Maybe_Just(1); return peek(addr(m), 0) - 1; }}\n"
+        ),
+    );
+    rejected(
+        "owning_payload_through_a_reference",
+        &format!(
+            "{MAYBE}fn f(m: ref(Maybe[Str])) -> i32 {{ match m {{ Maybe_Just(s) => {{ return 1; }} \
+             Maybe_Nothing => {{ return 0; }} }} }}\n{main}"
+        ),
+        "cannot move a `Str` value",
+    );
+    rejected(
+        "reference_escapes",
+        &format!(
+            "{MAYBE}fn f() -> Maybe[ref(i32)] {{ let x: i32 = 1; return Maybe_Just(addr(x)); }}\n{main}"
+        ),
+        "returns a reference to local `x`",
+    );
+    rejected(
+        "mref_aliased",
+        &format!(
+            "{MAYBE}fn f(a: Maybe[mref(i32)], b: ref(i32)) -> i32 {{ return deref(b); }}\n\
+             fn main() -> i32 {{ let x: i32 = 1; let m: Maybe[mref(i32)] = Maybe_Just(addrm(x)); \
+             return f(m, addr(x)); }}\n"
+        ),
+        "an `mref` is exclusive",
+    );
+    rejected(
+        "untrusted_payload",
+        &format!(
+            "{MAYBE}fn f(m: Maybe[untrusted(u8)]) -> i32 {{ match m {{ Maybe_Just(b) => {{ \
+             if (b > cast(u8, 3)) {{ return 1; }} return 0; }} Maybe_Nothing => {{ return 0; }} }} }}\n{main}"
+        ),
+        "used as an operand of `>`",
+    );
+    rejected(
+        "untrusted_instance_matched",
+        &format!(
+            "{MAYBE}fn f(m: untrusted(Maybe[u8])) -> i32 {{ match m {{ Maybe_Just(_) => {{ \
+             return 1; }} Maybe_Nothing => {{ return 0; }} }} }}\n{main}"
+        ),
+        "used as a `match` value",
+    );
+    // `[v; N]` copies `v`: not an enum value that owns memory, generic or
+    // not (before, any enum value was taken to own nothing).
+    rejected(
+        "repeat_owning_enum",
+        "enum N { Given(Str), Anon, }\n\
+         fn main() -> i32 { let s: Str = str::from_cstr(cstr(\"x\")); \
+         let xs: arr(N, 2) = [N_Given(s); 2]; discard(xs); return 0; }\n",
+        "`[v; N]` copies `v`",
+    );
+    rejected(
+        "repeat_owning_instance",
+        &format!(
+            "{MAYBE}fn main() -> i32 {{ let s: Str = str::from_cstr(cstr(\"x\")); \
+             let xs: arr(Maybe[Str], 2) = [Maybe_Just(s); 2]; discard(xs); return 0; }}\n"
+        ),
+        "`[v; N]` copies `v`",
+    );
+    accepted(
+        "repeat_copyable_instance",
+        &format!(
+            "{MAYBE}fn main() -> i32 {{ let xs: arr(Maybe[i32], 2) = [Maybe_Just(1); 2]; \
+             discard(xs); return 0; }}\n"
+        ),
+    );
+    rejected(
+        "view_rides_out_in_a_payload",
+        "enum Carry[T] { Value(T), View(slice(u8)), }\n\
+         fn keep(s: slice(u8)) -> Carry[i32] { return Carry_View(s); }\n\
+         fn main() -> i32 { let v: Vec[u8] = vec::new(cast(u8, 0)); \
+         let c: Carry[i32] = keep(vec::as_bytes(addrm(v))); vec::release(addrm(v)); \
+         discard(c); return 0; }\n",
+        "a slice view of a vector",
+    );
+}
+
+/// `use m::E;` and `use m::{E}` bring `E`'s variants along; the 1.5
+/// spelling that lists them still works, a glob still does, an item
+/// declared under a variant's name takes precedence, and a module that
+/// imports the enum passes its variants on.
+#[test]
+fn variants_come_with_their_enum() {
+    let module = "mod inventory {\n    pub enum Event { Added(i32), Removed, }\n    \
+                  pub struct Item { n: i32, }\n    pub enum Slot[T] { Full(T), Free, }\n}\n";
+    let body = "fn main() -> i32 {\n    let e: Event = Event_Added(4);\n    \
+                match e { Event_Added(n) => { return n - 4; } Event_Removed => { return 1; } }\n}\n";
+    for (name, uses) in [
+        ("braces", "use inventory::{Item, Event};"),
+        ("single", "use inventory::Event;"),
+        (
+            "listed_too",
+            "use inventory::{Event, Event_Added, Event_Removed};",
+        ),
+        ("listed_first", "use inventory::{Event_Added, Event};"),
+        ("glob", "use inventory::*;"),
+        (
+            "glob_and_single",
+            "use inventory::*;\nuse inventory::Event;",
+        ),
+    ] {
+        accepted(name, &format!("{module}{uses}\n{body}"));
+    }
+    accepted(
+        "generic",
+        &format!(
+            "{module}use inventory::{{Slot}};\n\
+             fn main() -> i32 {{ let s: Slot[u8] = Slot_Full(cast(u8, 1)); \
+             match s {{ Slot_Full(b) => {{ return cast(i32, b) - 1; }} Slot_Free => {{ return 1; }} }} }}\n"
+        ),
+    );
+    accepted(
+        "reexported",
+        &format!("{module}mod shop {{ pub use inventory::Event; }}\nuse shop::Event;\n{body}"),
+    );
+    // A local item under a variant's name wins, as over a glob.
+    accepted(
+        "local_wins",
+        &format!(
+            "{module}use inventory::Event;\nfn Event_Removed() -> i32 {{ return 0; }}\n\
+             fn main() -> i32 {{ let e: Event = Event_Added(1); discard(e); return Event_Removed(); }}\n"
+        ),
+    );
+    // Importing another item doesn't bring the enum's variants.
+    rejected(
+        "only_the_struct",
+        &format!("{module}use inventory::{{Item}};\n{body}"),
+        "Event",
+    );
+}
+
+#[test]
+fn generic_enum_programs_run_clean_under_sanitizers() {
+    let src = r#"
+enum Maybe[T] { Nothing, Just(T), }
+enum Tree[T] { Leaf(T), Many(Vec[Tree[T]]), }
+mod jobs {
+    pub enum Outcome[T] { Done(T), Failed(i32), }
+    pub fn run(n: i32) -> Outcome[Str] {
+        if (n < 0) { return Outcome_Failed(n); }
+        return Outcome_Done(str::from_i64(cast(i64, n)));
+    }
+}
+use jobs::Outcome;
+
+fn release(m: Maybe[Str]) -> i32 {
+    match m {
+        Maybe_Just(s) => { let n: i32 = cast(i32, str::byte_count(addr(s))); str::dispose(addrm(s)); return n; }
+        Maybe_Nothing => { return 0; }
+    }
+}
+
+fn first[T](v: ref(Vec[T]), d: T) -> Maybe[T] {
+    if (vec::len(v) > 0) { return Maybe_Just(vec::get(v, 0)); }
+    return Maybe_Nothing;
+}
+
+fn main() -> i32 {
+    let total: i32 = release(Maybe_Just(str::from_cstr(cstr("four")))) + release(Maybe_Nothing);
+    let kids: Vec[Tree[Str]] = vec::new(Tree_Leaf(str::from_cstr(cstr(""))));
+    vec::release_with(addrm(kids), drop_tree);
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 6);
+    match first(addr(v), 0) { Maybe_Just(x) => { total = total + x; } Maybe_Nothing => {} }
+    vec::release(addrm(v));
+    match jobs::run(12) {
+        Outcome_Done(s) => { total = total + cast(i32, str::byte_count(addr(s))); str::dispose(addrm(s)); }
+        Outcome_Failed(_) => {}
+    }
+    match jobs::run(-1) {
+        Outcome_Done(s) => { str::dispose(addrm(s)); }
+        Outcome_Failed(c) => { total = total - c; }
+    }
+    return total;
+}
+
+fn drop_tree(t: mref(Tree[Str])) -> void {
+    discard(t);
+}
+"#;
+    if let Some(code) = run_sanitized("generic_enums", src) {
+        // 4 + 0 + 6 + 2 + 1
+        assert_eq!(code, 13);
+    }
+}
+
+#[test]
+fn verifier_models_generic_enum_tags() {
+    if !have_z3() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = r#"
+enum Light[T] { Red(T), Amber, Green, }
+
+@ensures(is(result, Light_Amber))
+fn amber() -> Light[i64] { return Light_Amber; }
+
+@ensures(is(result, Light_Red))
+fn wrong() -> Light[u8] { return Light_Green; }
+
+@requires(is(l, Light_Red))
+@ensures(result == 1)
+fn red_only(l: Light[i32]) -> i32 {
+    match l {
+        Light_Red(_) => { return 1; }
+        Light_Amber => { return 2; }
+        Light_Green => { return 3; }
+    }
+}
+
+@ensures(is(result, Light_Red) || is(result, Light_Amber))
+fn passthrough(l: Light[i32]) -> Light[i32] { return l; }
+
+fn make[T](x: T) -> Light[T] { return Light_Red(x); }
+
+@ensures(result == 0)
+fn caller() -> i32 {
+    if (is(amber(), Light_Amber)) { return 0; }
+    return 1;
+}
+
+fn main() -> i32 { discard(make(1)); return 0; }
+"#;
+    let got = verdicts(src);
+    let status = |f: &str, clause: &str| {
+        got.iter()
+            .find(|(g, c, _)| g == f && c == clause)
+            .map(|(_, _, s)| s.clone())
+            .unwrap_or_else(|| panic!("no {clause} obligation for {f}: {got:?}"))
+    };
+    assert_eq!(status("amber", "ensures"), "proven");
+    assert_eq!(status("wrong", "ensures"), "disproved");
+    assert_eq!(status("red_only", "ensures"), "proven");
+    // Every instance has all of the enum's tags: the last one too.
+    assert_eq!(status("passthrough", "ensures"), "disproved");
+    // A callee's `@ensures` over an instance's tag is assumed at the call.
+    assert_eq!(status("caller", "ensures"), "proven");
 }

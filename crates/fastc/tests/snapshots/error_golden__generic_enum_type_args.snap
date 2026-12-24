@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "enum `Maybe` takes 1 type argument, but `Maybe` gives 0", span: 128..136, src: "// RFC 0011 (1.6): a generic enum is written with one type per parameter.\nenum Maybe[T] {\n    Nothing,\n    Just(T),\n}\n\nfn first(m: Maybe) -> i32 {\n    return 0;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("write `Maybe[T]` with a type for each parameter, e.g. `Maybe[i32]`"), file: None }

@@ -1,0 +1,9 @@
+attack = "Declare a generic enum that refers to itself with a larger type argument (`Nest[opt(T)]` inside `Nest[T]`), so monomorphization and every analysis that walks payload types never ends."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#292"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["would need infinitely many instantiations"]

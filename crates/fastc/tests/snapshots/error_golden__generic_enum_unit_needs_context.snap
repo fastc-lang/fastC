@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "can't infer the type argument `T` of `Maybe` for `Maybe_Nothing`", span: 215..228, src: "// RFC 0011 (1.6): a unit variant of a generic enum holds no value to infer\n// the type argument from, so its type comes from the context.\nenum Maybe[T] {\n    Nothing,\n    Just(T),\n}\n\nfn main() -> i32 {\n    let m = Maybe_Nothing;\n    return 0;\n}\n", hint: Some("`Maybe_Nothing` holds no value to infer it from; give it a type from its context: `let v: Maybe[...] = Maybe_Nothing;`, a parameter or a return type"), file: None }

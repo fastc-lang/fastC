@@ -397,6 +397,9 @@ pub struct Field {
 pub struct EnumDecl {
     pub repr: Option<Repr>,
     pub name: String,
+    /// Type parameters (`enum Tree[T] { ... }`, since 1.6, RFC 0011): each
+    /// instantiation is monomorphized like a generic struct.
+    pub generics: Vec<TypeParam>,
     pub variants: Vec<Variant>,
     pub span: Span,
     pub doc_comments: Vec<String>,

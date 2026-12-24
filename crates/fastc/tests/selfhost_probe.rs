@@ -91,6 +91,7 @@ fn fastc_lexer_in_fastc_matches_the_rust_lexer() {
         "examples/selfhost-probe/lexer.fc",
         "examples/expr_interpreter.fc",
         "examples/sum_types.fc",
+        "examples/generic_enums.fc",
         "examples/hello.fc",
         "examples/vec_demo.fc",
         "examples/res_example.fc",

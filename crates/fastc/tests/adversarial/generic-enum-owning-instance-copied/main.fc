@@ -1,0 +1,20 @@
+enum Maybe[T] {
+    Nothing,
+    Just(T),
+}
+
+fn release(m: Maybe[Str]) -> void {
+    match m {
+        Maybe_Just(s) => {
+            str::dispose(addrm(s));
+        }
+        Maybe_Nothing => {}
+    }
+}
+
+fn main() -> i32 {
+    let a: Maybe[Str] = Maybe_Just(str::from_cstr(cstr("ada")));
+    release(a);
+    release(a);
+    return 0;
+}

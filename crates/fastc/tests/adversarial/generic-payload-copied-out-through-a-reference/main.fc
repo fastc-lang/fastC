@@ -1,0 +1,28 @@
+enum Maybe[T] {
+    Nothing,
+    Just(T),
+}
+
+fn peek[T](m: ref(Maybe[T]), fallback: T) -> T {
+    match m {
+        Maybe_Just(x) => {
+            return x;
+        }
+        Maybe_Nothing => {
+            return fallback;
+        }
+    }
+}
+
+fn main() -> i32 {
+    let m: Maybe[Str] = Maybe_Just(str::from_cstr(cstr("ada")));
+    let copy: Str = peek(addr(m), str::from_cstr(cstr("")));
+    str::dispose(addrm(copy));
+    match m {
+        Maybe_Just(s) => {
+            str::dispose(addrm(s));
+        }
+        Maybe_Nothing => {}
+    }
+    return 0;
+}

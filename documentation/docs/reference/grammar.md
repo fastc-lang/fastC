@@ -171,7 +171,8 @@ repr_attr       ::= "@repr" "(" ( "C" | "i8" | "u8" | "i16" | "u16"
 struct_decl     ::= "struct" IDENT [ type_params ] "{" [ field { "," field } [ "," ] ] "}"
 field           ::= { DOC_COMMENT } IDENT ":" type          (* "///" since 1.6 *)
 
-enum_decl       ::= "enum" IDENT "{" [ variant { "," variant } [ "," ] ] "}"
+enum_decl       ::= "enum" IDENT [ type_params ] "{" [ variant { "," variant } [ "," ] ] "}"
+                                     (* type_params since 1.6 *)
 variant         ::= { DOC_COMMENT } IDENT [ "(" [ type { "," type } [ "," ] ] ")" ]
                                      (* payload and "///" since 1.6 *)
 
@@ -195,9 +196,19 @@ constants, and it is read-only (no assignment to its elements, no
 the value. Variant `V` of enum `E` is written `E_V` in expressions; a
 variant with a payload is built by calling it, `E_V(a, b)` (since 1.6,
 [RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md)).
-An enum can't contain itself by value, isn't generic, and only an enum
-without payloads takes `@repr`. See
+An enum can't contain itself by value, and only an enum without
+payloads takes `@repr`. See
 [Enums with data](../language/structs-enums.md#enums-with-data).
+
+Since 1.6 an enum may have type parameters (`enum Maybe[T] { Nothing,
+Just(T) }`), monomorphized per instantiation like a generic struct. Static
+rules: each parameter appears in some payload and has no bound; a type
+names the enum with one argument per parameter (`Maybe[i32]`); a payload
+refers back to the enum, or to a generic type that refers back to it, only
+with the enum's own parameters unchanged; an enum in an `extern` block is
+not generic. Variants keep their spelling (`Maybe_Just(x)`), and take
+their type arguments from the expected type or from their values. See
+[Generic enums](../language/structs-enums.md#generic-enums).
 
 ### Traits and impls
 
@@ -251,6 +262,11 @@ module_header   ::= header_line { header_line }
 header_line     ::= "//!" [ "@" header_key "=" header_value ] NEWLINE
 header_key      ::= "module" | "owns" | "arch" | "depends" | "threading" | "invariants"
 ```
+
+Since 1.6, importing an enum by name (`use m::E;` or a list naming `E`)
+also imports its variants `E_V`, with the precedence of a glob import: an
+item declared in the importing scope, or an explicit import, under a
+variant's name wins.
 
 A header value is a quoted or bare string; `owns` and `depends` are
 comma-separated lists, and `invariants` may repeat. A module with any `//!`

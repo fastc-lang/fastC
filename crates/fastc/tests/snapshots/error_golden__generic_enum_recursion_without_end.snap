@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "`Nest` refers to `Nest[opt(T)]` inside its own definition with new type arguments, so `Nest` would need infinitely many instantiations", span: 165..190, src: "// RFC 0011 (1.6): a generic enum refers to itself only with its own\n// parameters, or it would need infinitely many instantiations.\nenum Nest[T] {\n    Leaf(T),\n    Deeper(Vec[Nest[opt(T)]]),\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("on the way back to `Nest`, pass type parameters through unchanged (`Nest[T]`); keep other types in the payload instead"), file: None }

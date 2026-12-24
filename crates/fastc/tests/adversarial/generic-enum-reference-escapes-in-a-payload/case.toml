@@ -1,0 +1,9 @@
+attack = "Return a reference to a local wrapped in a generic enum instance (`Maybe[ref(i32)]`), then take it back out with `match`."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#292", "#207"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["returns a reference to local `x`"]

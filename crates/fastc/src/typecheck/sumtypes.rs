@@ -44,22 +44,74 @@ pub(crate) fn has_payload(decl: &EnumDecl) -> bool {
     decl.variants.iter().any(|v| v.fields.is_some())
 }
 
+/// `decl` instantiated at `args` (RFC 0011, generic enums): its type
+/// parameters replaced by the arguments in every payload type, and no
+/// type parameters left. A non-generic enum is returned as it is.
+pub(crate) fn instantiate(decl: &EnumDecl, args: &[TypeExpr]) -> EnumDecl {
+    let mut out = decl.clone();
+    if decl.generics.is_empty() {
+        return out;
+    }
+    let subst: HashMap<String, TypeExpr> = decl
+        .generics
+        .iter()
+        .zip(args)
+        .map(|(p, a)| (p.name.clone(), a.clone()))
+        .collect();
+    out.generics = Vec::new();
+    for v in &mut out.variants {
+        for t in v.fields.iter_mut().flatten() {
+            *t = super::substitute(t, &subst);
+        }
+    }
+    out
+}
+
+/// Every payload type of the enum `decl` at the type arguments `args`
+/// (none for a non-generic enum), in declaration order. The walkers that
+/// ask what an enum value holds (ownership, references, writable
+/// references) read payloads through this, so a generic enum's `T` is
+/// what the instantiation says, never the parameter's bare name.
+pub(crate) fn payload_types(decl: &EnumDecl, args: &[TypeExpr]) -> Vec<TypeExpr> {
+    let args = if crate::fault::active("enum-instance-payloads-unsubstituted") {
+        &[]
+    } else {
+        args
+    };
+    instantiate(decl, args)
+        .variants
+        .into_iter()
+        .flat_map(|v| v.fields.unwrap_or_default())
+        .collect()
+}
+
+/// The enum a type names, as `(name, type arguments)`: `E` or `E[A, B]`.
+pub(crate) fn enum_type_parts(ty: &TypeExpr) -> Option<(&str, &[TypeExpr])> {
+    match ty {
+        TypeExpr::Named(n) => Some((n.as_str(), &[])),
+        TypeExpr::NamedGeneric(n, args) => Some((n.as_str(), args.as_slice())),
+        _ => None,
+    }
+}
+
 /// The enum named by `ty`, through one `ref` / `mref`, with whether it was
-/// behind a reference.
+/// behind a reference. A generic enum is returned instantiated at the
+/// type's arguments ([`instantiate`]); one written with the wrong number
+/// of arguments (or none) is no enum value.
 pub(crate) fn enum_of<'a>(
     enums: &'a HashMap<String, EnumDecl>,
     ty: &TypeExpr,
-) -> Option<(&'a str, &'a EnumDecl, bool)> {
+) -> Option<(&'a str, EnumDecl, bool)> {
     let (inner, through_ref) = match ty {
         TypeExpr::Ref(t) | TypeExpr::Mref(t) => (t.as_ref(), true),
         t => (t, false),
     };
-    match inner {
-        TypeExpr::Named(n) => enums
-            .get_key_value(n)
-            .map(|(k, d)| (k.as_str(), d, through_ref)),
-        _ => None,
+    let (n, args) = enum_type_parts(inner)?;
+    let (k, d) = enums.get_key_value(n)?;
+    if d.generics.len() != args.len() {
+        return None;
     }
+    Some((k.as_str(), instantiate(d, args), through_ref))
 }
 
 /// The types an arm's binders get, by name (`_` binders skipped), for a
@@ -77,12 +129,12 @@ pub(crate) fn binder_types(
     else {
         return Some(Vec::new());
     };
-    let (enum_name, _, _) = enum_of(enums, scrutinee)?;
-    let (owner, _, variant) = find_variant(enums, name)?;
+    let (enum_name, decl, _) = enum_of(enums, scrutinee)?;
+    let (owner, idx, _) = find_variant(enums, name)?;
     if owner != enum_name {
         return None;
     }
-    let fields = variant.fields.as_ref()?;
+    let fields = decl.variants[idx].fields.as_ref()?;
     if fields.len() != binders.len() {
         return None;
     }
@@ -113,6 +165,9 @@ fn arm_text(written_enum: &str, v: &Variant) -> String {
 impl TypeChecker<'_> {
     /// Check an enum declaration (RFC 0011). `name` is its canonical name.
     pub(super) fn check_enum(&mut self, decl: &EnumDecl, name: &str, is_extern: bool) {
+        if !decl.generics.is_empty() {
+            self.check_enum_generics(decl, is_extern);
+        }
         if !has_payload(decl) {
             return;
         }
@@ -173,15 +228,283 @@ impl TypeChecker<'_> {
                             decl.name, decl.name, v.name, ty
                         ),
                         v.span.clone(),
-                        format!(
-                            "keep the nodes in an arena (`Vec[{}]`) and refer to them by index \
-                             (`usize`), or hold a `Vec[{}]`",
-                            decl.name, decl.name
-                        ),
+                        {
+                            let written = if decl.generics.is_empty() {
+                                decl.name.clone()
+                            } else {
+                                format!(
+                                    "{}[{}]",
+                                    decl.name,
+                                    decl.generics
+                                        .iter()
+                                        .map(|p| p.name.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                )
+                            };
+                            format!(
+                                "keep the nodes in an arena (`Vec[{}]`) and refer to them by \
+                                 index (`usize`), or hold a `Vec[{}]`",
+                                written, written
+                            )
+                        },
                     );
                 }
             }
         }
+    }
+
+    /// The type parameters of a generic enum (RFC 0011, since 1.6): no
+    /// bounds (an enum has no body that could use them), and each one
+    /// used by some payload, so every instantiation is told apart by its
+    /// payloads and a value's type arguments are never only a phantom.
+    fn check_enum_generics(&mut self, decl: &EnumDecl, is_extern: bool) {
+        if is_extern {
+            self.error_with_hint(
+                format!("enum `{}` in an `extern` block can't be generic", decl.name),
+                decl.span.clone(),
+                "an enum in an `extern` block is a C enum: its variants are plain names",
+            );
+            return;
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        for tp in &decl.generics {
+            if !seen.insert(tp.name.as_str()) {
+                self.error(
+                    format!(
+                        "type parameter `{}` of enum `{}` is declared twice",
+                        tp.name, decl.name
+                    ),
+                    tp.span.clone(),
+                );
+            }
+            if !tp.bounds.is_empty() {
+                self.error_with_hint(
+                    format!(
+                        "type parameter `{}` of enum `{}` can't have a bound",
+                        tp.name, decl.name
+                    ),
+                    tp.span.clone(),
+                    format!(
+                        "an enum has no code that could call a trait method; write `{}` \
+                         and put the bound on the functions that need it",
+                        tp.name
+                    ),
+                );
+            }
+            let names = [&tp.name];
+            let used = decl
+                .variants
+                .iter()
+                .flat_map(|v| v.fields.iter().flatten())
+                .any(|t| super::mentions_any(t, &names));
+            if !used {
+                self.error_with_hint(
+                    format!(
+                        "type parameter `{}` of enum `{}` is not used by any variant",
+                        tp.name, decl.name
+                    ),
+                    tp.span.clone(),
+                    format!(
+                        "give a variant a payload that holds a `{}` (`Some({})`), or remove \
+                         the parameter",
+                        tp.name, tp.name
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Generic enums recurse regularly (RFC 0011, since 1.6): where a
+    /// generic enum and the generic types it refers to form a cycle
+    /// (`enum Tree[T] { Leaf(T), Kids(Vec[Tree[T]]) }`), each reference
+    /// inside the cycle passes type parameters unchanged. `Tree[opt(T)]`
+    /// inside `Tree[T]` would need `Tree[opt(opt(T))]`, and so on: no
+    /// finite set of instantiations, so monomorphization (and every
+    /// analysis that walks payload types) would not end.
+    pub(super) fn check_generic_recursion(&mut self) {
+        // Every generic struct or enum, with the generic types its
+        // fields or payloads name (at any depth) and the arguments given.
+        fn mentions(ty: &TypeExpr, out: &mut Vec<(String, Vec<TypeExpr>)>) {
+            match ty {
+                TypeExpr::NamedGeneric(n, args) => {
+                    out.push((n.clone(), args.clone()));
+                    for a in args {
+                        mentions(a, out);
+                    }
+                }
+                TypeExpr::Ref(t)
+                | TypeExpr::Mref(t)
+                | TypeExpr::Raw(t)
+                | TypeExpr::Rawm(t)
+                | TypeExpr::Own(t)
+                | TypeExpr::Slice(t)
+                | TypeExpr::Opt(t)
+                | TypeExpr::Untrusted(t)
+                | TypeExpr::Arr(t, _) => mentions(t, out),
+                TypeExpr::Res(a, b) => {
+                    mentions(a, out);
+                    mentions(b, out);
+                }
+                TypeExpr::Fn { params, ret, .. } => {
+                    for p in params {
+                        mentions(p, out);
+                    }
+                    mentions(ret, out);
+                }
+                TypeExpr::Named(_) | TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => {}
+            }
+        }
+        // name -> (type parameters, mentions with the span to report).
+        type Node = (Vec<String>, Vec<(String, Vec<TypeExpr>, Span)>);
+        let mut graph: HashMap<String, Node> = HashMap::new();
+        for (n, d) in &self.enum_decls {
+            if d.generics.is_empty() {
+                continue;
+            }
+            let mut ms = Vec::new();
+            for v in &d.variants {
+                let mut found = Vec::new();
+                for t in v.fields.iter().flatten() {
+                    mentions(t, &mut found);
+                }
+                ms.extend(found.into_iter().map(|(g, a)| (g, a, v.span.clone())));
+            }
+            let params = d.generics.iter().map(|p| p.name.clone()).collect();
+            graph.insert(n.clone(), (params, ms));
+        }
+        if graph.is_empty() {
+            return;
+        }
+        for (n, d) in &self.struct_decls {
+            if d.generics.is_empty() {
+                continue;
+            }
+            let mut ms = Vec::new();
+            for f in &d.fields {
+                let mut found = Vec::new();
+                mentions(&f.ty, &mut found);
+                ms.extend(found.into_iter().map(|(g, a)| (g, a, f.span.clone())));
+            }
+            let params = d.generics.iter().map(|p| p.name.clone()).collect();
+            graph.insert(n.clone(), (params, ms));
+        }
+        let reach = |from: &str| -> HashSet<String> {
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut stack = vec![from.to_string()];
+            while let Some(x) = stack.pop() {
+                if let Some((_, ms)) = graph.get(&x) {
+                    for (g, _, _) in ms {
+                        if graph.contains_key(g) && seen.insert(g.clone()) {
+                            stack.push(g.clone());
+                        }
+                    }
+                }
+            }
+            seen
+        };
+        let reaches: HashMap<String, HashSet<String>> =
+            graph.keys().map(|k| (k.clone(), reach(k))).collect();
+        let mut enums: Vec<&String> = graph
+            .keys()
+            .filter(|k| self.enum_decls.contains_key(*k))
+            .collect();
+        enums.sort();
+        let mut reported: HashSet<String> = HashSet::new();
+        let mut errors: Vec<(String, Span, String)> = Vec::new();
+        for e in enums {
+            if !reaches[e].contains(e) {
+                continue; // not recursive
+            }
+            // The types on a cycle through `e`.
+            let mut cycle: Vec<&String> = reaches[e]
+                .iter()
+                .filter(|x| reaches[*x].contains(e))
+                .collect();
+            cycle.sort();
+            for x in cycle {
+                let (params, ms) = &graph[x];
+                for (g, args, span) in ms {
+                    if !reaches[g].contains(e) && g != e {
+                        continue;
+                    }
+                    let regular = args
+                        .iter()
+                        .all(|a| matches!(a, TypeExpr::Named(p) if params.contains(p)));
+                    let shown = TypeExpr::NamedGeneric(g.clone(), args.clone()).to_string();
+                    if !regular && reported.insert(format!("{}:{}", x, shown)) {
+                        let short = |n: &str| n.rsplit("::").next().unwrap_or(n).to_string();
+                        errors.push((
+                            format!(
+                                "`{}` refers to `{}` inside its own definition with new type \
+                                 arguments, so `{}` would need infinitely many instantiations",
+                                short(x),
+                                shown.replace("__", "::"),
+                                short(e)
+                            ),
+                            span.clone(),
+                            format!(
+                                "on the way back to `{}`, pass type parameters through unchanged \
+                                 (`{}[{}]`); keep other types in the payload instead",
+                                short(e),
+                                short(g),
+                                graph[g].0.join(", ")
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        for (m, span, h) in errors {
+            self.error_with_hint(m, span, h);
+        }
+    }
+
+    /// A generic enum written with the wrong number of type arguments
+    /// (`Opt2` or `Opt2[i32, i32]` for `enum Opt2[T]`), or a plain enum
+    /// given some: reported at `span`.
+    pub(super) fn check_enum_type_args(&mut self, ty: &TypeExpr, span: &Span) {
+        let Some((n, args)) = enum_type_parts(ty) else {
+            return;
+        };
+        let Some(decl) = self.enum_decls.get(n) else {
+            return;
+        };
+        let (want, got) = (decl.generics.len(), args.len());
+        if want == got {
+            return;
+        }
+        let written = n.rsplit("::").next().unwrap_or(n).to_string();
+        if want == 0 {
+            self.error_with_hint(
+                format!(
+                    "enum `{}` is not generic, but `{}` gives it type arguments",
+                    written, ty
+                ),
+                span.clone(),
+                format!("write `{}`", written),
+            );
+            return;
+        }
+        let params: Vec<String> = decl.generics.iter().map(|p| p.name.clone()).collect();
+        self.error_with_hint(
+            format!(
+                "enum `{}` takes {} type argument{}, but `{}` gives {}",
+                written,
+                want,
+                if want == 1 { "" } else { "s" },
+                ty,
+                got
+            ),
+            span.clone(),
+            format!(
+                "write `{}[{}]` with a type for each parameter, e.g. `{}[{}]`",
+                written,
+                params.join(", "),
+                written,
+                vec!["i32"; want].join(", ")
+            ),
+        );
     }
 
     /// Does a value of type `ty` hold a `target` by value (directly, or
@@ -216,6 +539,21 @@ impl TypeChecker<'_> {
                 false
             }
             TypeExpr::NamedGeneric(n, args) => {
+                if n == target {
+                    return true;
+                }
+                // A generic enum holds what its payloads hold at these
+                // arguments: `G[E]` holds an `E` when `G` stores a `T`.
+                if let Some(e) = self.enum_decls.get(n) {
+                    let key = format!("{}{:?}", n, args);
+                    if !seen.insert(key) {
+                        return false;
+                    }
+                    let payloads = payload_types(e, args);
+                    return payloads
+                        .iter()
+                        .any(|p| self.contains_by_value(p, target, seen));
+                }
                 let Some(s) = self.struct_decls.get(n) else {
                     return false;
                 };
@@ -251,6 +589,32 @@ impl TypeChecker<'_> {
     /// variant.
     pub(super) fn check_variant_value(&mut self, name: &str, span: &Span) -> Option<TypeExpr> {
         let (enum_name, _, v) = self.variant(name)?;
+        let generic = !self.enum_decls[&enum_name].generics.is_empty();
+        if generic && v.fields.is_none() {
+            let written = self.as_written(name, span).to_string();
+            let decl = &self.enum_decls[&enum_name];
+            let params: Vec<String> = decl.generics.iter().map(|p| p.name.clone()).collect();
+            let shown = format!("{}[{}]", decl.name, vec!["..."; params.len()].join(", "));
+            self.error_with_hint(
+                format!(
+                    "can't infer the type argument{} `{}` of `{}` for `{}`",
+                    if params.len() == 1 { "" } else { "s" },
+                    params.join("`, `"),
+                    decl.name,
+                    written
+                ),
+                span.clone(),
+                format!(
+                    "`{}` holds no value to infer {} from; give it a type from its context: \
+                     `let v: {} = {};`, a parameter or a return type",
+                    written,
+                    if params.len() == 1 { "it" } else { "them" },
+                    shown,
+                    written
+                ),
+            );
+            return Some(TypeExpr::Void);
+        }
         if let Some(fields) = &v.fields {
             let written = self.as_written(name, span).to_string();
             self.error_with_hint(
@@ -266,8 +630,48 @@ impl TypeChecker<'_> {
                     if fields.len() == 1 { "" } else { "s" }
                 ),
             );
+            if generic {
+                return Some(TypeExpr::Void);
+            }
         }
         Some(TypeExpr::Named(enum_name))
+    }
+
+    /// The enum and variant `name` names, when it is a variant of a
+    /// generic enum and the name is not shadowed (a constant symbol).
+    pub(super) fn generic_variant(&self, name: &str) -> Option<(String, usize, Variant)> {
+        let sym = if name.contains("::") {
+            self.lookup_path(name)
+        } else {
+            self.symbols.lookup(name).cloned()
+        };
+        if sym.is_none_or(|s| s.kind != SymbolKind::Constant) {
+            return None;
+        }
+        let found = self.variant(name)?;
+        (!self.enum_decls[&found.0].generics.is_empty()).then_some(found)
+    }
+
+    /// A unit variant of a generic enum where the context expects
+    /// `expected` (`let v: Opt2[i32] = Opt2_None2;`): a value of that type,
+    /// when it names the variant's enum with its arguments.
+    pub(super) fn check_generic_unit_variant(
+        &mut self,
+        name: &str,
+        span: &Span,
+        expected: &TypeExpr,
+    ) -> Option<TypeExpr> {
+        let (enum_name, _, v) = self.generic_variant(name)?;
+        match expected {
+            TypeExpr::NamedGeneric(n, args)
+                if *n == enum_name
+                    && v.fields.is_none()
+                    && args.len() == self.enum_decls[&enum_name].generics.len() =>
+            {
+                Some(expected.clone())
+            }
+            _ => self.check_variant_value(name, span),
+        }
     }
 
     /// A call whose callee is variant `name`: a constructor (RFC 0011).
@@ -278,9 +682,15 @@ impl TypeChecker<'_> {
         callee: &Expr,
         args: &[Expr],
         span: &Span,
+        expected: Option<&TypeExpr>,
     ) -> Option<TypeExpr> {
         let (enum_name, _, v) = self.variant(name)?;
         let written = self.as_written(name, &callee.span()).to_string();
+        if !self.enum_decls[&enum_name].generics.is_empty() {
+            return Some(self.check_generic_constructor(
+                &enum_name, &v, &written, callee, args, span, expected,
+            ));
+        }
         let ret = TypeExpr::Named(enum_name);
         let Some(fields) = &v.fields else {
             self.error_with_hint(
@@ -333,6 +743,159 @@ impl TypeChecker<'_> {
             }
         }
         Some(ret)
+    }
+
+    /// `E_V(a, ...)` for a variant of a generic enum (RFC 0011, since 1.6).
+    /// The type arguments come from the context when it expects this
+    /// enum (`let o: Opt2[i64] = Opt2_Some2(5);`), else from the
+    /// arguments, like a generic function's: a literal waits for the other
+    /// arguments, and keeps its own type when only it decides. A unit
+    /// variant, or a parameter no argument fixes, needs the context.
+    #[allow(clippy::too_many_arguments)]
+    fn check_generic_constructor(
+        &mut self,
+        enum_name: &str,
+        v: &Variant,
+        written: &str,
+        callee: &Expr,
+        args: &[Expr],
+        span: &Span,
+        expected: Option<&TypeExpr>,
+    ) -> TypeExpr {
+        let decl = self.enum_decls[enum_name].clone();
+        let params: Vec<String> = decl.generics.iter().map(|p| p.name.clone()).collect();
+        let mut subst: HashMap<String, TypeExpr> = HashMap::new();
+        if let Some(TypeExpr::NamedGeneric(n, eargs)) = expected
+            && n == enum_name
+            && eargs.len() == params.len()
+        {
+            for (p, a) in params.iter().zip(eargs) {
+                subst.insert(p.clone(), a.clone());
+            }
+        }
+        let Some(fields) = &v.fields else {
+            self.error_with_hint(
+                format!("variant `{}` carries no data", written),
+                span.clone(),
+                format!("write `{}` without parentheses", written),
+            );
+            for a in args {
+                self.infer_expr(a);
+            }
+            return TypeExpr::Void;
+        };
+        if args.len() != fields.len() {
+            self.error_with_hint(
+                format!(
+                    "variant `{}` takes {} value{}, got {}",
+                    written,
+                    fields.len(),
+                    if fields.len() == 1 { "" } else { "s" },
+                    args.len()
+                ),
+                span.clone(),
+                format!(
+                    "`{}` holds ({})",
+                    written,
+                    fields
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
+            for a in args {
+                self.infer_expr(a);
+            }
+            return TypeExpr::Void;
+        }
+        // Each argument is typed once: by its payload type when the
+        // context already fixed it, else by itself (a literal after the
+        // others, which may fix its parameter).
+        let late: Vec<bool> = args
+            .iter()
+            .map(|a| !self.in_contract && super::shorthand::literal_only(a))
+            .collect();
+        let mut arg_tys: Vec<Option<TypeExpr>> = vec![None; args.len()];
+        for (i, (arg, formal)) in args.iter().zip(fields).enumerate() {
+            if late[i] {
+                continue;
+            }
+            let target = super::substitute(formal, &subst);
+            let unbound: Vec<&String> = params.iter().filter(|p| !subst.contains_key(*p)).collect();
+            let ty = if super::shorthand::mentions(&target, &unbound) {
+                self.infer_expr(arg)
+            } else {
+                self.infer_expected(arg, &target)
+            };
+            super::unify_generic(formal, &ty, &params, &mut subst);
+            arg_tys[i] = Some(ty);
+        }
+        for (i, (arg, formal)) in args.iter().zip(fields).enumerate() {
+            if !late[i] {
+                continue;
+            }
+            let ty = self.infer_generic_arg(arg, formal, &params, &subst);
+            super::unify_generic(formal, &ty, &params, &mut subst);
+            arg_tys[i] = Some(ty);
+        }
+        let unbound: Vec<String> = params
+            .iter()
+            .filter(|p| !subst.contains_key(*p))
+            .cloned()
+            .collect();
+        if !unbound.is_empty() {
+            self.error_with_hint(
+                format!(
+                    "can't infer the type argument{} `{}` of `{}` for this `{}(...)`",
+                    if unbound.len() == 1 { "" } else { "s" },
+                    unbound.join("`, `"),
+                    decl.name,
+                    written
+                ),
+                span.clone(),
+                format!(
+                    "give it a type from its context: `let v: {}[{}] = {}(...);`",
+                    decl.name,
+                    vec!["..."; params.len()].join(", "),
+                    written
+                ),
+            );
+            return TypeExpr::Void;
+        }
+        let type_args: Vec<TypeExpr> = params.iter().map(|p| subst[p].clone()).collect();
+        for (p, a) in params.iter().zip(&type_args) {
+            if matches!(a, TypeExpr::Arr(..)) {
+                self.reject_array_payload(&format!("a type argument ({p} = {a})"), span);
+            }
+            if matches!(a, TypeExpr::Void) {
+                self.error(
+                    format!("type argument `{p}` of `{}` can't be `void`", decl.name),
+                    span.clone(),
+                );
+            }
+        }
+        let payload: Vec<TypeExpr> = fields
+            .iter()
+            .map(|t| super::substitute(t, &subst))
+            .collect();
+        for ((arg, want), got) in args.iter().zip(&payload).zip(&arg_tys) {
+            if let Some(got) = got
+                && !self.types_compatible(want, got)
+            {
+                self.error_type_mismatch(want, got, &arg.span());
+            }
+        }
+        let ret = TypeExpr::NamedGeneric(enum_name.to_string(), type_args);
+        self.record_type(
+            callee,
+            &TypeExpr::Fn {
+                is_unsafe: false,
+                params: payload,
+                ret: Box::new(ret.clone()),
+            },
+        );
+        ret
     }
 
     /// `is(e, E_V)`: a `bool`.
@@ -447,7 +1010,9 @@ impl TypeChecker<'_> {
                 PatternKind::Variant { name, binders: bs } => {
                     let written = name.rsplit("::").next().unwrap_or(name).to_string();
                     match self.variant(name) {
-                        Some((owner, idx, v)) if owner == enum_name => {
+                        Some((owner, idx, _)) if owner == enum_name => {
+                            // The variant at the scrutinee's type arguments.
+                            let v = decl.variants[idx].clone();
                             if covered[idx] && !if_let {
                                 self.error_with_hint(
                                     format!("variant `{}` is matched twice", written),
@@ -631,6 +1196,7 @@ impl TypeChecker<'_> {
     /// `switch` on an enum with payloads, or `==` between such values:
     /// an error pointing at `match` / `is`.
     pub(super) fn is_data_enum(&self, ty: &TypeExpr) -> bool {
-        matches!(ty, TypeExpr::Named(n) if self.enum_decls.get(n).is_some_and(has_payload))
+        matches!(ty, TypeExpr::Named(n) | TypeExpr::NamedGeneric(n, _)
+            if self.enum_decls.get(n).is_some_and(has_payload))
     }
 }

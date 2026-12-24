@@ -19,6 +19,7 @@ This directory contains example programs demonstrating FastC features and patter
 | Example | What it shows |
 |---|---|
 | [`sum_types.fc`](sum_types.fc) | Enum variants with payloads (structs, enums, `opt` / `res`, slices, an owning `Str`, a `Vec` of the enum itself), exhaustive `match`, `if let E_V(x) = e`, `is(e, E_V)`, matching through a reference, and releasing owning payloads by matching a value. |
+| [`generic_enums.fc`](generic_enums.fc) | Generic enums (`enum Maybe[T]`, `enum Either[L, R]`), monomorphized per instantiation; constructors typed by their context or their values; a recursive `Tree[T]` through a `Vec`; an owning `Maybe[Str]`; a generic function over `Maybe[T]`; a V3-proven `@ensures(is(result, Maybe_Just))`; and `use jobs::{Outcome};` importing the enum's variants with it. |
 | [`expr_interpreter.fc`](expr_interpreter.fc) | A lexer, a recursive-descent parser into an arena (`Vec[Node]` with index children) and an evaluator for a small expression language with `let`; tokens, nodes, operators and errors are sum types. Its arithmetic helpers, including a `match` over operators, are proven at V3. |
 | [`selfhost-probe/lexer.fc`](selfhost-probe/lexer.fc) | A fastC lexer written in fastC (#233). `crates/fastc/tests/selfhost_probe.rs` checks that its token stream matches the compiler's Rust lexer on the prelude and several examples. |
 
