@@ -1,0 +1,20 @@
+{
+  "id": "h1_varint",
+  "base": "h1_varint",
+  "set": "a",
+  "functions": {
+    "fastc": [
+      "decode_varints"
+    ],
+    "c": [
+      "decode_varints"
+    ],
+    "rust": [
+      "decode_varints"
+    ],
+    "dafny": [
+      "DecodeVarints"
+    ]
+  },
+  "kani_bound": "every input of up to 11 bytes"
+}

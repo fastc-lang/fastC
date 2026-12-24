@@ -593,6 +593,14 @@ jobs:
       - name: Hard agent task tests
         run: python3 -I benchmarks/agent-tasks-hard/test_run.py
 
+      # Offline: the equal-guarantee benchmark. Cheat, contract-edit and
+      # escape-hatch detectors, verifier-output parsers, the maintenance
+      # tasks' oracles, and every reference solution passing the hidden tests
+      # (start files failing) per installed toolchain. The verifiers
+      # themselves (Frama-C, Kani, Dafny) are not installed here.
+      - name: Equal-guarantee benchmark tests
+        run: python3 -I benchmarks/equal-guarantee/test_run.py
+
   playground-frontend:
     name: Playground frontend
     runs-on: ubuntu-latest

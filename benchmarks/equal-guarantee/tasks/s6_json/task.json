@@ -1,0 +1,20 @@
+{
+  "id": "s6_json",
+  "base": "s6_json",
+  "set": "a2",
+  "functions": {
+    "fastc": [
+      "json_valid"
+    ],
+    "c": [
+      "json_valid"
+    ],
+    "rust": [
+      "json_valid"
+    ],
+    "dafny": [
+      "JsonValid"
+    ]
+  },
+  "kani_bound": "every input of up to 8 bytes"
+}

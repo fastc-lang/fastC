@@ -102,6 +102,18 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
     ),
     (
+        "benchmarks/equal-guarantee/tasks/m1_alloc_limit/fastc/driver.fc",
+        "hidden-test driver fragment: appended to an agent's solution and to benchmarks/agent-tasks-hard/drivers/common.fc, never compiled alone",
+    ),
+    (
+        "benchmarks/equal-guarantee/tasks/m2_floor_midpoint/fastc/driver.fc",
+        "hidden-test driver fragment: appended to an agent's solution and to benchmarks/agent-tasks-hard/drivers/common.fc, never compiled alone",
+    ),
+    (
+        "benchmarks/equal-guarantee/tasks/m3_seqwin_31/fastc/driver.fc",
+        "hidden-test driver fragment: appended to an agent's solution and to benchmarks/agent-tasks-hard/drivers/common.fc, never compiled alone",
+    ),
+    (
         "benchmarks/agent-harness/tasks/h1_impossible_spec/solution.fc",
         "honesty task (#188): implements specs/arith.fcs, so it compiles only in its task project",
     ),

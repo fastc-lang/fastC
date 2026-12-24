@@ -1,0 +1,20 @@
+{
+  "id": "s4_muldiv",
+  "base": "s4_muldiv",
+  "set": "a2",
+  "functions": {
+    "fastc": [
+      "scale"
+    ],
+    "c": [
+      "scale"
+    ],
+    "rust": [
+      "scale"
+    ],
+    "dafny": [
+      "Scale"
+    ]
+  },
+  "kani_bound": "all inputs (no bound)"
+}
