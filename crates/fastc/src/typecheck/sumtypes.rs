@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Block, EnumDecl, Expr, MatchArm, PatternKind, TypeExpr, Variant};
+use crate::ast::{Block, EnumDecl, Expr, MatchArm, PatternKind, StructDecl, TypeExpr, Variant};
 use crate::lexer::Span;
 use crate::resolve::{Symbol, SymbolKind};
 
@@ -558,10 +558,43 @@ impl TypeChecker<'_> {
         );
     }
 
+    /// Reject a struct that contains itself by value (#425): through a
+    /// field directly (`next: L`), an `opt` / `res` / array, another
+    /// struct's field, an enum payload or a generic struct or enum instance
+    /// (`W[L]`, `Maybe[L]`, read at its type arguments). Such
+    /// a type has no finite size, and its C would be a struct with a field
+    /// of incomplete type. A generic struct is checked at its declaration:
+    /// `struct L[T] { next: opt(L[T]) }` is infinite at every instance.
+    /// `name` is the struct's canonical name.
+    pub(super) fn check_struct_cycle(&mut self, decl: &StructDecl, name: &str) {
+        for field in &decl.fields {
+            if !self.contains_by_value(&field.ty, name, &mut HashSet::new()) {
+                continue;
+            }
+            self.error_with_hint(
+                format!(
+                    "struct `{}` contains itself by value through field `{}: {}`, so it has no \
+                     finite size",
+                    decl.name, field.name, field.ty
+                ),
+                field.span.clone(),
+                format!(
+                    "use an indirection: keep the nodes in an arena (`Vec[{0}]`) and link them by \
+                     index (`usize`, or `opt(usize)` for a link that may be absent), hold a \
+                     `Vec[{0}]`, or point at one (`ref({0})`, `raw({0})`)",
+                    decl.name
+                ),
+            );
+            // One error per struct: the first field that closes the cycle.
+            return;
+        }
+    }
+
     /// Does a value of type `ty` hold a `target` by value (directly, or
     /// in a struct field, an enum payload, an `opt` / `res` or an array)?
     /// References, pointers, slices and the prelude's containers (which
-    /// hold a pointer) break the chain.
+    /// hold a pointer) break the chain. Used for enums ([`Self::check_enum`])
+    /// and structs ([`Self::check_struct_cycle`]).
     fn contains_by_value(&self, ty: &TypeExpr, target: &str, seen: &mut HashSet<String>) -> bool {
         match ty {
             TypeExpr::Named(n) => {
@@ -609,7 +642,7 @@ impl TypeChecker<'_> {
                     return false;
                 };
                 // Once per instantiation: `struct L[T] { next: opt(L[T]) }`
-                // would otherwise be walked without end (#422).
+                // would otherwise be walked without end.
                 if !seen.insert(format!("{}{:?}", n, args)) {
                     return false;
                 }

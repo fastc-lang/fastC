@@ -1,9 +1,9 @@
 //! Sum types and `match` (RFC 0011, since 1.6).
 //!
 //! - Diagnostics: exhaustiveness, arity, unreachable arms, payload
-//!   misuse, recursion by value, `==` and `switch` on enums with data,
-//!   the `opt` / `res` forms, and parse errors for what patterns can't
-//!   be (nested, literals).
+//!   misuse, recursion by value (in structs too, #425), `==` and
+//!   `switch` on enums with data, the `opt` / `res` forms, and parse
+//!   errors for what patterns can't be (nested, literals).
 //! - `match` and `is` stay usable as names.
 //! - Runtime: programs that build, match and release payloads (owning
 //!   ones included) run under AddressSanitizer, LeakSanitizer and UBSan
@@ -220,6 +220,105 @@ fn opt_and_res_patterns() {
          fn main() -> i32 { return 0; }\n",
         "needs a `res` value",
     );
+}
+
+/// A struct can't contain itself by value either (#425): through a
+/// field, `opt`, `res`, an array, `untrusted`, another struct, an enum
+/// payload or a generic instance. A pointer, a reference, a slice or a
+/// `Vec` breaks the cycle.
+#[test]
+fn struct_self_containment() {
+    const MAIN: &str = "fn main() -> i32 { return 0; }\n";
+    let rejects: &[(&str, &str, &str)] = &[
+        (
+            "direct",
+            "struct L { v: i32, next: L, }\n",
+            "field `next: L`",
+        ),
+        (
+            "opt",
+            "struct L { v: i32, next: opt(L), }\n",
+            "field `next: opt(L)`",
+        ),
+        (
+            "res",
+            "struct L { r: res(i32, L), }\n",
+            "field `r: res(i32, L)`",
+        ),
+        (
+            "arr",
+            "struct L { kids: arr(L, 2), }\n",
+            "field `kids: arr(L, 2)`",
+        ),
+        (
+            "untrusted",
+            "struct L { n: untrusted(L), }\n",
+            "field `n: untrusted(L)`",
+        ),
+        (
+            "mutual",
+            "struct A { b: B, }\nstruct B { a: opt(A), }\n",
+            "struct `A` contains itself by value through field `b: B`",
+        ),
+        (
+            "mutual_second",
+            "struct A { b: B, }\nstruct B { a: opt(A), }\n",
+            "struct `B` contains itself by value through field `a: opt(A)`",
+        ),
+        (
+            "enum_payload",
+            "enum E { A(L), B, }\nstruct L { e: E, }\n",
+            "struct `L` contains itself by value through field `e: E`",
+        ),
+        (
+            "generic_instance",
+            "struct W[T] { x: T, }\nstruct L { w: W[L], }\n",
+            "field `w: W[L]`",
+        ),
+        (
+            "generic_self",
+            "struct L[T] { v: T, next: opt(L[T]), }\n",
+            "struct `L` contains itself by value through field `next: opt(L[T])`",
+        ),
+        (
+            "in_module",
+            "mod m { pub struct L { v: i32, next: opt(L), } }\n",
+            "struct `L` contains itself by value",
+        ),
+    ];
+    // The JSON diagnostics: the text form wraps long messages.
+    let dir = tempfile::tempdir().unwrap();
+    for (name, decls, expected) in rejects {
+        let src = dir.path().join(format!("{name}.fc"));
+        std::fs::write(&src, format!("{decls}{MAIN}")).unwrap();
+        let out = fastc()
+            .args(["check", "--output-format", "json"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        let json = String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success(), "{name} was accepted");
+        assert!(
+            json.contains(expected),
+            "{name} rejected without `{expected}`:\n{json}"
+        );
+        assert!(json.contains("arena (`Vec["), "{name}: no hint:\n{json}");
+    }
+    for (name, decls) in [
+        ("vec", "struct L { v: i32, kids: Vec[L], }\n"),
+        ("ref", "struct L { v: i32, next: ref(L), }\n"),
+        ("opt_ref", "struct L { v: i32, next: opt(ref(L)), }\n"),
+        ("raw", "struct L { v: i32, next: raw(L), }\n"),
+        ("slice", "struct L { v: i32, rest: slice(L), }\n"),
+        ("index", "struct L { v: i32, next: opt(usize), }\n"),
+        ("generic_vec", "struct L[T] { v: T, kids: Vec[L[T]], }\n"),
+        (
+            "generic_other",
+            "struct W[T] { x: T, }\nstruct L { w: W[i32], more: Vec[L], }\n",
+        ),
+    ] {
+        accepted(name, &format!("{decls}{MAIN}"));
+    }
 }
 
 #[test]
