@@ -159,7 +159,7 @@
   ],
   "passes": true,
   "proven": 11,
-  "runtime": 5,
+  "runtime": 0,
   "safety_checks": {
     "kept": 0,
     "removed": 5

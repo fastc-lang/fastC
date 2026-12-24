@@ -13,7 +13,7 @@ Since 1.6, `fastc prove` and `fastc verify` end their text output with a short s
 ```text
 What this run guarantees (V2, does not meet V3):
   - Contracts: 4 of 4 goals proven; a proven @ensures holds on every return, so callers may rely on it.
-  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - @requires proven at every call site: 2 (no caller passes bad input, entry check removed for this run; header builds keep it).
   - Removed from the C as proven (can't fire): 2 contract, 3 safety.
   - Runtime checks left: 1 safety; each aborts the program if it fails.
   - @panics(never): 1 proven trap-free for inputs meeting @requires, 0 not.
