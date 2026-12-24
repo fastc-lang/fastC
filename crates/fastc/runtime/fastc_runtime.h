@@ -2379,6 +2379,15 @@ static inline uint8_t* fc_alloc_array(size_t n, size_t size) {
     return p;
 }
 
+/* A container was asked to hold more than `PTRDIFF_MAX` elements
+ * (`SIZE_MAX / 2`, Rust's capacity limit too; since 1.6, RFC 0033):
+ * `vec::push` or `vec::reserve` past that length, a `Deque` growing past
+ * it. No allocator grants that many bytes, so this is an allocation
+ * failure, like `fc_alloc_array`'s, and it traps the same way. */
+static inline void fc_capacity_overflow(void) {
+    fc_trap();
+}
+
 /* A C string a safe prelude function is about to read (since 1.5): a
  * null pointer traps instead of being dereferenced. Safe fastC code
  * only gets C strings from `cstr("...")`, the prelude and `null(...)`

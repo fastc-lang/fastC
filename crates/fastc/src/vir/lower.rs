@@ -6112,8 +6112,10 @@ fn trackable_mref_params(f: &FnDecl, prelude: Option<&PreludeTypes>) -> HashSet<
 
 /// `len <= isize::MAX` (2^63 - 1, or 2^31 - 1 on a 32-bit target): no
 /// `Vec` or `Deque` is longer, since its buffer is
-/// allocated with a size in bytes no allocator grants above `PTRDIFF_MAX`
-/// (the prelude's growth traps first). So `cast(i64, vec::len(v))` keeps
+/// allocated with a size in bytes no allocator grants above `PTRDIFF_MAX`,
+/// and since 1.6 the prelude's growth stops there whatever the element
+/// size (`mem::capacity_overflow`, RFC 0033; the proofs of the prelude's
+/// containers don't use this fact). So `cast(i64, vec::len(v))` keeps
 /// its value (#247) and a count returned as an `i64` can be proven
 /// non-negative.
 fn len_fits_isize(len: &Var) -> Expr {

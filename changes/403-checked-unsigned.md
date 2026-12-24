@@ -13,8 +13,18 @@
   guard returned `some(0)` for `"4294967296"`. `const` initializers
   follow the same rule: an unsigned constant that overflows is a
   compile-time error. Code that means to wrap says so (below); the
-  prelude's SHA-256 rounds, `str::push_i64` and `vec::try_reserve` were
-  migrated.
+  prelude's SHA-256 rounds and `vec::try_reserve` were migrated.
+- A `Vec` or `Deque` holds at most `isize::MAX` elements (RFC 0033):
+  `vec::push` and `vec::reserve` past that, or a `Deque` growing past
+  it, stop the program with an allocation failure
+  (`mem::capacity_overflow`), which `@panics(never)` lists under
+  `allocation`; `vec::try_push` and `try_reserve` return
+  `err(AllocError_CapacityOverflow)`. Before, `reserve`'s size could
+  wrap and leave the vec smaller than asked.
+- A `@panics(never)` function that calls a prelude function proven when
+  fastC is built is now held to that function's callees too: a
+  specialisation of `vec::binary_search` calls the program's `less_than`,
+  and one that can trap makes the call one that can trap.
 - The step of a counted loop (`while (i < n) { ...; i = i + 1; }`, the
   termination rule of RFC 0018) has no overflow check when the counter
   is unsigned: it can't overflow, at any level.
@@ -28,6 +38,13 @@
   for `u8` .. `u64`, `usize` and `i8` .. `i64` (RFC 0033): the result
   modulo 2^N (two's complement for the signed ones), never a trap, with
   an `@ensures` that states it exactly; proven when fastC is built.
+
+- The prelude functions documented as trap-free (`str::push_u64`,
+  `push_i64`, `push_hex_u64`, `push_str`, `push_padded`, `from_i64`; the
+  `deque` pushes, pops, `front` and `back`; `vec::push`, `reserve`,
+  `dedup`, `binary_search`, `try_push`, `try_reserve`) are proven when
+  fastC is built (`@verify(V3)`, `@panics(never)`; RFC 0033), so their C
+  keeps no overflow check and `@panics(never)` code can still call them.
 
 ### Fixed
 - The operations of a loop condition (`while (i + 1) < n`) are checked

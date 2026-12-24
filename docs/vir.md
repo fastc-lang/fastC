@@ -382,7 +382,10 @@ must keep it (THREAT_MODEL.md).
 
 Every length is at most `isize::MAX` (2^63 - 1): a vector's buffer is
 allocated with its size in bytes, which no allocator grants above
-`PTRDIFF_MAX`, and the prelude's growth traps first. VIR assumes it for a
+`PTRDIFF_MAX`, and since 1.6 the prelude's growth stops there whatever
+the element size (`vec::push`, `vec::reserve` and a `Deque`'s growth
+call `mem::capacity_overflow`, an allocation failure, rather than pass
+it; RFC 0033). VIR assumes it for a
 container parameter's length and for the result of `vec::len` (also of a
 vector whose length it does not track), so `cast(i64, vec::len(v))` keeps
 its value (#247) and a count returned as an `i64` is proven non-negative.

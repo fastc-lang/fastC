@@ -684,7 +684,7 @@ size_t checksum(size_t len);
 
 ## `@overflow(wrap)`
 
-Since 1.6 (unreleased) (RFC 0033, #403). Unsigned `+`, `-` and `*` (and
+Since 1.6 (RFC 0033, #403). Unsigned `+`, `-` and `*` (and
 unary `-`) trap when the exact result doesn't fit the type, like signed
 arithmetic: below 0 or above the maximum. A function that computes
 modulo 2^N on purpose (a hash, a checksum, a random-number generator,

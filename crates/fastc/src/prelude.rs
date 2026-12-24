@@ -1076,6 +1076,7 @@ mod mem {
         unsafe fn fc_cstr_check(p: raw(u8)) -> void;
         unsafe fn fc_cstr_check_len(p: raw(u8), n: usize) -> void;
         unsafe fn fc_prelude_trap() -> void;
+        unsafe fn fc_capacity_overflow() -> void;
     }
 
     /// Allocate `size` bytes of uninitialized memory. Returns a nullable
@@ -1159,6 +1160,40 @@ mod mem {
     fn release_bytes(ptr: rawm(u8)) -> void {
         unsafe {
             fc_free(ptr);
+        }
+    }
+
+    /// Stop the program: a container was asked to hold more than
+    /// `isize::MAX` elements (`SIZE_MAX / 2`), which no allocation
+    /// provides. An allocation failure, like `alloc_array`'s (since
+    /// 1.6, RFC 0033). It does not return; a caller still ends its path
+    /// after the call (`return`), so the verifier sees that nothing
+    /// after it runs.
+    fn capacity_overflow() -> void {
+        unsafe {
+            fc_capacity_overflow();
+        }
+    }
+
+    // Raw element access for the prelude's containers (since 1.6, RFC
+    // 0033). No arithmetic and no check: the caller has shown `i` is in
+    // its buffer. Keeping the `unsafe` here lets the containers' index
+    // arithmetic sit in code the verifier models, so the functions built
+    // on them can be proven (`@verify(V3)`) and compiled without checks.
+
+    /// Element `i` of `buf` (a bit-for-bit copy).
+    @alloc(none)
+    fn read_at[T](buf: rawm(T), i: usize) -> T {
+        unsafe {
+            return at(buf, i);
+        }
+    }
+
+    /// Store `x` as element `i` of `buf`.
+    @alloc(none)
+    fn write_at[T](buf: rawm(T), i: usize, x: T) -> void {
+        unsafe {
+            at(buf, i) = x;
         }
     }
 
@@ -6031,35 +6066,56 @@ mod vec {
     /// Append `x` to the vec, growing the backing buffer if `len == cap`.
     /// Growth doubles the capacity (initial 4 if cap was 0), matching
     /// libc's amortized-O(1) idiom and Rust's std `Vec` policy. Reads
-    /// after a successful push see `x` at index `old_len`.
+    /// after a successful push see `x` at index `old_len`. A vec holds
+    /// at most `isize::MAX` elements (Rust's limit too): growing past
+    /// that is an allocation failure.
+    // Proven when fastC is built (RFC 0033): the length and growth
+    // arithmetic can't overflow, whatever the fields hold.
+    @verify(V3)
+    @panics(never)
     pub fn push[T](v: mref(Vec[T]), x: T) -> void {
         let cur: usize = (deref(v)).len;
         let cap_v: usize = (deref(v)).cap;
         if (cur >= cap_v) {
-            let new_cap: usize = next_cap(cap_v);
+            if (cur >= ((~cast(usize, 0)) / cast(usize, 2))) {
+                mem::capacity_overflow();
+                return;
+            }
+            let new_cap: usize = next_cap(cur);
             let old_raw: rawm(u8) = cast(rawm(u8), (deref(v)).data);
             let new_raw: rawm(u8) = mem::resize_array(old_raw, new_cap, sizeof(T));
             (deref(v)).data = cast(rawm(T), new_raw);
             (deref(v)).cap = new_cap;
         }
-        let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            at(buf, cur) = x;
-        }
+        mem::write_at((deref(v)).data, cur, x);
         (deref(v)).len = (cur + cast(usize, 1));
     }
 
     /// Make room for at least `extra` more elements, so that many pushes
     /// (or `insert_at`s) do not reallocate. Capacity at least doubles
     /// when it grows. The length and contents are unchanged. Since 1.5.
+    /// Room for more than `isize::MAX` elements in all is an allocation
+    /// failure (since 1.6).
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn reserve[T](v: mref(Vec[T]), extra: usize) -> void {
-        let need: usize = ((deref(v)).len + extra);
+        let cur: usize = (deref(v)).len;
         let cap_v: usize = (deref(v)).cap;
+        if (extra > ((~cast(usize, 0)) - cur)) {
+            mem::capacity_overflow();
+            return;
+        }
+        let need: usize = (cur + extra);
         if (need <= cap_v) {
             return;
         }
+        if (need > ((~cast(usize, 0)) / cast(usize, 2))) {
+            mem::capacity_overflow();
+            return;
+        }
         let new_cap: usize = need;
-        if ((need - cap_v) <= cap_v) {
+        if (((need - cap_v) <= cap_v) && (cap_v <= ((~cast(usize, 0)) / cast(usize, 2)))) {
             new_cap = (cap_v * cast(usize, 2));
         }
         let new_raw: rawm(u8) = mem::resize_array(cast(rawm(u8), (deref(v)).data), new_cap, sizeof(T));
@@ -6092,7 +6148,11 @@ mod vec {
 
     /// Like `reserve`, but returns `err(..)`, with the vec unchanged, when
     /// the memory can't be had; `ok(capacity)` otherwise. After `ok`, that
-    /// many pushes in total never allocate. Since 1.6 (#295).
+    /// many pushes in total never allocate. Since 1.6 (#295). More than
+    /// `isize::MAX` elements in all is `err(AllocError_CapacityOverflow)`.
+    // Proven when fastC is built (RFC 0033): no trap, only `err`.
+    @verify(V3)
+    @panics(never)
     pub fn try_reserve[T](v: mref(Vec[T]), extra: usize) -> res(usize, AllocError) {
         let cur: usize = (deref(v)).len;
         let cap_v: usize = (deref(v)).cap;
@@ -6104,8 +6164,11 @@ mod vec {
         if (need <= cap_v) {
             return ok(cap_v);
         }
+        if (need > (max / cast(usize, 2))) {
+            return err(AllocError_CapacityOverflow);
+        }
         let new_cap: usize = need;
-        if ((need - cap_v) <= cap_v) {
+        if (((need - cap_v) <= cap_v) && (cap_v <= (max / cast(usize, 2)))) {
             new_cap = (cap_v * cast(usize, 2));
         }
         let old_raw: rawm(u8) = cast(rawm(u8), (deref(v)).data);
@@ -6121,12 +6184,19 @@ mod vec {
     /// Like `push`, but returns `err(AllocError_OutOfMemory)`, with the vec
     /// unchanged, when growing it fails; `ok(new length)` otherwise. On
     /// `err`, `x` is not stored: for a value that owns memory, call
-    /// `try_reserve` first and then `push`. Since 1.6 (#295).
+    /// `try_reserve` first and then `push`. Since 1.6 (#295). Past
+    /// `isize::MAX` elements, `err(AllocError_CapacityOverflow)`.
+    // Proven when fastC is built (RFC 0033): no trap, only `err`.
+    @verify(V3)
+    @panics(never)
     pub fn try_push[T](v: mref(Vec[T]), x: T) -> res(usize, AllocError) {
         let cur: usize = (deref(v)).len;
         let cap_v: usize = (deref(v)).cap;
         if (cur >= cap_v) {
-            let new_cap: usize = next_cap(cap_v);
+            if (cur >= ((~cast(usize, 0)) / cast(usize, 2))) {
+                return err(AllocError_CapacityOverflow);
+            }
+            let new_cap: usize = next_cap(cur);
             let old_raw: rawm(u8) = cast(rawm(u8), (deref(v)).data);
             let new_raw: rawm(u8) = mem::try_resize_array(old_raw, new_cap, sizeof(T));
             if (mem::failed(new_raw)) {
@@ -6135,10 +6205,7 @@ mod vec {
             (deref(v)).data = cast(rawm(T), new_raw);
             (deref(v)).cap = new_cap;
         }
-        let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            at(buf, cur) = x;
-        }
+        mem::write_at((deref(v)).data, cur, x);
         (deref(v)).len = (cur + cast(usize, 1));
         return ok((cur + cast(usize, 1)));
     }
@@ -6161,9 +6228,16 @@ mod vec {
     /// Growth policy: start at 4 (so the first push of an empty vec
     /// allocates a useful amount), then double. Kept as a free function so
     /// the policy is testable and overridable without rewriting `push`.
+    /// Past `SIZE_MAX / 2` there is no double: `SIZE_MAX`, a size no
+    /// allocation provides (`push` stops before it).
+    @verify(V3)
+    @panics(never)
     fn next_cap(cur: usize) -> usize {
         if (cur == cast(usize, 0)) {
             return cast(usize, 4);
+        }
+        if (cur > ((~cast(usize, 0)) / cast(usize, 2))) {
+            return (~cast(usize, 0));
         }
         return (cur * cast(usize, 2));
     }
@@ -6368,19 +6442,19 @@ mod vec {
     /// `insert_at(v, i, target)` keeps the vec sorted. On an unsorted vec
     /// the result is unspecified (but always an index <= len). O(log n).
     /// Since 1.5.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn binary_search[T: Ord](v: ref(Vec[T]), target: ref(T)) -> res(usize, usize) {
         let lo: usize = cast(usize, 0);
         let hi: usize = (deref(v)).len;
         let buf: rawm(T) = (deref(v)).data;
+        @invariant(lo <= hi)
         while (lo < hi) {
             let mid: usize = (lo + ((hi - lo) / cast(usize, 2)));
-            let below: bool = false;
-            let above: bool = false;
-            unsafe {
-                let cur: T = at(buf, mid);
-                below = cur.less_than(target);
-                above = target.less_than(addr(cur));
-            }
+            let cur: T = mem::read_at(buf, mid);
+            let below: bool = cur.less_than(target);
+            let above: bool = target.less_than(addr(cur));
             if (below) {
                 lo = (mid + cast(usize, 1));
             } else if (above) {
@@ -6395,6 +6469,9 @@ mod vec {
     /// Remove consecutive duplicates (by `Eq`), keeping the first of each
     /// run: `[1, 1, 2, 2, 2, 1]` becomes `[1, 2, 1]`. On a sorted vec
     /// this removes every duplicate. The capacity is kept. Since 1.5.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn dedup[T: Eq](v: mref(Vec[T])) -> void {
         let n: usize = (deref(v)).len;
         if (n < cast(usize, 2)) {
@@ -6404,14 +6481,13 @@ mod vec {
         // `kept` elements are final; `buf[kept - 1]` is the last one.
         let kept: usize = cast(usize, 1);
         let i: usize = cast(usize, 1);
+        @invariant((kept >= cast(usize, 1)) && (kept <= i))
         while (i < n) {
-            unsafe {
-                let cur: T = at(buf, i);
-                let last: T = at(buf, (kept - cast(usize, 1)));
-                if (!cur.eq(addr(last))) {
-                    at(buf, kept) = cur;
-                    kept = (kept + cast(usize, 1));
-                }
+            let cur: T = mem::read_at(buf, i);
+            let last: T = mem::read_at(buf, (kept - cast(usize, 1)));
+            if (!cur.eq(addr(last))) {
+                mem::write_at(buf, kept, cur);
+                kept = (kept + cast(usize, 1));
             }
             i = (i + cast(usize, 1));
         }
@@ -7585,18 +7661,40 @@ mod deque {
         return ((deref(d)).len == cast(usize, 0));
     }
 
-    // Buffer slot of element `i` (0 is the front). The capacity is 0 or
-    // a power of two, so `& (cap - 1)` is `% cap` without a division
-    // (and always below `cap` when `cap > 0`, whatever the fields hold).
+    // Buffer slot of element `i` (0 is the front): `(head + i) % cap`.
+    // The capacity is 0 or a power of two, so `& (cap - 1)` is `% cap`
+    // without a division (and always below `cap` when `cap > 0`, whatever
+    // the fields hold).
+    //
+    // The sum wraps on purpose (`math::add_wrap_usize`): it is only ever
+    // taken modulo `cap`, and a power of two divides 2^N, so
+    // `((head + i) mod 2^N) & (cap - 1)` is exactly `(head + i) % cap`.
+    // A ring buffer's index is modular arithmetic; nothing here is lost
+    // when the sum passes `SIZE_MAX`.
+    @verify(V3)
+    @panics(never)
     fn slot[T](d: ref(Deque[T]), i: usize) -> usize {
-        return (((deref(d)).head + i) & ((deref(d)).cap - cast(usize, 1)));
+        let cap: usize = (deref(d)).cap;
+        if (cap == cast(usize, 0)) {
+            // No buffer, so no element to find (`len` is 0).
+            return cast(usize, 0);
+        }
+        return (math::add_wrap_usize((deref(d)).head, i) & (cap - cast(usize, 1)));
     }
 
     // Make room for one more element: copy into a buffer twice the size
-    // (4 when empty), front first, so `head` becomes 0.
+    // (4 when empty), front first, so `head` becomes 0. A deque holds at
+    // most `isize::MAX` elements (its capacity, a power of two, at most
+    // half of 2^N): growing past that is an allocation failure.
+    @verify(V3)
+    @panics(never)
     fn grow[T](d: mref(Deque[T])) -> void {
         let cap: usize = (deref(d)).cap;
         if ((deref(d)).len < cap) {
+            return;
+        }
+        if (cap > ((~cast(usize, 0)) / cast(usize, 4))) {
+            mem::capacity_overflow();
             return;
         }
         let new_cap: usize = cast(usize, 4);
@@ -7610,9 +7708,7 @@ mod deque {
         let i: usize = cast(usize, 0);
         while (i < n) {
             let k: usize = slot(addr(deref(d)), i);
-            unsafe {
-                at(dst, i) = at(src, k);
-            }
+            mem::write_at(dst, i, mem::read_at(src, k));
             i = (i + cast(usize, 1));
         }
         mem::release_bytes(cast(rawm(u8), src));
@@ -7622,30 +7718,47 @@ mod deque {
     }
 
     /// Add `x` at the back.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn push_back[T](d: mref(Deque[T]), x: T) -> void {
         grow(d);
-        let k: usize = slot(addr(deref(d)), (deref(d)).len);
-        let buf: rawm(T) = (deref(d)).data;
-        unsafe {
-            at(buf, k) = x;
+        let n: usize = (deref(d)).len;
+        if (n >= (deref(d)).cap) {
+            // `grow` made room or stopped the program: not reached.
+            mem::capacity_overflow();
+            return;
         }
-        (deref(d)).len = ((deref(d)).len + cast(usize, 1));
+        let k: usize = slot(addr(deref(d)), n);
+        mem::write_at((deref(d)).data, k, x);
+        (deref(d)).len = (n + cast(usize, 1));
     }
 
     /// Add `x` at the front; it becomes element 0.
+    // Proven when fastC is built (RFC 0033). `head - 1` wraps on purpose,
+    // as in `slot`: it is taken modulo the power-of-two capacity, where
+    // the wrapped value is exactly `(head - 1) % cap`.
+    @verify(V3)
+    @panics(never)
     pub fn push_front[T](d: mref(Deque[T]), x: T) -> void {
         grow(d);
+        let n: usize = (deref(d)).len;
         let cap: usize = (deref(d)).cap;
-        let h: usize = (((deref(d)).head + cap) - cast(usize, 1)) & (cap - cast(usize, 1));
-        let buf: rawm(T) = (deref(d)).data;
-        unsafe {
-            at(buf, h) = x;
+        if (n >= cap) {
+            // `grow` made room or stopped the program: not reached.
+            mem::capacity_overflow();
+            return;
         }
+        let h: usize = (math::sub_wrap_usize((deref(d)).head, cast(usize, 1)) & (cap - cast(usize, 1)));
+        mem::write_at((deref(d)).data, h, x);
         (deref(d)).head = h;
-        (deref(d)).len = ((deref(d)).len + cast(usize, 1));
+        (deref(d)).len = (n + cast(usize, 1));
     }
 
     /// Remove and return the back element, or `none` when empty.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn pop_back[T](d: mref(Deque[T])) -> opt(T) {
         let n: usize = (deref(d)).len;
         if (n == cast(usize, 0)) {
@@ -7654,12 +7767,13 @@ mod deque {
         let k: usize = slot(addr(deref(d)), (n - cast(usize, 1)));
         let buf: rawm(T) = (deref(d)).data;
         (deref(d)).len = (n - cast(usize, 1));
-        unsafe {
-            return some(at(buf, k));
-        }
+        return some(mem::read_at(buf, k));
     }
 
     /// Remove and return the front element, or `none` when empty.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn pop_front[T](d: mref(Deque[T])) -> opt(T) {
         let n: usize = (deref(d)).len;
         if (n == cast(usize, 0)) {
@@ -7667,11 +7781,9 @@ mod deque {
         }
         let h: usize = (deref(d)).head;
         let buf: rawm(T) = (deref(d)).data;
-        (deref(d)).head = ((h + cast(usize, 1)) & ((deref(d)).cap - cast(usize, 1)));
+        (deref(d)).head = slot(addr(deref(d)), cast(usize, 1));
         (deref(d)).len = (n - cast(usize, 1));
-        unsafe {
-            return some(at(buf, h));
-        }
+        return some(mem::read_at(buf, h));
     }
 
     /// Element `i`, counting from the front (0). `i` must be below
@@ -7697,16 +7809,16 @@ mod deque {
     }
 
     /// The back element without removing it, or `none` when empty.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn back[T](d: ref(Deque[T])) -> opt(T) {
         let n: usize = (deref(d)).len;
         if (n == cast(usize, 0)) {
             return none(T);
         }
         let k: usize = slot(d, (n - cast(usize, 1)));
-        let buf: rawm(T) = (deref(d)).data;
-        unsafe {
-            return some(at(buf, k));
-        }
+        return some(mem::read_at((deref(d)).data, k));
     }
 
     /// Remove every element. The buffer is kept for reuse.
@@ -8377,6 +8489,9 @@ mod str {
     // the source buffer is read.
 
     /// Append every byte of `src` to `s`. Since 1.5.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn push_str(s: mref(Str), src: ref(Str)) -> void {
         let n: usize = (deref(src)).data.len;
         vec::reserve(addrm((deref(s)).data), n);
@@ -8385,11 +8500,15 @@ mod str {
         let from: rawm(u8) = (deref(src)).data.data;
         let base: usize = (deref(s)).data.len;
         let to: rawm(u8) = (deref(s)).data.data;
+        if (n > ((~cast(usize, 0)) - base)) {
+            // `reserve` made room for `base + n` bytes or stopped the
+            // program: not reached.
+            mem::capacity_overflow();
+            return;
+        }
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                at(to, (base + i)) = at(from, i);
-            }
+            mem::write_at(to, (base + i), mem::read_at(from, i));
             i = (i + cast(usize, 1));
         }
         (deref(s)).data.len = (base + n);
@@ -8438,8 +8557,11 @@ mod str {
     /// Append `n` in base 10: digits only, no leading zeros, `0` for
     /// zero. `push_u64(s, 18446744073709551615)` appends all 20 digits.
     /// Since 1.5.
-    // Trusted @terminates (#294): rest shrinks tenfold to 0, and i and j move towards each other.
+    // Trusted @terminates (#294): rest shrinks tenfold to 0.
+    // Proven when fastC is built (RFC 0033).
     @terminates
+    @verify(V3)
+    @panics(never)
     pub fn push_u64(s: mref(Str), n: u64) -> void {
         // Digits least significant first, then reverse them in place.
         // Only constant divisors, so the generated C has no division check.
@@ -8451,16 +8573,29 @@ mod str {
             push_byte(s, (cast(u8, 48) + cast(u8, (rest % cast(u64, 10)))));
             rest = (rest / cast(u64, 10));
         }
+        reverse_from(s, start);
+    }
+
+    // Reverse the bytes of `s` from index `start` to its end, in place
+    // (`push_u64` and `push_hex_u64` write their digits backwards).
+    // Trusted @terminates (#294): i and j move towards each other.
+    @terminates
+    @verify(V3)
+    @panics(never)
+    fn reverse_from(s: mref(Str), start: usize) -> void {
         let buf: rawm(u8) = (deref(s)).data.data;
         let i: usize = start;
         let j: usize = (deref(s)).data.len;
-        while ((i + cast(usize, 1)) < j) {
+        if (j < i) {
+            // `start` is a length `s` had before: not reached.
+            return;
+        }
+        @invariant(i <= j)
+        while ((j - i) > cast(usize, 1)) {
             j = (j - cast(usize, 1));
-            unsafe {
-                let t: u8 = at(buf, i);
-                at(buf, i) = at(buf, j);
-                at(buf, j) = t;
-            }
+            let t: u8 = mem::read_at(buf, i);
+            mem::write_at(buf, i, mem::read_at(buf, j));
+            mem::write_at(buf, j, t);
             i = (i + cast(usize, 1));
         }
     }
@@ -8468,13 +8603,15 @@ mod str {
     /// Append `n` in base 10 with a leading `-` when negative. Exact for
     /// the whole range, `i64` minimum included
     /// (`-9223372036854775808`). Since 1.5.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn push_i64(s: mref(Str), n: i64) -> void {
         if (n < cast(i64, 0)) {
             push_byte(s, cast(u8, 45));   // '-'
-            // |n| in wrapping unsigned arithmetic (RFC 0033): 0 - n as a
-            // u64 is exact for every negative n, the minimum included,
-            // where negating n itself would overflow.
-            push_u64(s, math::sub_wrap_u64(cast(u64, 0), cast(u64, n)));
+            // |n| as `-(n + 1) + 1`, exact for every negative n, the
+            // minimum included, where negating n itself would overflow.
+            push_u64(s, (cast(u64, (-(n + cast(i64, 1)))) + cast(u64, 1)));
         } else {
             push_u64(s, cast(u64, n));
         }
@@ -8484,16 +8621,20 @@ mod str {
     /// `0` to at least `min_width` digits (`push_hex_u64(s, 255, 4)`
     /// appends `00ff`; a `min_width` of 0 or 1 gives the shortest form).
     /// Since 1.5.
-    // Trusted @terminates (#294): rest shrinks sixteenfold to 0, digits moves up to min_width, and i and j move towards each other.
+    // Trusted @terminates (#294): rest shrinks sixteenfold to 0 and digits moves up to min_width.
+    // Proven when fastC is built (RFC 0033).
     @terminates
+    @verify(V3)
+    @panics(never)
     pub fn push_hex_u64(s: mref(Str), n: u64, min_width: usize) -> void {
         // Digits least significant first, then the zero padding, then
-        // reverse the lot in place (as `push_u64` does).
+        // reverse the lot in place (as `push_u64` does). A u64 has 16
+        // digits at most, which bounds `digits` for the verifier.
         let start: usize = (deref(s)).data.len;
         let rest: u64 = n;
         let digits: usize = cast(usize, 0);
         let more: bool = true;
-        while (more) {
+        while (more && (digits < cast(usize, 16))) {
             let nib: u8 = cast(u8, (rest % cast(u64, 16)));
             if (nib < cast(u8, 10)) {
                 push_byte(s, (cast(u8, 48) + nib));
@@ -8508,18 +8649,7 @@ mod str {
             push_byte(s, cast(u8, 48));
             digits = (digits + cast(usize, 1));
         }
-        let buf: rawm(u8) = (deref(s)).data.data;
-        let i: usize = start;
-        let j: usize = (deref(s)).data.len;
-        while ((i + cast(usize, 1)) < j) {
-            j = (j - cast(usize, 1));
-            unsafe {
-                let t: u8 = at(buf, i);
-                at(buf, i) = at(buf, j);
-                at(buf, j) = t;
-            }
-            i = (i + cast(usize, 1));
-        }
+        reverse_from(s, start);
     }
 
     /// Append `src` padded with `fill` bytes to at least `width` bytes:
@@ -8527,6 +8657,9 @@ mod str {
     /// the right otherwise. A `src` already `width` bytes or longer is
     /// appended whole, never cut. Widths count bytes, not characters.
     /// Since 1.5.
+    // Proven when fastC is built (RFC 0033).
+    @verify(V3)
+    @panics(never)
     pub fn push_padded(s: mref(Str), src: ref(Str), width: usize, fill: u8, right_align: bool) -> void {
         let n: usize = (deref(src)).data.len;
         let pad: usize = cast(usize, 0);
@@ -8546,9 +8679,7 @@ mod str {
         let j: usize = cast(usize, 0);
         while (j < n) {
             let from: rawm(u8) = (deref(src)).data.data;
-            unsafe {
-                push_byte(s, at(from, j));
-            }
+            push_byte(s, mem::read_at(from, j));
             j = (j + cast(usize, 1));
         }
         if (!right_align) {
