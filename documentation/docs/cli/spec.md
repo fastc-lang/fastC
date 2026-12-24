@@ -82,7 +82,7 @@ The markdown report lists each spec with its canonical source and implementation
 
 - `entry` is `null` when there is no `src/main.fc` or `src/lib.fc` (then every spec is unimplemented).
 - `implementations[].blocking` lists the failing `@ensures` as `{id, goal, status}`.
-- `examples` (since 1.5) lists each `@example` of the spec as `{function, example, status, alternative?, reason?}`, as in [`fastc prove`](prove.md#panics-never-and-example); `function` is the spec's `module::name`.
+- `examples` (since 1.5) lists each `@example` of the spec as `{function, example, status, alternative?, reason?}`, as in [`fastc prove`](prove.md#panicsnever-and-example); `function` is the spec's `module::name`.
 - With `--run-examples`: `example_runs`, one `{function, example, outcome, got?}` per example run, where `outcome` is `pass`, `fail` (it returned `got`) or `trap` (a runtime check stopped it); `passes` is false unless every run passed.
 - Weakening findings can also be `example-removed` (an example removed or edited) and `panics-removed` (`@panics(never)` dropped), since 1.5.
 - `gate.lock` is `null` without a `specs.lock`; `gate.method` is `smt` when Z3 classified changes, else `syntactic`.
@@ -211,7 +211,9 @@ signature = '''
 ...
 -----END SSH SIGNATURE-----
 '''
-``` Whether a change is a weakening is decided as in [`fastc diff`](diff.md#spec-weakening), with Z3 when it is on `PATH`.
+```
+
+Whether a change is a weakening is decided as in [`fastc diff`](diff.md#spec-weakening), with Z3 when it is on `PATH`.
 
 ## [specs] in fastc.toml
 
