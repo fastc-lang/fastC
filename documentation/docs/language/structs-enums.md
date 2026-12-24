@@ -113,6 +113,45 @@ fn main() -> i32 {
 }
 ```
 
+### Recursive structs
+
+A struct can't contain itself by value, directly or through a field, an
+`opt` / `res`, an array, another struct, an enum payload or a generic
+instance: `next: opt(List)` would give `List` no finite size, and is
+rejected (since 1.6, [#425](https://github.com/fastc-lang/fastC/issues/425)):
+
+<!-- doc-test: expect-error "contains itself by value" -->
+```fastc
+struct List {
+    value: i32,
+    next: opt(List),
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+Link through an indirection instead. Keeping the nodes in a `Vec` (an
+arena, as for [recursive enums](#recursive-data-arenas)) and linking them
+by index is the usual way; a `Vec[List]` field, a `ref(List)` or a
+`raw(List)` also has a finite size:
+
+```fastc
+struct Node {
+    value: i32,
+    next: opt(usize),
+}
+
+fn main() -> i32 {
+    let nodes: Vec[Node] = vec::new(Node { value: 1, next: none(usize) });
+    vec::push(addrm(nodes), Node { value: 2, next: some(cast(usize, 0)) });
+    let second: Node = vec::get(addr(nodes), cast(usize, 1));
+    vec::release(addrm(nodes));
+    return second.value - 2;
+}
+```
+
 ### C-Compatible Layout
 
 Use `@repr(C)` for guaranteed C-compatible memory layout:

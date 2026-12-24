@@ -198,7 +198,9 @@ variant with a payload is built by calling it, `E_V(a, b)` (since 1.6,
 [RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md)).
 An enum can't contain itself by value, and only an enum without
 payloads takes `@repr`. See
-[Enums with data](../language/structs-enums.md#enums-with-data).
+[Enums with data](../language/structs-enums.md#enums-with-data). A struct
+can't contain itself by value either ([Recursive
+structs](../language/structs-enums.md#recursive-structs)).
 
 Since 1.6 an enum may have type parameters (`enum Maybe[T] { Nothing,
 Just(T) }`), monomorphized per instantiation like a generic struct. Static
