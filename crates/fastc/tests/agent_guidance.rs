@@ -409,3 +409,86 @@ fn verify_sanitize_ignores_leaks_unless_asked() {
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("LeakSanitizer"), "{out}");
 }
+
+#[test]
+fn verify_runs_cached_binary_and_forwards_main_args() {
+    if !have_cc() || !z3_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let o = fastc(dir.path(), &["new", "cached", "--no-agent-files"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let root = dir.path().join("cached");
+    let main = root.join("src/main.fc");
+    for args in [
+        &["verify", "--level", "V3"][..],
+        &["verify", "--level", "V2"],
+    ] {
+        let o = fastc(&root, args);
+        assert!(
+            o.status.success() && text(&o).contains("run: exit 0"),
+            "{}",
+            text(&o)
+        );
+    }
+    let source = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("{source}\n// comment only\n")).unwrap();
+    let o = fastc(&root, &["verify"]);
+    assert!(
+        o.status.success() && text(&o).contains("run: exit 0"),
+        "{}",
+        text(&o)
+    );
+
+    std::fs::write(
+        main,
+        "fn main() -> i32 { if (cli::count() == 3) { return 0; } return 1; }\n",
+    )
+    .unwrap();
+    for args in [
+        &["verify", "--", "--flag", "two words"][..],
+        &["run", "--level", "V2", "--", "--flag", "two words"],
+    ] {
+        let o = fastc(&root, args);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+}
+
+#[test]
+fn fmt_and_fix_default_to_project_sources_from_subdirectories() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let nested = root.join("src/sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        root.join("fastc.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let files = [root.join("src/main.fc"), nested.join("more.fc")];
+    let outside = root.join("ignored.fc");
+    let raw = "fn f()->i32{return 0;}\n";
+    std::fs::write(&outside, raw).unwrap();
+    for cmd in ["fmt", "fix"] {
+        for file in &files {
+            std::fs::write(file, raw).unwrap();
+        }
+        assert!(!fastc(&nested, &["fmt", "--check"]).status.success());
+        let o = fastc(&nested, &[cmd]);
+        assert!(o.status.success(), "{}", text(&o));
+        for file in &files {
+            assert_ne!(std::fs::read_to_string(file).unwrap(), raw);
+        }
+        assert!(fastc(&nested, &["fmt", "--check"]).status.success());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), raw);
+    }
+    if z3_available() {
+        let o = fastc(
+            &nested,
+            &["fix", "--v3", "--write", "--output-format", "json"],
+        );
+        assert!(o.status.success(), "{}", text(&o));
+        let reports: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(reports.as_array().unwrap().len(), 2);
+    }
+}

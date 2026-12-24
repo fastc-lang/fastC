@@ -35,6 +35,7 @@ inside `@assert` or `@invariant`, `return none;`, `vec::new(0)` for a
 fastc verify                    # check, prove, build, test, run main
 fastc verify --level V3         # prove and build at V3
 fastc verify --sanitize         # tests and main with ASan and UBSan
+fastc verify -- --flag "two words"  # pass arguments only to main
 fastc verify --no-run           # don't run main
 fastc verify --output-format json
 ```

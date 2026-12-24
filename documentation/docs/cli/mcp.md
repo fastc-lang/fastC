@@ -189,7 +189,7 @@ Add the server to `~/.gemini/settings.json` (all projects) or
 Recent versions also have `gemini mcp add fastc fastc mcp`.
 
 **Check it works:** run `/mcp` inside Gemini CLI. It lists `fastc` and
-its nine tools (eight before 1.3).
+its fourteen tools.
 
 **Not re-verified.** Gemini CLI was not installed on the test machine
 on 2026-12-19 or 2026-12-20. The format above follows the Gemini CLI
@@ -245,7 +245,7 @@ projects:
 ```
 
 **Check it works:** open Cursor Settings, then MCP. `fastc` shows a green
-dot and lists nine tools (eight before 1.3).
+dot and lists fourteen tools.
 
 **Not re-verified.** Cursor 3.29.9 is installed on the test machine
 but needs a signed-in GUI session.
@@ -323,7 +323,7 @@ needed.
 |---------------|-------------|
 | `initialize`  | Protocol version, capabilities, `serverInfo` and short `instructions` for the model |
 | `ping`        | Returns `{}` |
-| `tools/list`  | The nine tools and their input schemas |
+| `tools/list`  | The fourteen tools and their input schemas |
 | `tools/call`  | Run a tool |
 
 ### `initialize` response
@@ -350,6 +350,8 @@ JSON, which the client parses as a second step.
 
 | Tool           | Arguments          | Returns |
 |----------------|--------------------|---------|
+| `verify` | `level?`, `no_run?`, `args?` | The [project verification](agents.md#fastc-verify) report from `fastc verify --output-format json`, including failed steps. Runs tests and, for binaries, runs main with the string array `args`. Set `no_run` to skip main and omit `args`. |
+| `guide` | `topic?` | Text from `fastc guide`. The default topic is `overview`. |
 | `check`        | `path`             | JSON `{ok, diagnostics}`, plus `spec_bindings` when the file implements specs. Runs the same checks as `fastc compile` (parse, resolve, types, capabilities, Power of 10) without emitting C. Each diagnostic is `{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}`. `spec_bindings` (since 1.4) lists each `@implements` as `{function, spec, spec_file}`; it is present only when the file checks and implements at least one spec |
 | `prove`        | `path`, `level?`, `function?`, `unresolved?`, `hide_entry_checks?` | JSON discharge report: per obligation a stable `id` (`PO-...`), `goal`, `status` (`proven`, `runtime`, `unknown`, `disproved`) and, when disproved, a `counterexample`; plus a `verdict`: would `fastc build --level <level>` pass (`passes`), and the `blocking` obligations. `level` (`"V0"`..`"V3"`, since 1.3) defaults to the project's `[verification] default`. Since 1.4 also `spec_bindings` when the file implements specs, as for `check`. Since 1.6 the `verdict` lists the `assumptions` it rests on and the `trusted` components ([assumptions](assumptions.md)); surface them with the verdict. See [prove](prove.md#will-v3-pass) |
 | `mutate`       | `path`, `function?`, `max?` | JSON mutation-testing report (`fastc.mutate.v1`): mutants of each function whose `@ensures` are proven, each `killed`, `survived` (a spec gap, with its diff), `inconclusive` or `stillborn`, and a score per function. See [mutate](mutate.md) |

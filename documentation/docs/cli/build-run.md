@@ -135,6 +135,7 @@ fastc run [OPTIONS] [-- <ARGS>...]
 
 | Option | Description |
 |--------|-------------|
+| `--level <LEVEL>` | Override the project verification level for this run (V0 to V3) |
 | `--release` | Build with optimizations |
 | `--dev` | Fast edit/build loop, as for `build` |
 | `--compiler <CC>` | C compiler to use (default: `cc`; on Windows the first of `cl`, `clang-cl`, `clang`, `gcc` on `PATH`, since 1.4). `cl` and `clang-cl` get MSVC-style flags (`/std:c11 /utf-8`, `/O2` or `/Od /Z7`) |

@@ -430,8 +430,8 @@ enum Commands {
     /// Formats each file in place, or with `--check` lists the files that
     /// are not formatted and exits 1 (for pre-commit hooks and CI).
     Fmt {
-        /// Input FastC source files
-        #[arg(required = true, value_name = "INPUT")]
+        /// Source files (defaults to all .fc files under the project src directory)
+        #[arg(value_name = "INPUT")]
         inputs: Vec<PathBuf>,
 
         /// Output file (use - for stdout, omit to format in place). One
@@ -568,6 +568,9 @@ enum Commands {
     /// obligations, failed tests, a failing `main`. Exits 0 when every
     /// step passed, 1 otherwise.
     Verify {
+        /// Arguments passed only to main, after --
+        #[arg(last = true, conflicts_with_all = ["only", "no_run"])]
+        args: Vec<String>,
         /// Verify only this approved spec function, its callees and direct tests at V3.
         #[arg(long, value_name="MODULE::ITEM", conflicts_with_all=["sanitize", "no_run", "run_timeout"])]
         only: Option<String>,
@@ -606,6 +609,9 @@ enum Commands {
     /// loads into `build/` (C file, header and `fastc_runtime.h`).
     /// With `--cc`, also runs the C compiler to produce `build/main`.
     Build {
+        /// Internal channel for verify, independent of human progress messages.
+        #[arg(long, hide = true, requires = "cc")]
+        print_executable: bool,
         /// Enable optimizations and select the release verification level
         /// from fastc.toml ([verification] release). --level overrides it
         #[arg(long, conflicts_with = "dev")]
@@ -693,6 +699,9 @@ enum Commands {
     /// Exits with the program's exit code (128 + signal number if it
     /// was killed by a signal, e.g. 134 when a runtime check aborts).
     Run {
+        /// Override the project verification level for the build
+        #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+        level: Option<fastc::verify::VerifyLevel>,
         /// Build in release mode (optimizations enabled)
         #[arg(long, conflicts_with = "dev")]
         release: bool,
@@ -923,8 +932,8 @@ enum Commands {
     /// changes or removes a clause and never adds a `@requires` to a
     /// function that has a contract. Dry run unless `--write`.
     Fix {
-        /// Input FastC source file
-        input: PathBuf,
+        /// Source file (defaults to all .fc files under the project src directory)
+        input: Option<PathBuf>,
         /// Print the diff without writing changes back
         #[arg(long)]
         dry_run: bool,
@@ -2047,10 +2056,14 @@ fn real_main() -> Result<()> {
             output_format,
         } => {
             let json_mode = matches!(output_format, CliCheckFormat::Json);
+            let inputs = source_inputs(inputs)?;
             if inputs.len() > 1 {
                 return fmt_many(&inputs, check, compact, output.is_some() || json_mode);
             }
-            let input = inputs.into_iter().next().expect("clap requires one input");
+            let input = inputs
+                .into_iter()
+                .next()
+                .expect("source_inputs is nonempty");
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
             let filename = input.display().to_string();
 
@@ -2230,6 +2243,7 @@ fn real_main() -> Result<()> {
             usage,
         } => log.append(&work_order, outcome, duration_ms, usage)?,
         Commands::Verify {
+            args,
             only,
             usage,
             work_order,
@@ -2259,6 +2273,7 @@ fn real_main() -> Result<()> {
                     level,
                     sanitize,
                     run_main: !no_run,
+                    run_args: args,
                     run_timeout: std::time::Duration::from_secs(run_timeout),
                 };
                 fastc::verify_all::run(&opts)
@@ -2276,14 +2291,7 @@ fn real_main() -> Result<()> {
             }
             match output_format {
                 CliCheckFormat::Json => {
-                    let mut v = fastc::verify_all::render_json(&report);
-                    if !report.ok {
-                        let hint = fastc::guide::hint_for(&fastc::verify_all::render_text(&report));
-                        v.as_object_mut()
-                            .expect("object")
-                            .insert("hint".into(), hint.into());
-                    }
-                    println!("{}", serde_json::to_string(&v).into_diagnostic()?);
+                    println!("{}", verify_json(&report));
                 }
                 CliCheckFormat::Text => {
                     let text = fastc::verify_all::render_text(&report);
@@ -2299,6 +2307,7 @@ fn real_main() -> Result<()> {
         }
 
         Commands::Build {
+            print_executable,
             release,
             keep_checks,
             dev,
@@ -2394,7 +2403,7 @@ fn real_main() -> Result<()> {
                 let prefix_refs: Vec<&str> = plan.prefix_args.iter().map(|s| s.as_str()).collect();
                 let output_ext = target_enum.map(|t| t.output_extension()).unwrap_or("");
                 ctx.set_cc_target(target_enum);
-                fastc::timing::time_pass("cc", || {
+                let executable = fastc::timing::time_pass("cc", || {
                     ctx.cc_compile(
                         &c_file,
                         &plan.command,
@@ -2405,6 +2414,9 @@ fn real_main() -> Result<()> {
                     )
                 })
                 .map_err(build_report)?;
+                if print_executable {
+                    println!("{}", serde_json::to_string(&executable).into_diagnostic()?);
+                }
             }
             if timing {
                 emit_timing(timing_output.as_deref())?;
@@ -2412,6 +2424,7 @@ fn real_main() -> Result<()> {
         }
 
         Commands::Run {
+            level,
             release,
             dev,
             compiler,
@@ -2435,6 +2448,7 @@ fn real_main() -> Result<()> {
             }
             let current_dir = std::env::current_dir().into_diagnostic()?;
             let mut ctx = fastc::BuildContext::new(&current_dir).map_err(build_report)?;
+            ctx.set_level_override(level);
             ctx.set_budget_override(budget.into());
 
             ctx.fetch_dependencies().map_err(build_report)?;
@@ -2995,74 +3009,30 @@ fn real_main() -> Result<()> {
             output_format,
             ..
         } => {
-            run_fix_v3(&input, write, trials, budget.into(), output_format)?;
+            let inputs = source_inputs(input.into_iter().collect())?;
+            let budget = budget.into();
+            let mut reports = Vec::new();
+            for input in &inputs {
+                if let Some(report) = run_fix_v3(input, write, trials, budget, output_format)? {
+                    reports.push(report);
+                }
+            }
+            if !reports.is_empty() {
+                let report = if reports.len() == 1 {
+                    reports.remove(0)
+                } else {
+                    serde_json::Value::Array(reports)
+                };
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                );
+            }
         }
 
         Commands::Fix { input, dry_run, .. } => {
-            let source = std::fs::read_to_string(&input).into_diagnostic()?;
-            let filename = input.display().to_string();
-
-            // C-phase: run check and collect structured Fixits the
-            // pipeline registers via fixit::registry. Mechanical
-            // fixes (missing semicolons, wrap-in-unsafe, etc.) get
-            // applied first. After that we still run fmt for the
-            // universal mechanical fix.
-            let mut fixits = if source.contains("untrusted") {
-                fastc::fixit::rename_untrusted(&source, &filename)
-            } else {
-                Vec::new()
-            };
-            // Discard incidental suggestions from migration parse attempts.
-            fastc::fixit::registry::clear();
-            if fixits.is_empty() {
-                let _ = fastc::check(&source, &filename);
-                fixits = fastc::fixit::registry::drain();
-            }
-            let fixed_source = if fixits.is_empty() {
-                source.clone()
-            } else {
-                fastc::fixit::apply_all(&source, fixits.clone())
-            };
-
-            // Then run fmt for the universal formatting fix.
-            let formatted = match fastc::fmt::format(&fixed_source, &filename) {
-                Ok(out) => out,
-                // fmt may fail on still-broken source even after
-                // fixit application. Fall back to the structured-fix
-                // output without formatting.
-                Err(_) => fixed_source.clone(),
-            };
-
-            if formatted == source {
-                eprintln!("{}: already up-to-date.", input.display());
-                return Ok(());
-            }
-            if dry_run {
-                println!("--- {}", input.display());
-                println!("+++ {} (after fastc fix)", input.display());
-                if !fixits.is_empty() {
-                    println!("# structured fixits applied ({}):", fixits.len());
-                    for f in &fixits {
-                        println!("#   - {} (at {}..{})", f.label, f.span.start, f.span.end);
-                    }
-                }
-                for (i, (old_line, new_line)) in source.lines().zip(formatted.lines()).enumerate() {
-                    if old_line != new_line {
-                        println!("- {}: {}", i + 1, old_line);
-                        println!("+ {}: {}", i + 1, new_line);
-                    }
-                }
-                return Ok(());
-            }
-            std::fs::write(&input, &formatted).into_diagnostic()?;
-            if fixits.is_empty() {
-                eprintln!("{}: applied formatting fixes.", input.display());
-            } else {
-                eprintln!(
-                    "{}: applied {} structured fixit(s) + formatting.",
-                    input.display(),
-                    fixits.len()
-                );
+            for input in source_inputs(input.into_iter().collect())? {
+                fix_file(input, dry_run)?;
             }
         }
 
@@ -3710,6 +3680,117 @@ fn write_or_print(output: Option<&std::path::Path>, text: &str) -> Result<()> {
     }
 }
 
+fn verify_json(report: &fastc::verify_all::Report) -> serde_json::Value {
+    let mut value = fastc::verify_all::render_json(report);
+    if !report.ok {
+        value["hint"] = fastc::guide::hint_for(&fastc::verify_all::render_text(report)).into();
+    }
+    value
+}
+
+fn source_inputs(mut inputs: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    if !inputs.is_empty() {
+        return Ok(inputs);
+    }
+    let root = current_project_root().ok_or_else(|| {
+        miette::miette!("no fastc.toml here or in a parent directory, specify an input file")
+    })?;
+    // In-place edits must stay within src, even with symlinks.
+    let mut dirs = vec![root.join("src")];
+    while let Some(dir) = dirs.pop() {
+        if dir.is_symlink() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).into_diagnostic()? {
+            let entry = entry.into_diagnostic()?;
+            let ty = entry.file_type().into_diagnostic()?;
+            let path = entry.path();
+            if ty.is_dir() {
+                dirs.push(path);
+            } else if ty.is_file() && path.extension().is_some_and(|ext| ext == "fc") {
+                inputs.push(path);
+            }
+        }
+    }
+    if inputs.is_empty() {
+        return Err(miette::miette!(
+            "no .fc files under {}",
+            root.join("src").display()
+        ));
+    }
+    inputs.sort();
+    Ok(inputs)
+}
+
+fn fix_file(input: PathBuf, dry_run: bool) -> Result<()> {
+    let source = std::fs::read_to_string(&input).into_diagnostic()?;
+    let filename = input.display().to_string();
+
+    // C-phase: run check and collect structured Fixits the
+    // pipeline registers via fixit::registry. Mechanical
+    // fixes (missing semicolons, wrap-in-unsafe, etc.) get
+    // applied first. After that we still run fmt for the
+    // universal mechanical fix.
+    let mut fixits = if source.contains("untrusted") {
+        fastc::fixit::rename_untrusted(&source, &filename)
+    } else {
+        Vec::new()
+    };
+    // Discard incidental suggestions from migration parse attempts.
+    fastc::fixit::registry::clear();
+    if fixits.is_empty() {
+        let _ = fastc::check(&source, &filename);
+        fixits = fastc::fixit::registry::drain();
+    }
+    let fixed_source = if fixits.is_empty() {
+        source.clone()
+    } else {
+        fastc::fixit::apply_all(&source, fixits.clone())
+    };
+
+    // Then run fmt for the universal formatting fix.
+    let formatted = match fastc::fmt::format(&fixed_source, &filename) {
+        Ok(out) => out,
+        // fmt may fail on still-broken source even after
+        // fixit application. Fall back to the structured-fix
+        // output without formatting.
+        Err(_) => fixed_source.clone(),
+    };
+
+    if formatted == source {
+        eprintln!("{}: already up-to-date.", input.display());
+        return Ok(());
+    }
+    if dry_run {
+        println!("--- {}", input.display());
+        println!("+++ {} (after fastc fix)", input.display());
+        if !fixits.is_empty() {
+            println!("# structured fixits applied ({}):", fixits.len());
+            for f in &fixits {
+                println!("#   - {} (at {}..{})", f.label, f.span.start, f.span.end);
+            }
+        }
+        for (i, (old_line, new_line)) in source.lines().zip(formatted.lines()).enumerate() {
+            if old_line != new_line {
+                println!("- {}: {}", i + 1, old_line);
+                println!("+ {}: {}", i + 1, new_line);
+            }
+        }
+        return Ok(());
+    }
+    std::fs::write(&input, &formatted).into_diagnostic()?;
+    if fixits.is_empty() {
+        eprintln!("{}: applied formatting fixes.", input.display());
+    } else {
+        eprintln!(
+            "{}: applied {} structured fixit(s) + formatting.",
+            input.display(),
+            fixits.len()
+        );
+    }
+    Ok(())
+}
+
 /// The root of the project enclosing the current directory, if any.
 // Project check and prove do not fetch or update the lockfile.
 fn require_project_pins() -> Result<()> {
@@ -4112,7 +4193,7 @@ const MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26
 /// Short guidance sent in the `initialize` result. Clients that
 /// support `instructions` show it to the model.
 const MCP_INSTRUCTIONS: &str = "fastC tools. Paths are resolved relative to the directory the \
-server was started in (normally the project root). Run `check` after every edit, then `prove` \
+server was started in (normally the project root). Use `guide` for syntax and `verify` for the full project loop. Run `check` after every edit, then `prove` \
 with `unresolved: true` to see the contract obligations that still need work (add `level: \"V3\"` \
 to see whether a V3 build would pass). For a disproved obligation, fix the code or add a guard; \
 do not weaken the contract without asking. A verdict holds only under its \
@@ -4223,6 +4304,28 @@ fn mcp_tool_list() -> serde_json::Value {
         "description": "Verification level to check at, as `fastc build --level`. Default: the project's `[verification] default` (V2 outside a project)."
     });
     serde_json::json!([
+        {
+            "name": "verify",
+            "description": "Check, prove, build, test and run the current project. Executes project code. Returns fastc verify --output-format json, including failures.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "level": level,
+                    "no_run": {"type": "boolean", "description": "Skip main (tests still run)."},
+                    "args": {"type": "array", "items": {"type": "string"}, "description": "Arguments for main."}
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "guide",
+            "description": "Read a fastC guide topic as text (default overview).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"topic": {"type": "string", "enum": fastc::guide::topic_names()}},
+                "additionalProperties": false
+            }
+        },
         {
             "name": "check",
             "description": "Parse, resolve, type-check and capability-check a fastC source file (the same checks as `fastc compile`, without emitting C). Returns JSON {ok: bool, diagnostics: [{kind, rule_id, severity, span: {file, start, end, line, column}, message, hint}]}.",
@@ -4434,7 +4537,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
         .cloned()
         .unwrap_or(serde_json::Value::Null);
 
-    // Reads a source path argument (every tool but `stdlib` takes one).
+    // Reads a source path argument.
     let read = |key: &str| -> Result<(String, String), serde_json::Value> {
         let Some(path) = args.get(key).and_then(|p| p.as_str()) else {
             return Err(mcp_error_response(
@@ -4460,6 +4563,61 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
     };
 
     match name.as_str() {
+        "guide" => {
+            let topic = match args.get("topic") {
+                None => fastc::guide::DEFAULT_TOPIC,
+                Some(serde_json::Value::String(t)) => t,
+                _ => return mcp_error_response(id, -32602, "Expected a string topic"),
+            };
+            match fastc::guide::topic(topic) {
+                Some(text) => mcp_tool_text(id, text),
+                None => mcp_error_response(
+                    id,
+                    -32602,
+                    &format!(
+                        "Unknown guide topic '{topic}'. Topics: {}",
+                        fastc::guide::topic_names().join(", ")
+                    ),
+                ),
+            }
+        }
+        "verify" => {
+            #[derive(Default, serde::Deserialize)]
+            #[serde(default, deny_unknown_fields)]
+            struct VerifyArgs {
+                level: Option<fastc::verify::VerifyLevel>,
+                no_run: bool,
+                args: Vec<String>,
+            }
+            let params = if args.is_null() {
+                VerifyArgs::default()
+            } else {
+                match serde_json::from_value::<VerifyArgs>(args) {
+                    Ok(v) => v,
+                    Err(e) => return mcp_error_response(id, -32602, &e.to_string()),
+                }
+            };
+            if params.no_run && !params.args.is_empty() {
+                return mcp_error_response(id, -32602, "args conflicts with no_run");
+            }
+            let Some(dir) = current_project_root() else {
+                return mcp_tool_error(id, "No fastc.toml here or in a parent directory".into());
+            };
+            let exe = match std::env::current_exe() {
+                Ok(path) => path,
+                Err(e) => return mcp_tool_error(id, e.to_string()),
+            };
+            let report = fastc::verify_all::run(&fastc::verify_all::Options {
+                exe,
+                dir,
+                level: params.level,
+                sanitize: false,
+                run_main: !params.no_run,
+                run_args: params.args,
+                run_timeout: std::time::Duration::from_secs(60),
+            });
+            mcp_tool_text(id, verify_json(&report).to_string())
+        }
         "fix_v3" => {
             let (path, source) = match read("path") {
                 Ok(v) => v,
@@ -5524,7 +5682,7 @@ fn run_fix_v3(
     trials: usize,
     budget: fastc::verify::ProveBudget,
     format: CliCheckFormat,
-) -> miette::Result<()> {
+) -> miette::Result<Option<serde_json::Value>> {
     let json = matches!(format, CliCheckFormat::Json);
     if !fastc::discharge::SmtBackend::detect().is_available() {
         return Err(miette::miette!(
@@ -5544,8 +5702,7 @@ fn run_fix_v3(
     }
     if json {
         let v = fix_v3_report(&filename, &out, write);
-        println!("{}", serde_json::to_string_pretty(&v).into_diagnostic()?);
-        return Ok(());
+        return Ok(Some(v));
     }
     for s in &out.applied {
         println!(
@@ -5575,7 +5732,7 @@ fn run_fix_v3(
             ""
         }
     );
-    Ok(())
+    Ok(None)
 }
 
 /// `fastc fix --v3` on `source` (the file `filename`).
