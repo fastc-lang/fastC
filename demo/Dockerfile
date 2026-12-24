@@ -1,6 +1,6 @@
 # FastC Playground - Multi-stage Docker build
 # Stage 1: Build frontend
-FROM node:20-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
 
 WORKDIR /app/frontend
 COPY crates/fastc-playground/frontend/package*.json ./
@@ -9,7 +9,7 @@ COPY crates/fastc-playground/frontend/ ./
 RUN npm run build
 
 # Stage 2: Build Rust backend
-FROM rust:1.85-bookworm AS rust-builder
+FROM rust:1.100-bookworm AS rust-builder
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y \
