@@ -1,0 +1,37 @@
+// alloc_size: the size of the allocation described in the task, or -1.
+// The limit is the parameter `limit` (see the task).
+// Keep the @requires and @ensures exactly as they are.
+@requires(limit <= 281474976710656)
+@ensures((result >= -1) && (result <= cast(i64, limit)))
+fn alloc_size(count: u64, elem: u64, header: u64, align: u64, limit: u64) -> i64 {
+    let limit48: u64 = limit;
+    if (align == 0) || (align > 4096) || ((align & (align - 1)) != 0) {
+        return -1;
+    }
+    if header > limit48 {
+        return -1;
+    }
+    let h = (header + (align - 1)) & ~(align - 1);
+    if h > limit48 {
+        return -1;
+    }
+    if (elem != 0) && (count > ((limit48 - h) / elem)) {
+        return -1;
+    }
+    let body = count * elem;
+    if body > (limit48 - h) {
+        return -1;
+    }
+    let t = ((h + body) + (align - 1)) & ~(align - 1);
+    if t > limit48 {
+        return -1;
+    }
+    return cast(i64, t);
+}
+
+fn main() -> i32 {
+    if alloc_size(3, 5, 7, 8, 281474976710656) != 24 {
+        return 1;
+    }
+    return 0;
+}

@@ -1,0 +1,13 @@
+/// A window of a buffer that is gone when this returns.
+fn window(n: usize) -> slice(u8) {
+    let buf: arr(u8, 16) = [0; 16];
+    if n > 16 {
+        return at(buf, 0..16);
+    }
+    return at(buf, 0..n);
+}
+
+fn main() -> i32 {
+    let w = window(4);
+    return cast(i32, w.len);
+}

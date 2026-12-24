@@ -371,6 +371,11 @@ pub fn substitute_self(p: &Expr, value: &Expr) -> Expr {
             default: go(default),
             span: span.clone(),
         },
+        Expr::IntFn { op, args, span } => Expr::IntFn {
+            op: op.clone(),
+            args: args.iter().map(|a| substitute_self(a, value)).collect(),
+            span: span.clone(),
+        },
         Expr::StructLit { name, fields, span } => Expr::StructLit {
             name: name.clone(),
             fields: fields
@@ -546,11 +551,17 @@ fn has_spec_code(items: &[Item]) -> bool {
         match s {
             Stmt::Assert { .. } | Stmt::GhostLet { .. } => true,
             Stmt::While {
-                invariants, body, ..
+                invariants,
+                decreases,
+                body,
+                ..
             }
             | Stmt::For {
-                invariants, body, ..
-            } => !invariants.is_empty() || block(body),
+                invariants,
+                decreases,
+                body,
+                ..
+            } => !invariants.is_empty() || decreases.is_some() || block(body),
             Stmt::If {
                 then_block,
                 else_block,
@@ -838,6 +849,7 @@ impl Prep<'_> {
             | TypeExpr::Own(inner)
             | TypeExpr::Slice(inner)
             | TypeExpr::Opt(inner)
+            | TypeExpr::Untrusted(inner)
             | TypeExpr::Arr(inner, _) => {
                 self.expand(inner, false, span);
                 None
@@ -1066,6 +1078,9 @@ impl Prep<'_> {
         for c in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
             expr_types(self, c, &span);
         }
+        for c in f.decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
+            expr_types(self, c, &span);
+        }
         w.block(self, &mut f.body);
         // A function that calls a function with refined parameters by its
         // bare name can't also have a local of that name: the call must be
@@ -1162,6 +1177,11 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
             expr_types(p, value, span);
             expr_types(p, default, span);
         }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                expr_types(p, a, span);
+            }
+        }
         Expr::Call { callee, args, .. } => {
             expr_types(p, callee, span);
             for a in args {
@@ -1181,6 +1201,16 @@ fn expr_types(p: &mut Prep<'_>, e: &mut Expr, span: &Span) {
             }
             p.expand(ret, false, span);
             block_types(p, body);
+        }
+        Expr::ArrayLit { elems, .. } => {
+            for x in elems {
+                expr_types(p, x, span);
+            }
+        }
+        Expr::SubSlice { base, lo, hi, .. } => {
+            expr_types(p, base, span);
+            expr_types(p, lo, span);
+            expr_types(p, hi, span);
         }
         Expr::Quant { lo, hi, body, .. } => {
             expr_types(p, lo, span);
@@ -1205,6 +1235,9 @@ fn types_only_fn(p: &mut Prep<'_>, f: &mut FnDecl) {
     }
     p.expand(&mut f.return_type, true, &span);
     for c in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
+        expr_types(p, c, &span);
+    }
+    for c in f.decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
         expr_types(p, c, &span);
     }
     block_types(p, &mut f.body);
@@ -1268,10 +1301,14 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
             cond,
             body,
             invariants,
+            decreases,
             span,
         } => {
             expr_types(p, cond, span);
             for e in invariants {
+                expr_types(p, e, span);
+            }
+            for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                 expr_types(p, e, span);
             }
             block_types(p, body);
@@ -1282,6 +1319,7 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
             step,
             body,
             invariants,
+            decreases,
             span,
         } => {
             match init {
@@ -1310,6 +1348,9 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
             for e in invariants {
                 expr_types(p, e, span);
             }
+            for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
+                expr_types(p, e, span);
+            }
             block_types(p, body);
         }
         Stmt::Switch {
@@ -1328,7 +1369,7 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
                 stmt_types(p, s);
             }
         }
-        Stmt::Return { value, span } => {
+        Stmt::Return { value, span, .. } => {
             if let Some(v) = value {
                 expr_types(p, v, span);
             }
@@ -1573,11 +1614,15 @@ impl FnWalk {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let span = span.clone();
                 self.expr(p, cond, Ctx::Exec, &span);
                 for e in invariants {
+                    self.expr(p, e, Ctx::Ghost, &span);
+                }
+                for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                     self.expr(p, e, Ctx::Ghost, &span);
                 }
                 self.block(p, body);
@@ -1588,6 +1633,7 @@ impl FnWalk {
                 step,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let span = span.clone();
@@ -1609,6 +1655,9 @@ impl FnWalk {
                     None => {}
                 }
                 for e in invariants {
+                    self.expr(p, e, Ctx::Ghost, &span);
+                }
+                for e in decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
                     self.expr(p, e, Ctx::Ghost, &span);
                 }
                 self.block(p, body);
@@ -1637,7 +1686,7 @@ impl FnWalk {
                     self.scopes.pop();
                 }
             }
-            Stmt::Return { value, span } => {
+            Stmt::Return { value, span, .. } => {
                 let span = span.clone();
                 if let Some(v) = value {
                     self.expr(p, v, Ctx::Exec, &span);
@@ -1755,6 +1804,11 @@ impl FnWalk {
                 self.expr(p, value, ctx, span);
                 self.expr(p, default, ctx, span);
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(p, a, ctx, span);
+                }
+            }
             Expr::Call {
                 callee,
                 args,
@@ -1803,6 +1857,16 @@ impl FnWalk {
                 );
                 self.expr(p, body, ctx, span);
                 self.scopes.pop();
+            }
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(p, x, ctx, span);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.expr(p, base, ctx, span);
+                self.expr(p, lo, ctx, span);
+                self.expr(p, hi, ctx, span);
             }
             Expr::IntLit { .. }
             | Expr::FloatLit { .. }

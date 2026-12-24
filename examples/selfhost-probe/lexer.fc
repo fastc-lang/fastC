@@ -9,10 +9,11 @@
 
 // Keywords and annotations, separated by spaces. A name that is in this
 // list is a keyword; `@` starts the longest annotation that matches.
-const WORDS: slice(u8) = bytes("fn let const return if else while for switch case default break continue defer unsafe struct enum opaque extern use mod pub impl trait void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 f32ieee f64ieee usize isize ref mref raw rawm own slice arr opt res addr addrm deref at cast sizeof cstr bytes discard none some ok err is_some is_none is_ok is_err is_nan is_finite signbit bit_cast unwrap unwrap_or unwrap_err unwrap_checked to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked true false @repr @noalloc @nodiverg @pure @requires @ensures @mem @panics @purity @complexity @test @verify @implements @example @assert @invariant @alloc");
+const WORDS: slice(u8) = bytes("fn let const return if else while for switch case default break continue defer unsafe struct enum opaque extern use mod pub impl trait void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 f32ieee f64ieee usize isize ref mref raw rawm own untrusted slice arr opt res addr addrm deref at cast sizeof cstr bytes discard none some ok err is_some is_none is_ok is_err is_nan is_finite signbit bit_cast mul_hi become unwrap unwrap_or unwrap_err unwrap_checked to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked true false @repr @noalloc @nodiverg @pure @requires @ensures @mem @panics @purity @complexity @test @verify @validator @implements @example @assert @invariant @alloc @decreases @terminates @stack @stub @export_checked");
 
-// Punctuation, longest first, so the first match is the longest.
-const PUNCT: slice(u8) = bytes("... .. -> => :: == != <= >= && || << >> + - * / % < > ! & | ^ ~ = ( ) { } [ ] , : ; .");
+// Punctuation, longest first, so the first match is the longest. The
+// compound assignments (`+=`, `<<=`, ...) are tokens since 1.6.
+const PUNCT: slice(u8) = bytes("... <<= >>= .. -> => :: == != <= >= && || << >> += -= *= /= %= &= |= ^= + - * / % < > ! & | ^ ~ = ( ) { } [ ] , : ; .");
 
 enum Kind {
     Ident,

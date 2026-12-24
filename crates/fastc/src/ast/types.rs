@@ -42,6 +42,14 @@ pub enum TypeExpr {
         params: Vec<TypeExpr>,
         ret: Box<TypeExpr>,
     },
+    /// `untrusted(T)` (since 1.6, RFC 0025): a `T` that came from a peer
+    /// (a socket, a file, another process, a foreign function) and has not
+    /// been validated. Outside a `@validator` function it can only be
+    /// copied, passed where `untrusted(T)` is expected, projected (a field,
+    /// an element, a dereference: each is untrusted too) and measured
+    /// (`.len`); see `crate::untrusted`. The type checker erases it once
+    /// the program is accepted, so no later pass sees it.
+    Untrusted(Box<TypeExpr>),
     /// void (return type only)
     Void,
     /// The type of a `let x = e;` binding written without one (since 1.6,
@@ -169,6 +177,7 @@ impl std::fmt::Display for TypeExpr {
                 _ => write!(f, "arr({}, _)", t),
             },
             TypeExpr::Opt(t) => write!(f, "opt({})", t),
+            TypeExpr::Untrusted(t) => write!(f, "untrusted({})", t),
             TypeExpr::Res(a, b) => write!(f, "res({}, {})", a, b),
             TypeExpr::Fn {
                 is_unsafe,
@@ -185,6 +194,29 @@ impl std::fmt::Display for TypeExpr {
             TypeExpr::Void => f.write_str("void"),
             TypeExpr::Infer => f.write_str("_"),
         }
+    }
+}
+
+/// The prelude's text type, `Str` (a `Vec[u8]` in its `data` field).
+pub const STR_TYPE: &str = "Str";
+
+/// The prelude's vector type, `Vec[T]`.
+pub const VEC_TYPE: &str = "Vec";
+
+/// The element type of a `Vec[T]` (`T`) or a `Str` (`u8`), or of a
+/// `ref` / `mref` of one: what `at(v, i)` reads in a contract clause and
+/// what `v.len` counts (RFC 0017, since 1.6). `None` for anything else.
+pub fn container_elem(ty: &TypeExpr) -> Option<TypeExpr> {
+    let core = match ty {
+        TypeExpr::Ref(inner) | TypeExpr::Mref(inner) => inner.as_ref(),
+        other => other,
+    };
+    match core {
+        TypeExpr::NamedGeneric(name, args) if name == VEC_TYPE && args.len() == 1 => {
+            Some(args[0].clone())
+        }
+        TypeExpr::Named(name) if name == STR_TYPE => Some(TypeExpr::Primitive(PrimitiveType::U8)),
+        _ => None,
     }
 }
 

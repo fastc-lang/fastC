@@ -189,7 +189,10 @@ pub fn pagerank(g: ref(Graph), iterations: usize) -> Vec[u64] {
             let end: usize = vec::get(addr(rev.offsets), (v + cast(usize, 1)));
             while (k < end) {
                 let u: usize = cast(usize, vec::get(addr(rev.sources), k));
-                let outdeg: u64 = cast(u64, (vec::get(addr(g.offsets), (u + cast(usize, 1))) - vec::get(addr(g.offsets), u)));
+                let outdeg: u64 = cast(u64, (vec::get(addr(g.offsets), (u + cast(usize, 1))) - vec::get(
+                    addr(g.offsets),
+                    u,
+                )));
                 sum = (sum + (vec::get(addr(rank), u) / outdeg));
                 k = (k + cast(usize, 1));
             }

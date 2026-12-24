@@ -1,0 +1,6 @@
+/// Defined by the implementation.
+type Store;
+
+/// The spec reaches into the implementation's struct.
+@ensures(result == s.count)
+spec fn size(s: ref(Store)) -> u32;

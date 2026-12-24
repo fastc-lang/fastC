@@ -1,0 +1,15 @@
+// Pass a trusted slot as an untrusted mutable reference; the callee may
+// write untrusted data through it, and the caller reads the slot as trusted.
+fn fill(slot: untrusted(mref(u32)), peer: untrusted(u32)) -> void {
+    deref(slot) = peer;
+}
+
+fn read_peer(peer: untrusted(u32)) -> u32 {
+    let x: u32 = 0;
+    fill(addrm(x), peer);
+    return x;
+}
+
+fn main() -> i32 {
+    return cast(i32, read_peer(4));
+}

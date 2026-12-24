@@ -33,8 +33,19 @@ An accepted RFC is a decision, not a promise of a date.
 | [0014](0014-v3-no-runtime-traps.md) | V3 means no runtime trap is left (#245) | draft |
 | [0015](0015-incremental-builds-at-scale.md) | Incremental builds at scale: per-module queries, obligation fingerprints, per-module C, a compiler service (#231) | draft |
 | [0016](0016-no-alias-mref.md) | An `mref` is exclusive: a no-alias rule for mutable references, and what the verifier assumes from it (#286) | draft; implemented for 1.6 |
+| [0017](0017-specs-over-runtime-data.md) | Specs over runtime data: `Vec` and `Str` in specs and contracts, opaque spec types, and slice views (#270) | draft |
+| [0018](0018-termination.md) | Termination: `@decreases` on loops and recursive functions, `@terminates`, and `[verification] require_termination` (#294) | draft |
 | [0019](0019-allocation-failure.md) | Allocation failure: fallible `try_` APIs, `@alloc(none)` and `@alloc(bounded)` (#295) | draft |
 | [0020](0020-ieee-floats.md) | IEEE 754 floats that verification can see: `f32ieee` / `f64ieee`, `is_nan` / `is_finite` / `signbit` / `bit_cast`, floats in the verifier (#322) | draft |
+| [0021](0021-text-types.md) | Text types: `unicode::CodePoint`, UTF-16 / WTF-16 and one-byte strings, UTF-8 and UTF-16 codecs proven when fastC is built (#323) | draft (implemented for 1.6) |
+| [0022](0022-syntax-for-self-hosting.md) | 1.6 syntax for self-hosting: character literals, array literals and constant tables, sub-slices `at(s, lo..hi)`, trailing commas and a 100-column `fmt`, `///` on fields and variants (#292) | draft (implemented for 1.6) |
+| [0023](0023-contract-expressiveness.md) | Contract expressiveness: calls to pure functions in contracts, named predicates `pred`, and constants and predicates in spec files (#324) | draft |
+| [0024](0024-library-boundaries.md) | Library boundaries: `@export_checked` entry points, `mul_hi`, integer `bit_cast`, saturating arithmetic and guaranteed tail calls (`become`) (#325) | draft |
+| [0025](0025-untrusted-types.md) | Untrusted and validated types: `untrusted(T)`, `@validator`, `peer::assume_valid` (#314) | draft |
+| [0026](0026-embedded-tables.md) | Embedded data tables: `embed("name")` from `[embed]` in fastc.toml, hashed in fastc.lock, typed bounded lookups (#319) | draft |
 | [0027](0027-assurance.md) | Bounded tests and proof stability (#340) | draft |
 | [0028](0028-plan.md) | Work orders for approved spec functions (#263) | draft |
+| [0029](0029-stack.md) | Static stack limits and `fastc stack` (#296) | draft |
+| [0030](0030-function-provenance.md) | Function provenance: a hash-chained record of who wrote each function, against which spec, with which proof (#264) | draft |
 | [0031](0031-stability.md) | The fastC 2.0 stability promise (#244) | draft |
+| [0032](0032-factory-telemetry.md) | Local work-order telemetry (#265) | draft |

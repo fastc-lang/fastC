@@ -40,10 +40,39 @@ pub struct Options {
     pub run_timeout: Duration,
 }
 
+/// Closed vocabulary shared with factory telemetry. No diagnostic text.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Pass,
+    TypeError,
+    Disproved,
+    SpecGate,
+    Lint,
+    Check,
+    Prove,
+    Build,
+    Test,
+    Run,
+    Other,
+}
+
 /// One step's outcome.
 #[derive(Debug, Clone)]
 pub struct Step {
     pub name: &'static str,
+    pub outcome: Outcome,
     pub ok: bool,
     /// One line, e.g. `5 proven, 2 runtime, 0 disproved; V3 passes`.
     pub summary: String,
@@ -218,6 +247,18 @@ fn diagnostic_items(text: &str, dir: &Path) -> Option<Vec<Value>> {
 fn step(name: &'static str, ok: bool, summary: impl Into<String>, items: Vec<Value>) -> Step {
     Step {
         name,
+        outcome: if ok {
+            Outcome::Pass
+        } else {
+            match name {
+                "check" => Outcome::Check,
+                "prove" => Outcome::Prove,
+                "build" => Outcome::Build,
+                "test" => Outcome::Test,
+                "run" => Outcome::Run,
+                _ => Outcome::Other,
+            }
+        },
         ok,
         summary: summary.into(),
         items,
@@ -254,7 +295,7 @@ fn check_step(opts: &Options) -> Step {
             .collect::<Vec<_>>();
         return step("check", true, summary, items);
     }
-    match diagnostic_items(&out.stdout, &opts.dir) {
+    let mut result = match diagnostic_items(&out.stdout, &opts.dir) {
         Some(items) => {
             let n = items.len();
             let mut summary = format!("{n} error(s)");
@@ -277,7 +318,18 @@ fn check_step(opts: &Options) -> Step {
                 lines.into_iter().map(|l| json!({ "message": l })).collect(),
             )
         }
+    };
+    if let Ok(v) = serde_json::from_str::<Value>(&out.stdout) {
+        if v["status"] == "ok" && v["lints"].as_array().is_some_and(|l| !l.is_empty()) {
+            result.outcome = Outcome::Lint;
+        } else if v["diagnostics"]
+            .as_array()
+            .is_some_and(|ds| ds.iter().any(|d| d["rule_id"] == "E_TYPE"))
+        {
+            result.outcome = Outcome::TypeError;
+        }
     }
+    result
 }
 
 /// How many structured fix-its `fastc fix` would apply to the project's
@@ -299,7 +351,18 @@ fn fixit_count(opts: &Options) -> usize {
 }
 
 fn prove_step(opts: &Options) -> (Step, Option<Value>) {
-    let (st, v) = prove_step_json(opts);
+    let (mut st, v) = prove_step_json(opts);
+    if !st.ok
+        && let Some(data) = &v
+    {
+        if data["disproved"].as_u64().unwrap_or(0) > 0 {
+            st.outcome = Outcome::Disproved;
+        } else if data["lints"].as_array().is_some_and(|l| !l.is_empty())
+            && crate::prove::lints_deny_for(&opts.dir.join("src/main.fc").to_string_lossy())
+        {
+            st.outcome = Outcome::Lint;
+        }
+    }
     (st, v.and_then(|v| v.get("guarantees").cloned()))
 }
 
@@ -471,15 +534,22 @@ fn build_step(opts: &Options) -> (Step, Option<PathBuf>) {
         return (step("build", true, format!("ok{label}"), Vec::new()), exe);
     }
     let lines = useful_lines(&out.stderr, 30);
-    (
-        step(
-            "build",
-            false,
-            format!("failed{label}"),
-            lines.into_iter().map(|l| json!({ "message": l })).collect(),
-        ),
-        None,
-    )
+    let mut failed = step(
+        "build",
+        false,
+        format!("failed{label}"),
+        lines.into_iter().map(|l| json!({ "message": l })).collect(),
+    );
+    // Build emits text only. Match the gate's fixed diagnostic, never store it.
+    if out.stderr.contains("spec changes need approval:") {
+        failed.outcome = Outcome::SpecGate;
+    } else if out
+        .stderr
+        .contains("misleading-contract lint(s), and fastc.toml sets")
+    {
+        failed.outcome = Outcome::Lint;
+    }
+    (failed, None)
 }
 
 fn test_step(opts: &Options) -> Step {

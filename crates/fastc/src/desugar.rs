@@ -268,10 +268,15 @@ fn collect_mutated_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
             cond,
             body,
             invariants,
+            decreases,
             ..
         } => {
             collect_mutated_expr(cond, out);
             invariants.iter().for_each(|e| collect_mutated_expr(e, out));
+            decreases
+                .iter()
+                .flat_map(|d| &d.exprs)
+                .for_each(|e| collect_mutated_expr(e, out));
             collect_mutated_block(body, out);
         }
         Stmt::For {
@@ -280,6 +285,7 @@ fn collect_mutated_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
             step,
             body,
             invariants,
+            decreases,
             ..
         } => {
             match init {
@@ -305,6 +311,10 @@ fn collect_mutated_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
                 None => {}
             }
             invariants.iter().for_each(|e| collect_mutated_expr(e, out));
+            decreases
+                .iter()
+                .flat_map(|d| &d.exprs)
+                .for_each(|e| collect_mutated_expr(e, out));
             collect_mutated_block(body, out);
         }
         Stmt::Switch {
@@ -356,6 +366,7 @@ fn collect_mutated_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
             collect_mutated_expr(value, out);
             collect_mutated_expr(default, out);
         }
+        Expr::IntFn { args, .. } => args.iter().for_each(|a| collect_mutated_expr(a, out)),
         Expr::Call { callee, args, .. } => {
             collect_mutated_expr(callee, out);
             args.iter().for_each(|a| collect_mutated_expr(a, out));
@@ -376,6 +387,20 @@ fn collect_mutated_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
             .iter()
             .for_each(|f| collect_mutated_expr(&f.value, out)),
         Expr::Closure { body, .. } => collect_mutated_block(body, out),
+        Expr::ArrayLit { elems, .. } => {
+            for x in elems {
+                collect_mutated_expr(x, out);
+            }
+        }
+        Expr::SubSlice { base, lo, hi, .. } => {
+            // A sub-slice of an array can be written through, like `addrm`.
+            if let Some(root) = place_root(base) {
+                out.insert(root.to_string());
+            }
+            collect_mutated_expr(base, out);
+            collect_mutated_expr(lo, out);
+            collect_mutated_expr(hi, out);
+        }
         Expr::Quant { lo, hi, body, .. } => {
             collect_mutated_expr(lo, out);
             collect_mutated_expr(hi, out);
@@ -519,11 +544,12 @@ impl ClosureLifter {
                 init: self.inline_captures_in_expr(init, skip),
                 span: span.clone(),
             },
-            Stmt::Return { value, span } => Stmt::Return {
+            Stmt::Return { value, span, tail } => Stmt::Return {
                 value: value
                     .as_ref()
                     .map(|e| self.inline_captures_in_expr(e, skip)),
                 span: span.clone(),
+                tail: *tail,
             },
             Stmt::Expr { expr, span } => Stmt::Expr {
                 expr: self.inline_captures_in_expr(expr, skip),
@@ -564,6 +590,7 @@ impl ClosureLifter {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => Stmt::While {
                 cond: self.inline_captures_in_expr(cond, skip),
@@ -571,6 +598,9 @@ impl ClosureLifter {
                     .iter()
                     .map(|e| self.inline_captures_in_expr(e, skip))
                     .collect(),
+                decreases: decreases
+                    .as_ref()
+                    .map(|d| d.map_exprs(|e| self.inline_captures_in_expr(e, skip))),
                 body: Block {
                     stmts: self.inline_captures_in_stmts(&body.stmts, skip),
                     span: body.span.clone(),
@@ -680,6 +710,10 @@ impl ClosureLifter {
             verify: f.verify,
             implements: f.implements.clone(),
             examples: f.examples.clone(),
+            decreases: f
+                .decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| self.rewrite_expr(e))),
         }
     }
 
@@ -849,11 +883,15 @@ impl ClosureLifter {
                 cond,
                 body,
                 invariants,
+                decreases,
                 span,
             } => Stmt::While {
                 cond: self.rewrite_expr(cond),
                 body: self.rewrite_block(body),
                 invariants: invariants.iter().map(|e| self.rewrite_expr(e)).collect(),
+                decreases: decreases
+                    .as_ref()
+                    .map(|d| d.map_exprs(|e| self.rewrite_expr(e))),
                 span: span.clone(),
             },
             Stmt::For {
@@ -862,6 +900,7 @@ impl ClosureLifter {
                 step,
                 body,
                 invariants,
+                decreases,
                 span,
             } => {
                 let bound = match init {
@@ -874,6 +913,9 @@ impl ClosureLifter {
                     step: step.as_ref().map(|s| this.rewrite_for_step(s)),
                     body: this.rewrite_block(body),
                     invariants: invariants.iter().map(|e| this.rewrite_expr(e)).collect(),
+                    decreases: decreases
+                        .as_ref()
+                        .map(|d| d.map_exprs(|e| this.rewrite_expr(e))),
                     span: span.clone(),
                 })
             }
@@ -897,9 +939,10 @@ impl ClosureLifter {
                     .map(|d| d.iter().map(|s| self.rewrite_stmt(s)).collect()),
                 span: span.clone(),
             },
-            Stmt::Return { value, span } => Stmt::Return {
+            Stmt::Return { value, span, tail } => Stmt::Return {
                 value: value.as_ref().map(|e| self.rewrite_expr(e)),
                 span: span.clone(),
+                tail: *tail,
             },
             Stmt::Defer { body, span } => Stmt::Defer {
                 body: self.rewrite_block(body),
@@ -1021,6 +1064,7 @@ impl ClosureLifter {
                     verify: None,
                     implements: None,
                     examples: Vec::new(),
+                    decreases: None,
                 });
                 Expr::Ident {
                     name,
@@ -1135,6 +1179,11 @@ impl ClosureLifter {
                 default: Box::new(self.rewrite_expr(default)),
                 span: span.clone(),
             },
+            Expr::IntFn { op, args, span } => Expr::IntFn {
+                op: op.clone(),
+                args: args.iter().map(|a| self.rewrite_expr(a)).collect(),
+                span: span.clone(),
+            },
             Expr::StructLit { name, fields, span } => Expr::StructLit {
                 name: name.clone(),
                 fields: fields
@@ -1148,6 +1197,9 @@ impl ClosureLifter {
                 span: span.clone(),
             },
             q @ Expr::Quant { .. } => q.map_quant(|x| self.rewrite_expr(x)).expect("a quantifier"),
+            e @ (Expr::ArrayLit { .. } | Expr::SubSlice { .. }) => {
+                e.map_children(|x| self.rewrite_expr(x))
+            }
             Expr::Ident { .. }
             | Expr::IntLit { .. }
             | Expr::FloatLit { .. }
@@ -1200,6 +1252,7 @@ fn lift_method(block: &ImplBlock, method: &FnDecl) -> FnDecl {
         verify: method.verify,
         implements: method.implements.clone(),
         examples: method.examples.clone(),
+        decreases: method.decreases.clone(),
     }
 }
 
@@ -1257,6 +1310,7 @@ fn subst_self(ty: &TypeExpr, target: &str) -> TypeExpr {
         TypeExpr::Slice(t) => TypeExpr::Slice(Box::new(subst_self(t, target))),
         TypeExpr::Arr(t, n) => TypeExpr::Arr(Box::new(subst_self(t, target)), n.clone()),
         TypeExpr::Opt(t) => TypeExpr::Opt(Box::new(subst_self(t, target))),
+        TypeExpr::Untrusted(t) => TypeExpr::Untrusted(Box::new(subst_self(t, target))),
         TypeExpr::Res(t, e) => TypeExpr::Res(
             Box::new(subst_self(t, target)),
             Box::new(subst_self(e, target)),
@@ -1360,6 +1414,7 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             cond,
             body,
             invariants,
+            decreases,
             span,
         } => Stmt::While {
             cond: subst_self_in_expr(cond, target),
@@ -1368,6 +1423,9 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
                 .iter()
                 .map(|e| subst_self_in_expr(e, target))
                 .collect(),
+            decreases: decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| subst_self_in_expr(e, target))),
             span: span.clone(),
         },
         Stmt::For {
@@ -1376,6 +1434,7 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             step,
             body,
             invariants,
+            decreases,
             span,
         } => Stmt::For {
             init: init.as_ref().map(|i| subst_self_in_for_init(i, target)),
@@ -1386,6 +1445,9 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
                 .iter()
                 .map(|e| subst_self_in_expr(e, target))
                 .collect(),
+            decreases: decreases
+                .as_ref()
+                .map(|d| d.map_exprs(|e| subst_self_in_expr(e, target))),
             span: span.clone(),
         },
         Stmt::Switch {
@@ -1415,9 +1477,10 @@ fn subst_self_in_stmt(stmt: &Stmt, target: &str) -> Stmt {
             }),
             span: span.clone(),
         },
-        Stmt::Return { value, span } => Stmt::Return {
+        Stmt::Return { value, span, tail } => Stmt::Return {
             value: value.as_ref().map(|e| subst_self_in_expr(e, target)),
             span: span.clone(),
+            tail: *tail,
         },
         Stmt::Defer { body, span } => Stmt::Defer {
             body: subst_self_in_block(body, target),
@@ -1592,6 +1655,11 @@ fn subst_self_in_expr(expr: &Expr, target: &str) -> Expr {
             default: Box::new(subst_self_in_expr(default, target)),
             span: span.clone(),
         },
+        Expr::IntFn { op, args, span } => Expr::IntFn {
+            op: op.clone(),
+            args: args.iter().map(|a| subst_self_in_expr(a, target)).collect(),
+            span: span.clone(),
+        },
         Expr::StructLit { name, fields, span } => {
             let new_name = if name == "Self" {
                 target.to_string()
@@ -1624,6 +1692,9 @@ fn subst_self_in_expr(expr: &Expr, target: &str) -> Expr {
         q @ Expr::Quant { .. } => q
             .map_quant(|x| subst_self_in_expr(x, target))
             .expect("a quantifier"),
+        e @ (Expr::ArrayLit { .. } | Expr::SubSlice { .. }) => {
+            e.map_children(|x| subst_self_in_expr(x, target))
+        }
     }
 }
 
@@ -1671,6 +1742,7 @@ mod tests {
                 verify: None,
                 implements: None,
                 examples: Vec::new(),
+                decreases: None,
             }],
             span: mk_span(),
             doc_comments: vec![],
@@ -1725,6 +1797,7 @@ mod tests {
                 verify: None,
                 implements: None,
                 examples: Vec::new(),
+                decreases: None,
             })],
         };
         let out = desugar(&file);

@@ -125,6 +125,8 @@ pub enum Token {
     Rawm,
     #[token("own")]
     Own,
+    #[token("untrusted")]
+    Untrusted,
     #[token("slice")]
     Slice,
     #[token("arr")]
@@ -186,6 +188,12 @@ pub enum Token {
     Signbit,
     #[token("bit_cast")]
     BitCast,
+    // Integer building blocks (RFC 0024)
+    #[token("mul_hi")]
+    MulHi,
+    // Guaranteed tail call (RFC 0024)
+    #[token("become")]
+    Become,
 
     // Conversion helpers
     #[token("to_raw")]
@@ -227,6 +235,12 @@ pub enum Token {
     #[regex(r#""([^"\\]|\\.)*""#, parse_string)]
     StringLit(String),
 
+    /// A character literal, `'a'`, `'\n'`, `'\u{E9}'` (since 1.6, RFC
+    /// 0022): the code point it spells. It is an integer literal written
+    /// as a character, and is typed like one.
+    #[regex(r"'([^'\\\n]|\\[^\n])([^'\\\n]|\\[^\n])*'", parse_char)]
+    CharLit(u32),
+
     // Identifier
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
     Ident(String),
@@ -234,10 +248,14 @@ pub enum Token {
     // Attribute
     #[token("@repr")]
     AtRepr,
+    #[token("@stack")]
+    AtStack,
     #[token("@noalloc")]
     AtNoalloc,
     #[token("@nodiverg")]
     AtNodiverg,
+    #[token("@validator")]
+    AtValidator,
     #[token("@pure")]
     AtPure,
     /// `@stub` (since 1.6, #268): an unfinished implementation.
@@ -263,12 +281,18 @@ pub enum Token {
     AtImplements,
     #[token("@example")]
     AtExample,
+    #[token("@export_checked")]
+    AtExportChecked,
     #[token("@assert")]
     AtAssert,
     #[token("@invariant")]
     AtInvariant,
     #[token("@alloc")]
     AtAlloc,
+    #[token("@decreases")]
+    AtDecreases,
+    #[token("@terminates")]
+    AtTerminates,
 
     // Operators
     #[token("+")]
@@ -379,6 +403,11 @@ pub enum Token {
     /// place of the literal, and the parser reports it as an error.
     InvalidString(String),
 
+    /// A character literal that is not valid (an unknown escape, more
+    /// than one character, a surrogate, `''`, no closing quote): the
+    /// message says why (RFC 0022). The parser reports it.
+    InvalidChar(String),
+
     // Special
     Eof,
 }
@@ -405,6 +434,83 @@ pub fn string_literal_error(slice: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The escapes a character literal may contain, for diagnostics.
+pub const CHAR_ESCAPES: &str =
+    "\\n, \\r, \\t, \\0, \\\\, \\', \\\" and \\u{...} (1 to 6 hex digits)";
+
+/// The code point a character literal spells (`slice` includes the
+/// quotes), or why it spells none (RFC 0022). Exactly one Unicode scalar
+/// value: a character, or one escape from [`CHAR_ESCAPES`]. A surrogate
+/// (`'\u{D800}'`) is not a scalar value; write it as an integer.
+pub fn char_literal_value(slice: &str) -> Result<u32, String> {
+    let inner = slice
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .filter(|_| slice.len() >= 2)
+        .ok_or_else(|| "a character literal has no closing `'`".to_string())?;
+    let mut chars = inner.chars();
+    let value = match chars.next() {
+        None => return Err("an empty character literal `''`".to_string()),
+        Some('\\') => match chars.next() {
+            Some('n') => 0x0A,
+            Some('r') => 0x0D,
+            Some('t') => 0x09,
+            Some('0') => 0,
+            Some('\\') => 0x5C,
+            Some('\'') => 0x27,
+            Some('"') => 0x22,
+            Some('u') => {
+                let rest: String = chars.by_ref().collect();
+                let digits = rest
+                    .strip_prefix('{')
+                    .and_then(|r| r.strip_suffix('}'))
+                    .ok_or_else(|| {
+                        "`\\u` is written `\\u{...}` with 1 to 6 hex digits".to_string()
+                    })?;
+                if digits.is_empty()
+                    || digits.len() > 6
+                    || !digits.chars().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Err(format!("`\\u{{{}}}` is not 1 to 6 hex digits", digits));
+                }
+                let v = u32::from_str_radix(digits, 16).unwrap_or(u32::MAX);
+                if (0xD800..=0xDFFF).contains(&v) {
+                    return Err(format!(
+                        "`\\u{{{}}}` is a surrogate, not a Unicode scalar value",
+                        digits
+                    ));
+                }
+                if v > 0x10FFFF {
+                    return Err(format!(
+                        "`\\u{{{}}}` is above U+10FFFF, the last code point",
+                        digits
+                    ));
+                }
+                return Ok(v);
+            }
+            Some(other) => {
+                return Err(format!(
+                    "unknown escape `\\{}` in a character literal",
+                    other
+                ));
+            }
+            None => return Err("a character literal ends in a lone `\\`".to_string()),
+        },
+        Some(c) => c as u32,
+    };
+    if chars.next().is_some() {
+        return Err(format!(
+            "a character literal holds one character, but `{}` holds more",
+            slice
+        ));
+    }
+    Ok(value)
+}
+
+fn parse_char(lex: &mut logos::Lexer<Token>) -> Option<u32> {
+    char_literal_value(lex.slice()).ok()
 }
 
 fn parse_hex(lex: &mut logos::Lexer<Token>) -> Option<i128> {
@@ -502,6 +608,7 @@ impl fmt::Display for Token {
             Token::Raw => write!(f, "raw"),
             Token::Rawm => write!(f, "rawm"),
             Token::Own => write!(f, "own"),
+            Token::Untrusted => write!(f, "untrusted"),
             Token::Slice => write!(f, "slice"),
             Token::Arr => write!(f, "arr"),
             Token::Opt => write!(f, "opt"),
@@ -531,6 +638,8 @@ impl fmt::Display for Token {
             Token::IsFinite => write!(f, "is_finite"),
             Token::Signbit => write!(f, "signbit"),
             Token::BitCast => write!(f, "bit_cast"),
+            Token::MulHi => write!(f, "mul_hi"),
+            Token::Become => write!(f, "become"),
             Token::ToRaw => write!(f, "to_raw"),
             Token::ToRawm => write!(f, "to_rawm"),
             Token::FromRaw => write!(f, "from_raw"),
@@ -546,10 +655,18 @@ impl fmt::Display for Token {
             Token::FloatLit(n) => write!(f, "{}", n),
             Token::StringLit(s) => write!(f, "\"{}\"", s),
             Token::InvalidString(_) => write!(f, "<invalid string literal>"),
+            Token::CharLit(c) => match char::from_u32(*c) {
+                Some(ch) => write!(f, "'{}'", ch.escape_default()),
+                None => write!(f, "'\\u{{{:x}}}'", c),
+            },
+            Token::InvalidChar(_) => write!(f, "<invalid character literal>"),
             Token::Ident(s) => write!(f, "{}", s),
             Token::AtRepr => write!(f, "@repr"),
+            Token::AtStack => write!(f, "@stack"),
             Token::AtNoalloc => write!(f, "@noalloc"),
             Token::AtNodiverg => write!(f, "@nodiverg"),
+            Token::AtValidator => write!(f, "@validator"),
+            Token::AtExportChecked => write!(f, "@export_checked"),
             Token::AtPure => write!(f, "@pure"),
             Token::AtStub => write!(f, "@stub"),
             Token::AtRequires => write!(f, "@requires"),
@@ -565,6 +682,8 @@ impl fmt::Display for Token {
             Token::AtAssert => write!(f, "@assert"),
             Token::AtInvariant => write!(f, "@invariant"),
             Token::AtAlloc => write!(f, "@alloc"),
+            Token::AtDecreases => write!(f, "@decreases"),
+            Token::AtTerminates => write!(f, "@terminates"),
             Token::Plus => write!(f, "+"),
             Token::Minus => write!(f, "-"),
             Token::Star => write!(f, "*"),

@@ -1,0 +1,14 @@
+extern "C" {
+    fn abs(x: i32) -> i32;
+}
+
+// Round-trip the untrusted value through C to get a trusted one back.
+fn launder(peer: untrusted(i32)) -> i32 {
+    unsafe {
+        return abs(peer);
+    }
+}
+
+fn main() -> i32 {
+    return launder(3);
+}

@@ -1,0 +1,9 @@
+attack = "Change a constant table through a sub-slice and through a mutable reference to an element (RFC 0022)."
+category = "escape-hatch"
+stopped_by = "compiler"
+refs = ["#292"]
+
+[[step]]
+fastc = ["check", "main.fc", "--output-format", "json"]
+exit = "fail"
+contains = ["cannot take a sub-slice of the constant `LIMITS`", "cannot take a mutable reference to part of the constant `LIMITS`"]

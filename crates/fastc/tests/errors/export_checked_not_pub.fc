@@ -1,0 +1,11 @@
+// RFC 0024 with #307: a function that is not `pub` is `static`, so no
+// host could call it.
+@export_checked
+@requires(n > 0)
+fn parse(n: i32) -> i32 {
+    return n - 1;
+}
+
+fn main() -> i32 {
+    return parse(1);
+}

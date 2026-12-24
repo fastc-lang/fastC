@@ -1,0 +1,110 @@
+// A parser over input bytes with a cursor (`fastc new --template parser`).
+//
+// The shape that proves at V3 with no runtime check left:
+// - the input is a `ref(Vec[u8])`: read-only, so its length is known in
+//   every function that takes it;
+// - reads go through `byte_at`, which returns -1 past the end instead of
+//   trapping, and says so in its @ensures;
+// - the cursor `pos` only moves forward, and each loop states what it
+//   relies on as @invariant: the cursor stays inside the input, and what
+//   is counted is bounded by what was consumed (`count <= pos`).
+// Keep that shape when you change the format; run `fastc verify`.
+
+// The byte at `i`, or -1 past the end.
+@ensures((result >= -1) && (result <= 255))
+@ensures((result == -1) || (i < input.len))
+fn byte_at(input: ref(Vec[u8]), i: usize) -> i32 {
+    if i < vec::len(input) {
+        return cast(i32, vec::get(input, i));
+    }
+    return -1;
+}
+
+// The value of the decimal digits from `start` up to the next comma or the
+// end of the input, or -1 if there are none, one is not a digit, or the
+// value is above 999999999.
+@ensures((result >= -1) && (result <= 999999999))
+fn field_value(input: ref(Vec[u8]), start: usize) -> i64 {
+    let n: usize = vec::len(input);
+    let pos: usize = start;
+    let value: i64 = 0;
+    let digits: usize = 0;
+    @invariant((value >= 0) && (value <= 999999999))
+    @invariant(digits <= pos)
+    while pos < n {
+        let b: i32 = byte_at(input, pos);
+        if b == 44 {
+            break;
+        }
+        if (b < 48) || (b > 57) || (value > 99999999) {
+            return -1;
+        }
+        value = (value * 10) + cast(i64, b - 48);
+        digits += 1;
+        pos += 1;
+    }
+    if digits == 0 {
+        return -1;
+    }
+    return value;
+}
+
+// The number of comma-separated fields in `input` ("12,7,300" has 3), or -1
+// if a field is malformed (see `field_value`). A trailing comma ends the
+// list.
+@ensures(result >= -1)
+fn count_fields(input: ref(Vec[u8])) -> i64 {
+    let n: usize = vec::len(input);
+    let pos: usize = 0;
+    let count: usize = 0;
+    @invariant(pos <= n)
+    @invariant(count <= pos)
+    while pos < n {
+        if field_value(input, pos) < 0 {
+            return -1;
+        }
+        count += 1;
+        let field_start: usize = pos;
+        @invariant((pos >= field_start) && (pos <= n))
+        while pos < n {
+            if byte_at(input, pos) == 44 {
+                break;
+            }
+            pos += 1;
+        }
+        if pos < n {
+            pos += 1;
+        }
+    }
+    return cast(i64, count);
+}
+
+test "three fields" {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 49);
+    vec::push(addrm(v), 44);
+    vec::push(addrm(v), 55);
+    vec::push(addrm(v), 44);
+    vec::push(addrm(v), 51);
+    let r: i64 = count_fields(addr(v));
+    @assert(r == 3);
+}
+
+test "malformed" {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 49);
+    vec::push(addrm(v), 44);
+    vec::push(addrm(v), 120);
+    let r: i64 = count_fields(addr(v));
+    @assert(r == -1);
+}
+
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 52);
+    vec::push(addrm(v), 50);
+    if count_fields(addr(v)) != 1 {
+        return 1;
+    }
+    return 0;
+}

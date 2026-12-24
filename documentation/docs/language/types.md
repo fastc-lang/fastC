@@ -200,7 +200,18 @@ A narrowing cast keeps the low bits, as in C: `cast(u8, 300)` is `44`.
 
 ### Arrays
 
-`arr(T, N)` is a fixed-size array type. **fastC v1 does not have an array literal syntax** — `[1, 2, 3, 4, 5]` does not parse. Construct `arr(T, N)` values via FFI (e.g. a C function that returns one) or via `unsafe` element-wise assignment. For inline collections, prefer `Vec[T]`:
+`arr(T, N)` is a fixed-size array type. Since 1.6 it has a literal,
+`[1, 2, 3]` or `[0; 16]`, and a `const` can hold a read-only table
+(`const DIGITS: arr(u8, 4) = ['0', '1', '2', '3'];`):
+
+<!-- doc-test: fragment -->
+```fastc
+let squares: arr(u32, 4) = [0, 1, 4, 9];
+let buf: arr(u8, 64) = [0; 64];
+let n = at(squares, 3) + cast(u32, at(buf, 0));
+```
+
+For a collection that grows, use `Vec[T]`:
 
 <!-- doc-test: fragment -->
 ```fastc
@@ -258,6 +269,12 @@ An enum variant is written `Enum_Variant` (`Error_NotFound`), the name
 it has in the generated C.
 
 See [Results](results.md) for details.
+
+### Untrusted data
+
+`untrusted(T)` (since 1.6, unreleased) is a `T` a peer controls. Only a
+`@validator` can make a decision on it; see
+[Untrusted data and validators](untrusted.md).
 
 ### Pointers
 

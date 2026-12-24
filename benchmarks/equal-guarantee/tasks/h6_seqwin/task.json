@@ -1,0 +1,23 @@
+{
+  "id": "h6_seqwin",
+  "base": "h6_seqwin",
+  "set": "a",
+  "functions": {
+    "fastc": [
+      "seqwin_init",
+      "seqwin_offer"
+    ],
+    "c": [
+      "seqwin_init",
+      "seqwin_offer"
+    ],
+    "rust": [
+      "new",
+      "offer"
+    ],
+    "dafny": [
+      "Offer"
+    ]
+  },
+  "kani_bound": "every receiver state and sequence number (no bound)"
+}

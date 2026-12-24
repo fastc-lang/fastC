@@ -32,10 +32,11 @@
 //! the reasons a part isn't lowered are left out: the semantics doesn't
 //! read them.
 //!
-//! The formal semantics has no slice elements, no quantifiers (RFC 0012)
-//! and no floats (RFC 0020) yet, and doesn't relate an enum's tag (RFC
-//! 0011, a `u32` in VIR) to the enum. A function that reads or writes
-//! elements, has a quantifier or a float, models a tag (`match`, `is`, a
+//! The formal semantics has no slice elements, no quantifiers (RFC 0012),
+//! no floats (RFC 0020) and no calls inlined into contracts (RFC 0023)
+//! yet, and doesn't relate an enum's tag (RFC 0011, a `u32` in VIR) to the
+//! enum. A function that reads or writes elements, has a quantifier, a
+//! float or an inlined call in a clause, models a tag (`match`, `is`, a
 //! constructor, a value of an enum with payloads), or calls such a
 //! function, is in [`beyond_the_semantics`]
 //! and written with no clauses, body or facts: it must not be run. In the
@@ -88,8 +89,9 @@ pub fn beyond_the_semantics(fns: &[Function]) -> BTreeSet<String> {
     }
 }
 
-/// An element read or write, a quantifier, or a float (RFC 0020), in
-/// `e`: something the formal semantics doesn't have.
+/// An element read or write, a quantifier, a float (RFC 0020) or a call
+/// inlined into a contract (RFC 0023), in `e`: something the formal
+/// semantics doesn't have.
 fn has_elements(e: &Expr) -> bool {
     let mut found = false;
     super::walk(e, &mut |x| {
@@ -101,6 +103,9 @@ fn has_elements(e: &Expr) -> bool {
                 | Expr::FCast(..)
                 | Expr::FTest(..)
                 | Expr::Bits(..)
+                | Expr::Let { .. }
+                | Expr::Ite { .. }
+                | Expr::Guard { .. }
         ) || matches!(x.ty(), Ty::Elems(_) | Ty::Float(_));
     });
     found
@@ -165,6 +170,9 @@ fn stmt_uses_elements(s: &Stmt) -> bool {
         }
         Stmt::Check { goal, .. } => match goal {
             CheckGoal::InRange { index, len, .. } => has_elements(index) || has_elements(len),
+            CheckGoal::SubRange { lo, hi, len, .. } => {
+                has_elements(lo) || has_elements(hi) || has_elements(len)
+            }
             CheckGoal::Op(_) | CheckGoal::Unproven(_) => false,
         },
         Stmt::Return(None) | Stmt::Break | Stmt::Continue => false,
@@ -421,6 +429,15 @@ fn stmt(out: &mut String, s: &Stmt) {
                     expr(out, len);
                     out.push(')');
                 }
+                CheckGoal::SubRange { lo, hi, len, .. } => {
+                    out.push_str("(sub_range ");
+                    expr(out, lo);
+                    out.push(' ');
+                    expr(out, hi);
+                    out.push(' ');
+                    expr(out, len);
+                    out.push(')');
+                }
             }
             out.push(')');
         }
@@ -500,7 +517,8 @@ fn expr(out: &mut String, e: &Expr) {
             expr(out, b);
             out.push(')');
         }
-        Expr::Cast(a, from, to) => {
+        // A `bit_cast` is the semantics' cast: it wraps to `to`.
+        Expr::Cast(a, from, to) | Expr::BitCast(a, from, to) => {
             out.push_str("(cast ");
             expr(out, a);
             out.push(' ');
@@ -542,6 +560,7 @@ fn expr(out: &mut String, e: &Expr) {
         | Expr::FTest(..)
         | Expr::Bits(..)
         | Expr::FromBits(..) => out.push_str("(float)"),
+        Expr::Let { .. } | Expr::Ite { .. } | Expr::Guard { .. } => out.push_str("(inlined)"),
     }
 }
 

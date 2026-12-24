@@ -59,6 +59,13 @@ pub struct FnTrust {
     pub verify: Option<crate::verify::VerifyLevel>,
     /// A `test` function (#190), which a build removes.
     pub is_test: bool,
+    /// Calls to `peer::assume_valid` (RFC 0025): untrusted data used as
+    /// trusted without a validator.
+    pub assumed_valid: usize,
+    /// Where untrusted data enters the function (RFC 0025), sorted: the
+    /// prelude's `*_untrusted` readers and the extern functions declared
+    /// to return `untrusted(T)` that it calls.
+    pub untrusted_sources: Vec<String>,
 }
 
 impl FnTrust {
@@ -79,12 +86,21 @@ pub struct TrustSurface {
     /// Every fastC function (`m::f`), including impl methods
     /// (`m::Type::method`).
     pub functions: BTreeMap<String, FnTrust>,
+    /// Only collected for builds, before desugaring and prelude insertion.
+    pub(crate) definitions: crate::provenance::Inventory,
 }
 
 impl TrustSurface {
     /// Compute the surface of a parsed file.
     pub fn from_file(file: &File) -> Self {
-        let mut c = Collect::default();
+        Self::collect(file, false)
+    }
+
+    pub(crate) fn collect(file: &File, definitions: bool) -> Self {
+        let mut c = Collect {
+            definitions: definitions.then(crate::provenance::Inventory::new),
+            ..Default::default()
+        };
         c.items(&file.items, &mut Vec::new());
         let fn_names: BTreeSet<&str> = c.fns.iter().map(|f| f.name.as_str()).collect();
         let extern_names: BTreeSet<&str> = c.externs.iter().map(|e| e.name.as_str()).collect();
@@ -97,6 +113,8 @@ impl TrustSurface {
         // Direct uses, resolved.
         let mut direct_ext: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut calls: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut assumed: BTreeMap<String, usize> = BTreeMap::new();
+        let mut sources: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for f in &c.fns {
             let ext = direct_ext.entry(f.name.clone()).or_default();
             let callees = calls.entry(f.name.clone()).or_default();
@@ -106,11 +124,26 @@ impl TrustSurface {
                         callees.insert(n);
                     }
                     Some(Target::Extern(n)) => {
+                        if c.untrusted_externs.contains(&n) {
+                            sources.entry(f.name.clone()).or_default().insert(n.clone());
+                        }
                         ext.insert(n);
                     }
                     None => {
                         if let Some(names) = extern_last.get(last(path)) {
                             ext.extend(names.iter().map(|n| n.to_string()));
+                        }
+                        if last(path).ends_with("_untrusted") {
+                            sources
+                                .entry(f.name.clone())
+                                .or_default()
+                                .insert(path.clone());
+                        }
+                        // The prelude's escape hatch, however it is named
+                        // (`peer::assume_valid`, or imported): counting a
+                        // look-alike is the safe error.
+                        if last(path) == "assume_valid" {
+                            *assumed.entry(f.name.clone()).or_default() += 1;
                         }
                     }
                 }
@@ -177,6 +210,11 @@ impl TrustSurface {
                             .collect(),
                         verify: f.verify,
                         is_test: f.is_test,
+                        assumed_valid: assumed.get(&f.name).copied().unwrap_or(0),
+                        untrusted_sources: sources
+                            .get(&f.name)
+                            .map(|s| s.iter().cloned().collect())
+                            .unwrap_or_default(),
                     },
                 )
             })
@@ -184,7 +222,11 @@ impl TrustSurface {
         let mut externs = c.externs;
         externs.sort_by(|a, b| a.name.cmp(&b.name));
         externs.dedup_by(|a, b| a.name == b.name);
-        TrustSurface { externs, functions }
+        TrustSurface {
+            externs,
+            functions,
+            definitions: c.definitions.unwrap_or_default(),
+        }
     }
 
     /// The entry for `name` (`m::f`), or an empty one.
@@ -267,8 +309,11 @@ struct FnInfo {
 
 #[derive(Default)]
 struct Collect {
+    definitions: Option<crate::provenance::Inventory>,
     fns: Vec<FnInfo>,
     externs: Vec<ExternFn>,
+    /// Extern functions declared to return `untrusted(T)` (RFC 0025).
+    untrusted_externs: BTreeSet<String>,
 }
 
 impl Collect {
@@ -313,6 +358,9 @@ impl Collect {
                                 crate::ast::TypeExpr::Void => String::new(),
                                 t => format!(" -> {}", crate::fmt::type_to_source(t)),
                             };
+                            if crate::untrusted::contains(&p.return_type) {
+                                self.untrusted_externs.insert(q(path, &p.name));
+                            }
                             self.externs.push(ExternFn {
                                 name: q(path, &p.name),
                                 abi: e.abi.clone(),
@@ -333,6 +381,11 @@ impl Collect {
     }
 
     fn function(&mut self, name: String, module: &[String], f: &FnDecl) {
+        if let Some(defs) = &mut self.definitions
+            && !f.is_test
+        {
+            defs.insert(name.clone(), crate::provenance::Definition::of(f));
+        }
         let mut w = Walk::default();
         // A proof that elides unchanged modules (RFC 0015 phase 2): an
         // elided body's `unsafe` blocks and uses come from its record.
@@ -403,9 +456,14 @@ impl Walk {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 invariants.iter().for_each(|e| self.expr(e));
+                decreases
+                    .iter()
+                    .flat_map(|d| d.exprs.iter())
+                    .for_each(|e| self.expr(e));
                 self.expr(cond);
                 self.block(body);
             }
@@ -415,6 +473,7 @@ impl Walk {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 match init {
@@ -427,6 +486,10 @@ impl Walk {
                     None => {}
                 }
                 invariants.iter().for_each(|e| self.expr(e));
+                decreases
+                    .iter()
+                    .flat_map(|d| d.exprs.iter())
+                    .for_each(|e| self.expr(e));
                 if let Some(c) = cond {
                     self.expr(c);
                 }
@@ -504,6 +567,7 @@ impl Walk {
                 self.expr(callee);
                 args.iter().for_each(|a| self.expr(a));
             }
+            Expr::IntFn { args, .. } => args.iter().for_each(|a| self.expr(a)),
             Expr::Binary { lhs, rhs, .. }
             | Expr::At {
                 base: lhs,
@@ -532,6 +596,16 @@ impl Walk {
             | Expr::Err { value: operand, .. } => self.expr(operand),
             Expr::StructLit { fields, .. } => fields.iter().for_each(|f| self.expr(&f.value)),
             Expr::Closure { body, .. } => self.block(body),
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(x);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.expr(base);
+                self.expr(lo);
+                self.expr(hi);
+            }
             Expr::Quant { lo, hi, body, .. } => {
                 self.expr(lo);
                 self.expr(hi);

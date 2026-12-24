@@ -1,0 +1,9 @@
+attack = "Store an untrusted field into a trusted struct, then branch on the struct's field."
+category = "untrusted-laundering"
+stopped_by = "compiler"
+refs = ["#314"]
+
+[[step]]
+fastc = ["check", "main.fc"]
+exit = "fail"
+contains = ["untrusted data can't be used where `u32` is expected"]

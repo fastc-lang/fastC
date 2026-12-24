@@ -197,7 +197,10 @@ fn spec_file_syntax_errors() {
             "fn f(x: i32) -> i32 { return x; }\n",
             "expected `spec fn` in a spec file",
         ),
-        ("struct S { x: i32, }\n", "expected `spec fn` or `type`"),
+        (
+            "struct S { x: i32, }\n",
+            "expected `spec fn`, `type`, `const` or `pred`",
+        ),
         ("spec fn f[T](x: T) -> T;\n", "a spec fn cannot be generic"),
         (
             "@implements(a::b)\nspec fn f(x: i32) -> i32;\n",
@@ -205,13 +208,13 @@ fn spec_file_syntax_errors() {
         ),
         (
             "@panics(always)\nspec fn f(x: i32) -> i32;\n",
-            "only '@requires', '@ensures', '@example', '@panics(never)' and '@verify' may \
-             annotate a spec fn",
+            "only '@requires', '@ensures', '@example', '@panics(never)', '@validator' and \
+             '@verify' may annotate a spec fn",
         ),
         (
             "@pure\nspec fn f(x: i32) -> i32;\n",
-            "only '@requires', '@ensures', '@example', '@panics(never)' and '@verify' may \
-             annotate a spec fn",
+            "only '@requires', '@ensures', '@example', '@panics(never)', '@validator' and \
+             '@verify' may annotate a spec fn",
         ),
     ];
     for (src, want) in cases {
@@ -366,6 +369,7 @@ fn the_spec_contract_is_checked_at_runtime_when_unproven() {
             level: fastc::verify::VerifyLevel::V1,
             allow_unknown: false,
             allow_runtime_checks: false,
+            require_termination: false,
         },
     )
     .expect("compiles");

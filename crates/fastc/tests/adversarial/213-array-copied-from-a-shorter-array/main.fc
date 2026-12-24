@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    let key: arr(u8, 4) = [1, 2, 3, 4];
+    // Copies sizeof(arr(u8, 32)) bytes out of a 4-byte array.
+    let block: arr(u8, 32) = key;
+    return cast(i32, at(block, 31));
+}

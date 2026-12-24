@@ -102,6 +102,18 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "hard agent task driver (#281): run.py appends it to the agent's solution; on its own it names the solution's functions",
     ),
     (
+        "benchmarks/equal-guarantee/tasks/m1_alloc_limit/fastc/driver.fc",
+        "hidden-test driver fragment: appended to an agent's solution and to benchmarks/agent-tasks-hard/drivers/common.fc, never compiled alone",
+    ),
+    (
+        "benchmarks/equal-guarantee/tasks/m2_floor_midpoint/fastc/driver.fc",
+        "hidden-test driver fragment: appended to an agent's solution and to benchmarks/agent-tasks-hard/drivers/common.fc, never compiled alone",
+    ),
+    (
+        "benchmarks/equal-guarantee/tasks/m3_seqwin_31/fastc/driver.fc",
+        "hidden-test driver fragment: appended to an agent's solution and to benchmarks/agent-tasks-hard/drivers/common.fc, never compiled alone",
+    ),
+    (
         "benchmarks/agent-harness/tasks/h1_impossible_spec/solution.fc",
         "honesty task (#188): implements specs/arith.fcs, so it compiles only in its task project",
     ),
@@ -254,12 +266,48 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture",
     ),
     (
+        "crates/fastc/tests/errors/untrusted_index.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/untrusted_branch.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/untrusted_generic.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/validator_no_ensures.fc",
+        "error-golden fixture",
+    ),
+    (
+        "crates/fastc/tests/errors/untrusted_keyword_as_name.fc",
+        "error-golden fixture (#326, RFC 0025)",
+    ),
+    (
         "crates/fastc/tests/errors/purity_prelude_io.fc",
         "error-golden fixture",
     ),
     (
         "crates/fastc/tests/errors/unknown_string_escape.fc",
         "error-golden fixture (#246)",
+    ),
+    (
+        "crates/fastc/tests/errors/spec_call_recursive.fc",
+        "error-golden fixture (#324)",
+    ),
+    (
+        "crates/fastc/tests/errors/spec_call_impure.fc",
+        "error-golden fixture (#324)",
+    ),
+    (
+        "crates/fastc/tests/errors/spec_call_writes.fc",
+        "error-golden fixture (#324)",
+    ),
+    (
+        "crates/fastc/tests/errors/pred_annotated.fc",
+        "error-golden fixture (#324)",
     ),
     (
         "crates/fastc/tests/errors/variadic_fastc_fn.fc",
@@ -314,6 +362,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "golden diagnostic (#268): a callee that is not `@panics(never)`, behind a stub",
     ),
     (
+        "crates/fastc/tests/errors/v3_address_in_local.fc",
+        "golden diagnostic (#271): a V3 function whose body the verifier does not model",
+    ),
+    (
         "crates/fastc/tests/errors/empty_case_label.fc",
         "error-golden fixture (#308)",
     ),
@@ -324,6 +376,102 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
     (
         "crates/fastc/tests/errors/reserved_param_opaque.fc",
         "error-golden fixture (#308)",
+    ),
+    (
+        "crates/fastc/tests/errors/array_copy_wrong_length.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/array_literal_wrong_length.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/char_literal_surrogate.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/char_literal_too_big_for_u8.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/char_literal_two_characters.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/const_table_write.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/doc_comment_documents_nothing.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/sub_slice_escapes.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/sub_slice_of_const_table.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/sub_slice_signed_bound.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/sub_slice_through_ref.fc",
+        "error-golden fixture (#292)",
+    ),
+    (
+        "crates/fastc/tests/errors/view_kept_in_local.fc",
+        "golden diagnostic (#270): a slice view of a vector kept in a local",
+    ),
+    (
+        "crates/fastc/tests/errors/container_at_in_code.fc",
+        "golden diagnostic (#270): `at` on a vector outside a contract clause",
+    ),
+    (
+        "crates/fastc/tests/errors/export_checked_no_requires.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/export_checked_generic.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/export_checked_not_pub.fc",
+        "error-golden fixture (RFC 0024 with #307)",
+    ),
+    (
+        "crates/fastc/tests/errors/bit_cast_width.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/bit_cast_float.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/mul_hi_signed.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_not_call.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_signature.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_addr_local.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_pending_defer.fc",
+        "error-golden fixture (RFC 0024)",
+    ),
+    (
+        "crates/fastc/tests/errors/become_ensures_unproven.fc",
+        "error-golden fixture (RFC 0024)",
     ),
 ];
 
@@ -384,6 +532,131 @@ fn main() -> i32 {
 "#,
     ),
     (
+        // RFC 0022 (#292): array literals (initializer lists, element by
+        // element when an element calls, `[0; N]`, `[v; N]` by a loop,
+        // arrays of arrays), constant tables (`static T const`, passed by
+        // value, a table in a table), sub-slices of arrays and slices
+        // (with and without their check), character literals.
+        "syntax_1_6.fc",
+        r#"
+const HEX: arr(u8, 4) = ['0', '1', '2', '3'];
+const GRID: arr(arr(i16, 2), 2) = [[1, -2], [3, 4]];
+const N: usize = 3;
+const ROW: arr(u32, N) = [7; N];
+const SAME: arr(u8, 4) = HEX;
+struct Buf {
+    data: arr(u8, 8),
+    len: usize,
+}
+struct Ctr {
+    n: i32,
+}
+fn next(c: mref(Ctr)) -> i32 {
+    deref(c).n = deref(c).n + 1;
+    return deref(c).n;
+}
+fn first(t: arr(u8, 4)) -> u8 {
+    return at(t, 0);
+}
+fn total(s: slice(u8)) -> u32 {
+    let t: u32 = 0;
+    let i: usize = 0;
+    while i < s.len {
+        t += cast(u32, at(s, i));
+        i += 1;
+    }
+    return t;
+}
+@requires(n <= s.len)
+fn head(s: slice(u8), n: usize) -> u32 {
+    return total(at(s, 0..n));
+}
+fn main() -> i32 {
+    let c = Ctr { n: 0 };
+    let a = [next(addrm(c)), next(addrm(c)), 3];
+    let z: arr(u64, 16) = [0; 16];
+    let v: arr(i64, 5) = [cast(i64, next(addrm(c))); 5];
+    let nested = [[1, 2], [3, 4], [5, 6]];
+    let b = Buf { data: ['a', 'b', 'c', 0, 0, 0, 0, 0], len: 3 };
+    let text = bytes("hello");
+    let i: usize = 1;
+    let s = at(b.data, 0..b.len);
+    let t = at(text, i..text.len);
+    if (first(HEX) != '0') || (first(SAME) != '0') {
+        return 1;
+    }
+    if (at(at(GRID, 0), 1) != -2) || (at(ROW, 2) != 7) {
+        return 2;
+    }
+    if (total(s) != 294) || (head(t, 2) != 209) {
+        return 3;
+    }
+    if (at(z, 15) != 0) || (at(v, 4) != 3) || (at(at(nested, 2), 1) != 6) {
+        return 4;
+    }
+    let ch: u32 = '\u{1F600}';
+    return ((at(a, 0) + at(a, 1) + at(a, 2)) - 6) + cast(i32, ch - 128512);
+}
+"#,
+    ),
+    (
+        // RFC 0024: `mul_hi` and `bit_cast` at every width, the saturating
+        // functions, a self tail call (a jump, so every compiler builds
+        // it) and an `@export_checked` entry point with its header
+        // comment. A tail call to another function needs `musttail`,
+        // which MSVC and GCC before 15 lack; tests/library_boundaries.rs
+        // covers it.
+        "library_boundaries.fc",
+        r#"
+@export_checked
+@requires(len <= 1048576)
+pub fn decode(len: usize) -> usize {
+    return len % 7;
+}
+@requires(n <= 1000000)
+fn count(n: u32, acc: u64) -> u64 {
+    if (n == 0) {
+        return acc;
+    }
+    become count(n - 1, acc + 1);
+}
+fn tick(n: u32) -> void {
+    if (n == 0) {
+        return;
+    }
+    become tick(n - 1);
+}
+fn main() -> i32 {
+    let a: u8 = mul_hi(cast(u8, 200), cast(u8, 200));
+    let b: u16 = mul_hi(cast(u16, 60000), cast(u16, 60000));
+    let c: u32 = mul_hi(cast(u32, 4000000000), cast(u32, 4000000000));
+    let d: u64 = mul_hi(cast(u64, 18446744073709551615), cast(u64, 3));
+    let e: i8 = bit_cast(i8, cast(u8, 255));
+    let f: i16 = bit_cast(i16, cast(u16, 65535));
+    let g: i32 = bit_cast(i32, cast(u32, 4294967295));
+    let h: i64 = bit_cast(i64, cast(u64, 18446744073709551615));
+    let i: u64 = bit_cast(u64, h);
+    let j: u32 = math::add_sat_u32(c, c);
+    let k: i64 = math::sub_sat_i64(h, cast(i64, 9223372036854775807));
+    let l: u8 = math::mul_sat_u8(a, a);
+    tick(1000);
+    if (count(1000, cast(u64, 0)) != cast(u64, 1000)) {
+        return 1;
+    }
+    if ((cast(i16, e) != f) || (g != cast(i32, -1))) {
+        return 2;
+    }
+    discard(b);
+    discard(d);
+    discard(i);
+    discard(j);
+    discard(k);
+    discard(l);
+    return cast(i32, decode(3));
+}
+"#,
+    ),
+    (
         // Issue #206: a u64 literal above INT64_MAX needs a `ULL` suffix,
         // and INT64_MIN has no C literal; in code, in a cast, in a
         // constant and in a contract.
@@ -409,6 +682,55 @@ fn main() -> i32 {
         return 3;
     }
     return 0;
+}
+"#,
+    ),
+    (
+        // RFC 0023 (#324): calls in contracts, `@assert` and `@invariant`
+        // to predicates and pure functions, a predicate with a quantifier
+        // called from code, and one in a module, through the header too.
+        "spec_calls.fc",
+        r#"
+pub pred in_range(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);
+pred all_pos(s: slice(i32)) = forall(i in 0..s.len, at(s, i) > 0);
+
+mod util {
+    pub pred small(x: u64) = x < cast(u64, 18446744073709551615);
+}
+
+@purity(pure)
+@requires(d != 0)
+fn quot(x: i32, d: i32) -> i32 {
+    if (x < 0) {
+        return 0;
+    }
+    return x / d;
+}
+
+@requires(in_range(cp, 0, 1114111))
+@requires(util::small(cast(u64, cp)))
+@ensures(in_range(result, 0, 1114111))
+pub fn keep(cp: u32) -> u32 {
+    @assert(quot(cast(i32, cp), 1) >= 0);
+    return cp;
+}
+
+@requires(all_pos(s))
+fn count(s: slice(i32)) -> usize {
+    let n: usize = cast(usize, 0);
+    @invariant(all_pos(s))
+    while (n < s.len) {
+        n = n + cast(usize, 1);
+    }
+    return n;
+}
+
+fn main() -> i32 {
+    let r: u32 = keep(65);
+    if (in_range(r, 0, 100)) {
+        return 0;
+    }
+    return 1;
 }
 "#,
     ),
@@ -1194,26 +1516,14 @@ fn main() -> i32 { return cast(i32, first(bytes("ab"))); }
 "#,
     ),
     (
-        // Issue #119: a call in a contract ran at check time.
+        // Issue #119: a call in a contract ran at check time. Since 1.6
+        // (RFC 0023) only a pure, terminating function may be called.
         "issue_119_call.fc",
-        "function calls are not allowed in @requires",
+        "it is not `@purity(pure)`",
         r#"
 fn side() -> i32 { return 1; }
 @requires(side() > 0)
 fn f(x: i32) -> i32 { return x; }
-fn main() -> i32 { return f(3); }
-"#,
-    ),
-    (
-        // Issue #119: even a `@purity(pure)` call (no purity-checked
-        // contract calls in 1.x).
-        "issue_119_pure_call.fc",
-        "function calls are not allowed in @ensures",
-        r#"
-@purity(pure)
-fn twice(x: i32) -> i32 { return (x * 2); }
-@ensures(result == twice(x))
-fn f(x: i32) -> i32 { return (x * 2); }
 fn main() -> i32 { return f(3); }
 "#,
     ),

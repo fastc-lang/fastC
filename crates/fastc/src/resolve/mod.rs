@@ -60,6 +60,10 @@ pub struct Resolver<'a> {
     /// Locals the `@assert` fix-it has named so far (`got`, `got2`, ...),
     /// so two fix-its never pick the same name.
     hoisted: usize,
+    /// The last segment of every `@purity(pure)` function's name (`pred`s
+    /// included): a call to one may be legal in an `@assert` (RFC 0023),
+    /// so the fix-it leaves it alone.
+    pure_fns: HashSet<String>,
     /// `(scope, name, from scope)` for every symbol a `use` copied into
     /// a scope, in import order.
     imports: Vec<(usize, String, usize)>,
@@ -90,6 +94,11 @@ enum ContractKind {
     Invariant,
     /// The initializer of a `ghost let` (#23).
     Ghost,
+    /// A `@decreases(...)` measure, on a loop or a function (#294).
+    Decreases,
+    /// The expression of a named predicate, `pred name(args) = e;`
+    /// (RFC 0023).
+    Pred,
 }
 
 impl ContractKind {
@@ -101,7 +110,23 @@ impl ContractKind {
             ContractKind::Assert => "@assert",
             ContractKind::Invariant => "@invariant",
             ContractKind::Ghost => "a ghost initializer",
+            ContractKind::Decreases => "@decreases",
+            ContractKind::Pred => "a predicate",
         }
+    }
+
+    /// May the expression call a function (RFC 0023)? Only one the
+    /// annotation check accepts as pure and terminating
+    /// (`crate::annotation_check`).
+    fn allows_calls(self) -> bool {
+        matches!(
+            self,
+            ContractKind::Requires
+                | ContractKind::Ensures
+                | ContractKind::Assert
+                | ContractKind::Invariant
+                | ContractKind::Pred
+        )
     }
 
     /// What the expression may refer to, for diagnostics.
@@ -115,6 +140,31 @@ impl ContractKind {
             ContractKind::Assert | ContractKind::Invariant | ContractKind::Ghost => {
                 "it can use the parameters, locals and ghost variables in scope, and constants"
             }
+            ContractKind::Decreases => {
+                "a loop's measure can use the parameters, locals and ghost variables in \
+                 scope, and constants; a function's, its parameters and constants"
+            }
+            ContractKind::Pred => {
+                "a predicate can use its parameters, constants and calls to pure functions"
+            }
+        }
+    }
+}
+
+/// The last segment of the name of every `@purity(pure)` function in
+/// `items` (modules included; `pred`s are pure).
+fn collect_pure_fns(items: &[Item], out: &mut HashSet<String>) {
+    for item in items {
+        match item {
+            Item::Fn(f) if matches!(f.purity, Some(crate::ast::PurityLevel::Pure)) => {
+                out.insert(f.name.clone());
+            }
+            Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    collect_pure_fns(body, out);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -151,6 +201,7 @@ impl<'a> Resolver<'a> {
             current_fn_name: None,
             in_contract: None,
             hoisted: 0,
+            pure_fns: HashSet::new(),
             module_fns: Vec::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
@@ -167,6 +218,7 @@ impl<'a> Resolver<'a> {
     /// Resolve names in a file
     pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
         collect_module_fns(&file.items, None, &mut self.module_fns);
+        collect_pure_fns(&file.items, &mut self.pure_fns);
 
         // First pass: collect all top-level declarations
         for item in &file.items {
@@ -799,26 +851,33 @@ impl<'a> Resolver<'a> {
     /// before and assert over the local, e.g. `@assert(f(x) == 3);` becomes
     /// `let got = f(x);` then `@assert(got == 3);`. `fastc fix` applies it.
     fn hoist_assert_calls(&mut self, cond: &Expr, span: &crate::ast::Span) {
-        fn outer_calls<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        fn outer_calls<'e>(e: &'e Expr, pure: &HashSet<String>, out: &mut Vec<&'e Expr>) {
             match e {
                 Expr::Call { callee, .. } => {
-                    if !matches!(callee.as_ref(), Expr::Ident { name, .. } if name == "old" || name == "len")
-                    {
+                    let keep = match callee.as_ref() {
+                        Expr::Ident { name, .. } => {
+                            name != "old"
+                                && name != "len"
+                                && !pure.contains(name.rsplit("::").next().unwrap_or(name))
+                        }
+                        _ => true,
+                    };
+                    if keep {
                         out.push(e);
                     }
                 }
                 Expr::Binary { lhs, rhs, .. } => {
-                    outer_calls(lhs, out);
-                    outer_calls(rhs, out);
+                    outer_calls(lhs, pure, out);
+                    outer_calls(rhs, pure, out);
                 }
                 Expr::Unary { operand, .. }
                 | Expr::Paren { inner: operand, .. }
-                | Expr::Cast { expr: operand, .. } => outer_calls(operand, out),
+                | Expr::Cast { expr: operand, .. } => outer_calls(operand, pure, out),
                 _ => {}
             }
         }
         let mut calls = Vec::new();
-        outer_calls(cond, &mut calls);
+        outer_calls(cond, &self.pure_fns, &mut calls);
         let src = self.source;
         if calls.is_empty()
             || calls.len() > 3
@@ -943,8 +1002,13 @@ impl<'a> Resolver<'a> {
 
         self.resolve_contracts(fn_decl);
 
-        // Resolve function body
-        self.resolve_block(&fn_decl.body);
+        // A predicate's expression is a specification (RFC 0023).
+        if let Some(value) = fn_decl.pred_body() {
+            self.resolve_spec_expr(value, ContractKind::Pred);
+        } else {
+            // Resolve function body
+            self.resolve_block(&fn_decl.body);
+        }
 
         // Exit function scope
         self.symbols.exit_scope();
@@ -984,6 +1048,15 @@ impl<'a> Resolver<'a> {
                 self.symbols.exit_scope();
             }
         }
+        // A function's `@decreases` (#294) reads its parameters on entry.
+        for clause in fn_decl.decreases.iter().flat_map(|d| d.exprs.iter()) {
+            let kind = ContractKind::Decreases;
+            self.in_contract = Some(kind);
+            if self.check_contract_expr(clause, kind) {
+                self.resolve_expr(clause);
+            }
+            self.in_contract = None;
+        }
     }
 
     /// Report the constructs a contract may not contain. Returns false
@@ -992,7 +1065,40 @@ impl<'a> Resolver<'a> {
     fn check_contract_expr(&mut self, expr: &Expr, kind: ContractKind) -> bool {
         let at = kind.annotation();
         match expr {
-            Expr::Call { callee, span, .. } => {
+            Expr::Call { callee, args, span } => {
+                // A call to a named function (RFC 0023): whether it is
+                // pure and terminating is the annotation check's job.
+                if kind.allows_calls()
+                    && let Expr::Ident { name, .. } = callee.as_ref()
+                    && name != "old"
+                    && name != "len"
+                {
+                    let is_fn = name.contains("::")
+                        || matches!(
+                            self.symbols.lookup(name).map(|s| &s.kind),
+                            Some(SymbolKind::Function { .. })
+                        );
+                    if !is_fn {
+                        let what = match self.symbols.lookup(name).map(|s| &s.kind) {
+                            Some(SymbolKind::Variable) => "a variable",
+                            Some(_) => "not a function",
+                            None => "not defined",
+                        };
+                        self.errors.push(CompileError::resolve_with_hint(
+                            format!("`{name}` in {at} is {what}: only functions can be called"),
+                            span.clone(),
+                            self.source,
+                            "a specification may call a `@purity(pure)` function or a `pred`, \
+                             by name (RFC 0023)",
+                        ));
+                        return false;
+                    }
+                    let mut ok = true;
+                    for a in args {
+                        ok &= self.check_contract_expr(a, kind);
+                    }
+                    return ok;
+                }
                 let (message, hint) = match callee.as_ref() {
                     Expr::Ident { name, .. } if name == "old" => (
                         format!("`old(...)` is not supported in {at} yet"),
@@ -1006,23 +1112,33 @@ impl<'a> Resolver<'a> {
                          `deref(v).len > 0` for a `ref(Vec[T])` (`s.data.len` for a `Str`)"
                             .to_string(),
                     ),
-                    _ if matches!(kind, ContractKind::Assert | ContractKind::Invariant) => (
+                    // A measure is not a specification: no call (RFC 0023
+                    // inlines calls only into contract clauses).
+                    _ if matches!(kind, ContractKind::Decreases) => (
                         format!("function calls are not allowed in {at}"),
                         format!(
                             "bind the call to a local first and use the local: \
-                             `let n = vec::len(addr(v));` then `{at}(i <= n)` (for @assert, \
-                             `fastc fix FILE` does it for you); \
-                             {at} is a side-effect-free expression over locals, parameters, \
-                             fields, `at(...)`, operators and `is_some(x)` / `is_ok(x)`"
+                             `let n = vec::len(addr(v));` then `{at}(n - i)`; {at} is a \
+                             side-effect-free integer expression over locals, parameters, \
+                             fields, `at(...)` and operators"
                         ),
                     ),
-                    _ => (
+                    _ if matches!(kind, ContractKind::Ghost) => (
                         format!("function calls are not allowed in {at}"),
-                        "a contract is checked at runtime, so a call would execute there; \
-                         contracts are side-effect-free expressions over parameters, \
-                         constants, fields, `at(...)`, operators, `is_some(x)` / `is_ok(x)` \
-                         and (in @ensures) `result`. \
-                         Check the condition in the function body instead"
+                        "bind the call to an ordinary local first and use the local; \
+                         a ghost initializer is a side-effect-free expression"
+                            .to_string(),
+                    ),
+                    _ if matches!(kind, ContractKind::Refinement) => (
+                        format!("function calls are not allowed in {at}"),
+                        "a refinement predicate is a side-effect-free expression over `self` \
+                         and constants; state the condition with operators"
+                            .to_string(),
+                    ),
+                    _ => (
+                        format!("only a named function can be called in {at}"),
+                        "a specification may call a `@purity(pure)` function or a `pred` by \
+                         name (RFC 0023), not through a pointer or a field"
                             .to_string(),
                     ),
                 };
@@ -1095,6 +1211,13 @@ impl<'a> Resolver<'a> {
                 let v = self.check_contract_expr(value, kind);
                 self.check_contract_expr(default, kind) && v
             }
+            Expr::IntFn { args, .. } => {
+                let mut ok = true;
+                for a in args {
+                    ok &= self.check_contract_expr(a, kind);
+                }
+                ok
+            }
             Expr::StructLit { fields, .. } => {
                 // Check every field, so each problem is reported.
                 let mut ok = true;
@@ -1108,6 +1231,18 @@ impl<'a> Resolver<'a> {
             Expr::Quant { lo, hi, .. } => {
                 let l = self.check_contract_expr(lo, kind);
                 self.check_contract_expr(hi, kind) && l
+            }
+            Expr::ArrayLit { elems, .. } => {
+                let mut ok = true;
+                for x in elems {
+                    ok &= self.check_contract_expr(x, kind);
+                }
+                ok
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                let b = self.check_contract_expr(base, kind);
+                let l = self.check_contract_expr(lo, kind);
+                self.check_contract_expr(hi, kind) && b && l
             }
             _ => true,
         }
@@ -1284,11 +1419,15 @@ impl<'a> Resolver<'a> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.resolve_expr(cond);
                 for inv in invariants {
                     self.resolve_spec_expr(inv, ContractKind::Invariant);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
+                    self.resolve_spec_expr(inv, ContractKind::Decreases);
                 }
                 self.resolve_block(body);
             }
@@ -1298,6 +1437,7 @@ impl<'a> Resolver<'a> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 // For loop has its own scope for the init variable
@@ -1345,6 +1485,9 @@ impl<'a> Resolver<'a> {
                 // Invariants see the loop variable.
                 for inv in invariants {
                     self.resolve_spec_expr(inv, ContractKind::Invariant);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
+                    self.resolve_spec_expr(inv, ContractKind::Decreases);
                 }
 
                 // Body is nested inside the for scope
@@ -1548,15 +1691,18 @@ impl<'a> Resolver<'a> {
                     self.qualifications.record_expr(expr, canonical);
                 }
             }
-            Expr::FloatFn { op, value, .. } => {
-                if let crate::ast::FloatFn::BitCast(ty) = op {
-                    self.resolve_type(ty);
-                }
-                self.resolve_expr(value);
-            }
+            Expr::FloatFn { value, .. } => self.resolve_expr(value),
             Expr::UnwrapOr { value, default, .. } => {
                 self.resolve_expr(value);
                 self.resolve_expr(default);
+            }
+            Expr::IntFn { op, args, .. } => {
+                if let crate::ast::IntFn::BitCast(ty) = op {
+                    self.resolve_type(ty);
+                }
+                for a in args {
+                    self.resolve_expr(a);
+                }
             }
             Expr::StructLit { name, fields, span } => {
                 // Check that the struct type exists
@@ -1579,6 +1725,19 @@ impl<'a> Resolver<'a> {
             // Lifted by desugar before resolve runs.
             Expr::Closure { .. } => {
                 unreachable!("Closure should have been lifted by desugar before resolve")
+            }
+            Expr::ArrayLit { elems, count, .. } => {
+                for x in elems {
+                    self.resolve_expr(x);
+                }
+                if let Some(n) = count {
+                    self.resolve_const_expr(n);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.resolve_expr(base);
+                self.resolve_expr(lo);
+                self.resolve_expr(hi);
             }
             Expr::Quant {
                 kind,
@@ -1613,7 +1772,8 @@ impl<'a> Resolver<'a> {
                 ContractKind::Requires
                 | ContractKind::Ensures
                 | ContractKind::Assert
-                | ContractKind::Invariant,
+                | ContractKind::Invariant
+                | ContractKind::Pred,
             ) => {}
             Some(other) => {
                 self.errors.push(CompileError::resolve_with_hint(
@@ -1671,7 +1831,8 @@ impl<'a> Resolver<'a> {
             | ConstExpr::FloatLit(_)
             | ConstExpr::BoolLit(_)
             | ConstExpr::CStr(_)
-            | ConstExpr::Bytes(_) => {}
+            | ConstExpr::Bytes(_)
+            | ConstExpr::Embed(_) => {}
 
             ConstExpr::Ident(name) => {
                 // Const expressions can reference other constants
@@ -1712,6 +1873,14 @@ impl<'a> Resolver<'a> {
             ConstExpr::Cast { ty, expr } => {
                 self.resolve_type(ty);
                 self.resolve_const_expr(expr);
+            }
+            ConstExpr::Array { elems, count } => {
+                for x in elems {
+                    self.resolve_const_expr(x);
+                }
+                if let Some(n) = count {
+                    self.resolve_const_expr(n);
+                }
             }
         }
     }
@@ -1791,7 +1960,8 @@ impl<'a> Resolver<'a> {
             | TypeExpr::Rawm(inner)
             | TypeExpr::Own(inner)
             | TypeExpr::Slice(inner)
-            | TypeExpr::Opt(inner) => {
+            | TypeExpr::Opt(inner)
+            | TypeExpr::Untrusted(inner) => {
                 self.resolve_type(inner);
             }
 
@@ -1899,6 +2069,12 @@ impl<'a> Resolver<'a> {
             Some(
                 "a slice's length is the field `s.len`; a `Vec`'s is `vec::len(addr(v))` \
                  (or `v.len`)"
+                    .to_string(),
+            )
+        } else if name == "result" {
+            Some(
+                "`result` names the return value only inside `@ensures(...)`; in the body, \
+                 `return` the value"
                     .to_string(),
             )
         } else if name == "assert" {

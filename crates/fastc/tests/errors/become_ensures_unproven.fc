@@ -1,0 +1,13 @@
+// RFC 0024: an @ensures can't be checked at a tail call, so it must be
+// proven.
+@ensures(result > n)
+fn climb(n: u32, acc: u32) -> u32 {
+    if (acc >= n) {
+        return acc;
+    }
+    become climb(n, acc + 1);
+}
+
+fn main() -> i32 {
+    return cast(i32, climb(5, 0));
+}

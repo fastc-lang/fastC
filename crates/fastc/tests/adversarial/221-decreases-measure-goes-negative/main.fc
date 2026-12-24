@@ -1,0 +1,12 @@
+fn walk(i: i32, n: i32) -> i32 {
+    let k: i32 = i;
+    @decreases(n - k)
+    while (k != n) {
+        k = k + 1;
+    }
+    return k;
+}
+
+fn main() -> i32 {
+    return walk(0, 3) - 3;
+}

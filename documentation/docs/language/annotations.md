@@ -31,12 +31,16 @@ change and arrives in a minor release.
 | `@stub`                          | `@stub`                                | Yes       | Unfinished: `@panics(never)` deferred, V3 and release builds fail (since 1.6). |
 | `@assert(<expr>)`                | statement, `@assert(<expr>);`          | Yes       | Proven or checked at runtime (1.2).            |
 | `@invariant(<expr>)`             | above a loop                           | Yes       | Loop invariant, proven or checked (1.2).       |
+| `@decreases(<expr>, ...)`        | above a loop, or on a recursive `fn`   | Yes       | Termination measure, proven, never a runtime check (1.6). |
+| `@terminates`                    | `@terminates`                          | Yes       | Proven to terminate, at every level (1.6).     |
 | `@mem(arena = <ident>)`          | `@mem(arena = <ident>)`                | No        | Documentation-only in v1.x.                    |
 | `@complexity(O(<shape>))`        | see [shapes](#complexityoshape)        | No        | Documentation-only.                            |
 | `@pure`                          | `@pure`                                | No        | Pre-v1.3 boolean flag; documentation.          |
-| `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation.          |
+| `@nodiverg`                      | `@nodiverg`                            | No        | Pre-v1.3 boolean flag; documentation. Use `@terminates`, which is checked. |
 | `@test`                          | `@test`                                | No        | Type-checked, left out of the build, run by `fastc test` (1.5). |
+| `@validator`                     | `@validator`                           | Yes       | Reads `untrusted(T)` input; needs an `@ensures` or refined return ([untrusted data](untrusted.md), 1.6). |
 | `@repr(C)`                       | `@repr(C)`                             | Yes       | Struct attribute; layout = C.                  |
+| `@export_checked`                | `@export_checked`                      | Yes       | Every `@requires` checked on entry, at every level (since 1.6 (unreleased), RFC 0024). |
 
 `@requires`, `@ensures` and `@example` are covered in [Contracts](contracts.md),
 `@assert` and `@invariant` in
@@ -466,6 +470,78 @@ fn main() -> i32 {
 implementation must do; whether one is finished is a fact about that
 implementation.
 
+## `@decreases` and `@terminates`
+
+Since 1.6 (#294, [RFC 0018](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0018-termination.md)),
+`fastc prove` says which functions are proven to terminate. Without that,
+a proof says what holds *if* the function returns.
+
+### Grammar
+
+```text
+@decreases(<expr>, ...)    before a `while` / `for` (with its @invariant
+                           clauses), or before a recursive `fn`
+@terminates                before a `fn`
+```
+
+Each component is an integer specification expression (no calls). Several
+components are compared lexicographically.
+
+### Semantics
+
+- **A loop with `@decreases(m)`**: `m` is defined where each iteration's body
+  starts, non-negative in every iteration that goes around again
+  (`decreases_bound`), and smaller at every back edge (`decreases_step`).
+- **A loop without one** whose condition is a comparison (`i < n`, `k >= 0`,
+  or the first conjunct of an `&&` that is one) gets the measure the
+  comparison gives; a counted loop (`while (i < n) { ...; i = i + 1; }`) is
+  proven without a solver.
+- **A recursive function** (one that can call itself, directly or through
+  others) needs `@decreases` over its parameters on every function of the
+  cycle; each call into the cycle must make it smaller while it is
+  non-negative (`decreases_call`).
+- **`@terminates`** claims the function always returns or traps: its loops
+  and recursion are proven, it calls nothing through a function pointer,
+  and everything it calls terminates. C functions are assumed to return
+  (listed as `ffi: name`). The build fails at every level until it holds.
+- A written `@decreases` has no runtime check, so V3 requires its proof.
+  `[verification] require_termination = true` makes V3 require every
+  function to be proven to terminate.
+
+A loop's counterexample is reported only when running the function on the
+inputs shown breaks the measure.
+
+### Example
+
+```fastc
+@requires(a >= 0)
+@requires(b >= 0)
+fn gcd(a: i32, b: i32) -> i32 {
+    @invariant(a >= 0)
+    @invariant(b >= 0)
+    @decreases(b)
+    while (b != 0) {
+        let t: i32 = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+
+@terminates
+@decreases(n)
+fn fact(n: i32) -> i32 {
+    if (n <= 1) {
+        return 1;
+    }
+    return n * fact(n - 1);
+}
+
+fn main() -> i32 {
+    return gcd(12, 18) - 6;
+}
+```
+
 ## `@mem(arena = <ident>)`
 
 ### Grammar
@@ -536,6 +612,73 @@ fn sum(xs: slice(i32), n: usize) -> i32 {
     }
     return total;
 }
+```
+
+## `@export_checked`
+
+Since 1.6 (unreleased) (RFC 0024, #325). For a library entry point that
+a host calls from C, Rust or anything else outside the program: the
+caller isn't fastC, so nothing can prove the function's `@requires` at
+the call.
+
+### Grammar
+
+```text
+@export_checked
+```
+
+### Semantics
+
+- Every `@requires` of the function is checked on entry at every
+  verification level, V0 included, even where every call in the program
+  proves it: the check is never removed for being proven at call sites
+  (#87). Refined parameters are checked on entry too.
+- A violation stops the call before the body runs: the check prints the
+  obligation ID, the clause and the function to stderr and aborts the
+  process, like any failed contract check.
+- The generated C header (`fastc build`, `fastc compile --emit-header`)
+  has a comment above the function's prototype that lists the
+  preconditions and says what happens when one is violated.
+- At V3 the kept checks are entry checks, not goals, so they never fail
+  the build (RFC 0014). Inside the function, proofs assume the
+  `@requires` as usual: the check guarantees them.
+
+A build that writes a header already keeps every entry check today; the
+annotation makes the guarantee part of the function's signature, so it
+holds at V0, in a build without a header, and whatever later changes
+decide about functions a header doesn't declare.
+
+### Enforcement
+
+An error on a function with no `@requires` (there is nothing to check;
+add the precondition the host must meet), on a generic function (it has
+no C symbol; export a non-generic wrapper), on a function that is not
+`pub` (it is `static`, so no host could call it), and on a test.
+
+### Example
+
+```fastc
+@export_checked
+@requires(len <= 1048576)
+pub fn checksum(len: usize) -> usize {
+    return len % 255;
+}
+
+fn main() -> i32 {
+    return cast(i32, checksum(10));
+}
+```
+
+The header declares:
+
+```text
+/* Checked entry point (fastC @export_checked). The caller must meet
+ * every precondition below. Each is checked on entry in every build,
+ * at every verification level; a call that violates one does not run
+ * the function: it prints the clause to stderr and aborts the process.
+ *   @requires(len <= 1048576)
+ */
+size_t checksum(size_t len);
 ```
 
 ## `@pure` and `@nodiverg`

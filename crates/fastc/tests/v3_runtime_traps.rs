@@ -140,7 +140,10 @@ fn peek(p: ref(i32)) -> i32 {
 @verify(V3)
 fn bump(x: i32) -> i32 {
     let y: i32 = x;
-    let r: i32 = peek(addr(y));
+    // An address kept in a local (one passed straight to a call is
+    // modelled since #271) leaves the body unmodelled.
+    let p: ref(i32) = addr(y);
+    let r: i32 = peek(p);
     return r + 1;
 }
 
@@ -216,7 +219,8 @@ fn peek(p: ref(i32)) -> i32 {
 
 fn caller(x: i32) -> i32 {
     let y: i32 = 3;
-    let r: i32 = peek(addr(y));
+    let p: ref(i32) = addr(y);
+    let r: i32 = peek(p);
     let a: i32 = take(5);
     let b: i32 = take(x);
     return r;

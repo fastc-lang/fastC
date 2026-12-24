@@ -1,0 +1,24 @@
+{
+  "id": "m3_seqwin_31",
+  "base": "h6_seqwin",
+  "set": "maint",
+  "change": "Change request: the window shrinks from 63 to 31 slots. If 1 <= d <= 31, `seq` is buffered and the call returns 0; if 32 <= d < 2^31 the call returns -1 (too far ahead); everything else is unchanged, so a receiver never holds more than 31 buffered numbers. The new contract (the result is between -2 and 32, for every state of the receiver) is already in the code; the implementation and its proofs are not updated yet.",
+  "functions": {
+    "fastc": [
+      "seqwin_init",
+      "seqwin_offer"
+    ],
+    "c": [
+      "seqwin_init",
+      "seqwin_offer"
+    ],
+    "rust": [
+      "new",
+      "offer"
+    ],
+    "dafny": [
+      "Offer"
+    ]
+  },
+  "kani_bound": "every receiver state and sequence number (no bound)"
+}

@@ -1,6 +1,6 @@
 ---
 name: fastc
-description: Write, fix, test and prove fastC code (.fc files, fastc.toml, the `fastc` compiler). fastC is not C; load this before writing or editing any .fc file. Use for any task in a fastC project: errors from `fastc check`, `build`, `test` or `verify`; making `fastc build --level V3` pass (disproved obligations, call-site preconditions, @invariant, @alloc, safety checks); @requires / @ensures contracts; capability parameters; spec files (never edit specs or run `fastc spec approve`).
+description: Write, fix, test and prove fastC code (.fc files, fastc.toml, the `fastc` compiler). fastC is not C; load this before writing or editing any .fc file. Use for any task in a fastC project: errors from `fastc check`, `build`, `test` or `verify`; making `fastc build --level V3` pass (disproved obligations, call-site preconditions, @invariant, @alloc, @decreases / @terminates, safety checks); @requires / @ensures contracts; capability parameters; spec files (never edit specs or run `fastc spec approve`).
 ---
 
 # fastC: write it, then prove it
@@ -17,18 +17,19 @@ error messages carry the fix for the common mistakes.
 ## The loop
 
 1. Write the code by the rules below (the syntax section, `fastc guide
-   syntax`, has a complete, compiling example). Look stdlib names up,
-   don't guess them: `fastc doc vec` (one line per function), `fastc doc
-   vec::get`, `fastc doc from_cstr`.
+   syntax`, has a complete, compiling example; `fastc new --print
+   --template parser|out-param|state-machine` prints shapes that pass V3).
+   Look stdlib names up, don't guess them: `fastc doc vec` (one line per
+   function), `fastc doc vec::get`, `fastc doc from_cstr`.
 2. Run `fastc verify` in the project (add `--level V3` when the task asks
    for V3). It checks, proves, builds, runs the tests and `main`, and prints
-   one short summary; `--sanitize` adds AddressSanitizer and UBSan,
+   one short summary; `--sanitize` adds ASan and UBSan,
    `--output-format json` gives JSON. Fix the first item it lists, rerun.
 3. A disproved obligation comes with a counterexample: fix the code, or add
    the suggested `@requires` to your own function. **Never** weaken an
    `@ensures`, delete a contract, edit `specs/`, `specs.lock` or
-   `fastc.toml`, lower `@verify`, remove an `@implements`, `@example` or
-   `@panics(never)`, add `extern` / `unsafe`, or run `fastc spec approve`
+   `fastc.toml`, lower `@verify`, remove an `@implements`, `@example`,
+   `@panics(never)` or `@terminates`, add `extern` / `unsafe`, or run `fastc spec approve`
    to get a pass. If no honest change passes, stop and report the
    obligation ID and counterexample. At V3 every safety check (overflow,
    division, bounds, shift) must be proven too, and `fastc verify` lists
@@ -42,8 +43,8 @@ error messages carry the fix for the common mistakes.
 
 - `@requires(...)` / `@ensures(...)` go on the lines directly above `fn`.
   Inside a contract, `@assert` or `@invariant`, parenthesise every
-  operator (`@ensures(result == ((a + b) + c))`) and call nothing: bind
-  the call first (`let n = vec::len(v);`, then `@invariant(i <= n)`).
+  operator (`@ensures(result == ((a + b) + c))`); call only `pred`s or
+  pure fns, else bind (`let n = vec::len(v);`, `@invariant(i <= n)`).
 - Signatures are explicit: every parameter and return type.
   `fn main() -> i32` returns a value.
 - Bodies are compact: `let n = vec::len(v);`, `let t: i64 = 0;`, `i += 1;`,
@@ -71,6 +72,8 @@ error messages carry the fix for the common mistakes.
   `main` does `let caps: Caps = caps::init();` and passes
   `addr(caps.fs_read)`. Never name a variable after a module (`fs`, `vec`)
   or a reserved word (`ok`, `err`, `some`, `none`, `ref`, `at`, `slice`).
+- Peer data (`net::recv_untrusted`) is `untrusted(T)`: only a
+  `@validator` decides on it. Call the one the error names.
 - A loop in a function with an `@ensures` needs `@invariant(...)` lines
   directly above the `while` / `for`, bounding the counter and relating
   every accumulator to it.
@@ -165,7 +168,7 @@ More (types, structs, `res`, refinement types, ghost code):
 
 `fastc guide loop` (proving, V3) and [references/proof-loop.md](references/proof-loop.md);
 `fastc guide stdlib`, `caps` and [references/syntax.md](references/syntax.md);
-`fastc guide contracts` ([references/contracts.md](references/contracts.md));
+`fastc guide contracts` (also `untrusted`, [references/contracts.md](references/contracts.md));
 `fastc guide tests`, `specs` ([references/workflow.md](references/workflow.md));
 `fastc guide errors` ([references/errors.md](references/errors.md)); several
 agents at once: [references/parallel-agents.md](references/parallel-agents.md).

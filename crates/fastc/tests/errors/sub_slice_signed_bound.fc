@@ -1,0 +1,3 @@
+fn tail(s: slice(u8), from: i32) -> slice(u8) {
+    return at(s, from..s.len);
+}

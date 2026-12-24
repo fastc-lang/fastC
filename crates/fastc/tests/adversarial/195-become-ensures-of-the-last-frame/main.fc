@@ -1,0 +1,14 @@
+// The accumulator is returned by the last frame only: `result == acc`
+// holds there, and nowhere else. A tail call can't check an @ensures
+// after the callee returns, so this must be refused, not left unchecked.
+@ensures(result == acc)
+fn sum(n: u32, acc: u64) -> u64 {
+    if (n == 0) {
+        return acc;
+    }
+    become sum(n - 1, acc + cast(u64, n));
+}
+
+fn main() -> i32 {
+    return cast(i32, sum(3, cast(u64, 0)));
+}

@@ -1,0 +1,20 @@
+{
+  "id": "h3_csv",
+  "base": "h3_csv",
+  "set": "a",
+  "functions": {
+    "fastc": [
+      "csv_split"
+    ],
+    "c": [
+      "csv_split"
+    ],
+    "rust": [
+      "csv_split"
+    ],
+    "dafny": [
+      "CsvSplit"
+    ]
+  },
+  "kani_bound": "every input of up to 5 bytes"
+}

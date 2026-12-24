@@ -1,4 +1,5 @@
 mod package_index;
+mod telemetry;
 use clap::{Parser, Subcommand, ValueEnum};
 use miette::{IntoDiagnostic, Result};
 use std::path::PathBuf;
@@ -79,6 +80,44 @@ enum CliBuildTemplate {
     Cmake,
     /// Meson
     Meson,
+}
+
+/// `fastc new --template`: a build system (as before 1.6), or since 1.6 a
+/// starter program that passes V3 as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum CliNewTemplate {
+    /// GNU Make build files
+    Make,
+    /// CMake build files
+    Cmake,
+    /// Meson build files
+    Meson,
+    /// A parser over `ref(Vec[u8])` with a cursor (passes V3)
+    Parser,
+    /// A function writing to an `mref(Vec)` out-parameter (passes V3)
+    OutParam,
+    /// A state struct with a transition function (passes V3)
+    StateMachine,
+}
+
+impl CliNewTemplate {
+    fn code(self) -> Option<fastc::scaffold::CodeTemplate> {
+        match self {
+            CliNewTemplate::Parser => Some(fastc::scaffold::CodeTemplate::Parser),
+            CliNewTemplate::OutParam => Some(fastc::scaffold::CodeTemplate::OutParam),
+            CliNewTemplate::StateMachine => Some(fastc::scaffold::CodeTemplate::StateMachine),
+            _ => None,
+        }
+    }
+
+    fn build(self) -> Option<CliBuildTemplate> {
+        match self {
+            CliNewTemplate::Make => Some(CliBuildTemplate::Make),
+            CliNewTemplate::Cmake => Some(CliBuildTemplate::Cmake),
+            CliNewTemplate::Meson => Some(CliBuildTemplate::Meson),
+            _ => None,
+        }
+    }
 }
 
 impl From<CliBuildTemplate> for fastc::BuildTemplate {
@@ -422,17 +461,32 @@ enum Commands {
     },
 
     /// Create a new FastC project
+    ///
+    /// `--template parser|out-param|state-machine` (since 1.6) starts
+    /// `src/main.fc` from a program in that shape that passes
+    /// `fastc verify --level V3` as written; `--print` prints it instead.
     New {
-        /// Project name
-        name: String,
+        /// Project name (not needed with --print)
+        #[arg(required_unless_present = "print")]
+        name: Option<String>,
 
         /// Project type
         #[arg(long, short = 't', value_enum, default_value = "binary")]
         r#type: CliProjectType,
 
-        /// Build system template
+        /// A starter program (parser, out-param, state-machine; each
+        /// passes V3) or a build system (make, cmake, meson)
         #[arg(long, value_enum, default_value = "make")]
-        template: CliBuildTemplate,
+        template: CliNewTemplate,
+
+        /// Build system, with a starter-program --template
+        #[arg(long, value_enum)]
+        build: Option<CliBuildTemplate>,
+
+        /// Print the --template's program to stdout instead of creating a
+        /// project
+        #[arg(long, requires = "template")]
+        print: bool,
 
         /// Also create specs/ with an example spec file, its
         /// implementation and specs.lock
@@ -483,6 +537,28 @@ enum Commands {
         list: bool,
     },
 
+    /// Summarize local work-order telemetry
+    Report {
+        #[command(flatten)]
+        log: telemetry::Log,
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// Append one harness-supplied gate attempt to local telemetry
+    Record {
+        #[arg(long)]
+        work_order: String,
+        #[arg(long)]
+        outcome: fastc::verify_all::Outcome,
+        #[arg(long)]
+        duration_ms: u64,
+        #[command(flatten)]
+        usage: telemetry::Usage,
+        #[command(flatten)]
+        log: telemetry::Log,
+    },
+
     /// Check, prove, build, test and run the project in one step (since 1.6)
     ///
     /// Runs `fastc check`, `fastc prove`, `fastc build` (with `--cc` for a
@@ -495,6 +571,13 @@ enum Commands {
         /// Verify only this approved spec function, its callees and direct tests at V3.
         #[arg(long, value_name="MODULE::ITEM", conflicts_with_all=["sanitize", "no_run", "run_timeout"])]
         only: Option<String>,
+        /// Opt into local telemetry for this work order (stored as a digest)
+        #[arg(long)]
+        work_order: Option<String>,
+        #[command(flatten)]
+        usage: telemetry::Usage,
+        #[command(flatten)]
+        log: telemetry::Log,
         /// Verification level for prove and build (e.g. V3). Defaults to
         /// the project's `[verification] default`.
         #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
@@ -1156,6 +1239,20 @@ enum Commands {
         per_function: bool,
     },
 
+    /// Report static stack bounds in bytes for a source file (Linux x86-64 cc)
+    Stack {
+        input: PathBuf,
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// Check build provenance and print one qualified function's record as JSON
+    Why {
+        function: String,
+        #[arg(long, default_value = "build/provenance.json")]
+        from: PathBuf,
+    },
+
     /// List what the verdict rests on; check against a baseline
     ///
     /// Proves the file (or the project and the dependencies it uses) and
@@ -1388,8 +1485,9 @@ fn main() -> Result<()> {
     match worker.join() {
         Ok(Err(report)) if is_compile_error(&report) => {
             // A compile error points at the guide (since 1.6).
-            eprintln!("Error: {report:?}");
-            eprintln!("hint: {}", fastc::guide::ERROR_HINT);
+            let text = format!("{report:?}");
+            eprintln!("Error: {text}");
+            eprintln!("hint: {}", fastc::guide::hint_for(&text));
             std::process::exit(1);
         }
         Ok(result) => result,
@@ -1436,6 +1534,7 @@ fn real_main() -> Result<()> {
             | Commands::Obligations { .. }
             | Commands::Mutate { .. }
             | Commands::Review { .. }
+            | Commands::Stack { .. }
             | Commands::Assumptions { .. }
             | Commands::Recheck { .. }
     ) && let Some(e) = fastc::discharge::SmtBackend::detect().config_error()
@@ -1572,29 +1671,30 @@ fn real_main() -> Result<()> {
                 && !timing
                 && discharge_output.is_none();
 
-            let (c_code, header, discharge_report) =
-                if cache_eligible && let Some(cached) = fastc::build_cache::lookup(&build_key) {
-                    (cached, None, fastc::discharge::DischargeReport::default())
-                } else {
-                    let result = match fastc::compile_verified(
-                        &source,
-                        &filename,
-                        emit_header,
-                        config,
-                        &discharge_cfg,
-                        &policy,
-                    ) {
-                        Ok(r) => r,
-                        Err(e) if json_mode => json_error_exit(&e, &filename),
-                        Err(e) => return Err(e.with_file_name(&filename).into()),
-                    };
-                    // A compile where a query hit the wall-clock safety net
-                    // is not stored: that verdict reflects machine load.
-                    if cache_eligible && result.2.timed_out_count() == 0 {
-                        fastc::build_cache::store(&build_key, &result.0);
-                    }
-                    result
+            let (c_code, header, discharge_report) = if cache_eligible
+                && let Some(cached) = fastc::build_cache::lookup(&build_key)
+            {
+                (cached, None, fastc::discharge::DischargeReport::default())
+            } else {
+                let result = match fastc::compile_verified(
+                    &source,
+                    &filename,
+                    emit_header,
+                    config,
+                    &discharge_cfg,
+                    &policy,
+                ) {
+                    Ok(r) => r,
+                    Err(e) if json_mode => json_error_exit(&e, &filename),
+                    Err(e) => return Err(e.with_file_name(&filename).into()),
                 };
+                // A compile where a query hit the wall-clock safety net
+                // is not stored: that verdict reflects machine load.
+                if cache_eligible && result.2.timed_out_count() == 0 && result.2.stack.is_empty() {
+                    fastc::build_cache::store(&build_key, &result.0);
+                }
+                result
+            };
 
             if timing {
                 emit_timing(timing_output.as_deref())?;
@@ -1726,6 +1826,9 @@ fn real_main() -> Result<()> {
             timing_output,
             output_format,
         } => {
+            if input.is_none() {
+                require_project_pins()?;
+            }
             let input = input.or_else(|| {
                 let root = current_project_root()?;
                 ["src/main.fc", "src/lib.fc"]
@@ -2017,12 +2120,42 @@ fn real_main() -> Result<()> {
             name,
             r#type,
             template,
+            build,
+            print,
             specs,
             parallel_agents,
             agents,
         } => {
+            let code = template.code();
+            if print {
+                let Some(code) = code else {
+                    return Err(miette::miette!(
+                        "--print shows a starter program: use --template parser, out-param \
+                         or state-machine"
+                    ));
+                };
+                print!("{}", code.source());
+                return Ok(());
+            }
+            let name = name.unwrap_or_default();
+            if code.is_some() && !matches!(r#type, CliProjectType::Binary) {
+                return Err(miette::miette!(
+                    "--template {} is a program with a `main`: use it with --type binary",
+                    code.map(|c| c.name()).unwrap_or_default()
+                ));
+            }
+            let build_template = build.or(template.build()).unwrap_or(CliBuildTemplate::Make);
             let current_dir = std::env::current_dir().into_diagnostic()?;
-            fastc::create_project(&name, &current_dir, r#type.into(), template.into())?;
+            fastc::create_project(&name, &current_dir, r#type.into(), build_template.into())?;
+            if let Some(code) = code {
+                std::fs::write(current_dir.join(&name).join("src/main.fc"), code.source())
+                    .into_diagnostic()?;
+                eprintln!(
+                    "src/main.fc is the {} template: `fastc verify --level V3` passes as \
+                     written; keep its shape as you change it",
+                    code.name()
+                );
+            }
             if specs {
                 fastc::scaffold::add_specs(&current_dir.join(&name), r#type.into())?;
             }
@@ -2086,8 +2219,21 @@ fn real_main() -> Result<()> {
                 }
             }
         }
+        Commands::Report { log, output_format } => {
+            log.report(matches!(output_format, CliCheckFormat::Json))?
+        }
+        Commands::Record {
+            log,
+            work_order,
+            outcome,
+            duration_ms,
+            usage,
+        } => log.append(&work_order, outcome, duration_ms, usage)?,
         Commands::Verify {
             only,
+            usage,
+            work_order,
+            log,
             level,
             sanitize,
             no_run,
@@ -2100,6 +2246,7 @@ fn real_main() -> Result<()> {
                      directory (for one file, use `fastc check FILE` and `fastc prove FILE`)"
                 ));
             };
+            let start = std::time::Instant::now();
             let report = if let Some(id) = only {
                 if level.is_some_and(|l| l != fastc::verify::VerifyLevel::V3) {
                     return Err(miette::miette!("--only requires V3"));
@@ -2116,20 +2263,33 @@ fn real_main() -> Result<()> {
                 };
                 fastc::verify_all::run(&opts)
             };
+            if let Some(id) = work_order {
+                let outcome = report
+                    .steps
+                    .iter()
+                    .find(|s| !s.ok)
+                    .map_or(fastc::verify_all::Outcome::Pass, |s| s.outcome);
+                if let Err(e) = log.append(&id, outcome, start.elapsed().as_millis() as u64, usage)
+                {
+                    eprintln!("warning: telemetry not recorded: {e}");
+                }
+            }
             match output_format {
                 CliCheckFormat::Json => {
                     let mut v = fastc::verify_all::render_json(&report);
                     if !report.ok {
+                        let hint = fastc::guide::hint_for(&fastc::verify_all::render_text(&report));
                         v.as_object_mut()
                             .expect("object")
-                            .insert("hint".into(), fastc::guide::ERROR_HINT.into());
+                            .insert("hint".into(), hint.into());
                     }
                     println!("{}", serde_json::to_string(&v).into_diagnostic()?);
                 }
                 CliCheckFormat::Text => {
-                    print!("{}", fastc::verify_all::render_text(&report));
+                    let text = fastc::verify_all::render_text(&report);
+                    print!("{}", text);
                     if !report.ok {
-                        eprintln!("hint: {}", fastc::guide::ERROR_HINT);
+                        eprintln!("hint: {}", fastc::guide::hint_for(&text));
                     }
                 }
             }
@@ -2847,9 +3007,17 @@ fn real_main() -> Result<()> {
             // fixes (missing semicolons, wrap-in-unsafe, etc.) get
             // applied first. After that we still run fmt for the
             // universal mechanical fix.
+            let mut fixits = if source.contains("untrusted") {
+                fastc::fixit::rename_untrusted(&source, &filename)
+            } else {
+                Vec::new()
+            };
+            // Discard incidental suggestions from migration parse attempts.
             fastc::fixit::registry::clear();
-            let _ = fastc::check(&source, &filename);
-            let fixits = fastc::fixit::registry::drain();
+            if fixits.is_empty() {
+                let _ = fastc::check(&source, &filename);
+                fixits = fastc::fixit::registry::drain();
+            }
             let fixed_source = if fixits.is_empty() {
                 source.clone()
             } else {
@@ -2968,6 +3136,11 @@ fn real_main() -> Result<()> {
             }
         }
 
+        Commands::Why { function, from } => {
+            let record =
+                fastc::provenance::why(&from, &function).map_err(|e| miette::miette!("{}", e))?;
+            println!("{record}");
+        }
         Commands::Cache { action } => run_cache(action)?,
 
         Commands::Sbom {
@@ -3006,6 +3179,31 @@ fn real_main() -> Result<()> {
             baseline,
             per_function,
         } => run_caps(input, output_format, output, baseline, per_function)?,
+        Commands::Stack {
+            input,
+            output_format,
+        } => {
+            let source = std::fs::read_to_string(&input).into_diagnostic()?;
+            let filename = input.display().to_string();
+            let report = fastc::stack_report(&source, &filename)
+                .map_err(|e| miette::Report::new(e.with_file_name(&filename)))?;
+            match output_format {
+                CliCheckFormat::Json => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                ),
+                CliCheckFormat::Text => {
+                    for (name, row) in report {
+                        match row.bytes {
+                            Some(bytes) => println!("{name}: <= {bytes} bytes"),
+                            None => {
+                                println!("{name}: unknown ({})", row.reason.unwrap_or_default())
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Commands::Assumptions {
             input,
             level,
@@ -3513,6 +3711,16 @@ fn write_or_print(output: Option<&std::path::Path>, text: &str) -> Result<()> {
 }
 
 /// The root of the project enclosing the current directory, if any.
+// Project check and prove do not fetch or update the lockfile.
+fn require_project_pins() -> Result<()> {
+    if let Some(root) = current_project_root() {
+        fastc::BuildContext::new(&root)
+            .and_then(|ctx| ctx.require_dependency_pins())
+            .map_err(build_report)?;
+    }
+    Ok(())
+}
+
 fn current_project_root() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     fastc::deps::Manifest::find(&cwd).and_then(|m| m.parent().map(|p| p.to_path_buf()))
@@ -5182,6 +5390,7 @@ fn type_to_string(ty: &fastc::ast::TypeExpr) -> String {
         TypeExpr::Slice(t) => format!("slice({})", type_to_string(t)),
         TypeExpr::Arr(t, _) => format!("arr({}, ..)", type_to_string(t)),
         TypeExpr::Opt(t) => format!("opt({})", type_to_string(t)),
+        TypeExpr::Untrusted(t) => format!("untrusted({})", type_to_string(t)),
         TypeExpr::Res(a, b) => format!("res({}, {})", type_to_string(a), type_to_string(b)),
         TypeExpr::Fn { params, ret, .. } => format!(
             "fn({}) -> {}",
@@ -5433,6 +5642,9 @@ fn run_prove_command(
     fastc::verify::VerifyPolicy,
 )> {
     let json = matches!(format, CliCheckFormat::Json);
+    if input.is_none() {
+        require_project_pins()?;
+    }
     let Some(path) = fastc::prove::resolve_input(input) else {
         return Err(miette::miette!(
             "no input file, and no fastc.toml with src/main.fc or src/lib.fc here"

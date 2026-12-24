@@ -1,0 +1,92 @@
+// Results through an out-parameter (`fastc new --template out-param`).
+//
+// The shape that proves at V3 with no runtime check left:
+// - the input is a `ref(Vec[u8])` and the output an `mref(Vec[u8])`;
+//   reads of the input go through `byte_at`, which takes no `mref`, so the
+//   input's length is known there (an `mref` parameter could change it in
+//   the function that writes);
+// - the output only grows by `vec::push`, and the function returns a
+//   status (a count, or -1) that @ensures bounds;
+// - each loop bounds its index, how it steps (`pos % 2`), and what it
+//   wrote, with @invariant.
+// Keep that shape when you change the transformation; run `fastc verify`.
+
+// The byte at `i`, or -1 past the end.
+@ensures((result >= -1) && (result <= 255))
+@ensures((result == -1) || (i < input.len))
+fn byte_at(input: ref(Vec[u8]), i: usize) -> i32 {
+    if i < vec::len(input) {
+        return cast(i32, vec::get(input, i));
+    }
+    return -1;
+}
+
+// Hex-decode `input` ("4a6f" -> [0x4a, 0x6f]) onto the end of `out`. Returns
+// the number of bytes written, or -1 (writing nothing more) on an odd
+// length or a character that is not a hex digit.
+@ensures(result >= -1)
+fn hex_decode(input: ref(Vec[u8]), out: mref(Vec[u8])) -> i64 {
+    let n: usize = vec::len(input);
+    if (n % 2) != 0 {
+        return -1;
+    }
+    let pos: usize = 0;
+    let written: usize = 0;
+    @invariant(pos <= n)
+    @invariant(((pos % 2) == 0) && ((n % 2) == 0))
+    @invariant(written <= pos)
+    while pos < n {
+        let hi: i32 = hex_value(byte_at(input, pos));
+        let lo: i32 = hex_value(byte_at(input, pos + 1));
+        if (hi < 0) || (lo < 0) {
+            return -1;
+        }
+        vec::push(out, cast(u8, (hi * 16) + lo));
+        written += 1;
+        pos += 2;
+    }
+    return cast(i64, written);
+}
+
+// The value of one hex digit (`0-9`, `a-f`, `A-F`), or -1.
+@ensures((result >= -1) && (result <= 15))
+fn hex_value(c: i32) -> i32 {
+    if (c >= 48) && (c <= 57) {
+        return c - 48;
+    }
+    if (c >= 97) && (c <= 102) {
+        return c - 87;
+    }
+    if (c >= 65) && (c <= 70) {
+        return c - 55;
+    }
+    return -1;
+}
+
+test "decodes" {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 52);
+    vec::push(addrm(v), 97);
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    let r: i64 = hex_decode(addr(v), addrm(out));
+    @assert(r == 1);
+}
+
+test "rejects odd length" {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 52);
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    let r: i64 = hex_decode(addr(v), addrm(out));
+    @assert(r == -1);
+}
+
+fn main() -> i32 {
+    let v: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(v), 52);
+    vec::push(addrm(v), 97);
+    let out: Vec[u8] = vec::new(cast(u8, 0));
+    if hex_decode(addr(v), addrm(out)) != 1 {
+        return 1;
+    }
+    return 0;
+}

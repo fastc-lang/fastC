@@ -79,6 +79,8 @@ mod smt;
 mod spec;
 pub(crate) mod suggest;
 mod syntactic;
+mod termination;
+pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 
 #[cfg(test)]
 mod tests;
@@ -307,6 +309,15 @@ pub enum ObligationKind {
     /// A shift's count is in range and, for a signed `<<`, its result
     /// fits (#163). A safety check.
     Shift,
+    /// A `@decreases` measure is defined and non-negative where it is
+    /// compared: at the start of each iteration of its loop, or on entry
+    /// to its recursive function (#294). A termination obligation.
+    DecreasesBound,
+    /// A loop's measure (its `@decreases`, or the gap its condition
+    /// gives) gets smaller at every back edge (#294).
+    DecreasesStep,
+    /// A call around a recursive cycle makes the measure smaller (#294).
+    DecreasesCall,
 }
 
 impl ObligationKind {
@@ -326,7 +337,21 @@ impl ObligationKind {
             ObligationKind::DivByZero => "div_by_zero",
             ObligationKind::Bounds => "bounds",
             ObligationKind::Shift => "shift",
+            ObligationKind::DecreasesBound => "decreases_bound",
+            ObligationKind::DecreasesStep => "decreases_step",
+            ObligationKind::DecreasesCall => "decreases_call",
         }
+    }
+
+    /// Is this a termination obligation (#294)? Those are listed under
+    /// `termination` in `discharge.json`; they own no runtime check.
+    pub fn is_termination(self) -> bool {
+        matches!(
+            self,
+            ObligationKind::DecreasesBound
+                | ObligationKind::DecreasesStep
+                | ObligationKind::DecreasesCall
+        )
     }
 
     /// Is this a safety check (overflow, division by zero, bounds, shift) rather
@@ -517,7 +542,10 @@ impl ContractObligation {
     pub fn keeps_runtime_check(&self) -> Option<bool> {
         let proven = matches!(self.status, Status::Proven { .. });
         match self.kind {
-            ObligationKind::CallSite => None,
+            ObligationKind::CallSite
+            | ObligationKind::DecreasesBound
+            | ObligationKind::DecreasesStep
+            | ObligationKind::DecreasesCall => None,
             ObligationKind::Refinement
             | ObligationKind::Overflow
             | ObligationKind::DivByZero
@@ -540,6 +568,7 @@ pub struct ObligationParam {
 /// Top-level discharge result for a whole compilation unit.
 #[derive(Debug, Clone, Default)]
 pub struct DischargeReport {
+    pub stack: crate::stack::Report,
     pub obligations: Vec<ContractObligation>,
     /// Safety-check obligations (#63, #88): signed overflow, division by
     /// zero and bounds checks the verifier tried to prove, so lowering
@@ -563,6 +592,14 @@ pub struct DischargeReport {
     /// driver from the monomorphised program; empty from the bare
     /// discharge entry points.
     pub alloc: Vec<crate::alloc_check::FnAlloc>,
+    /// Termination obligations (#294): every loop's measure, and every
+    /// call around a recursive cycle. Kept apart from `obligations`, like
+    /// `checks`, so they never change contract counts; the V3 gate
+    /// requires the ones a `@decreases` states.
+    pub termination: Vec<ContractObligation>,
+    /// Every function's termination verdict (#294), user functions and
+    /// library ones, in program order.
+    pub terminates: Vec<crate::termination::FnTermination>,
     /// The verdict on every `@panics(never)` function (#179). Filled in by
     /// the compiler driver after lowering ([`crate::panics::analyze`]),
     /// which needs the generated C; empty until then.
@@ -592,6 +629,11 @@ pub struct DischargeReport {
     /// [`crate::panics`]), and a build at V3 or a release build fails
     /// while any is left ([`crate::verify::stub_gate`]).
     pub stubs: std::collections::BTreeMap<String, StubFn>,
+    /// Prelude functions proven when fastC is built (RFC 0021,
+    /// [`crate::prelude::is_proven_by_build`]), by mangled name: their
+    /// `@ensures` hold by proof, though their obligations are not in this
+    /// report. Set by the compiler driver.
+    pub proven_by_build: std::collections::BTreeSet<String>,
 }
 
 /// Which solvers decided a report's SMT verdicts (#90).
@@ -998,6 +1040,10 @@ impl DischargeReport {
             s.push_str(&items.join(",\n"));
             s.push_str("\n  ]");
         }
+        if !self.stack.is_empty() {
+            s.push_str(",\n  \"stack\": ");
+            s.push_str(&serde_json::to_string(&self.stack).unwrap());
+        }
         // `@panics(never)` verdicts (#179) and `@example` results (#180),
         // likewise only when there are any.
         // Allocation claims (#295), only when a user function makes one.
@@ -1006,6 +1052,20 @@ impl DischargeReport {
                 .unwrap_or_default()
                 .replace('\n', "\n  ");
             s.push_str(&format!(",\n  \"alloc\": {}", text));
+        }
+        // Termination (#294), only when a user function has a loop, is
+        // recursive or claims `@terminates`, so other reports are
+        // unchanged.
+        if !self.termination.is_empty()
+            || crate::termination::reported(&self.terminates)
+                .next()
+                .is_some()
+        {
+            let t = crate::termination::to_json(&self.termination, &self.terminates);
+            let text = serde_json::to_string_pretty(&t)
+                .unwrap_or_default()
+                .replace('\n', "\n  ");
+            s.push_str(&format!(",\n  \"termination\": {}", text));
         }
         for (key, items) in [
             (
@@ -1039,6 +1099,9 @@ impl DischargeReport {
     /// when it is proven and its check removed, else `"runtime_check"`
     /// (the check at the callee's `return` stays in).
     pub fn ensures_holds_by(&self, callee: &str, index: usize) -> &'static str {
+        if self.proven_by_build.contains(callee) {
+            return "proof";
+        }
         let proven = self.obligations.iter().any(|o| {
             o.kind == ObligationKind::Ensures
                 && o.function == callee
@@ -1158,6 +1221,9 @@ impl ReportIndex {
         callee: &str,
         index: usize,
     ) -> &'static str {
+        if report.proven_by_build.contains(callee) {
+            return "proof";
+        }
         let proven = Self::of(
             &self.obligations,
             &report.obligations,
@@ -1592,6 +1658,16 @@ fn discharge_program_for(
     // nothing, so its clauses are never assumed. Bodies are lowered again
     // with the table, so their calls carry the assumptions.
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
+    // Calls in specifications (RFC 0023) are inlined: the clauses are
+    // lowered again with the inlined callees before the callee `@ensures`
+    // table is built from them.
+    let inlined = inline_table(file, &program, &mut ctx, &level_of);
+    if inlined {
+        for name in &program.order {
+            let lw = program.fns.get_mut(name).expect("collected");
+            lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+        }
+    }
     let table: std::collections::HashMap<String, crate::vir::CalleeEnsures> = program
         .order
         .iter()
@@ -1603,7 +1679,7 @@ fn discharge_program_for(
             crate::vir::lower::callee_ensures(lw.decl, &lw.vir).map(|c| (name.clone(), c))
         })
         .collect();
-    if !table.is_empty() {
+    if !table.is_empty() || inlined {
         ctx.callee_ensures = table;
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
@@ -1719,6 +1795,7 @@ fn discharge_program_for(
                         consts_text: &consts_text,
                         assumed: &lw.vir.assumed,
                         pure_callees: &lw.vir.pure_callees,
+                        inlined: &lw.vir.inlined,
                         checks: with_checks,
                     },
                 );
@@ -1900,6 +1977,12 @@ fn discharge_program_for(
         "duplicate obligation IDs in a discharge report: {:?}",
         own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
     );
+    // Termination (#294): a whole-program pass, over the call graph.
+    let (termination, terminates) = if lints_only {
+        (Vec::new(), Vec::new())
+    } else {
+        termination::run(file, &program, cfg, smt.as_ref(), base, skip)
+    };
     let lints = {
         let fns: Vec<&Lowered<'_>> = program
             .order
@@ -1921,16 +2004,20 @@ fn discharge_program_for(
         )
     };
     DischargeReport {
+        stack: Default::default(),
         obligations: own,
         checks: safety,
         entry_checks_removed: Default::default(),
         lints,
         examples,
         alloc: Vec::new(),
+        termination,
+        terminates,
         panics: Vec::new(),
         residual: Vec::new(),
         unmodelled,
         trust: Default::default(),
+        proven_by_build: Default::default(),
         solver: smt
             .as_ref()
             .filter(|b| b.solver() != Solver::Z3)
@@ -1957,6 +2044,35 @@ fn names_for_ranges<'p>(program: &'p Program<'_>) -> Vec<(&'p String, usize)> {
         .collect()
 }
 
+/// Build `ctx.inline` (RFC 0023): every function a specification may call,
+/// as the verifier inlines it, callees first. A function at V1 or above
+/// checks its `@requires` on entry, so the inlined call traps unless they
+/// hold. Whether any function was inlined.
+fn inline_table(
+    file: &File,
+    program: &Program<'_>,
+    ctx: &mut crate::vir::Ctx<'_>,
+    level_of: &dyn Fn(&FnDecl) -> crate::verify::VerifyLevel,
+) -> bool {
+    let order = crate::spec_calls::SpecFns::new(&file.items).inline_order();
+    for name in order {
+        let Some(lw) = program.fns.get(&name) else {
+            continue;
+        };
+        let guarded =
+            level_of(lw.decl).checks_contracts() || crate::fault::active("inline-v0-guarded");
+        match crate::vir::lower::inline_def(lw.decl, &name, lw.types, ctx, guarded) {
+            Ok(def) => {
+                ctx.inline.insert(name, def);
+            }
+            Err(why) => {
+                ctx.inline_why.insert(name, why);
+            }
+        }
+    }
+    !ctx.inline.is_empty()
+}
+
 /// Every function of `file` in VIR as [`discharge_program`] proves it:
 /// lowered with the callee `@ensures` a call may assume (#87) for a
 /// build at `base`. In declaration order, prelude and other `skip`ped
@@ -1976,6 +2092,12 @@ pub fn vir_functions(
     };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
+    if inline_table(file, &program, &mut ctx, &level_of) {
+        for name in &program.order {
+            let lw = program.fns.get_mut(name).expect("collected");
+            lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
+        }
+    }
     ctx.callee_ensures = program
         .order
         .iter()
@@ -2415,6 +2537,12 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             runtime check at this point stays in.",
             base, ob.function
         ),
+        ObligationKind::DecreasesBound
+        | ObligationKind::DecreasesStep
+        | ObligationKind::DecreasesCall => format!(
+            "{} (in {}). The termination measure does not hold for these inputs.",
+            base, ob.function
+        ),
         ObligationKind::Overflow
         | ObligationKind::DivByZero
         | ObligationKind::Bounds
@@ -2438,6 +2566,9 @@ fn kind_label(ob: &ContractObligation) -> &'static str {
         ObligationKind::DivByZero => "division check",
         ObligationKind::Bounds => "bounds check",
         ObligationKind::Shift => "shift check",
+        ObligationKind::DecreasesBound => "@decreases bound",
+        ObligationKind::DecreasesStep => "@decreases step",
+        ObligationKind::DecreasesCall => "recursive call measure",
     }
 }
 

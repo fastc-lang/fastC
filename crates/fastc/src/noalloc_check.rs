@@ -291,6 +291,11 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
             walk_expr_for_calls(value, out);
             walk_expr_for_calls(default, out);
         }
+        Expr::IntFn { args, .. } => {
+            for a in args {
+                walk_expr_for_calls(a, out);
+            }
+        }
         Expr::Some { value, .. }
         | Expr::Ok { value, .. }
         | Expr::Err { value, .. }
@@ -305,6 +310,16 @@ fn walk_expr_for_calls(expr: &Expr, out: &mut Vec<String>) {
             }
         }
         Expr::Closure { body, .. } => walk_block_for_calls(body, out),
+        Expr::ArrayLit { elems, .. } => {
+            for x in elems {
+                walk_expr_for_calls(x, out);
+            }
+        }
+        Expr::SubSlice { base, lo, hi, .. } => {
+            walk_expr_for_calls(base, out);
+            walk_expr_for_calls(lo, out);
+            walk_expr_for_calls(hi, out);
+        }
         Expr::Quant { lo, hi, body, .. } => {
             walk_expr_for_calls(lo, out);
             walk_expr_for_calls(hi, out);

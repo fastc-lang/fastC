@@ -88,12 +88,12 @@ BUILTIN_PAREN = {"cast", "addr", "addrm", "deref", "at", "sizeof", "cstr", "byte
                  "discard", "none", "some", "ok", "err", "is_some", "is_none", "is_ok",
                  "is_err", "unwrap", "unwrap_or", "unwrap_err", "unwrap_checked",
                  "to_raw", "to_rawm", "from_raw", "from_rawm", "from_raw_unchecked",
-                 "from_rawm_unchecked", "ref", "mref", "raw", "rawm", "own", "slice",
-                 "arr", "opt", "res", "is_nan", "is_finite", "signbit", "bit_cast"}
+                 "from_rawm_unchecked", "ref", "mref", "raw", "rawm", "own", "untrusted", "slice",
+                 "arr", "opt", "res", "is_nan", "is_finite", "signbit", "bit_cast", "mul_hi"}
 STMT_PAREN = {"if", "while", "for", "switch"}
 KEYWORDS = {"fn", "let", "const", "return", "if", "else", "while", "for", "switch", "case",
             "default", "break", "continue", "defer", "unsafe", "struct", "enum", "opaque",
-            "extern", "use", "mod", "pub", "impl", "trait", "void", "true", "false"}
+            "extern", "use", "mod", "pub", "impl", "trait", "void", "true", "false", "become"}
 
 
 def int_value(text: str) -> int | None:

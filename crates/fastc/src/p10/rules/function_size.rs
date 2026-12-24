@@ -145,6 +145,7 @@ mod tests {
             verify: None,
             implements: None,
             examples: Vec::new(),
+            decreases: None,
         }
     }
 

@@ -50,6 +50,7 @@ fn type_name(ty: &TypeExpr) -> &'static str {
         TypeExpr::Slice(_) => "a slice",
         TypeExpr::Arr(..) => "an array",
         TypeExpr::Opt(_) => "an `opt`",
+        TypeExpr::Untrusted(_) => "an `untrusted` type",
         TypeExpr::Res(..) => "a `res`",
         TypeExpr::Fn { .. } => "a function pointer",
         TypeExpr::Void => "`void`",
@@ -97,6 +98,11 @@ pub fn check_fn(f: &FnDecl, name: &str) -> Result<(), Unsupported> {
     };
     for e in f.requires.iter().chain(&f.ensures) {
         c.expr(e)?;
+    }
+    // A predicate's expression is a specification (RFC 0023): as in a
+    // clause, a call in it (which the verifier inlines) is refused.
+    if let Some(e) = f.pred_body() {
+        return c.expr(e);
     }
     c.in_clause = false;
     c.block(&f.body, &mut scope)
@@ -252,6 +258,11 @@ impl Checker<'_> {
                 }
                 self.block(body, scope)
             }
+            // `become` (RFC 0024): Pancake's own tail calls are not part of
+            // the verified core yet.
+            Stmt::Return {
+                tail: true, span, ..
+            } => self.fail("`become` (a guaranteed tail call)", span.clone()),
             Stmt::Return { value, .. } => match value {
                 Some(v) => self.expr(v),
                 None => Ok(()),
@@ -331,6 +342,7 @@ fn expr_kind(e: &Expr) -> String {
         Expr::Is { .. } => "an `is_some` / `is_ok` test",
         Expr::IsVariant { .. } => "an `is(e, V)` test",
         Expr::UnwrapOr { .. } => "`unwrap_or`",
+        Expr::IntFn { .. } => "an integer builtin (`bit_cast`, `mul_hi`)",
         Expr::StructLit { .. } => "a struct literal",
         Expr::Closure { .. } => "a closure",
         Expr::Cast { .. } => "a cast",

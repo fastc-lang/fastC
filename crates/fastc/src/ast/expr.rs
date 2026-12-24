@@ -136,13 +136,37 @@ pub enum Expr {
         default: Box<Expr>,
         span: Span,
     },
-    /// A float builtin (RFC 0020): `is_nan(x)`, `is_finite(x)`,
-    /// `signbit(x)` (each a `bool`, usable in contracts) and
-    /// `bit_cast(T, x)` (the same bits as another type: `f64` / `f64ieee`
-    /// and `u64`, `f32` / `f32ieee` and `u32`).
+    /// A float builtin (RFC 0020): `is_nan(x)`, `is_finite(x)` and
+    /// `signbit(x)`, each a `bool`, usable in contracts. (`bit_cast` on a
+    /// float is an [`Expr::IntFn`].)
     FloatFn {
         op: FloatFn,
         value: Box<Expr>,
+        span: Span,
+    },
+    /// An array literal (since 1.6, RFC 0022): `[a, b, c]`, or `[v; N]`
+    /// (`elems` is `[v]` and `count` is `N`), `N` copies of `v`, which is
+    /// evaluated once. Its type is `arr(T, N)`: `T` and `N` come from the
+    /// context when it fixes them, else from the elements.
+    ArrayLit {
+        elems: Vec<Expr>,
+        count: Option<Box<ConstExpr>>,
+        span: Span,
+    },
+    /// A sub-slice (since 1.6, RFC 0022): `at(s, lo..hi)`, the elements
+    /// `lo` to `hi - 1` of a slice or array, as a `slice(T)`. Traps unless
+    /// `lo <= hi <= len`; a proof removes the check.
+    SubSlice {
+        base: Box<Expr>,
+        lo: Box<Expr>,
+        hi: Box<Expr>,
+        span: Span,
+    },
+    /// An integer builtin (RFC 0024): `bit_cast(T, x)` (one argument) and
+    /// `mul_hi(a, b)` (two). Usable in code and in contracts.
+    IntFn {
+        op: IntFn,
+        args: Vec<Expr>,
         span: Span,
     },
     /// Struct literal: Name { field: value, ... }
@@ -189,8 +213,6 @@ pub enum FloatFn {
     /// `signbit(x)`: the sign bit of `x` is set (`-0.0`, negative values,
     /// `-inf`, and NaNs whose sign bit is set).
     Signbit,
-    /// `bit_cast(T, x)`: the bits of `x` read as a `T` of the same size.
-    BitCast(TypeExpr),
 }
 
 impl FloatFn {
@@ -200,7 +222,31 @@ impl FloatFn {
             FloatFn::IsNan => "is_nan",
             FloatFn::IsFinite => "is_finite",
             FloatFn::Signbit => "signbit",
-            FloatFn::BitCast(_) => "bit_cast",
+        }
+    }
+}
+
+/// The integer builtins of RFC 0024.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IntFn {
+    /// `bit_cast(T, x)`: the bits of `x` read as `T`, a type of the same
+    /// width: between integers (two's complement, e.g. `u32` <-> `i32`,
+    /// RFC 0024) or between a float and the unsigned integer of its bits
+    /// (`f64` / `f64ieee` <-> `u64`, `f32` / `f32ieee` <-> `u32`, RFC
+    /// 0020). One form for both: the type checker tells them apart.
+    BitCast(TypeExpr),
+    /// `mul_hi(a, b)`: the high half of the exact double-width product of
+    /// two unsigned integers of one type (`u8` .. `u64`). With `a * b`
+    /// (the low half, which wraps) it gives the full product.
+    MulHi,
+}
+
+impl IntFn {
+    /// The keyword the builtin is written with.
+    pub fn keyword(&self) -> &'static str {
+        match self {
+            IntFn::BitCast(_) => "bit_cast",
+            IntFn::MulHi => "mul_hi",
         }
     }
 }
@@ -287,6 +333,56 @@ pub enum ConstExpr {
     },
     CStr(String),
     Bytes(String),
+    /// An array literal of constants (since 1.6, RFC 0022): `[a, b, c]`,
+    /// or `[v; N]` (`elems` is `[v]`, `count` is `N`).
+    Array {
+        elems: Vec<ConstExpr>,
+        count: Option<Box<ConstExpr>>,
+    },
+    /// `embed("name")` (since 1.6, RFC 0026): the data file `fastc.toml`
+    /// declares as `[embed] name = "..."`, as a `slice(T)` constant.
+    Embed(EmbedRef),
+}
+
+/// An `embed("name")` initializer. The parser records the name; loading
+/// the program inside its project ([`crate::embed::resolve`]) reads the
+/// file, checks its size and its hash against `fastc.lock`, and fills
+/// `data`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbedRef {
+    /// The `[embed]` key in `fastc.toml`.
+    pub name: String,
+    /// The file's contents, once loaded.
+    pub data: Option<EmbedData>,
+}
+
+/// The contents of an embedded data file.
+#[derive(Clone)]
+pub struct EmbedData {
+    /// The file, relative to the project root, with `/` separators.
+    pub path: String,
+    /// SHA-256 of the contents, lowercase hex.
+    pub sha256: String,
+    /// The contents. Shared: every copy of the AST points at one buffer.
+    pub bytes: std::sync::Arc<[u8]>,
+}
+
+/// The bytes are not printed: a table can be megabytes.
+impl std::fmt::Debug for EmbedData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbedData")
+            .field("path", &self.path)
+            .field("sha256", &self.sha256)
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// Two loads are the same data when their hashes agree.
+impl PartialEq for EmbedData {
+    fn eq(&self, other: &Self) -> bool {
+        self.sha256 == other.sha256 && self.bytes.len() == other.bytes.len()
+    }
 }
 
 impl Expr {
@@ -318,7 +414,10 @@ impl Expr {
             | Expr::IsVariant { span, .. }
             | Expr::UnwrapOr { span, .. }
             | Expr::FloatFn { span, .. }
+            | Expr::IntFn { span, .. }
             | Expr::StructLit { span, .. }
+            | Expr::ArrayLit { span, .. }
+            | Expr::SubSlice { span, .. }
             | Expr::Quant { span, .. }
             | Expr::Closure { span, .. } => span.clone(),
         }
@@ -361,7 +460,10 @@ impl Expr {
             | Expr::IsVariant { value, .. }
             | Expr::FloatFn { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
+            Expr::IntFn { args, .. } => args.iter().collect(),
             Expr::StructLit { fields, .. } => fields.iter().map(|f| &f.value).collect(),
+            Expr::ArrayLit { elems, .. } => elems.iter().collect(),
+            Expr::SubSlice { base, lo, hi, .. } => vec![base, lo, hi],
             Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
         }
     }
@@ -509,6 +611,11 @@ impl Expr {
                     span: span.clone(),
                 }
             }
+            Expr::IntFn { op, args, span } => Expr::IntFn {
+                op: op.clone(),
+                args: args.iter().map(|a| *g(a)).collect(),
+                span: span.clone(),
+            },
             Expr::StructLit { name, fields, span } => Expr::StructLit {
                 name: name.clone(),
                 fields: fields
@@ -521,6 +628,21 @@ impl Expr {
                     .collect(),
                 span: span.clone(),
             },
+            Expr::ArrayLit { elems, count, span } => Expr::ArrayLit {
+                elems: elems.iter().map(|e| *g(e)).collect(),
+                count: count.clone(),
+                span: span.clone(),
+            },
+            Expr::SubSlice { base, lo, hi, span } => {
+                let base = g(base);
+                let lo = g(lo);
+                Expr::SubSlice {
+                    base,
+                    lo,
+                    hi: g(hi),
+                    span: span.clone(),
+                }
+            }
             Expr::Quant { .. } => self.map_quant(|e| *g(e)).expect("a quantifier"),
         }
     }
@@ -559,7 +681,10 @@ impl Expr {
             | Expr::IsVariant { value, .. }
             | Expr::FloatFn { value, .. } => vec![value],
             Expr::UnwrapOr { value, default, .. } => vec![value, default],
+            Expr::IntFn { args, .. } => args.iter_mut().collect(),
             Expr::StructLit { fields, .. } => fields.iter_mut().map(|f| &mut f.value).collect(),
+            Expr::ArrayLit { elems, .. } => elems.iter_mut().collect(),
+            Expr::SubSlice { base, lo, hi, .. } => vec![base, lo, hi],
             Expr::Quant { lo, hi, body, .. } => vec![lo, hi, body],
         }
     }

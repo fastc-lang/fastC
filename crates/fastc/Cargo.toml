@@ -39,6 +39,7 @@ thiserror = "2"
 miette = { version = "7", features = ["fancy"] }
 
 # Utilities
+tempfile = "3"
 indexmap = "2"
 strsim = "0.11"
 url = "2"
@@ -64,6 +65,6 @@ libc = "0.2"
 [dev-dependencies]
 insta = { version = "1.42", features = ["yaml"] }
 assert_cmd = "2"
-tempfile = "3"
+
 # Validates `fastc sbom` output against the CycloneDX and SPDX JSON schemas.
 boon = "0.6"

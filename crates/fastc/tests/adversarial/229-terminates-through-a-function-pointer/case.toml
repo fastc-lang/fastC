@@ -1,0 +1,9 @@
+attack = "Claim @terminates on a function that calls through a function pointer, whose target could loop forever."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#294"]
+
+[[step]]
+fastc = ["compile", "main.fc", "-o", "out.c"]
+exit = "fail"
+contains = ["is @terminates", "function pointer"]

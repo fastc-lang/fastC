@@ -178,7 +178,12 @@ fn common_mistakes_get_the_fix_and_a_pointer_to_the_guide() {
         // miette wraps help text: compare with whitespace collapsed.
         let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains(fix), "case {i}: expected {fix:?} in\n{out}");
-        assert!(out.contains("hint: new to fastC? `fastc guide`"), "{out}");
+        // The last line names the guide topic to read (or the guide).
+        assert!(
+            out.contains("hint: read `fastc guide ")
+                || out.contains("hint: new to fastC? `fastc guide`"),
+            "{out}"
+        );
         let o = fastc(dir.path(), &["check", &file, "--output-format", "json"]);
         let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
         assert!(

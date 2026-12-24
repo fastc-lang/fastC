@@ -67,9 +67,12 @@ nav:
     - Results: language/results.md
     - Pointers: language/pointers.md
     - Arrays & Slices: language/arrays-slices.md
+    - Text (UTF-8, UTF-16, code points): language/text.md
+    - Embedded data tables: language/embedded-data.md
     - Unsafe Code: language/unsafe.md
     - Annotations: language/annotations.md
     - Capabilities: language/capabilities.md
+    - Untrusted data: language/untrusted.md
     - Contracts: language/contracts.md
     - What proofs guarantee: language/what-proofs-guarantee.md
     - Contracts cookbook: language/contracts-cookbook.md
@@ -87,6 +90,7 @@ nav:
     - Project Management: cli/project.md
     - 'Agent tooling':
       - 'Coding agents: guide, verify, permissions': cli/agents.md
+      - Work-order telemetry: cli/telemetry.md
       - Doc (stdlib lookup): cli/doc.md
       - Explain: cli/explain.md
       - Context: cli/context.md
@@ -105,6 +109,8 @@ nav:
       - Target: cli/target.md
       - SBOM & capabilities: cli/sbom-caps.md
       - Assumptions: cli/assumptions.md
+      - Stack limits: cli/stack.md
+      - Function provenance: cli/why.md
       - Proof bundles & recheck: cli/recheck.md
     - 'Quality':
       - Bench: cli/bench.md

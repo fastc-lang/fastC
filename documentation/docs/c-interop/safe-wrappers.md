@@ -376,7 +376,12 @@ mod cfile {
     /// Read up to `max` bytes of `path` into the start of `out` and
     /// return how many were read; `none` if the file can't be opened.
     @requires(max <= out.len)
-    pub fn read_into(_c: ref(CapFsRead), path: ref(Str), out: mref(Vec[u8]), max: usize) -> opt(usize) {
+    pub fn read_into(
+        _c: ref(CapFsRead),
+        path: ref(Str),
+        out: mref(Vec[u8]),
+        max: usize,
+    ) -> opt(usize) {
         if let some(p) = c_path(path) {
             defer {
                 str::dispose(addrm(p));

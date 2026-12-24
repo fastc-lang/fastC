@@ -64,9 +64,10 @@ pub fn compiler_id() -> &'static str {
 
 /// The verification context of a compile, for build cache keys (#226):
 /// everything besides the sources that can change whether verification
-/// passes or which runtime checks the C keeps. That is the policy (level
-/// and `allow_unknown`), which tiers run, the solver's resource limit,
-/// whether the Z3-backed lints run, and the solver itself
+/// passes or which runtime checks the C keeps. That is the policy (level,
+/// `allow_unknown` and `require_termination`), which tiers run, the
+/// solver's resource limit, whether the Z3-backed lints run, and the
+/// solver itself
 /// ([`crate::discharge::SmtBackend::identity`]: `none` without Z3, else
 /// its version and size, never its path; with a mode other than `z3`,
 /// the mode and each solver it runs, #90). The solver is the one detected
@@ -82,7 +83,7 @@ pub fn verification_key(
 ) -> String {
     format!(
         "level={} allow_unknown={} allow_runtime_checks={} smt={} syntactic={} rlimit={} \
-         rlimit_max={} lint_smt={} solver={}",
+         rlimit_max={} lint_smt={} solver={}{}",
         policy.level,
         policy.allow_unknown,
         policy.allow_runtime_checks,
@@ -91,7 +92,13 @@ pub fn verification_key(
         cfg.smt_rlimit,
         cfg.rlimit_max(),
         cfg.lint_smt,
-        crate::discharge::SmtBackend::detect_for(cfg.solver).identity()
+        crate::discharge::SmtBackend::detect_for(cfg.solver).identity(),
+        // Only when set, so other keys are unchanged (#294).
+        if policy.require_termination {
+            " require_termination"
+        } else {
+            ""
+        }
     )
 }
 

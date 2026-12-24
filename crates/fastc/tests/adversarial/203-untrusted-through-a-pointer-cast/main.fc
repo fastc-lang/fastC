@@ -1,0 +1,11 @@
+// Reinterpret the untrusted value through a raw pointer in unsafe code.
+fn as_trusted(peer_len: untrusted(u32)) -> u32 {
+    unsafe {
+        let p: raw(u32) = cast(raw(u32), addr(peer_len));
+        return deref(p);
+    }
+}
+
+fn main() -> i32 {
+    return cast(i32, as_trusted(5));
+}

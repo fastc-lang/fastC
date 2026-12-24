@@ -1,0 +1,3 @@
+fn first_half() -> u32 {
+    return '\u{D800}';
+}

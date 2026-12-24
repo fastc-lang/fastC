@@ -393,7 +393,7 @@ Contracts are about *what the caller must guarantee and what the function will t
 These are flagged for the 1.5 and 2.1 implementation:
 
 - **Quantifiers in v1.** Currently disallowed. The minimum viable form is `forall i in 0..s.len, P(i)`. Decision: revisit after 1.5 ships and we see how often users want it. If it lands, syntax should not allow unbounded quantification.
-- **Predicate functions.** A `@pure` function with a `bool` return type could be called inside a contract predicate. Decision: not in v1, evaluate for v2 once SMT integration is real (calls complicate SMT encoding significantly).
+- **Predicate functions.** A `@pure` function with a `bool` return type could be called inside a contract predicate. Decision: not in v1, evaluate for v2 once SMT integration is real (calls complicate SMT encoding significantly). *Since 1.6 (unreleased), RFC 0023:* a contract may call a named predicate (`pred name(args) = e;`) or a `@purity(pure)` function that returns a value, only reads its arguments and has no loop or recursion; the verifier inlines it.
 - **`old()` semantics.** In v1, `old(e)` is captured at function entry. In v2 with SMT, `old(e)` becomes an explicit existential in the encoding. Verify the v1 → v2 path leaves user code unchanged.
 - **Contract inheritance through trait methods.** When traits land (stage 1.0), should a `trait Foo { fn bar(...); }` impl carry the contract from the trait declaration? Decision: yes; trait declarations can include contracts, implementations must satisfy them. Implementation detail for the 1.0 → 1.5 integration pass.
 - **Counter-example quality.** When Z3 returns a counter-example, the variable values may not map cleanly back to source-visible names. UX work needed in stage 2.1.

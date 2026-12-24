@@ -1,0 +1,15 @@
+/// The number of bytes after the first one.
+@verify(V3)
+fn rest_len(s: slice(u8)) -> usize {
+    if s.len == 0 {
+        return 0;
+    }
+    // Off by one: the end may be past the slice.
+    let rest = at(s, 1..(s.len + 1));
+    return rest.len;
+}
+
+fn main() -> i32 {
+    let b: arr(u8, 2) = [7, 9];
+    return cast(i32, rest_len(at(b, 0..2))) - 2;
+}

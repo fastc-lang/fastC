@@ -490,6 +490,8 @@ fn present(fs_cap: ref(CapFsRead), path: raw(u8)) -> i32 {
     return fs::exists(fs_cap, path);
 }
 
+fn pass(x: untrusted(i32)) -> untrusted(i32) { return x; }
+
 fn main() -> i32 {
     let p: Port = cast(u16, 80);
     let a: i32 = math::abs_i32(-3);
@@ -507,6 +509,8 @@ fn main() -> i32 {
     insta::assert_snapshot!("hover_prelude_fn", hover_text(&s.hover(&uri, l, c)));
     let (l, c) = pos(src, "u16 where", 0, 1);
     assert!(hover_text(&s.hover(&uri, l, c)).contains("16-bit unsigned"));
+    let (l, c) = pos(src, "untrusted", 0, 1);
+    assert!(hover_text(&s.hover(&uri, l, c)).contains("**untrusted(T)**"));
 }
 
 #[test]

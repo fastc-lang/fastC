@@ -1,0 +1,18 @@
+fn clear(s: slice(u8)) -> void {
+    let i: usize = 0;
+    while i < s.len {
+        at(s, i) = 0;
+        i += 1;
+    }
+}
+
+/// Promises not to change `key`, then clears it through a sub-slice.
+fn checksum(key: ref(arr(u8, 8))) -> u8 {
+    clear(at(deref(key), 0..8));
+    return at(deref(key), 0);
+}
+
+fn main() -> i32 {
+    let k: arr(u8, 8) = [1, 2, 3, 4, 5, 6, 7, 8];
+    return cast(i32, checksum(addr(k)));
+}

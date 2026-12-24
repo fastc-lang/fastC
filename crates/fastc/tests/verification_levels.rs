@@ -626,3 +626,27 @@ exit 0
         "{flags}"
     );
 }
+
+/// `--keep-checks` keeps the checks of the prelude functions proven when
+/// fastC is built (RFC 0021) too: without it, `utf8::decode_at` has no
+/// check but its `@requires`; with it, its bounds checks are back.
+#[test]
+fn kept_checks_include_the_prelude_proven_by_build() {
+    let main = "fn main() -> i32 {\n    let s: slice(u8) = bytes(\"hello\");\n    \
+                return cast(i32, utf8::decode_at(s, 1));\n}\n";
+    let dir = project("keep-prelude", "", main);
+    let build = |extra: &[&str]| {
+        let mut args = vec!["build"];
+        args.extend_from_slice(extra);
+        let out = fastc(&dir, &args, false);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let c = std::fs::read_to_string(dir.join("build/main.c")).unwrap();
+        fn_body(&c, "utf8__decode_at").matches("fc_trap").count()
+    };
+    let normal = build(&[]);
+    let kept = build(&["--keep-checks"]);
+    assert!(
+        kept > normal,
+        "--keep-checks: {kept} traps, without: {normal}"
+    );
+}

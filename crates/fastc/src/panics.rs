@@ -107,6 +107,7 @@ pub const CSTR_CHECKS: &[&str] = &["fc_cstr_check", "fc_cstr_check_len"];
 /// What lowering saw of one function's C, for the trap analysis.
 #[derive(Debug, Clone, Default)]
 pub struct CFacts {
+    pub stack_limit: Option<u64>,
     /// Name of the function in the C output.
     pub c_name: String,
     /// The declaration's span (empty for a generated function).
@@ -121,6 +122,11 @@ pub struct CFacts {
     pub elides_proven: bool,
     /// It checks something on entry (`@requires`, refined parameters).
     pub entry_checks: bool,
+    /// A prelude function proven when fastC is built (RFC 0021,
+    /// [`crate::prelude::is_proven_by_build`]): no check but its
+    /// `@requires` is left in its C (unless `--keep-checks`), and every
+    /// call it makes is proven to meet its callee's `@requires`.
+    pub proven_by_build: bool,
     /// Trap calls in the body proper, after the entry checks: `fc_trap`,
     /// `fc_contract_fail: <message>`, ...
     pub traps: Vec<String>,
@@ -190,7 +196,7 @@ impl CFacts {
                     self.expr(e);
                 }
             }
-            CStmt::Expr(e) => self.expr(e),
+            CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => self.expr(e),
             CStmt::Block(b) => self.scan(b),
             CStmt::Switch {
                 expr,
@@ -254,6 +260,11 @@ impl CFacts {
             CExpr::Cast { expr, .. } => self.expr(expr),
             CExpr::Compound { fields, .. } => {
                 for (_, e) in fields {
+                    self.expr(e);
+                }
+            }
+            CExpr::InitList(items) => {
+                for e in items {
                     self.expr(e);
                 }
             }
@@ -421,8 +432,10 @@ pub fn library_traps(all: &BTreeMap<String, CFacts>) -> BTreeMap<String, String>
                 continue;
             }
             // A verified user function reached from library code traps
-            // only through its entry checks.
-            let verified = f.user && f.never;
+            // only through its entry checks; so does a prelude function
+            // proven when fastC is built, whose calls meet their callees'
+            // entry checks.
+            let verified = (f.user && f.never) || f.proven_by_build;
             if verified {
                 continue;
             }

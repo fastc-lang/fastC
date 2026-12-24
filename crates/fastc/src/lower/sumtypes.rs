@@ -165,6 +165,7 @@ impl Lower {
                 // A generated helper: `static`, so two libraries that
                 // define the same enum don't collide (#307).
                 exported: false,
+                checked_entry: Vec::new(),
             });
         }
     }

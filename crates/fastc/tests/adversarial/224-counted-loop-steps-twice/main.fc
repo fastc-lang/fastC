@@ -1,0 +1,16 @@
+fn twice(n: u8) -> u8 {
+    let i: u8 = 0;
+    let s: u8 = 0;
+    while (i < n) {
+        if (i == cast(u8, 254)) {
+            i = i + 1;
+        }
+        s = s ^ cast(u8, 1);
+        i = i + 1;
+    }
+    return s;
+}
+
+fn main() -> i32 {
+    return cast(i32, twice(cast(u8, 4)));
+}

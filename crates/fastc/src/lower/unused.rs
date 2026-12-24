@@ -107,7 +107,9 @@ fn stmt_reads(stmt: &CStmt, name: &str) -> bool {
                 || step.as_ref().is_some_and(|e| expr_reads(e, name))
                 || body.iter().any(|s| stmt_reads(s, name))
         }
-        CStmt::Return(Some(e)) | CStmt::Expr(e) => expr_reads(e, name),
+        CStmt::Return(Some(e)) | CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => {
+            expr_reads(e, name)
+        }
         CStmt::Block(body) => body.iter().any(|s| stmt_reads(s, name)),
         CStmt::Switch {
             expr,
@@ -142,6 +144,7 @@ fn expr_reads(expr: &CExpr, name: &str) -> bool {
         CExpr::Index { base, index } => expr_reads(base, name) || expr_reads(index, name),
         CExpr::Cast { expr, .. } => expr_reads(expr, name),
         CExpr::Compound { fields, .. } => fields.iter().any(|(_, v)| expr_reads(v, name)),
+        CExpr::InitList(items) => items.iter().any(|v| expr_reads(v, name)),
         CExpr::IntLit(_)
         | CExpr::FloatLit(_)
         | CExpr::BoolLit(_)

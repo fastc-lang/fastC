@@ -8,8 +8,8 @@
 
 use super::layout::{AttrClause, AttrKind, Layout, LitValue};
 use crate::ast::{
-    BigO, BinOp, Block, Case, ConstDecl, ConstExpr, ElseBranch, EnumDecl, Expr, ExternBlock,
-    ExternItem, Field, FieldInit, File, FloatFn, FnDecl, FnProto, ForInit, ForStep, ImplBlock,
+    BigO, BinOp, Block, Case, ConstDecl, ConstExpr, Decreases, ElseBranch, EnumDecl, Expr,
+    ExternBlock, ExternItem, Field, FieldInit, File, FnDecl, FnProto, ForInit, ForStep, ImplBlock,
     Item, LetPattern, ModDecl, OpaqueDecl, PanicsAnnot, Param, PrimitiveType, PurityLevel, Repr,
     Span, Stmt, StructDecl, TraitDecl, TypeAliasDecl, TypeExpr, TypeParam, UnaryOp, UseDecl,
     UseItems, Variant,
@@ -44,10 +44,21 @@ pub struct Formatter {
     /// `fastc fmt --compact`: print the compact form of RFC 0010 wherever
     /// it means the same (see [`super::compact`]).
     compact: bool,
+    /// Where the next literal of a constant expression is looked for: the
+    /// offset just past the last one printed. Constant expressions carry
+    /// no spans, and an array of them can hold one value spelled two ways
+    /// (`[97, 'a']`), so their literals are matched in source order.
+    const_lit_cursor: usize,
 }
 
 impl Formatter {
     const INDENT_WIDTH: usize = 4;
+
+    /// The line width `fastc fmt` keeps to (since 1.6, RFC 0022): a
+    /// parameter list, an argument list, a struct literal or an array
+    /// literal that would end past it is written one element per line,
+    /// each followed by a comma. Fixed, so there is one canonical form.
+    pub const LINE_WIDTH: usize = 100;
 
     /// Create a formatter that prints an AST without source layout
     /// information (no comments; attributes in canonical order).
@@ -84,6 +95,7 @@ impl Formatter {
             scope: 0..0,
             surface: false,
             compact: false,
+            const_lit_cursor: 0,
         }
     }
 
@@ -433,6 +445,22 @@ impl Formatter {
             self.newline();
             return;
         }
+        // `pred name(args) = e;` (RFC 0023).
+        if let Some(value) = decl.pred_body() {
+            self.write_indent();
+            if !self.spec_mode {
+                self.write_pub(decl.span.start);
+            }
+            self.write("pred ");
+            self.write(&decl.name);
+            // `format_params` writes the parentheses (RFC 0022 layout).
+            self.format_params(&decl.params, false, 3);
+            self.write(" = ");
+            self.format_expr(value);
+            self.write(";");
+            self.newline();
+            return;
+        }
         let clauses = self.layout.attrs_for(decl.span.start).to_vec();
         // Inside an impl block `unsafe` must precede the attributes.
         let unsafe_first = self.in_impl && decl.is_unsafe;
@@ -442,11 +470,13 @@ impl Formatter {
             self.write("spec fn ");
             self.write(&decl.name);
             self.format_generics(&decl.generics);
-            self.write("(");
-            self.format_params(&decl.params);
-            self.write(") -> ");
-            self.format_type(&decl.return_type);
-            self.write(";");
+            let ret = self.render(|f| {
+                f.write(" -> ");
+                f.format_type(&decl.return_type);
+                f.write(";");
+            });
+            self.format_params(&decl.params, false, ret.chars().count());
+            self.write(&ret);
             self.newline();
             return;
         }
@@ -457,10 +487,12 @@ impl Formatter {
         self.write("fn ");
         self.write(&decl.name);
         self.format_generics(&decl.generics);
-        self.write("(");
-        self.format_params(&decl.params);
-        self.write(")");
-        self.format_return(&decl.return_type, decl.span.start..decl.body.span.start);
+        let ret = self.render(|f| {
+            f.format_return(&decl.return_type, decl.span.start..decl.body.span.start);
+            f.write(" {");
+        });
+        self.format_params(&decl.params, false, ret.chars().count());
+        self.write(&ret[..ret.len() - 2]);
         self.write(" ");
         self.format_block(&decl.body);
         self.newline();
@@ -593,10 +625,12 @@ impl Formatter {
         );
         rest.extend(decl.requires.iter().map(|_| AttrKind::Requires));
         rest.extend(decl.ensures.iter().map(|_| AttrKind::Ensures));
+        rest.push(AttrKind::Decreases);
         rest.extend(decl.examples.iter().map(|_| AttrKind::Example));
         rest.push(AttrKind::Alloc);
         rest.extend([
             AttrKind::Mem,
+            AttrKind::Stack,
             AttrKind::Panics,
             AttrKind::Purity,
             AttrKind::Complexity,
@@ -623,6 +657,7 @@ impl Formatter {
             AttrKind::Requires => st.requires < decl.requires.len(),
             AttrKind::Ensures => st.ensures < decl.ensures.len(),
             AttrKind::Mem => decl.mem.is_some() && !st.mem,
+            AttrKind::Stack => decl.stack_annotation().is_some() && !st.stack,
             AttrKind::Panics => decl.panics.is_some() && !st.panics,
             AttrKind::Purity => decl.purity.is_some() && !st.purity,
             AttrKind::Complexity => decl.complexity.is_some() && !st.complexity,
@@ -633,6 +668,7 @@ impl Formatter {
             AttrKind::Alloc => {
                 decl.annotations.iter().any(|a| a.starts_with("alloc(")) && !st.alloc
             }
+            AttrKind::Decreases => decl.decreases.is_some() && !st.decreases,
         }
     }
 
@@ -674,6 +710,11 @@ impl Formatter {
                     self.write(&m.arena);
                     self.write(")");
                 }
+            }
+            AttrKind::Stack => {
+                st.stack = true;
+                self.write("@");
+                self.write(decl.stack_annotation().unwrap());
             }
             AttrKind::Panics => {
                 st.panics = true;
@@ -739,20 +780,168 @@ impl Formatter {
                     self.write(a);
                 }
             }
+            AttrKind::Decreases => {
+                st.decreases = true;
+                if let Some(d) = &decl.decreases {
+                    self.format_decreases(d);
+                }
+            }
         }
         self.newline();
     }
 
-    /// Format function parameters
-    fn format_params(&mut self, params: &[Param]) {
-        for (i, param) in params.iter().enumerate() {
+    /// Format a parenthesised parameter list (and `...` for a variadic
+    /// extern), one parameter per line when it would end past the line
+    /// width with `reserve` more columns after it.
+    fn format_params(&mut self, params: &[Param], variadic: bool, reserve: usize) {
+        let mut items: Vec<Option<&Param>> = params.iter().map(Some).collect();
+        if variadic {
+            items.push(None);
+        }
+        self.format_delimited(
+            ("(", "("),
+            &items,
+            (")", ")"),
+            !variadic,
+            reserve,
+            |f, p| match p {
+                Some(param) => {
+                    f.write(&param.name);
+                    f.write(": ");
+                    f.format_type(&param.ty);
+                }
+                None => f.write("..."),
+            },
+        );
+    }
+
+    /// `items` separated by `, ` on one line.
+    fn format_list<T>(&mut self, items: &[T], mut item: impl FnMut(&mut Self, &T)) {
+        for (i, it) in items.iter().enumerate() {
             if i > 0 {
                 self.write(", ");
             }
-            self.write(&param.name);
-            self.write(": ");
-            self.format_type(&param.ty);
+            item(self, it);
         }
+    }
+
+    /// `open` `items` `close` on one line (`open.0`, `close.0`), or, when
+    /// that line would end past [`Self::LINE_WIDTH`] with `reserve` more
+    /// columns after it, one item per line, indented, each followed by a
+    /// comma (the last one only with `trailing_comma`), between `open.1`
+    /// and `close.1` (RFC 0022). The choice depends only on the tree, so
+    /// formatting stays idempotent.
+    fn format_delimited<T>(
+        &mut self,
+        open: (&str, &str),
+        items: &[T],
+        close: (&str, &str),
+        trailing_comma: bool,
+        reserve: usize,
+        mut item: impl FnMut(&mut Self, &T),
+    ) {
+        let mark = self.output.len();
+        let cursor = self.const_lit_cursor;
+        let next_comment = self.next_comment;
+        self.write(open.0);
+        self.format_list(items, &mut item);
+        self.write(close.0);
+        if items.is_empty() || self.first_line_fits(mark, reserve) {
+            return;
+        }
+        self.output.truncate(mark);
+        self.const_lit_cursor = cursor;
+        self.next_comment = next_comment;
+        self.write(open.1);
+        self.newline();
+        self.indent += 1;
+        for (i, it) in items.iter().enumerate() {
+            self.write_indent();
+            item(self, it);
+            if trailing_comma || i + 1 < items.len() {
+                self.write(",");
+            }
+            self.newline();
+        }
+        self.indent -= 1;
+        self.write_indent();
+        self.write(close.1);
+    }
+
+    /// An array literal of literals and names (`[1, 2, 3]`, a constant
+    /// table): on one line when it fits, else as many elements per line as
+    /// fit, each followed by a comma (RFC 0022).
+    fn format_array_fill<T>(
+        &mut self,
+        elems: &[T],
+        reserve: usize,
+        mut item: impl FnMut(&mut Self, &T),
+    ) {
+        let mark = self.output.len();
+        let cursor = self.const_lit_cursor;
+        self.write("[");
+        self.format_list(elems, &mut item);
+        self.write("]");
+        if self.first_line_fits(mark, reserve) {
+            return;
+        }
+        self.output.truncate(mark);
+        self.const_lit_cursor = cursor;
+        let texts: Vec<String> = elems
+            .iter()
+            .map(|e| {
+                let saved = std::mem::take(&mut self.output);
+                item(self, e);
+                std::mem::replace(&mut self.output, saved)
+            })
+            .collect();
+        self.write("[");
+        self.newline();
+        self.indent += 1;
+        self.write_indent();
+        let start = self.indent * Self::INDENT_WIDTH;
+        let mut col = start;
+        for (i, t) in texts.iter().enumerate() {
+            let w = t.chars().count() + 1;
+            if col > start && col + 1 + w > Self::LINE_WIDTH {
+                self.newline();
+                self.write_indent();
+                col = start;
+            } else if i > 0 {
+                self.write(" ");
+                col += 1;
+            }
+            self.write(t);
+            self.write(",");
+            col += w;
+        }
+        self.newline();
+        self.indent -= 1;
+        self.write_indent();
+        self.write("]");
+    }
+
+    /// Does the line holding output offset `mark` fit in the line width,
+    /// up to the first line break written since `mark` (with `reserve`
+    /// more columns when there is none)?
+    fn first_line_fits(&self, mark: usize, reserve: usize) -> bool {
+        let line_start = self.output[..mark].rfind('\n').map_or(0, |i| i + 1);
+        let rest = &self.output[line_start..];
+        let (line, more) = match rest.find('\n') {
+            Some(i) => (&rest[..i], 0),
+            None => (rest, reserve),
+        };
+        line.chars().count() + more <= Self::LINE_WIDTH
+    }
+
+    /// What `f` writes, without writing it (the literal cursor is left
+    /// unchanged).
+    fn render(&mut self, f: impl FnOnce(&mut Self)) -> String {
+        let saved = std::mem::take(&mut self.output);
+        let cursor = self.const_lit_cursor;
+        f(self);
+        self.const_lit_cursor = cursor;
+        std::mem::replace(&mut self.output, saved)
     }
 
     /// Format a struct declaration
@@ -785,6 +974,7 @@ impl Formatter {
 
     /// Format a struct field
     fn format_field(&mut self, field: &Field) {
+        self.format_doc_comments(&field.doc_comments);
         self.write_indent();
         self.write(&field.name);
         self.write(": ");
@@ -822,6 +1012,7 @@ impl Formatter {
 
     /// Format an enum variant
     fn format_variant(&mut self, variant: &Variant) {
+        self.format_doc_comments(&variant.doc_comments);
         self.write_indent();
         self.write(&variant.name);
         if let Some(fields) = &variant.fields {
@@ -860,6 +1051,12 @@ impl Formatter {
         self.write_pub(decl.span.start);
         self.write("type ");
         self.write(&decl.name);
+        // An opaque type of a spec file (RFC 0017): `type Store;`.
+        if decl.is_opaque() {
+            self.write(";");
+            self.newline();
+            return;
+        }
         self.write(" = ");
         self.format_type(&decl.ty);
         if let Some(pred) = &decl.refinement {
@@ -870,8 +1067,9 @@ impl Formatter {
         self.newline();
     }
 
-    /// One `@invariant(e)` line per clause, before a loop.
-    fn format_invariants(&mut self, invariants: &[Expr]) {
+    /// One `@invariant(e)` line per clause, then the `@decreases(...)`
+    /// line (#294), before a loop.
+    fn format_invariants(&mut self, invariants: &[Expr], decreases: Option<&Decreases>) {
         for inv in invariants {
             self.write_indent();
             self.write("@invariant(");
@@ -879,10 +1077,28 @@ impl Formatter {
             self.write(")");
             self.newline();
         }
+        if let Some(d) = decreases {
+            self.write_indent();
+            self.format_decreases(d);
+            self.newline();
+        }
+    }
+
+    /// `@decreases(a, b)` (#294).
+    fn format_decreases(&mut self, d: &Decreases) {
+        self.write("@decreases(");
+        for (i, e) in d.exprs.iter().enumerate() {
+            if i > 0 {
+                self.write(", ");
+            }
+            self.format_expr(e);
+        }
+        self.write(")");
     }
 
     /// Format an opaque type declaration
     fn format_opaque(&mut self, decl: &OpaqueDecl) {
+        self.format_doc_comments(&decl.doc_comments);
         self.write_indent();
         self.write_pub(decl.span.start);
         self.write("opaque ");
@@ -1015,6 +1231,7 @@ impl Formatter {
 
     /// Format a function prototype
     fn format_fn_proto(&mut self, proto: &FnProto) {
+        self.format_doc_comments(&proto.doc_comments);
         self.write_indent();
         if proto.is_unsafe {
             self.write("unsafe ");
@@ -1022,14 +1239,12 @@ impl Formatter {
         self.write("fn ");
         self.write(&proto.name);
         self.format_generics(&proto.generics);
-        self.write("(");
-        self.format_params(&proto.params);
-        if proto.variadic {
-            self.write(", ...");
-        }
-        self.write(")");
-        self.format_return(&proto.return_type, proto.span.clone());
-        self.write(";");
+        let ret = self.render(|f| {
+            f.format_return(&proto.return_type, proto.span.clone());
+            f.write(";");
+        });
+        self.format_params(&proto.params, proto.variadic, ret.chars().count());
+        self.write(&ret);
         self.newline();
     }
 
@@ -1075,6 +1290,11 @@ impl Formatter {
             }
             TypeExpr::Mref(inner) => {
                 self.write("mref(");
+                self.format_type(inner);
+                self.write(")");
+            }
+            TypeExpr::Untrusted(inner) => {
+                self.write("untrusted(");
                 self.format_type(inner);
                 self.write(")");
             }
@@ -1298,9 +1518,10 @@ impl Formatter {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
-                self.format_invariants(invariants);
+                self.format_invariants(invariants, decreases.as_ref());
                 self.write_indent();
                 self.format_condition("while", cond);
                 self.format_block(body);
@@ -1312,9 +1533,10 @@ impl Formatter {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
-                self.format_invariants(invariants);
+                self.format_invariants(invariants, decreases.as_ref());
                 self.write_indent();
                 self.write("for (");
                 if let Some(init) = init {
@@ -1361,9 +1583,9 @@ impl Formatter {
 
                 self.line("}");
             }
-            Stmt::Return { value, .. } => {
+            Stmt::Return { value, tail, .. } => {
                 self.write_indent();
-                self.write("return");
+                self.write(if *tail { "become" } else { "return" });
                 if let Some(val) = value {
                     self.write(" ");
                     self.format_expr(val);
@@ -1610,14 +1832,9 @@ impl Formatter {
             }
             Expr::Call { callee, args, .. } => {
                 self.format_expr(callee);
-                self.write("(");
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        self.write(", ");
-                    }
-                    self.format_expr(arg);
-                }
-                self.write(")");
+                self.format_delimited(("(", "("), args, (")", ")"), true, 1, |f, a| {
+                    f.format_expr(a)
+                });
             }
             Expr::Field { base, field, .. } => {
                 self.format_expr(base);
@@ -1646,6 +1863,35 @@ impl Formatter {
                 self.format_expr(index);
                 self.write(")");
             }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.write("at(");
+                self.format_expr(base);
+                self.write(", ");
+                self.format_expr(lo);
+                self.write("..");
+                self.format_expr(hi);
+                self.write(")");
+            }
+            Expr::ArrayLit { elems, count, .. } => match count {
+                Some(n) => {
+                    self.write("[");
+                    if let Some(v) = elems.first() {
+                        self.format_expr(v);
+                    }
+                    self.write("; ");
+                    self.format_const_expr(n);
+                    self.write("]");
+                }
+                None => {
+                    if elems.iter().all(simple_element) {
+                        self.format_array_fill(elems, 1, |f, e| f.format_expr(e));
+                    } else {
+                        self.format_delimited(("[", "["), elems, ("]", "]"), true, 1, |f, e| {
+                            f.format_expr(e)
+                        });
+                    }
+                }
+            },
             Expr::Quant {
                 kind,
                 var,
@@ -1729,10 +1975,6 @@ impl Formatter {
             Expr::FloatFn { op, value, .. } => {
                 self.write(op.keyword());
                 self.write("(");
-                if let FloatFn::BitCast(ty) = op {
-                    self.format_type(ty);
-                    self.write(", ");
-                }
                 self.format_expr(value);
                 self.write(")");
             }
@@ -1743,16 +1985,30 @@ impl Formatter {
                 self.format_expr(default);
                 self.write(")");
             }
-            Expr::StructLit { name, fields, .. } => {
-                self.write(name);
-                self.write(" { ");
-                for (i, field) in fields.iter().enumerate() {
+            Expr::IntFn { op, args, .. } => {
+                self.write(op.keyword());
+                self.write("(");
+                if let crate::ast::IntFn::BitCast(ty) = op {
+                    self.format_type(ty);
+                    self.write(", ");
+                }
+                for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         self.write(", ");
                     }
-                    self.format_field_init(field);
+                    self.format_expr(a);
                 }
-                self.write(" }");
+                self.write(")");
+            }
+            Expr::StructLit { name, fields, .. } => {
+                self.write(name);
+                if fields.is_empty() {
+                    self.write(" {  }");
+                } else {
+                    self.format_delimited((" { ", " {"), fields, (" }", "}"), true, 1, |f, fi| {
+                        f.format_field_init(fi)
+                    });
+                }
             }
             Expr::Closure {
                 params,
@@ -1761,14 +2017,11 @@ impl Formatter {
                 span,
             } => {
                 self.write("|");
-                for (i, p) in params.iter().enumerate() {
-                    if i > 0 {
-                        self.write(", ");
-                    }
-                    self.write(&p.name);
-                    self.write(": ");
-                    self.format_type(&p.ty);
-                }
+                self.format_list(params, |f, p| {
+                    f.write(&p.name);
+                    f.write(": ");
+                    f.format_type(&p.ty);
+                });
                 self.write("|");
                 self.format_return(ret, span.start..body.span.start);
                 self.write(" ");
@@ -1789,13 +2042,12 @@ impl Formatter {
         match expr {
             ConstExpr::IntLit(value) => {
                 let text = self
-                    .layout
-                    .literal_in(&self.scope, LitValue::Int(*value))
-                    .map_or_else(|| value.to_string(), str::to_string);
+                    .const_literal(LitValue::Int(*value))
+                    .unwrap_or_else(|| value.to_string());
                 self.write(&text);
             }
             ConstExpr::FloatLit(value) => {
-                let text = match self.layout.literal_in(&self.scope, LitValue::Float(*value)) {
+                let text = match self.const_literal(LitValue::Float(*value)) {
                     Some(t) => t.to_string(),
                     None => {
                         // `Display` drops the fraction of whole numbers
@@ -1848,7 +2100,63 @@ impl Formatter {
                 self.write(&escape_string(value));
                 self.write("\")");
             }
+            ConstExpr::Array { elems, count } => {
+                self.write("[");
+                match count {
+                    Some(n) => {
+                        if let Some(v) = elems.first() {
+                            self.format_const_expr(v);
+                        }
+                        self.write("; ");
+                        self.format_const_expr(n);
+                    }
+                    None => {
+                        // `[` and `]` are written by the fill.
+                        self.output.pop();
+                        self.format_array_fill(elems, 1, |f, e| f.format_const_expr(e));
+                        return;
+                    }
+                }
+                self.write("]");
+            }
+            ConstExpr::Embed(e) => {
+                self.write("embed(\"");
+                self.write(&escape_string(&e.name));
+                self.write("\")");
+            }
         }
+    }
+
+    /// The spelling of the next literal with `value` in the current scope
+    /// (see [`Self::const_lit_cursor`]), or else of every literal with
+    /// that value there, if they share one.
+    fn const_literal(&mut self, value: LitValue) -> Option<String> {
+        if !(self.scope.start..=self.scope.end).contains(&self.const_lit_cursor) {
+            self.const_lit_cursor = self.scope.start;
+        }
+        if let Some((start, text)) =
+            self.layout
+                .literal_from(&self.scope, self.const_lit_cursor, value)
+        {
+            let text = text.to_string();
+            self.const_lit_cursor = start + 1;
+            return Some(text);
+        }
+        self.layout
+            .literal_in(&self.scope, value)
+            .map(str::to_string)
+    }
+}
+
+/// An element an array literal packs several to a line: a literal or a
+/// name, possibly negated or cast.
+fn simple_element(e: &Expr) -> bool {
+    match e {
+        Expr::IntLit { .. } | Expr::FloatLit { .. } | Expr::BoolLit { .. } | Expr::Ident { .. } => {
+            true
+        }
+        Expr::Unary { operand, .. } => simple_element(operand),
+        _ => false,
     }
 }
 
@@ -1859,6 +2167,7 @@ struct AttrState {
     requires: usize,
     ensures: usize,
     mem: bool,
+    stack: bool,
     panics: bool,
     purity: bool,
     complexity: bool,
@@ -1867,6 +2176,7 @@ struct AttrState {
     implements: bool,
     examples: usize,
     alloc: bool,
+    decreases: bool,
 }
 
 /// The canonical spelling of a flag annotation stored in
@@ -1875,8 +2185,11 @@ fn flag_name(name: &str) -> Option<&'static str> {
     match name {
         "noalloc" => Some("noalloc"),
         "nodiverg" => Some("nodiverg"),
+        "terminates" => Some("terminates"),
         "pure" => Some("pure"),
         "stub" => Some("stub"),
+        "validator" => Some("validator"),
+        "export_checked" => Some("export_checked"),
         _ => None,
     }
 }
@@ -1895,15 +2208,19 @@ fn bigo_str(c: &BigO) -> String {
 }
 
 /// Short items that may be grouped without blank lines between them
-/// (`use`, `const`, `opaque`, `type`), as long as the source grouped them.
+/// (`use`, `const`, `opaque`, `type`, `pred`), as long as the source
+/// grouped them.
 fn same_simple_kind(a: &Item, b: &Item) -> bool {
-    matches!(
-        (a, b),
-        (Item::Use(_), Item::Use(_))
-            | (Item::Const(_), Item::Const(_))
-            | (Item::Opaque(_), Item::Opaque(_))
-            | (Item::TypeAlias(_), Item::TypeAlias(_))
-    )
+    match (a, b) {
+        (Item::Fn(f), Item::Fn(g)) => f.is_pred() && g.is_pred(),
+        _ => matches!(
+            (a, b),
+            (Item::Use(_), Item::Use(_))
+                | (Item::Const(_), Item::Const(_))
+                | (Item::Opaque(_), Item::Opaque(_))
+                | (Item::TypeAlias(_), Item::TypeAlias(_))
+        ),
+    }
 }
 
 fn item_span(item: &Item) -> Span {
@@ -1989,7 +2306,7 @@ fn compound_op(op: BinOp) -> bool {
     )
 }
 
-fn binop_str(op: BinOp) -> &'static str {
+pub(crate) fn binop_str(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "+",
         BinOp::Sub => "-",
@@ -2013,7 +2330,7 @@ fn binop_str(op: BinOp) -> &'static str {
 }
 
 /// Get the string representation of a unary operator
-fn unaryop_str(op: UnaryOp) -> &'static str {
+pub(crate) fn unaryop_str(op: UnaryOp) -> &'static str {
     match op {
         UnaryOp::Neg => "-",
         UnaryOp::Not => "!",

@@ -21,6 +21,17 @@ cd my_project
 fastc spec check
 ```
 
+Since 1.6, `--template parser`, `--template out-param` or
+`--template state-machine` starts `src/main.fc` from a program in that
+shape that passes `fastc verify --level V3` as written, with tests: a
+parser over `ref(Vec[u8])` with a cursor (reads through a helper that
+returns -1 past the end, counters bounded by what was consumed), a
+function writing to an `mref(Vec)` out-parameter, and a state struct
+whose transition function is over integers. `--print` prints the
+program instead of creating a project (`fastc new --print --template
+parser`); `--build make|cmake|meson` picks the build system with them.
+The same programs are in `examples/templates/`.
+
 With `--parallel-agents` (since 1.6 (unreleased)), `AGENTS.md` also gets a
 section for several agents working at once: one agentvfs fork or git
 worktree per task, checkpoints and roll back instead of weakening, the
@@ -156,7 +167,7 @@ mylib = { git = "https://github.com/user/mylib", tag = "v1.0.0" }
 utils = { git = "https://github.com/user/utils", branch = "main" }
 
 # Git dependency with specific commit
-core = { git = "https://github.com/user/core", rev = "abc123" }
+core = { git = "https://github.com/user/core", rev = "0123456789abcdef0123456789abcdef01234567" }
 
 # Local path dependency
 local = { path = "../local_lib" }
@@ -217,7 +228,11 @@ invalid verification level "V9": expected one of "V0", "V1", "V2", "V3"
 
 ### Dependencies Section
 
-Specify dependencies with their source:
+On unreleased main, Git dependencies need a full commit `rev` or
+`sha256` in the manifest, or a matching pin in `fastc.lock`. For the tag
+and branch examples below, run [`fastc lock`](lock.md) before building.
+[`fastc add`](add.md) records pins when adding a dependency. Local path
+dependencies need no pin.
 
 ```toml
 [dependencies]
@@ -228,7 +243,7 @@ dep1 = { git = "https://...", tag = "v1.0.0" }
 dep2 = { git = "https://...", branch = "main" }
 
 # Commit (for exact reproducibility)
-dep3 = { git = "https://...", rev = "abc123def456" }
+dep3 = { git = "https://...", rev = "0123456789abcdef0123456789abcdef01234567" }
 
 # Local path (for development)
 dep4 = { path = "../sibling_project" }
@@ -245,13 +260,13 @@ dep4 = { path = "../sibling_project" }
 name = "mylib"
 version = "1.0.0"
 source = "git+https://github.com/user/mylib?tag=v1.0.0"
-resolved = "abc123def456789"
+resolved = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 [[package]]
 name = "utils"
 version = "0.5.0"
 source = "git+https://github.com/user/utils?branch=main"
-resolved = "xyz789abc123"
+resolved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 ```
 
 **Commit this file** for reproducible builds.

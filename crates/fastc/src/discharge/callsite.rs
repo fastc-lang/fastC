@@ -247,9 +247,13 @@ impl Walker<'_, '_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 for inv in invariants {
+                    self.expr(inv);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.expr(inv);
                 }
                 self.expr(cond);
@@ -261,6 +265,7 @@ impl Walker<'_, '_> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 if crate::fault::active("callsite-for-skipped") {
@@ -276,6 +281,9 @@ impl Walker<'_, '_> {
                     None => {}
                 }
                 for inv in invariants {
+                    self.expr(inv);
+                }
+                for inv in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.expr(inv);
                 }
                 if let Some(c) = cond {
@@ -375,6 +383,11 @@ impl Walker<'_, '_> {
                     self.expr(a);
                 }
             }
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.expr(a);
+                }
+            }
             Expr::Binary { lhs, rhs, .. }
             | Expr::At {
                 base: lhs,
@@ -408,6 +421,16 @@ impl Walker<'_, '_> {
                 }
             }
             Expr::Closure { body, .. } => self.block(body),
+            Expr::ArrayLit { elems, .. } => {
+                for x in elems {
+                    self.expr(x);
+                }
+            }
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.expr(base);
+                self.expr(lo);
+                self.expr(hi);
+            }
             Expr::Quant { lo, hi, body, .. } => {
                 self.expr(lo);
                 self.expr(hi);

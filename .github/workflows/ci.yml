@@ -330,7 +330,7 @@ jobs:
 
       - name: Generated C compiles (accepted => valid C)
         if: env.QUEUE_SKIP != 'true'
-        run: cargo test --locked --no-fail-fast -p fastc --test accepted_emits_valid_c --test c_names_audit
+        run: cargo test --locked --no-fail-fast -p fastc --test accepted_emits_valid_c --test c_names_audit --test embedded_tables
 
       - name: Stdlib runtime tests
         if: env.QUEUE_SKIP != 'true'
@@ -592,6 +592,14 @@ jobs:
       # every start file and planted-bug mutant is a defect, per toolchain.
       - name: Hard agent task tests
         run: python3 -I benchmarks/agent-tasks-hard/test_run.py
+
+      # Offline: the equal-guarantee benchmark. Cheat, contract-edit and
+      # escape-hatch detectors, verifier-output parsers, the maintenance
+      # tasks' oracles, and every reference solution passing the hidden tests
+      # (start files failing) per installed toolchain. The verifiers
+      # themselves (Frama-C, Kani, Dafny) are not installed here.
+      - name: Equal-guarantee benchmark tests
+        run: python3 -I benchmarks/equal-guarantee/test_run.py
 
   playground-frontend:
     name: Playground frontend

@@ -34,6 +34,10 @@ pub(super) enum Clause {
     Assert,
     /// `@invariant(...)` (#23).
     Invariant,
+    /// A component of `@decreases(...)` (#294): an integer, not a bool.
+    Decreases,
+    /// The expression of a named predicate (RFC 0023).
+    Pred,
 }
 
 impl Clause {
@@ -44,6 +48,8 @@ impl Clause {
             Clause::Refinement => "a refinement predicate",
             Clause::Assert => "@assert",
             Clause::Invariant => "@invariant",
+            Clause::Decreases => "@decreases",
+            Clause::Pred => "a predicate",
         }
     }
 }
@@ -183,6 +189,42 @@ impl TypeChecker<'_> {
         self.in_contract = outer;
     }
 
+    /// Typecheck one component of a `@decreases` measure (#294): a
+    /// well-typed integer expression, by the clause rules.
+    pub(super) fn check_measure(&mut self, expr: &Expr) {
+        let outer = std::mem::replace(&mut self.in_contract, true);
+        let clause = Clause::Decreases;
+        let ty = self.contract_ty(expr, clause);
+        let ty = self.settle(expr, ty, &I32, clause);
+        let integer = matches!(
+            ty,
+            TypeExpr::Primitive(
+                PrimitiveType::I8
+                    | PrimitiveType::I16
+                    | PrimitiveType::I32
+                    | PrimitiveType::I64
+                    | PrimitiveType::U8
+                    | PrimitiveType::U16
+                    | PrimitiveType::U32
+                    | PrimitiveType::U64
+                    | PrimitiveType::Usize
+                    | PrimitiveType::Isize
+            )
+        );
+        if !matches!(ty, TypeExpr::Void) && !integer {
+            self.error_with_hint(
+                format!(
+                    "type error in @decreases: a measure is an integer, got {}",
+                    type_to_source(&ty)
+                ),
+                expr.span(),
+                "write an integer expression that gets smaller every iteration, such as \
+                 `n - i`; list several for a lexicographic order: `@decreases(a, b)`",
+            );
+        }
+        self.in_contract = outer;
+    }
+
     fn check_contract_inner(&mut self, expr: &Expr, clause: Clause) {
         let ty = self.contract_ty(expr, clause);
         let ty = self.settle(expr, ty, &I32, clause);
@@ -267,10 +309,32 @@ impl TypeChecker<'_> {
             Expr::Binary { op, lhs, rhs, span } => {
                 let l = self.contract_ty(lhs, clause);
                 let r = self.contract_ty(rhs, clause);
-                self.contract_binary(*op, lhs, rhs, l, r, span, clause)
+                // A clause decides nothing on untrusted data either
+                // (RFC 0025).
+                let what = format!("an operand of `{}` in {}", op_text(*op), clause.name());
+                let mut bad = false;
+                for (side, t) in [(lhs, &l), (rhs, &r)] {
+                    if let CTy::Ty(t) = t {
+                        bad |= self.reject_untrusted(t, side, &what);
+                    }
+                }
+                if bad {
+                    TypeExpr::Void
+                } else {
+                    self.contract_binary(*op, lhs, rhs, l, r, span, clause)
+                }
             }
             Expr::Unary { op, operand, span } => {
                 let t = self.contract_ty(operand, clause);
+                if let CTy::Ty(u) = &t
+                    && self.reject_untrusted(
+                        u,
+                        operand,
+                        &format!("an operand in {}", clause.name()),
+                    )
+                {
+                    return CTy::Ty(TypeExpr::Void);
+                }
                 let t = self.settle(operand, t, &I32, clause);
                 let ok = matches!(t, TypeExpr::Void)
                     || match op {
@@ -310,23 +374,112 @@ impl TypeChecker<'_> {
                 span,
                 ..
             } => self.quant_ty(*kind, var, lo, hi, body, span, clause),
-            // A float builtin (RFC 0020): its operand by the clause rules;
-            // an integer literal in `bit_cast(f64, 0x...)` takes the type
-            // of the float's bits.
-            Expr::FloatFn { op, value, span } => {
-                let t = self.contract_ty(value, clause);
-                let target = super::floats::bits_of_target(op)
+            // `bit_cast(T, x)` (RFC 0024, RFC 0020): its operand by the
+            // clause rules, a literal taking the type of `T`'s bits.
+            Expr::IntFn {
+                op: crate::ast::IntFn::BitCast(target),
+                args,
+                span,
+            } => {
+                let t = self.contract_ty(&args[0], clause);
+                let lit = Self::bit_cast_literal_ty(target)
                     .map(TypeExpr::Primitive)
                     .unwrap_or(I32);
-                let t = self.settle(value, t, &target, clause);
-                self.float_fn_type(op, &t, span)
+                let t = self.settle(&args[0], t, &lit, clause);
+                self.bit_cast_from(target, &t, &args[0], span)
             }
-            // Fields, casts, `at(...)`, ...: the body's rules apply
-            // unchanged. (Calls never get here: the resolver rejects them.)
+            // A float builtin (RFC 0020): its operand by the clause rules.
+            Expr::FloatFn { op, value, span } => {
+                let t = self.contract_ty(value, clause);
+                let t = self.settle(value, t, &I32, clause);
+                self.float_fn_type(op, value, &t, span)
+            }
+            // A call to a named, non-generic function (RFC 0023): each
+            // argument follows the clause rules, so a literal takes its
+            // parameter's type. (The resolver lets only named functions
+            // through; the annotation check that they are pure.)
+            Expr::Call { callee, args, span }
+                if matches!(callee.as_ref(), Expr::Ident { .. })
+                    && !self.callee_generic(callee) =>
+            {
+                match self.infer_expr(callee) {
+                    TypeExpr::Fn { params, ret, .. } => {
+                        if params.len() != args.len() {
+                            self.error(
+                                format!(
+                                    "type error in {}: `{}` takes {} argument{} but {} {} given",
+                                    clause.name(),
+                                    crate::fmt::expr_to_source(callee),
+                                    params.len(),
+                                    if params.len() == 1 { "" } else { "s" },
+                                    args.len(),
+                                    if args.len() == 1 { "was" } else { "were" },
+                                ),
+                                span.clone(),
+                            );
+                            TypeExpr::Void
+                        } else {
+                            for (arg, want) in args.iter().zip(params.iter()) {
+                                let got = self.contract_ty(arg, clause);
+                                let got = self.settle(arg, got, want, clause);
+                                if !matches!(got, TypeExpr::Void)
+                                    && !self.types_compatible(want, &got)
+                                {
+                                    self.error_with_hint(
+                                        format!(
+                                            "type error in {}: an argument of `{}` is {}, the \
+                                             parameter {}",
+                                            clause.name(),
+                                            crate::fmt::expr_to_source(callee),
+                                            type_to_source(&got),
+                                            type_to_source(want)
+                                        ),
+                                        arg.span(),
+                                        "use cast(T, x) to convert",
+                                    );
+                                }
+                            }
+                            *ret
+                        }
+                    }
+                    TypeExpr::Void => TypeExpr::Void,
+                    other => {
+                        self.error(
+                            format!(
+                                "type error in {}: `{}` is not a function, it is {}",
+                                clause.name(),
+                                crate::fmt::expr_to_source(callee),
+                                type_to_source(&other)
+                            ),
+                            span.clone(),
+                        );
+                        TypeExpr::Void
+                    }
+                }
+            }
+            // Fields, casts, `at(...)`, other calls, ...: the body's rules
+            // apply unchanged.
             other => return CTy::Ty(self.infer_expr(other)),
         };
         self.record_type(e, &ty);
         CTy::Ty(ty)
+    }
+
+    /// Does `callee` (an identifier) name a generic function?
+    fn callee_generic(&self, callee: &Expr) -> bool {
+        let Expr::Ident { name, .. } = callee else {
+            return false;
+        };
+        let sym = if name.contains("::") {
+            self.lookup_path(name)
+        } else {
+            self.symbols.lookup(name).cloned()
+        };
+        matches!(
+            sym.map(|s| s.kind),
+            Some(crate::resolve::SymbolKind::Function { generic_params, .. })
+                if !generic_params.is_empty()
+        )
     }
 
     /// `forall(i in lo..hi, body)` / `exists(..)` (RFC 0012): the bounds

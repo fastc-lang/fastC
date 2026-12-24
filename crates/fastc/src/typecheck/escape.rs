@@ -107,7 +107,9 @@ impl TypeInfo<'_> {
             | TypeExpr::Primitive(_)
             | TypeExpr::Void
             | TypeExpr::Infer => false,
-            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.holds_ref_in(t, seen),
+            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                self.holds_ref_in(t, seen)
+            }
             TypeExpr::Res(a, b) => self.holds_ref_in(a, seen) || self.holds_ref_in(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => true,
             TypeExpr::Named(n) => {
@@ -185,7 +187,9 @@ impl TypeInfo<'_> {
             | TypeExpr::Primitive(_)
             | TypeExpr::Void
             | TypeExpr::Infer => false,
-            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.writes(t, seen),
+            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                self.writes(t, seen)
+            }
             TypeExpr::Res(a, b) => self.writes(a, seen) || self.writes(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => false,
             TypeExpr::Named(n) => self.struct_any(n, &[], seen, &mut |i, t, s| i.writes(t, s)),
@@ -211,7 +215,9 @@ impl TypeInfo<'_> {
             | TypeExpr::Primitive(_)
             | TypeExpr::Void
             | TypeExpr::Infer => false,
-            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => self.writes_deep(t, seen),
+            TypeExpr::Own(t) | TypeExpr::Opt(t) | TypeExpr::Arr(t, _) | TypeExpr::Untrusted(t) => {
+                self.writes_deep(t, seen)
+            }
             TypeExpr::Res(a, b) => self.writes_deep(a, seen) || self.writes_deep(b, seen),
             TypeExpr::Named(n) if self.params.contains(n) => false,
             TypeExpr::Named(n) => self.struct_any(n, &[], seen, &mut |i, t, s| i.writes_deep(t, s)),
@@ -642,9 +648,13 @@ impl Walker<'_> {
                 cond,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 for i in invariants {
+                    self.value(i);
+                }
+                for i in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.value(i);
                 }
                 self.value(cond);
@@ -656,6 +666,7 @@ impl Walker<'_> {
                 step,
                 body,
                 invariants,
+                decreases,
                 ..
             } => {
                 self.depth += 1;
@@ -675,6 +686,9 @@ impl Walker<'_> {
                     None => {}
                 }
                 for i in invariants {
+                    self.value(i);
+                }
+                for i in decreases.iter().flat_map(|d| d.exprs.iter()) {
                     self.value(i);
                 }
                 if let Some(c) = cond {
@@ -708,7 +722,7 @@ impl Walker<'_> {
                     self.block_stmts(d);
                 }
             }
-            Stmt::Return { value, span } => {
+            Stmt::Return { value, span, .. } => {
                 if let Some(v) = value {
                     let p = self.value(v);
                     if self.returns_ref {
@@ -962,12 +976,41 @@ impl Walker<'_> {
                 p.extend(self.value(default));
                 p
             }
+            // An integer: it points to nothing.
+            Expr::IntFn { args, .. } => {
+                for a in args {
+                    self.value(a);
+                }
+                Prov::new()
+            }
             Expr::StructLit { fields, .. } => {
                 let mut p = Prov::new();
                 for f in fields {
                     p.extend(self.value(&f.value));
                 }
                 p
+            }
+            Expr::ArrayLit { elems, .. } => {
+                let mut p = Prov::new();
+                for e in elems {
+                    p.extend(self.value(e));
+                }
+                p
+            }
+            // `at(s, lo..hi)` (RFC 0022) points where `s` points; of an
+            // array, into the array itself, like `addrm(a)`.
+            Expr::SubSlice { base, lo, hi, .. } => {
+                self.value(lo);
+                self.value(hi);
+                match self.ty(base).cloned() {
+                    Some(TypeExpr::Slice(_)) => self.value_raw(base),
+                    Some(TypeExpr::Arr(..)) => self.place(base),
+                    _ => {
+                        let mut p = self.place(base);
+                        p.extend(Self::or_global(self.value_raw(base)));
+                        p
+                    }
+                }
             }
             Expr::Call { callee, args, span } => self.call(callee, args, span),
         }

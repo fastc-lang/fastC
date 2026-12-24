@@ -1,0 +1,14 @@
+// RFC 0024: a pending defer would run after the callee returns.
+fn drain(n: u32) -> u32 {
+    if (n == 0) {
+        return 0;
+    }
+    defer {
+        discard(n);
+    }
+    become drain(n - 1);
+}
+
+fn main() -> i32 {
+    return cast(i32, drain(3));
+}

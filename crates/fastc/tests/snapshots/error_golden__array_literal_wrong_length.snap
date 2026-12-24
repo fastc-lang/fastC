@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "this array literal has 3 elements, but the type `arr(u8, 4)` needs 4", span: 45..54, src: "fn main() -> i32 {\n    let row: arr(u8, 4) = [1, 2, 3];\n    return cast(i32, at(row, 0));\n}\n", hint: Some("give exactly 4 elements, or `[v; 4]` for 4 copies of `v`"), file: None }

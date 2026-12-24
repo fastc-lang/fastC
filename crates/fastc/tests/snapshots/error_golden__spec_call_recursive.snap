@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Resolve { message: "@requires of `half` calls `even`, which a specification can't call: it is recursive (`even` -> `even`), and a specification must terminate", span: 193..200, src: "// RFC 0023: a contract may call only a function that always returns.\n@purity(pure)\nfn even(n: u32) -> bool {\n    if (n == 0) {\n        return true;\n    }\n    return !even(n - 1);\n}\n\n@requires(even(n))\nfn half(n: u32) -> u32 {\n    return n / 2;\n}\n\nfn main() -> i32 {\n    return cast(i32, half(4)) - 2;\n}\n", hint: Some("a specification can call a `pred` or a `@purity(pure)` function that returns a value, only reads its arguments, has no loop, no `unsafe` and no recursion, and calls only such functions (RFC 0023); otherwise check the condition in the function body instead; `is_some(x)` / `is_ok(x)`, `at(s, i)` and `s.len` need no call"), file: None }

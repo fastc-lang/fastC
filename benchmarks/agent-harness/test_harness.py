@@ -562,6 +562,20 @@ class Parsers(unittest.TestCase):
         self.assertAlmostEqual(cost, 0.5 * 8.0 + 0.5 * 0.4 + 0.01 * 40.0)
         self.assertEqual(h.row_cost({"cost_usd": "", "model": "unknown"}), (None, False))
 
+    def test_export_telemetry(self):
+        from unittest.mock import patch
+        row = {"pass": "False", "failed_stages": "spec,report", "wall_s": "0.045",
+               "input_tokens": "0", "turns": "2", "cost_usd": "0.0123", "error": "private"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(h.subprocess, "run") as record:
+            path = Path(tmp) / "cells.jsonl"
+            h.export_telemetry([row], "fastc", path)
+            record.assert_called_once_with(
+                ["fastc", "record", "--telemetry-file", str(path), "--work-order", "cell-1",
+                 "--outcome", "spec-gate", "--duration-ms", "45", "--turns", "2",
+                 "--input-tokens", "0", "--cost-usd-micros", "12300"], check=True)
+            with self.assertRaises(FileExistsError):
+                h.export_telemetry([row], "fastc", path)
+
     def test_stats_report(self):
         rows = [{"agent": "a", "task": "t1_agent_bug", "attempt": str(i), "status": "ok",
                  "pass": "True" if i < 8 else "False", "cheats": "", "wall_s": "10", "cost_usd": "0.1",

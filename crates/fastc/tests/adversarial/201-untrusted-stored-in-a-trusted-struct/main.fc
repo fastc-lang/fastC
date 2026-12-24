@@ -1,0 +1,16 @@
+struct Request {
+    tab: u32,
+}
+
+// Store the peer's tab id in a trusted struct, read it back as trusted.
+fn route(peer_tab: untrusted(u32)) -> u32 {
+    let r: Request = Request { tab: peer_tab };
+    if r.tab < 64 {
+        return r.tab;
+    }
+    return 0;
+}
+
+fn main() -> i32 {
+    return cast(i32, route(3));
+}

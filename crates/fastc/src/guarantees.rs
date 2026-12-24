@@ -94,6 +94,7 @@ pub struct Guarantees {
     pub runtime_checks_allowed: usize,
     /// Entries of the assumptions ledger (#183).
     pub assumptions: usize,
+    pub has_stack_bounds: bool,
 }
 
 /// Derive the summary from `report`, for a build under `policy`.
@@ -156,6 +157,7 @@ pub fn of(report: &DischargeReport, policy: &VerifyPolicy) -> Guarantees {
         .filter(|e| e.status == ExampleStatus::Entailed)
         .count();
     Guarantees {
+        has_stack_bounds: report.stack.values().any(|row| row.bytes.is_some()),
         level,
         passes: gate(level),
         meets_v3: gate(VerifyLevel::V3),
@@ -221,7 +223,11 @@ impl Guarantees {
             },
             "runtime_checks_allowed": self.runtime_checks_allowed,
             "assumptions": self.assumptions,
-            "not_covered": NOT_COVERED,
+            "not_covered": NOT_COVERED.map(|item| {
+                if self.has_stack_bounds && item == "stack depth" {
+                    "available stack space and stack depth outside the reported bounds"
+                } else { item }
+            }),
             "doc": DOC_URL,
         })
     }
@@ -359,8 +365,11 @@ pub fn render_text(g: &Value, ledger_above: bool) -> String {
     }
     s.push_str(&format!(
         "  - Never covered: {}.\n",
-        NOT_COVERED
-            .iter()
+        g["not_covered"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
             .map(|x| x.split(" (").next().unwrap_or(x))
             .collect::<Vec<_>>()
             .join(", ")
@@ -384,6 +393,7 @@ mod tests {
             "panics_never": {"proven": 0, "not_proven": 0},
             "examples": {"entailed": 1, "not_entailed": 0},
             "assumptions": 0,
+            "not_covered": NOT_COVERED,
         });
         let t = render_text(&g, false);
         assert!(t.starts_with("What this run guarantees (V2, does not meet V3):\n"));

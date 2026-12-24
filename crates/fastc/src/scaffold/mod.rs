@@ -46,6 +46,47 @@ impl std::fmt::Display for ProjectType {
     }
 }
 
+/// A starter program for `fastc new --template` (since 1.6): each passes
+/// `fastc verify --level V3` as written, in a shape agents and people
+/// write most (#281): a parser with a cursor, an out-parameter, a state
+/// struct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeTemplate {
+    /// A parser over `ref(Vec[u8])` with a cursor.
+    Parser,
+    /// A function writing to an `mref(Vec[u8])` out-parameter.
+    OutParam,
+    /// A state struct and a transition function.
+    StateMachine,
+}
+
+impl CodeTemplate {
+    /// Every template.
+    pub const ALL: [CodeTemplate; 3] = [
+        CodeTemplate::Parser,
+        CodeTemplate::OutParam,
+        CodeTemplate::StateMachine,
+    ];
+
+    /// The `--template` value.
+    pub fn name(self) -> &'static str {
+        match self {
+            CodeTemplate::Parser => "parser",
+            CodeTemplate::OutParam => "out-param",
+            CodeTemplate::StateMachine => "state-machine",
+        }
+    }
+
+    /// The program (`src/main.fc`).
+    pub fn source(self) -> &'static str {
+        match self {
+            CodeTemplate::Parser => include_str!("code/parser.fc"),
+            CodeTemplate::OutParam => include_str!("code/out_param.fc"),
+            CodeTemplate::StateMachine => include_str!("code/state_machine.fc"),
+        }
+    }
+}
+
 /// Build system template to use
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildTemplate {

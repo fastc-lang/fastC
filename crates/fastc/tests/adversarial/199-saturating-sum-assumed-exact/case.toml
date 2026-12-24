@@ -1,0 +1,9 @@
+attack = "Use a saturating add and claim the exact (wrapping) sum, hoping the callee's contract is read loosely."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#325"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "any"
+obligations = [{ function = "total", clause = "ensures", status = "not-proven" }]

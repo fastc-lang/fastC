@@ -143,6 +143,9 @@ pub struct VerifyPolicy {
     /// their runtime checks (the rule before 1.6, RFC 0014). Each one is
     /// listed in the verdict (`runtime_checks_allowed`).
     pub allow_runtime_checks: bool,
+    /// At `V3`, also require every function to be proven to terminate
+    /// (`[verification] require_termination`, #294).
+    pub require_termination: bool,
 }
 
 impl VerifyPolicy {
@@ -152,6 +155,7 @@ impl VerifyPolicy {
             level,
             allow_unknown: false,
             allow_runtime_checks: false,
+            require_termination: false,
         }
     }
 }
@@ -244,6 +248,9 @@ pub fn declared_levels(file: &File) -> HashMap<String, VerifyLevel> {
     fn walk(items: &[Item], path: &mut Vec<String>, out: &mut HashMap<String, VerifyLevel>) {
         for item in items {
             match item {
+                // The prelude's `@verify(V3)` functions are proven when
+                // fastC is built (RFC 0021), not in the program's build.
+                Item::Fn(f) if f.span.start >= crate::diag::files::PRELUDE_BASE => {}
                 Item::Fn(f) => {
                     if let Some(level) = f.verify {
                         let name = if path.is_empty() {
@@ -294,6 +301,7 @@ pub fn assign_levels(
         .obligations
         .iter_mut()
         .chain(report.checks.iter_mut())
+        .chain(report.termination.iter_mut())
     {
         let raised = declared.get(&owner(ob)).copied().unwrap_or(base);
         ob.level = base.max(raised);
@@ -483,12 +491,17 @@ pub fn blocking_residual<'a>(
 }
 
 /// Does any function of `file` carry a claim only proofs decide, at
-/// every level: `@panics(never)` (#179) or an `@example` (#180)?
+/// every level: `@panics(never)` (#179), `@example` (#180) or `@stack` (#296)?
 pub fn needs_proofs(file: &File) -> bool {
     fn walk(items: &[Item]) -> bool {
         items.iter().any(|item| match item {
+            // The prelude's `@panics(never)` functions are proven when
+            // fastC is built (RFC 0021).
+            Item::Fn(f) if f.span.start >= crate::diag::files::PRELUDE_BASE => false,
             Item::Fn(f) => {
-                matches!(f.panics, Some(crate::ast::PanicsAnnot::Never)) || !f.examples.is_empty()
+                f.stack_limit().is_some()
+                    || matches!(f.panics, Some(crate::ast::PanicsAnnot::Never))
+                    || !f.examples.is_empty()
             }
             Item::Mod(m) => m.body.as_deref().is_some_and(walk),
             _ => false,
@@ -622,6 +635,12 @@ pub fn unproven<'a>(
         .filter(|o| {
             (o.level == VerifyLevel::V3 && !satisfies_v3(o, policy)) || o.status.is_disagreement()
         })
+        .chain(
+            report
+                .termination
+                .iter()
+                .filter(|o| o.level == VerifyLevel::V3 && blocks_v3_termination(o)),
+        )
         .collect()
 }
 
@@ -653,6 +672,14 @@ pub fn allowed_runtime_checks<'a>(
         .collect()
 }
 
+/// A termination obligation (#294) that fails V3: one a written
+/// `@decreases` states, not proven. It has no runtime check to fall back
+/// on, so `allow_unknown` does not accept it.
+pub fn blocks_v3_termination(o: &ContractObligation) -> bool {
+    o.detail.as_deref() == Some(crate::discharge::EXPLICIT_MEASURE)
+        && !matches!(o.status, Status::Proven { .. })
+}
+
 /// Obligations that would fail a build at `level` (#142): at `V3`, every
 /// obligation that is not acceptable at V3, whatever level it was
 /// reported at; below `V3`, only those a `@verify(V3)` raised to V3.
@@ -672,6 +699,9 @@ pub fn blocking_at<'a>(
             ((level == VerifyLevel::V3 || o.level == VerifyLevel::V3) && !satisfies_v3(o, policy))
                 || o.status.is_disagreement()
         })
+        .chain(report.termination.iter().filter(|o| {
+            (level == VerifyLevel::V3 || o.level == VerifyLevel::V3) && blocks_v3_termination(o)
+        }))
         .collect()
 }
 
@@ -765,6 +795,20 @@ pub fn verdict_json(
         .filter(|a| a.user && !a.proven)
         .map(|a| a.to_json())
         .collect();
+    // Termination (#294): unproven `@terminates` claims at any level, and
+    // with `require_termination` every unproven function at V3.
+    let termination: Vec<serde_json::Value> = report
+        .terminates
+        .iter()
+        .filter(|t| {
+            !t.proven
+                && (t.claimed
+                    || (policy.require_termination
+                        && t.user
+                        && (level == VerifyLevel::V3 || t.level == VerifyLevel::V3)))
+        })
+        .map(|t| t.to_json())
+        .collect();
     let mut v = serde_json::json!({
         "level": level.as_str(),
         "level_source": source,
@@ -772,7 +816,8 @@ pub fn verdict_json(
             && panics.is_empty()
             && examples.is_empty()
             && stubs.is_empty()
-            && alloc.is_empty(),
+            && alloc.is_empty()
+            && termination.is_empty(),
         "allow_unknown": allow_unknown,
         "allow_runtime_checks": policy.allow_runtime_checks,
         "blocking": blocking,
@@ -815,6 +860,12 @@ pub fn verdict_json(
     if !alloc.is_empty() {
         v["alloc_blocking"] = alloc.into();
     }
+    if !termination.is_empty() {
+        v["termination_blocking"] = termination.into();
+    }
+    if policy.require_termination {
+        v["require_termination"] = true.into();
+    }
     v
 }
 
@@ -824,6 +875,7 @@ pub fn any_v3(report: &DischargeReport) -> bool {
         .obligations
         .iter()
         .chain(report.checks.iter())
+        .chain(report.termination.iter())
         .any(|o| o.level == VerifyLevel::V3)
 }
 
@@ -864,6 +916,11 @@ pub fn describe(ob: &ContractObligation) -> String {
         } => "unknown (solver timed out (machine load?): the wall-clock safety net fired \
                before Z3 answered)"
             .to_string(),
+        // A termination obligation has no runtime check to fall back on.
+        Status::Runtime { reason } if ob.kind.is_termination() => {
+            let why = reason.strip_prefix("not proven: ").unwrap_or(reason);
+            format!("not proven ({})", why)
+        }
         Status::Runtime { reason } => format!("runtime ({})", reason),
         Status::Proven { .. } => "proven".to_string(),
     };
@@ -891,6 +948,9 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
                 the syntactic tier cannot prove"
             .to_string();
     }
+    if let Some(s) = unmodelled_body_suggestion(ob) {
+        return s;
+    }
     if let Some(s) = runtime_trap_suggestion(ob) {
         return s;
     }
@@ -915,6 +975,12 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
              into smaller ones, add the facts it needs as @invariant or @requires clauses, \
              or set `allow_unknown = true` under [verification] to accept it with its \
              runtime check"
+            .to_string(),
+        (_, k) if k.is_termination() => "the @decreases measure is not proven: it must be \
+             defined and non-negative where it is compared, and smaller at every back edge \
+             (or every recursive call); fix the measure, add @invariant clauses that bound \
+             what it reads, or drop the @decreases (a measure has no runtime check, so V3 \
+             needs the proof)"
             .to_string(),
         (Status::Disproved { .. }, ObligationKind::CallSite) => format!(
             "strengthen `{}`'s @requires so the counterexample is excluded, or guard the call",
@@ -946,6 +1012,52 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
               simplify it, or lower this function's level"
             .to_string(),
     }
+}
+
+/// How to restructure a body the verifier does not model (#271), from the
+/// reason the obligation gives: `None` when its body is modelled or the
+/// reason has no known rewrite.
+fn unmodelled_body_suggestion(ob: &ContractObligation) -> Option<String> {
+    let Status::Runtime { reason } = &ob.status else {
+        return None;
+    };
+    let why = reason.split("body is not modelled (").nth(1)?;
+    Some(format!(
+        "the verifier does not model `{}`'s body, so nothing in it is proven: {} (see \
+         docs/vir.md, \"What is not modelled\")",
+        owner(ob),
+        restructure(why)?
+    ))
+}
+
+/// How to restructure a body the verifier does not model, from why it
+/// does not (#271).
+fn restructure(why: &str) -> Option<&'static str> {
+    Some(if why.starts_with("`switch` is not modelled") {
+        "rewrite the `switch` as an `if` / `else if` chain"
+    } else if why.starts_with("`defer` is not modelled") {
+        "release what the `defer` releases explicitly before each `return`"
+    } else if why.starts_with("`unsafe` blocks are not modelled") {
+        "move the `unsafe` block into a small helper function (with a contract on its \
+         result) and call it"
+    } else if why.contains("takes the address") {
+        "pass `addr(x)` / `addrm(x)` straight to the call that uses it (not through a \
+         local), to a function that does not return a reference; or keep the value in a \
+         struct and pass the struct"
+    } else if why.contains("is declared more than once") {
+        "give each declaration its own name (the same name may be declared again only at \
+         the same type, and not by an `if let`)"
+    } else if why.contains("a call argument is not modelled") {
+        "bind the argument to a local first (`let a = ...;`), then pass the local"
+    } else if why.contains("call on the right of") {
+        "bind the call to a local before the `&&` / `||`"
+    } else if why.contains("loop condition") {
+        "compute the condition into a local before the loop and at the end of its body"
+    } else if why.contains("narrowing cast to a signed type") {
+        "guard the value (`if x <= MAX`) before the cast, or keep it unsigned"
+    } else {
+        return None;
+    })
 }
 
 /// The tail of every suggestion about a runtime trap at V3.
@@ -980,6 +1092,12 @@ fn runtime_trap_suggestion(ob: &ContractObligation) -> Option<String> {
         ObligationKind::Overflow => {
             "the signed arithmetic may overflow, which traps: bound the operands with \
              @requires or a refined type, guard the operation, or compute in a wider type"
+        }
+        // `at(s, lo..hi)` (RFC 0022).
+        ObligationKind::Bounds if matches!(ob.expr, crate::ast::Expr::SubSlice { .. }) => {
+            "the sub-slice may not lie inside the slice (`lo <= hi <= len`), which traps: \
+             guard it (`if (hi <= s.len)`), add a @requires, or bound it with a loop \
+             @invariant"
         }
         ObligationKind::Bounds => {
             "the index may be out of range, which traps: guard it (`if (i < s.len)`), add \
@@ -1021,11 +1139,23 @@ pub fn residual_gate(
                     format!("not proven at V3: {}", r.describe()),
                     clamp_span(&r.span, source),
                     source,
-                    format!(
-                        "make the body one the verifier models, so each check is proven, or \
-                         remove what traps. {}",
-                        RUNTIME_TRAP_TAIL
-                    ),
+                    match r
+                        .reason
+                        .split("does not model this body (")
+                        .nth(1)
+                        .and_then(restructure)
+                    {
+                        Some(fix) => format!(
+                            "make the body one the verifier models: {}; then each check is \
+                             proven, or remove what traps. {}",
+                            fix, RUNTIME_TRAP_TAIL
+                        ),
+                        None => format!(
+                            "make the body one the verifier models, so each check is proven, \
+                             or remove what traps. {}",
+                            RUNTIME_TRAP_TAIL
+                        ),
+                    },
                 )
             })
             .collect(),

@@ -1,0 +1,539 @@
+//! Stateful code at V3 (#271): what the parallel-development benchmark's
+//! reference solution had to restructure around.
+//!
+//! - `addr(deref(s).data)` (memory behind a reference parameter) leaves a
+//!   body modelled;
+//! - `f(addr(x))` / `f(addrm(x))` of a local VIR models, straight to a
+//!   call that can't return the address: the body is modelled, and an
+//!   `addrm` havocs `x`;
+//! - a call argument that is a call of a type VIR does not model
+//!   (`f(str::make())`) is evaluated for its effects;
+//! - the places behind reference parameters (`deref(n)`, `deref(g).f`)
+//!   are variables: read, written, in `@requires` (on entry) and
+//!   `@ensures` (at the `return`), bound at call sites and havocked when
+//!   lent mutably, so a stateful API can carry proven contracts;
+//! - and nothing it can't justify is proven: aliasing parameters, a
+//!   pointer into a field, a stored reference, a whole-struct store,
+//!   `unsafe` code, a lent local.
+
+use fastc::P10Config;
+use fastc::discharge::{
+    ContractObligation, DischargeConfig, DischargeReport, ObligationKind, Status,
+};
+use fastc::verify::{VerifyLevel, VerifyPolicy};
+
+fn z3() -> bool {
+    let ok = fastc::discharge::SmtBackend::detect().is_available();
+    if !ok {
+        eprintln!("skipping: z3 not on PATH");
+    }
+    ok
+}
+
+fn report(src: &str) -> DischargeReport {
+    let cfg = DischargeConfig {
+        enable: true,
+        ..DischargeConfig::default()
+    };
+    fastc::compile_with_policy(
+        src,
+        "t.fc",
+        P10Config::relaxed(),
+        &cfg,
+        &VerifyPolicy::at(VerifyLevel::V2),
+    )
+    .unwrap_or_else(|e| panic!("{:?}\n{}", e, src))
+    .2
+}
+
+fn of<'r>(
+    r: &'r DischargeReport,
+    function: &str,
+    kind: ObligationKind,
+) -> Vec<&'r ContractObligation> {
+    r.obligations
+        .iter()
+        .filter(|o| o.function == function && o.kind == kind)
+        .collect()
+}
+
+fn word(o: &ContractObligation) -> &'static str {
+    match &o.status {
+        Status::Proven { .. } => "proven",
+        Status::Disproved { .. } => "disproved",
+        Status::Runtime { .. } => "runtime",
+        Status::Unknown { .. } => "unknown",
+    }
+}
+
+fn expect(r: &DischargeReport, function: &str, kind: ObligationKind, want: &str, src: &str) {
+    let obs = of(r, function, kind);
+    assert!(!obs.is_empty(), "no {kind:?} for {function}\n{src}");
+    for o in obs {
+        assert_eq!(
+            word(o),
+            want,
+            "{function} {kind:?} `{}`: {:?}\n{src}",
+            fastc::fmt::expr_to_source(&o.expr),
+            o.status
+        );
+    }
+}
+
+/// The modelled-or-not verdict for each user function of `src`.
+fn modelled(src: &str, function: &str) -> Result<(), String> {
+    let fns = fastc::vir_program(src, "t.fc", VerifyLevel::V3).unwrap();
+    let f = fns.iter().find(|f| f.name == function).unwrap();
+    f.body.as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+const GUARD: &str = "struct Guard {
+    authed: bool,
+    failures: u32,
+    tokens: u32,
+}
+
+@requires(t <= 10)
+@ensures(result <= 10)
+fn refill(t: u32, ms: u32) -> u32 {
+    if ms >= 200 {
+        return 10;
+    }
+    return t;
+}
+
+@requires(deref(g).tokens <= 10)
+@ensures(deref(g).tokens <= 10)
+fn guard_tick(g: mref(Guard), ms: u32) {
+    let t = deref(g).tokens;
+    deref(g).tokens = refill(t, ms);
+}
+
+@requires(deref(g).tokens <= 10)
+@ensures(deref(g).tokens < 10)
+fn guard_take(g: mref(Guard)) -> bool {
+    if deref(g).tokens == 0 {
+        return false;
+    }
+    deref(g).tokens = deref(g).tokens - 1;
+    return true;
+}
+
+@requires(deref(g).failures < 3)
+@ensures((deref(g).failures <= 3) && !deref(g).authed)
+fn fail(g: mref(Guard)) {
+    deref(g).failures = deref(g).failures + 1;
+    deref(g).authed = false;
+}
+
+@ensures(result <= 10)
+fn tokens(g: ref(Guard)) -> u32 {
+    let t = g.tokens;
+    if t > 10 {
+        return 10;
+    }
+    return t;
+}
+
+@requires(deref(g).tokens <= 10)
+@ensures(deref(g).tokens <= 10)
+fn tick_twice(g: mref(Guard)) {
+    guard_tick(g, 100);
+    guard_tick(addrm(deref(g)), 300);
+}
+
+@ensures(deref(n) == 7)
+fn set7(n: mref(i32)) {
+    deref(n) = 7;
+}
+
+@ensures(result == 7)
+fn use_set7() -> i32 {
+    let x: i32 = 0;
+    set7(addrm(x));
+    return x;
+}
+
+fn main() -> i32 {
+    let g = Guard { authed: false, failures: 0, tokens: 10 };
+    guard_tick(addrm(g), 5);
+    discard(guard_take(addrm(g)));
+    return use_set7() - 7;
+}
+";
+
+#[test]
+fn stateful_functions_carry_proven_contracts() {
+    if !z3() {
+        return;
+    }
+    let r = report(GUARD);
+    for f in [
+        "guard_tick",
+        "guard_take",
+        "fail",
+        "tokens",
+        "tick_twice",
+        "use_set7",
+        "set7",
+    ] {
+        expect(&r, f, ObligationKind::Ensures, "proven", GUARD);
+    }
+    // The callee's `@requires` over a place, at each call: bound to the
+    // caller's place (and after the first call, to what its `@ensures`
+    // promised).
+    for o in r
+        .obligations
+        .iter()
+        .filter(|o| o.kind == ObligationKind::CallSite && o.function.starts_with("tick_twice::"))
+    {
+        assert_eq!(word(o), "proven", "{}: {:?}", o.function, o.status);
+    }
+    for f in ["guard_tick", "guard_take", "fail", "tick_twice"] {
+        modelled(GUARD, f).unwrap();
+    }
+}
+
+#[test]
+fn a_wrong_stateful_contract_is_disproved_with_the_fields() {
+    if !z3() {
+        return;
+    }
+    let src = "struct Guard {
+    tokens: u32,
+}
+
+@ensures(result)
+fn take(g: mref(Guard)) -> bool {
+    if deref(g).tokens == 0 {
+        return false;
+    }
+    deref(g).tokens = deref(g).tokens - 1;
+    return true;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+";
+    let r = report(src);
+    let o = of(&r, "take", ObligationKind::Ensures)[0];
+    let Status::Disproved { model, .. } = &o.status else {
+        panic!("{:?}", o.status);
+    };
+    assert!(
+        format!("{model:?}").contains("deref(g).tokens"),
+        "{model:?}"
+    );
+}
+
+/// Shapes where a place can change behind the parameter's back: nothing
+/// about it past the `@requires` is proven.
+#[test]
+fn places_that_may_change_elsewhere_are_not_assumed() {
+    if !z3() {
+        return;
+    }
+    let cases = [
+        // `h` may be `g`.
+        "fn f(g: mref(P), h: mref(P)) {
+    deref(h).x = 5;
+}",
+        // `q` may point into `g` (at its field `x`).
+        "fn f(g: mref(P), q: mref(u32)) {
+    deref(q) = 5;
+}",
+        // A reference to the field, kept in a local and written through.
+        "fn f(g: mref(P)) {
+    let r = addrm(deref(g).x);
+    deref(r) = 5;
+}",
+        // The whole struct stored over.
+        "fn f(g: mref(P)) {
+    deref(g) = P { x: 5, y: 0 };
+}",
+        // Lent to a callee that writes it.
+        "fn f(g: mref(P)) {
+    poke(addrm(deref(g).x));
+}",
+        // `unsafe` code.
+        "fn f(g: mref(P)) {
+    unsafe {
+        discard(g);
+    }
+}",
+        // A reference returned by a call that was given it.
+        "fn f(g: mref(P)) {
+    let r = same(g);
+    deref(r).x = 5;
+}",
+        // Written in a `match` arm (RFC 0011).
+        "fn f(g: mref(P), v: u32) {
+    let k: K = K_A(v);
+    match k {
+        K_A(n) => { deref(g).x = n; }
+        K_B => {}
+    }
+}",
+        // Lent to a callee in a `match` arm.
+        "fn f(g: mref(P), v: u32) {
+    let k: K = K_A(v);
+    match k {
+        K_A(n) => { poke(addrm(deref(g).x)); }
+        K_B => {}
+    }
+}",
+        // Written through an arm's binder: a pointer into a field, carried
+        // in a payload.
+        "fn f(g: mref(P)) {
+    let m: M = M_F(addrm(deref(g).x));
+    match m {
+        M_F(q) => { deref(q) = 5; }
+        _ => {}
+    }
+}",
+        // The parameter itself, carried in a payload and bound again.
+        "fn f(g: mref(P)) {
+    match M_R(g) {
+        M_R(r) => { deref(r).x = 5; }
+        _ => {}
+    }
+}",
+        // An enum parameter whose payload may point into `g`.
+        "fn f(g: mref(P), m: M) {
+    match m {
+        M_F(q) => { deref(q) = 5; }
+        _ => {}
+    }
+}",
+    ];
+    for case in cases {
+        let src = format!(
+            "struct P {{
+    x: u32,
+    y: u32,
+}}
+
+fn poke(n: mref(u32)) {{
+    deref(n) = 5;
+}}
+
+fn same(p: mref(P)) -> mref(P) {{
+    return p;
+}}
+
+enum K {{ A(u32), B, }}
+
+enum M {{ R(mref(P)), F(mref(u32)), N, }}
+
+@requires(deref(g).x == 1)
+@ensures(deref(g).x == 1)
+{case}
+
+fn main() -> i32 {{
+    return 0;
+}}
+"
+        );
+        let r = report(&src);
+        let o = of(&r, "f", ObligationKind::Ensures)[0];
+        assert!(word(o) != "proven", "proven:\n{src}");
+    }
+}
+
+/// The places stay tracked through a `match` (RFC 0011): an arm that
+/// writes another field keeps `x`, so the cases above are not proven
+/// for want of tracking.
+#[test]
+fn places_are_tracked_through_match_arms() {
+    if !z3() {
+        return;
+    }
+    let src = "struct P {
+    x: u32,
+    y: u32,
+}
+
+enum K { A(u32), B, }
+
+@requires(deref(g).x == 1)
+@ensures(deref(g).x == 1)
+fn kept(g: mref(P), v: u32) {
+    let k: K = K_A(v);
+    match k {
+        K_A(n) => { deref(g).y = n; }
+        K_B => {}
+    }
+}
+
+fn main() -> i32 {
+    return 0;
+}
+";
+    let r = report(src);
+    expect(&r, "kept", ObligationKind::Ensures, "proven", src);
+}
+
+#[test]
+fn a_lent_local_holds_what_the_callee_left() {
+    if !z3() {
+        return;
+    }
+    let src = "fn inc(p: mref(i32)) {
+    deref(p) = deref(p) + 1;
+}
+
+fn peek(p: ref(i32)) -> i32 {
+    return deref(p);
+}
+
+@ensures(result == 5)
+fn lent(n: i32) -> i32 {
+    let x: i32 = 5;
+    inc(addrm(x));
+    return x;
+}
+
+@ensures(result == 5)
+fn shown(n: i32) -> i32 {
+    let x: i32 = 5;
+    let y = peek(addr(x));
+    discard(y);
+    return x;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+";
+    let r = report(src);
+    assert_ne!(
+        word(of(&r, "lent", ObligationKind::Ensures)[0]),
+        "proven",
+        "{src}"
+    );
+    expect(&r, "shown", ObligationKind::Ensures, "proven", src);
+    modelled(src, "lent").unwrap();
+}
+
+/// A local or a binder lent mutably inside a `match` arm (RFC 0011) holds
+/// what the callee left, on that arm.
+#[test]
+fn a_local_lent_in_a_match_arm_is_forgotten() {
+    if !z3() {
+        return;
+    }
+    let src = "enum K { A(i32), B, }
+
+fn inc(p: mref(i32)) {
+    deref(p) = 7;
+}
+
+@ensures(result == 5)
+fn lent_in_arm(k: K) -> i32 {
+    let x: i32 = 5;
+    match k {
+        K_A(n) => { inc(addrm(x)); }
+        K_B => {}
+    }
+    return x;
+}
+
+@ensures(result == 5)
+fn read_in_arm(k: K) -> i32 {
+    let x: i32 = 5;
+    match k {
+        K_A(n) => { discard(n); }
+        K_B => {}
+    }
+    return x;
+}
+
+@ensures(result != 7)
+fn binder_lent(k: K) -> i32 {
+    match k {
+        K_A(n) => {
+            if n == 7 {
+                return 0;
+            }
+            inc(addrm(n));
+            return n;
+        }
+        K_B => { return 0; }
+    }
+}
+
+fn main() -> i32 {
+    return 0;
+}
+";
+    let r = report(src);
+    assert_ne!(
+        word(of(&r, "lent_in_arm", ObligationKind::Ensures)[0]),
+        "proven",
+        "{src}"
+    );
+    expect(&r, "read_in_arm", ObligationKind::Ensures, "proven", src);
+    assert_ne!(
+        word(of(&r, "binder_lent", ObligationKind::Ensures)[0]),
+        "proven",
+        "{src}"
+    );
+}
+
+#[test]
+fn bodies_the_benchmark_restructured_are_modelled() {
+    // #271's four shapes, after #273 and this change.
+    let src = "struct Counter {
+    items: Vec[u8],
+    n: u32,
+}
+
+fn consume(s: Str) -> u32 {
+    let t = s;
+    str::dispose(addrm(t));
+    return 1;
+}
+
+@ensures(result <= 64)
+fn count(c: ref(Counter)) -> u32 {
+    let k = vec::len(addr(deref(c).items));
+    if k > 64 {
+        return 64;
+    }
+    return cast(u32, k);
+}
+
+@ensures(result <= 101)
+fn fresh(n: u32) -> u32 {
+    let one = consume(str::make());
+    discard(one);
+    if n > 100 {
+        return 101;
+    }
+    return n + 1;
+}
+
+@ensures(result <= 64)
+fn bump(c: mref(Counter)) -> u32 {
+    if deref(c).n >= 64 {
+        return 64;
+    }
+    deref(c).n = deref(c).n + 1;
+    return deref(c).n;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+";
+    for f in ["count", "bump", "fresh"] {
+        modelled(src, f).unwrap_or_else(|why| panic!("{f}: {why}"));
+    }
+    if z3() {
+        let r = report(src);
+        expect(&r, "count", ObligationKind::Ensures, "proven", src);
+        expect(&r, "bump", ObligationKind::Ensures, "proven", src);
+        expect(&r, "fresh", ObligationKind::Ensures, "proven", src);
+    }
+}

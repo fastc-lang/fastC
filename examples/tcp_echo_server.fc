@@ -86,7 +86,9 @@ fn main() -> i32 {
         str::dispose(addrm(host));
         return 2;
     }
-    let code: i32 = serve(addr(caps.net_listen), addr(host), cast(u16, p), cli::has_flag(cstr("once")));
+    let code: i32 = serve(addr(caps.net_listen), addr(host), cast(u16, p), cli::has_flag(
+        cstr("once"),
+    ));
     str::dispose(addrm(host));
     return code;
 }

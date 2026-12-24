@@ -41,8 +41,10 @@ A few rules to keep in mind:
 - `@requires` is checked at function entry. `@ensures` is checked at
   every `return` site in the body, including early returns.
 - Clauses are pure boolean expressions over the function's parameters
-  (plus `result` for `@ensures`). No side effects, no calls to user
-  functions, no allocation.
+  (plus `result` for `@ensures`). No side effects and no allocation.
+  Since 1.6 (unreleased) a clause may call a named predicate or a
+  `@purity(pure)` function that only reads its arguments and always
+  returns ([Calls in contracts](#calls-in-contracts)).
 
 The same annotation works on void functions, where `@ensures` can
 constrain global state observable through reference parameters. The
@@ -461,6 +463,66 @@ Whole-program callee inference is a v2.x follow-up; for now the
 call-site report flags those as `runtime` with a hint pointing at
 the parameter.
 
+## Stateful functions
+
+*Since 1.6 ([#271](https://github.com/fastc-lang/fastC/issues/271)).*
+A clause can read the memory behind a reference parameter: the pointee
+`deref(n)` of an `mref(u32)`, a field `deref(g).tokens` (or
+`g.tokens`) of a struct, a `Vec` field's length `deref(s).data.len`. The
+verifier tracks them through the body, binds them at call sites and
+assumes a callee's `@ensures` about them after the call, so the
+functions that change a module's state can carry proven contracts:
+
+<!-- doc-test: verdicts -->
+```fastc
+struct Guard {
+    tokens: u32,
+    failures: u32,
+}
+
+@requires(deref(g).tokens <= 10)
+@ensures(deref(g).tokens < 10)
+fn take(g: mref(Guard)) -> bool {
+    if deref(g).tokens == 0 {
+        return false;
+    }
+    deref(g).tokens = deref(g).tokens - 1;
+    return true;
+}
+
+@requires(deref(g).tokens <= 10)
+@ensures(deref(g).tokens < 10)
+fn take_two(g: mref(Guard)) -> bool {
+    if !take(g) {
+        return false;
+    }
+    return take(g);
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+```text
+take requires[0] runtime
+take ensures[0] proven interval
+take_two requires[0] runtime
+take_two ensures[0] proven interval
+take_two::call0->take call_site[0] proven interval
+take_two::call1->take call_site[0] proven interval
+```
+
+An `@ensures` reads them at the `return`; `@requires`, on entry. Past
+the `@requires` a parameter's state is tracked only when nothing else can
+change it: no `unsafe` code, no second parameter that may point at the
+same struct (or into it), the parameter not reassigned, and used only as
+`deref(g)`, a field, or passed straight to a call that does not return a
+reference. Otherwise an `@ensures` over it stays a runtime check. A call
+that gets the struct mutably (`g`, `addrm(deref(g))`, `addrm(deref(g).f)`)
+forgets what it may change, except what the callee's `@ensures` say. See
+[VIR: places](https://github.com/fastc-lang/fastC/blob/main/docs/vir.md#places-behind-reference-parameters-271-since-16-unreleased).
+
 ## Contracts that mislead
 
 *Since 1.4.* A contract can verify and still say much less than it appears to. A tautology is proven by the syntactic tier. An `@ensures` that the return type already implies is proven by Z3 without looking at the body. Every `@ensures` of a function whose `@requires` can never hold is proven vacuously. None of this is unsound, which is why fastC warns about it rather than rejecting it. The person who owns the contract decides what it should say.
@@ -493,6 +555,79 @@ misleading_contracts = "deny"   # default "warn"
 ```
 
 When an agent sees one of these warnings, it should report it to the person who owns the contract, with the code and the clause. It should not "fix" it by editing the contract on its own: strengthening a contract is a specification change. `fastc mutate` is the complement: it finds bodies the contract does not rule out.
+
+## Calls in contracts
+
+*Since 1.6 (unreleased), [#324](https://github.com/fastc-lang/fastC/issues/324), [RFC 0023](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0023-contract-expressiveness.md).*
+A condition used in many contracts can be named once, as a predicate,
+and called from `@requires`, `@ensures`, `@assert` and `@invariant`:
+
+```fastc
+pred in_range(x: u32, lo: u32, hi: u32) = (x >= lo) && (x <= hi);
+pred all_pos(s: slice(i32)) = forall(i in 0..s.len, at(s, i) > 0);
+
+@requires(in_range(cp, 0, 1114111))
+@ensures(in_range(result, 0, 1114111))
+fn keep(cp: u32) -> u32 {
+    return cp;
+}
+
+@requires(all_pos(s))
+@requires(s.len > 0)
+@ensures(result > 0)
+fn first(s: slice(i32)) -> i32 {
+    return at(s, 0);
+}
+```
+
+`pred name(params) = e;` is a `@purity(pure)` function returning `bool`
+whose body is the specification expression `e` (quantifiers allowed, an
+integer literal typed by the operand it meets). Code may call it too.
+
+A contract may also call a `@purity(pure)` function when it
+
+- returns a value, is not generic, `unsafe` or `extern`;
+- only reads its arguments: no `mref`, raw pointer, `own` or function
+  pointer parameter, and no store through an index, a field or a
+  pointer;
+- always returns: no loop, no `unsafe` block, and no recursion, through
+  its body or its own contracts;
+- calls only functions that meet the same rules, by name (a call
+  through a parameter, a local or a `match` binder that holds a function
+  is refused).
+
+Its body may `match` on an enum, use `if let` and `is(e, E_V)`, and build
+variants. The verifier inlines such a body when it reads only tags (arms
+without binders, `is`); one that reads a payload is checked at runtime.
+
+```fastc
+@purity(pure)
+@requires(d != 0)
+fn quot(x: i32, d: i32) -> i32 {
+    if (x < 0) {
+        return 0;
+    }
+    return x / d;
+}
+
+@requires(quot(x, 2) > 3)
+@ensures(result > 7)
+fn big(x: i32) -> i32 {
+    return x;
+}
+```
+
+Any other call is a compile error that names the rule it breaks. At
+runtime the call runs as written, and the callee checks its own
+`@requires` on entry (a function a contract calls never loses that
+check). The verifier inlines the callee's body, so a proof about
+`in_range(cp, 0, 1114111)` is a proof about `(cp >= 0) && (cp <=
+1114111)`; a call that could trap (on the callee's `@requires`, an
+argument that overflows, a division in its body) is never proven not
+to. A callee the verifier can't inline (a refined parameter, a body over
+4000 nodes, a construct VIR does not model) leaves the clause a runtime
+check, with the reason in the report. Calls stay out of refinement
+predicates (`where`) and `ghost let` initializers.
 
 ## Bounded quantifiers
 
@@ -619,6 +754,56 @@ Test the sign with `signbit(y)` instead and it is proven. Things to know:
 - A NaN's sign after an operation depends on the machine, so the verifier assumes any; a counterexample shows a NaN as `"-NaN (bits 0xfff8000000000001)"`.
 - A float literal next to an `f64ieee` takes its type; next to an `f32`, write `cast(f32, 0.1)`.
 - An `f32` / `f64` division is a `div_by_zero` check (it traps on `0.0` and `-0.0`), and a float converted to an integer an `overflow` check; V3 needs them proven, by `@requires(y != 0.0)` or a range for the conversion. An `f32ieee` / `f64ieee` division has no check.
+
+## Vectors and strings in contracts
+
+*Since 1.6* ([RFC 0017](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0017-specs-over-runtime-data.md)).
+A clause reads a vector's or string's length and elements, through any
+`ref` / `mref`: `v.len`, `s.len` (a `Str`'s length in bytes, also usable
+in code), and `at(v, i)` / `at(s, i)` for vectors of integers or `bool`
+and for strings (clauses only; in code, `vec::get` and `str::byte_at`).
+An `at` past the end traps, like a slice's.
+
+The verifier models a `ref(Vec[T])` or `ref(Str)` parameter's length and
+integer elements, and `vec::len`, `vec::get`, `str::byte_count` and
+`str::byte_at` of it:
+
+<!-- doc-test: verdicts -->
+```fastc
+@ensures(result == forall(k in 0..v.len, at(v, k) != 0))
+fn all_nonzero(v: ref(Vec[u8])) -> bool {
+    let i: usize = 0;
+    @invariant(i <= v.len)
+    @invariant(forall(k in 0..i, at(v, k) != 0))
+    while (i < vec::len(v)) {
+        if (vec::get(v, i) == 0) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn main() -> i32 {
+    return 0;
+}
+```
+
+```text
+all_nonzero ensures[0] proven smt
+all_nonzero invariant_entry[0] proven smt
+all_nonzero invariant_preserved[0] proven smt
+all_nonzero invariant_entry[1] proven smt
+all_nonzero invariant_preserved[1] proven smt
+all_nonzero::call0->vec__get_u8 call_site[0] proven smt
+```
+
+Past its `@requires`, a parameter's view holds only when nothing in the
+function can write the vector: no `unsafe`, no reassigned parameter, no
+parameter of a writable type (an `mref`, a raw pointer, a slice, a
+function pointer, a struct or vector by value) and no raw pointer read
+from the vector. Otherwise an `@ensures` over it stays a runtime check.
+A local vector's length and elements are not modelled.
 
 ## Spec examples: `@example`
 
