@@ -1910,6 +1910,7 @@ fn discharge_program_for(
                         own: p.own.clone(),
                         sites: p.sites.clone(),
                         safety: p.safety.clone(),
+                        unmodelled: p.unmodelled.clone(),
                         ..FnOutcome::default()
                     },
                 );
@@ -1934,6 +1935,7 @@ fn discharge_program_for(
                         &out.own,
                         &out.sites,
                         &out.safety,
+                        out.unmodelled.as_deref(),
                     );
                 }
                 out

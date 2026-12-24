@@ -205,6 +205,9 @@ fn kind_of(s: &str) -> Option<ObligationKind> {
         K::DivByZero,
         K::Bounds,
         K::Shift,
+        K::DecreasesBound,
+        K::DecreasesStep,
+        K::DecreasesCall,
     ]
     .into_iter()
     .find(|k| k.as_str() == s)

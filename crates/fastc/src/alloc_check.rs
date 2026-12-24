@@ -220,6 +220,18 @@ enum Target {
     Builtin,
 }
 
+impl Target {
+    /// [`crate::db::units::BodyCall::kind`].
+    fn code(&self) -> char {
+        match self {
+            Target::Fn(_) => 'f',
+            Target::Extern(_) => 'e',
+            Target::Indirect => 'i',
+            Target::Builtin => 'b',
+        }
+    }
+}
+
 struct FnInfo<'a> {
     name: String,
     decl: &'a FnDecl,
@@ -433,41 +445,79 @@ pub fn analyze(file: &File) -> Vec<FnAlloc> {
     let mut ext = HashSet::new();
     externs(&file.items, &mut ext);
     let names: HashSet<String> = fns.iter().map(|(n, _)| n.clone()).collect();
+    let classify = |name: Option<&str>| -> Target {
+        let Some(name) = name else {
+            return Target::Indirect;
+        };
+        let key = name.replace("::", "__");
+        let last = name.rsplit("::").next().unwrap_or(name);
+        if names.contains(&key) {
+            Target::Fn(key)
+        } else if ext.contains(last) {
+            Target::Extern(last.to_string())
+        } else {
+            Target::Builtin
+        }
+    };
+    // A proof that elides unchanged modules (RFC 0015 phase 2): an elided
+    // body's calls come from its record, classified again here; the
+    // record does not hold when a callee is no longer what it was.
+    let elision = crate::db::units::elision().filter(|e| e.proving());
     let mut infos: Vec<FnInfo<'_>> = Vec::new();
     let mut seen = HashSet::new();
     for (name, f) in &fns {
         if !seen.insert(name.clone()) {
             continue;
         }
-        let local = locals(f);
-        let mut es = Vec::new();
-        exprs(&f.body, false, &mut es);
-        let mut calls = Vec::new();
-        for (e, in_loop) in es {
-            crate::vir::lower::visit(e, &mut |x| {
-                let Expr::Call { callee, span, .. } = x else {
-                    return;
-                };
-                let target = match callee.as_ref() {
-                    Expr::Ident { name, .. } if local.contains(name.as_str()) => Target::Indirect,
-                    Expr::Ident { name, .. } => {
-                        let key = name.replace("::", "__");
-                        let last = name.rsplit("::").next().unwrap_or(name);
-                        if names.contains(&key) {
-                            Target::Fn(key)
-                        } else if ext.contains(last) {
-                            Target::Extern(last.to_string())
-                        } else {
-                            Target::Builtin
-                        }
-                    }
-                    _ => Target::Indirect,
-                };
-                calls.push(Call {
-                    target,
-                    span: span.clone(),
-                    in_loop,
-                });
+        let recorded = elision
+            .as_ref()
+            .and_then(|e| e.get(f.span.start))
+            .and_then(|e| e.prove.as_ref());
+        let body_calls = match recorded {
+            Some(p) => p.alloc.clone(),
+            None => {
+                let local = locals(f);
+                let mut es = Vec::new();
+                exprs(&f.body, false, &mut es);
+                let mut out = Vec::new();
+                for (e, in_loop) in es {
+                    crate::vir::lower::visit(e, &mut |x| {
+                        let Expr::Call { callee, span, .. } = x else {
+                            return;
+                        };
+                        let name = match callee.as_ref() {
+                            Expr::Ident { name, .. } if !local.contains(name.as_str()) => {
+                                Some(name.clone())
+                            }
+                            _ => None,
+                        };
+                        let kind = classify(name.as_deref()).code();
+                        out.push(crate::db::units::BodyCall {
+                            name,
+                            kind,
+                            span: span.clone(),
+                            in_loop,
+                        });
+                    });
+                }
+                if let Some(e) = &elision {
+                    e.note_alloc(f.span.start, &out);
+                }
+                out
+            }
+        };
+        let mut calls = Vec::with_capacity(body_calls.len());
+        for c in body_calls {
+            let target = classify(c.name.as_deref());
+            if target.code() != c.kind
+                && let Some(e) = &elision
+            {
+                e.mark_stale();
+            }
+            calls.push(Call {
+                target,
+                span: c.span,
+                in_loop: c.in_loop,
             });
         }
         infos.push(FnInfo {

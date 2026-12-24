@@ -44,26 +44,52 @@ pub fn monomorphize(
     // (the stdlib `mod str` is the canonical case — its concrete
     // wrapper functions call into generic `vec::*` and need to drive
     // T-inference even though the str fns themselves aren't generic).
-    fn collect_recursive(ctx: &mut MonoCtx<'_>, items: &[Item]) {
+    //
+    // A proof that elides unchanged modules (RFC 0015 phase 2): an elided
+    // body is blank, so the instantiations it asks for come from its
+    // record, and those of every body collected for a record are noted.
+    fn collect_recursive(
+        ctx: &mut MonoCtx<'_>,
+        items: &[Item],
+        elision: Option<&crate::db::units::Elision>,
+    ) {
         for item in items {
             match item {
                 Item::Fn(f) if f.generics.is_empty() => {
+                    let start = f.span.start;
+                    if let Some(p) = elision
+                        .and_then(|e| e.get(start))
+                        .and_then(|e| e.prove.as_ref())
+                    {
+                        for (name, type_args) in &p.instances {
+                            ctx.instantiate(name, type_args);
+                        }
+                        continue;
+                    }
+                    let noting = elision.filter(|e| e.collects(start));
+                    if noting.is_some() {
+                        ctx.requests = Some(Vec::new());
+                    }
                     let mut env: HashMap<String, TypeExpr> = ctx.consts.clone();
                     for p in &f.params {
                         env.insert(p.name.clone(), p.ty.clone());
                     }
                     ctx.collect_in_block(&f.body, &HashMap::new(), &mut env);
+                    if let Some(e) = noting {
+                        e.note_instances(start, ctx.requests.take().unwrap_or_default());
+                    }
                 }
                 Item::Mod(m) => {
                     if let Some(body) = &m.body {
-                        collect_recursive(ctx, body);
+                        collect_recursive(ctx, body, elision);
                     }
                 }
                 _ => {}
             }
         }
     }
-    collect_recursive(&mut ctx, &file.items);
+    let elision = crate::db::units::elision().filter(|e| e.proving());
+    collect_recursive(&mut ctx, &file.items, elision.as_deref());
 
     // Pass 1b: transitive closure — a generic body may call further generics.
     while let Some((fn_name, type_args)) = ctx.worklist.pop() {
@@ -120,6 +146,7 @@ pub fn monomorphize(
         worklist: Vec::new(),
         errors: Vec::new(),
         rewrite_errors: Default::default(),
+        requests: None,
     };
     for (mangled, (fn_name, type_args)) in entries {
         if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
@@ -1148,6 +1175,10 @@ struct MonoCtx<'a> {
     /// Errors found while rewriting call sites (pass 2), which only
     /// has shared access to the context.
     rewrite_errors: std::cell::RefCell<Vec<CompileError>>,
+    /// The instantiations the body being walked asks for, in order and
+    /// without repeats, when they are noted for its record (RFC 0015
+    /// phase 2).
+    requests: Option<Vec<(String, Vec<TypeExpr>)>>,
 }
 
 /// Rewrite a `TypeExpr` so every `NamedGeneric(name, args)` referring to a
@@ -1485,6 +1516,22 @@ impl<'a> MonoCtx<'a> {
             worklist: Vec::new(),
             errors: Vec::new(),
             rewrite_errors: Default::default(),
+            requests: None,
+        }
+    }
+
+    /// Instantiate `fn_name` at `type_args`, once.
+    fn instantiate(&mut self, fn_name: &str, type_args: &[TypeExpr]) {
+        if let Some(r) = &mut self.requests
+            && !r.iter().any(|(n, a)| n == fn_name && a == type_args)
+        {
+            r.push((fn_name.to_string(), type_args.to_vec()));
+        }
+        let mangled = mangled_name(fn_name, type_args);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.instantiations.entry(mangled) {
+            e.insert((fn_name.to_string(), type_args.to_vec()));
+            self.worklist
+                .push((fn_name.to_string(), type_args.to_vec()));
         }
     }
 
@@ -1786,13 +1833,7 @@ impl<'a> MonoCtx<'a> {
                                 // Bound check: verify each (type_param, type_arg)
                                 // pair satisfies the declared trait bounds.
                                 self.check_bounds(&generic_fn, &type_args);
-                                let mangled = mangled_name(name, &type_args);
-                                if let std::collections::hash_map::Entry::Vacant(e) =
-                                    self.instantiations.entry(mangled)
-                                {
-                                    e.insert((name.clone(), type_args.clone()));
-                                    self.worklist.push((name.clone(), type_args));
-                                }
+                                self.instantiate(name, &type_args);
                             }
                         }
                     }

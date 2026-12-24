@@ -51,12 +51,55 @@ enum Target {
     Builtin,
 }
 
+impl Target {
+    /// [`crate::db::units::BodyCall::kind`].
+    fn code(&self) -> char {
+        match self {
+            Target::Fn(_) => 'f',
+            Target::Extern(_) => 'e',
+            Target::Indirect => 'i',
+            Target::Builtin => 'b',
+        }
+    }
+}
+
 /// One call, where it is.
 struct Call {
     target: Target,
     span: ast::Span,
-    /// The call as written, for reports.
-    expr: Expr,
+    /// The call as written, for reports; `None` for a call of a body
+    /// proven from its record (whose recursion obligations are recorded
+    /// too).
+    expr: Option<Expr>,
+    /// The callee as written, `None` through a function pointer.
+    name: Option<String>,
+}
+
+impl Call {
+    fn record(&self) -> crate::db::units::BodyCall {
+        crate::db::units::BodyCall {
+            name: self.name.clone(),
+            kind: self.target.code(),
+            span: self.span.clone(),
+            in_loop: false,
+        }
+    }
+}
+
+/// What a call to `name` (`None`: through a function pointer) goes to.
+fn classify(name: Option<&str>, program: &Program<'_>, externs: &HashSet<String>) -> Target {
+    let Some(name) = name else {
+        return Target::Indirect;
+    };
+    let key = name.replace("::", "__");
+    let last = name.rsplit("::").next().unwrap_or(name);
+    if program.fns.contains_key(&key) {
+        Target::Fn(key)
+    } else if externs.contains(name) || externs.contains(last) {
+        Target::Extern(last.to_string())
+    } else {
+        Target::Builtin
+    }
 }
 
 /// Every loop statement in `b`, nested ones included, in source order.
@@ -157,25 +200,15 @@ fn calls_of(f: &FnDecl, program: &Program<'_>, externs: &HashSet<String>) -> Vec
             let Expr::Call { callee, span, .. } = x else {
                 return;
             };
-            let target = match callee.as_ref() {
-                Expr::Ident { name, .. } if locals.contains(name.as_str()) => Target::Indirect,
-                Expr::Ident { name, .. } => {
-                    let key = name.replace("::", "__");
-                    let last = name.rsplit("::").next().unwrap_or(name);
-                    if program.fns.contains_key(&key) {
-                        Target::Fn(key)
-                    } else if externs.contains(name) || externs.contains(last) {
-                        Target::Extern(last.to_string())
-                    } else {
-                        Target::Builtin
-                    }
-                }
-                _ => Target::Indirect,
+            let name = match callee.as_ref() {
+                Expr::Ident { name, .. } if !locals.contains(name.as_str()) => Some(name.clone()),
+                _ => None,
             };
             out.push(Call {
-                target,
+                target: classify(name.as_deref(), program, externs),
                 span: span.clone(),
-                expr: x.clone(),
+                expr: Some(x.clone()),
+                name,
             });
         });
     }
@@ -283,11 +316,44 @@ pub(super) fn run(
     // Each name once (a program resolve rejects can declare one twice).
     let mut seen = HashSet::new();
     let order: Vec<&String> = program.order.iter().filter(|n| seen.insert(*n)).collect();
+    // A proof that elides unchanged modules (RFC 0015 phase 2): what an
+    // elided body holds (its calls, loops, recursion and their
+    // obligations) comes from its record. The record does not hold when
+    // a recorded callee is no longer what it was, or the function's
+    // recursive cycle changed.
+    let elision = crate::db::units::elision().filter(|e| e.proving());
+    let recorded = |lw: &Lowered<'_>| {
+        elision
+            .as_ref()
+            .and_then(|e| e.get(lw.decl.span.start))
+            .and_then(|e| e.prove.as_ref())
+            .map(|p| &p.term)
+    };
     let mut calls: BTreeMap<String, Vec<Call>> = BTreeMap::new();
     let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for name in order.iter().copied() {
         let lw = &program.fns[name];
-        let cs = calls_of(lw.decl, program, &externs);
+        let cs = match recorded(lw) {
+            Some(t) => t
+                .calls
+                .iter()
+                .map(|c| {
+                    let target = classify(c.name.as_deref(), program, &externs);
+                    if target.code() != c.kind
+                        && let Some(e) = &elision
+                    {
+                        e.mark_stale();
+                    }
+                    Call {
+                        target,
+                        span: c.span.clone(),
+                        expr: None,
+                        name: c.name.clone(),
+                    }
+                })
+                .collect(),
+            None => calls_of(lw.decl, program, &externs),
+        };
         edges.insert(
             name.clone(),
             cs.iter()
@@ -300,6 +366,15 @@ pub(super) fn run(
         calls.insert(name.clone(), cs);
     }
     let sccs = recursive_sccs(&edges);
+    // Each recursive cycle's functions, sorted.
+    let mut cycles: HashMap<usize, Vec<String>> = HashMap::new();
+    for (n, c) in &sccs {
+        cycles.entry(*c).or_default().push(n.clone());
+    }
+    for members in cycles.values_mut() {
+        members.sort();
+    }
+    let cycle_of = |name: &str| sccs.get(name).map(|c| cycles[c].clone());
 
     let confirm = Confirm {
         program,
@@ -330,66 +405,45 @@ pub(super) fn run(
             trusted: false,
         };
         let mut mine: Vec<ContractObligation> = Vec::new();
-        // Loops.
-        let mut loops = Vec::new();
-        loops_in(&f.body, &mut loops);
-        v.loops = loops.len();
-        for (k, l) in loops.iter().enumerate() {
-            let obs = loop_obligations(lw, l, k, user, cfg, smt, &confirm);
-            let terminates = loop_terminates(&obs, l);
-            if terminates {
-                v.loops_proven += 1;
-            } else {
-                let span = stmt_span(l);
-                let why = obs
-                    .iter()
-                    .find_map(|o| match &o.status {
-                        Status::Proven { .. } => None,
-                        Status::Runtime { reason } | Status::Unknown { reason, .. } => {
-                            Some(reason.clone())
-                        }
-                        Status::Disproved { reason, .. } => Some(reason.clone()),
-                    })
-                    .unwrap_or_else(|| "no measure the verifier proves".to_string());
-                let why = why.strip_prefix("not proven: ").unwrap_or(&why).to_string();
-                v.blocking.push(Blocker {
-                    kind: "loop",
-                    id: obs
-                        .iter()
-                        .find(|o| !matches!(o.status, Status::Proven { .. }))
-                        .map(|o| o.id.clone()),
-                    goal: loop_label(l),
-                    detail: why,
-                    span,
-                });
+        if let Some(t) = recorded(lw) {
+            if (t.user != user || t.scc != cycle_of(name))
+                && let Some(e) = &elision
+            {
+                e.mark_stale();
             }
-            if user {
-                mine.extend(obs);
-            }
-        }
-        // Recursion.
-        if let Some(&comp) = sccs.get(name) {
-            let obs = recursion_obligations(lw, program, &calls[name], &sccs, comp, user, cfg, smt);
-            for o in &obs {
-                if !matches!(o.status, Status::Proven { .. }) {
-                    let detail = match &o.status {
-                        Status::Runtime { reason } | Status::Unknown { reason, .. } => {
-                            reason.clone()
-                        }
-                        Status::Disproved { reason, .. } => reason.clone(),
-                        Status::Proven { .. } => String::new(),
-                    };
-                    v.blocking.push(Blocker {
-                        kind: "recursion",
-                        id: Some(o.id.clone()),
-                        goal: crate::fmt::expr_to_source(&o.expr),
-                        detail,
-                        span: o.span.clone(),
-                    });
-                }
-            }
-            if user {
-                mine.extend(obs);
+            v.loops = t.loops;
+            v.loops_proven = t.loops_proven;
+            v.blocking = t.blocking.clone();
+            mine = t.obligations.clone();
+        } else {
+            own_obligations(
+                OwnInput {
+                    name,
+                    lw,
+                    program,
+                    calls: &calls[name],
+                    sccs: &sccs,
+                    user,
+                    cfg,
+                    smt,
+                    confirm: &confirm,
+                },
+                &mut v,
+                &mut mine,
+            );
+            if let Some(e) = &elision {
+                e.note_termination(
+                    f.span.start,
+                    crate::db::units::ElidedTermination {
+                        calls: calls[name].iter().map(Call::record).collect(),
+                        user,
+                        loops: v.loops,
+                        loops_proven: v.loops_proven,
+                        blocking: v.blocking.clone(),
+                        scc: cycle_of(name),
+                        obligations: mine.clone(),
+                    },
+                );
             }
         }
         // Calls through function pointers, and C functions.
@@ -525,6 +579,101 @@ pub(super) fn run(
         })
         .collect();
     (obligations, verdicts)
+}
+
+/// What [`own_obligations`] reads.
+struct OwnInput<'a, 'p> {
+    name: &'a str,
+    lw: &'a Lowered<'p>,
+    program: &'a Program<'p>,
+    calls: &'a [Call],
+    sccs: &'a HashMap<String, usize>,
+    user: bool,
+    cfg: &'a DischargeConfig,
+    smt: Option<&'a SmtBackend>,
+    confirm: &'a Confirm<'p>,
+}
+
+/// A function's own loops and recursion: their obligations (into `mine`,
+/// for a user function), how many loops end, and their blockers (into
+/// `v`).
+fn own_obligations(
+    input: OwnInput<'_, '_>,
+    v: &mut FnTermination,
+    mine: &mut Vec<ContractObligation>,
+) {
+    let OwnInput {
+        name,
+        lw,
+        program,
+        calls,
+        sccs,
+        user,
+        cfg,
+        smt,
+        confirm,
+    } = input;
+    let f = lw.decl;
+    // Loops.
+    let mut loops = Vec::new();
+    loops_in(&f.body, &mut loops);
+    v.loops = loops.len();
+    for (k, l) in loops.iter().enumerate() {
+        let obs = loop_obligations(lw, l, k, user, cfg, smt, confirm);
+        let terminates = loop_terminates(&obs, l);
+        if terminates {
+            v.loops_proven += 1;
+        } else {
+            let span = stmt_span(l);
+            let why = obs
+                .iter()
+                .find_map(|o| match &o.status {
+                    Status::Proven { .. } => None,
+                    Status::Runtime { reason } | Status::Unknown { reason, .. } => {
+                        Some(reason.clone())
+                    }
+                    Status::Disproved { reason, .. } => Some(reason.clone()),
+                })
+                .unwrap_or_else(|| "no measure the verifier proves".to_string());
+            let why = why.strip_prefix("not proven: ").unwrap_or(&why).to_string();
+            v.blocking.push(Blocker {
+                kind: "loop",
+                id: obs
+                    .iter()
+                    .find(|o| !matches!(o.status, Status::Proven { .. }))
+                    .map(|o| o.id.clone()),
+                goal: loop_label(l),
+                detail: why,
+                span,
+            });
+        }
+        if user {
+            mine.extend(obs);
+        }
+    }
+    // Recursion.
+    if let Some(&comp) = sccs.get(name) {
+        let obs = recursion_obligations(lw, program, calls, sccs, comp, user, cfg, smt);
+        for o in &obs {
+            if !matches!(o.status, Status::Proven { .. }) {
+                let detail = match &o.status {
+                    Status::Runtime { reason } | Status::Unknown { reason, .. } => reason.clone(),
+                    Status::Disproved { reason, .. } => reason.clone(),
+                    Status::Proven { .. } => String::new(),
+                };
+                v.blocking.push(Blocker {
+                    kind: "recursion",
+                    id: Some(o.id.clone()),
+                    goal: crate::fmt::expr_to_source(&o.expr),
+                    detail,
+                    span: o.span.clone(),
+                });
+            }
+        }
+        if user {
+            mine.extend(obs);
+        }
+    }
 }
 
 /// The span of a loop statement.
@@ -832,7 +981,7 @@ fn recursion_obligations(
     let recursive_calls: Vec<(&String, &ast::Span, &Expr)> = calls
         .iter()
         .filter_map(|c| match &c.target {
-            Target::Fn(g) if sccs.get(g) == Some(&comp) => Some((g, &c.span, &c.expr)),
+            Target::Fn(g) if sccs.get(g) == Some(&comp) => c.expr.as_ref().map(|e| (g, &c.span, e)),
             _ => None,
         })
         .collect();
@@ -963,9 +1112,26 @@ impl Confirm<'_> {
         }) {
             return None;
         }
-        let fns = self
-            .fns
-            .get_or_init(|| self.program.fns.values().map(|l| l.vir.clone()).collect());
+        let fns = self.fns.get_or_init(|| {
+            // A body proven from its record (RFC 0015 phase 2) is
+            // blank here: running it would not be running the
+            // function, so a run that reaches it is unsure.
+            let elision = crate::db::units::elision().filter(|e| e.proving());
+            self.program
+                .fns
+                .values()
+                .map(|l| {
+                    let mut f = l.vir.clone();
+                    if elision
+                        .as_ref()
+                        .is_some_and(|e| e.get(l.decl.span.start).is_some())
+                    {
+                        f.body = Err("proven from its record".to_string());
+                    }
+                    f
+                })
+                .collect()
+        });
         let arity = f.params.iter().map(|p| p.index + 1).max().unwrap_or(0);
         // The model's inputs first, then a few small and extreme ones: a
         // run that breaks the measure is a counterexample whichever
