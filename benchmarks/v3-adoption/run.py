@@ -15,8 +15,9 @@ a tutorial) are left out of the totals: a documentation block marked
 `<!-- doc-test: traps -->`, an example with a line
 `// v3-adoption: traps (<reason>)` (or listed in `TRAPS_PINNED` below when
 a transcript pins the file's text). They are still proven (before the fix
-only) and listed as excluded; `--check` fails if one of them passes V3
-(the marker is stale).
+only) and listed as excluded; `--check` requires a failing verdict with
+at least one blocker for each. A compiler error is not a trap witness.
+Failed tool invocations and malformed verdicts also fail the gate.
 
     python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc \
         [--jobs 8] [--trials 64] [--out results.json] [--check baseline.json]
@@ -102,10 +103,15 @@ def prove(fastc: str, path: Path, cwd: Path, env: dict) -> dict:
     try:
         v = json.loads(r.stdout)
     except ValueError:
-        return {"error": (r.stderr or r.stdout).strip()[-300:]}
+        return {"error": (r.stderr or r.stdout).strip()[-300:], "tool_error": True}
+    if not isinstance(v, dict):
+        return {"error": "expected a JSON object from prove", "tool_error": True}
     verdict = v.get("verdict") or {}
     if v.get("status") == "error":
         return {"error": "does not compile"}
+    if (not isinstance(verdict, dict) or not isinstance(verdict.get("passes"), bool)
+            or r.returncode != (0 if verdict["passes"] else 1)):
+        return {"error": f"invalid prove verdict or exit status {r.returncode}", "tool_error": True}
     kinds: dict[str, int] = {}
     for b in verdict.get("blocking") or []:
         k = b.get("clause") or b.get("kind") or "?"
@@ -147,7 +153,10 @@ def run_one(prog: dict, fastc: str, trials: int) -> dict:
         try:
             fix = json.loads(r.stdout)
         except ValueError:
-            fix = {"added": [], "error": (r.stderr or r.stdout).strip()[-300:]}
+            fix = None
+        if r.returncode or not isinstance(fix, dict) or not isinstance(fix.get("added"), list):
+            out["fix_error"] = f"fix exited {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}"
+            fix = {"added": []}
         out["added"] = [{"function": a["function"], "kind": a["kind"], "clauses": a["clauses"]}
                         for a in fix.get("added", [])]
         out["after"] = prove(fastc, path, path.parent, env)
@@ -183,6 +192,23 @@ def table(s: dict) -> str:
     return "\n".join(rows)
 
 
+def measurement_errors(results):
+    for result in results:
+        name = result["name"]
+        before = result["before"]
+        if result.get("traps"):
+            if before.get("passes"):
+                yield f"{name}: marked as an intentional trap, but it passes V3; remove the marker"
+            elif not before.get("blocking"):
+                yield f"{name}: no V3 blocker for intentional trap: {before.get('error', 'empty verdict')}"
+        elif before.get("tool_error"):
+            yield f"{name}: prove failed: {before['error']}"
+        elif "fix_error" in result:
+            yield f"{name}: {result['fix_error']}"
+        elif result["after"].get("tool_error") or ("error" in result["after"] and "error" not in before):
+            yield f"{name}: prove after fix failed: {result['after']['error']}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fastc", default=str(REPO / "target" / "release" / "fastc"))
@@ -203,21 +229,21 @@ def main() -> int:
     progs = corpus(REPO)
     if a.only:
         progs = [p for p in progs if re.search(a.only, p["name"])]
+    if not progs:
+        ap.error("no programs selected")
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
         results = list(ex.map(lambda p: run_one(p, a.fastc, a.trials), progs))
     s = summary(results)
     print(table(s))
     excluded = sorted(r["name"] for r in results if r.get("traps"))
-    stale = sorted(r["name"] for r in results if r.get("traps") and r["before"].get("passes"))
     if a.out:
         Path(a.out).write_text(json.dumps({"summary": s, "excluded_traps": excluded, "programs": results},
                                           indent=1) + "\n")
     if a.check:
         base = json.loads(Path(a.check).read_text())["summary"]
         failed = False
-        for name in stale:
-            print(f"{name}: marked as an intentional trap, but it passes V3; remove the marker",
-                  file=sys.stderr)
+        for error in measurement_errors(results):
+            print(error, file=sys.stderr)
             failed = True
         for k in ("example", "docs"):
             if s[k]["pass_after"] + a.tolerance < base[k]["pass_after"]:
