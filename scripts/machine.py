@@ -2,6 +2,7 @@
 import argparse
 from collections import deque
 import hashlib
+import heapq
 import json
 from pathlib import Path
 import re
@@ -183,12 +184,106 @@ class Machine:
         yield "}"
 
 
+def tick(value):
+    if type(value) is not int or not 0 <= value < 2**64:
+        raise ValueError("expected a u64 tick")
+    return value
+
+
+class VirtualDriver:
+    """One destination. A timer's registration number is its generation."""
+
+    def __init__(self, machine, capacity):
+        self.machine = machine
+        self.capacity = tick(capacity)
+        self.now = 0
+        self.pending = []
+        self.next_id = 0
+        self.state = machine.initial
+        self.records = []
+
+    def schedule(self, deadline, event):
+        if tick(deadline) < self.now:
+            raise ValueError("backwards deadline")
+        if event not in self.machine.events:
+            raise ValueError(f"unknown event: {event}")
+        generation = tick(self.next_id)
+        self.next_id += 1
+        heapq.heappush(self.pending, (deadline, generation, event))
+        return generation
+
+    def cancel(self, generation):
+        tick(generation)
+        for timer in self.pending:
+            if timer[1] == generation:
+                self.pending.remove(timer)
+                heapq.heapify(self.pending)
+                return True
+        return False
+
+    def deliver(self, event):
+        if len(self.records) >= self.capacity:
+            raise ValueError("Full: trace capacity reached")
+        if event not in self.machine.events:
+            raise ValueError(f"unknown event: {event}")
+        record = dict(seq=len(self.records), tick=self.now, event=event)
+        self.records.append(record)
+        target = self.machine.table[self.state, event]
+        if target is not None:
+            self.state = target
+        record.update(accepted=target is not None, state=self.state)
+
+    def advance(self, until):
+        if tick(until) < self.now:
+            raise ValueError("backwards time")
+        while self.pending and self.pending[0][0] <= until:
+            deadline, _, event = self.pending[0]
+            self.now = deadline
+            self.deliver(event)
+            heapq.heappop(self.pending)
+        self.now = until
+
+    def snapshot(self):
+        return dict(schema=1, machine=self.machine.name, digest=self.machine.digest,
+                    initial=self.machine.initial, count=len(self.records),
+                    records=[row.copy() for row in self.records])
+
+    @classmethod
+    def replay(cls, machine, log):
+        if not isinstance(log, dict) or not isinstance(log.get("records"), list):
+            raise ValueError("invalid trace")
+        rows = log["records"]
+        driver = cls(machine, len(rows))
+        expected = driver.snapshot()
+        expected["count"] = len(rows)
+        expected["records"] = rows
+        if (type(log.get("schema")) is not int or type(log.get("count")) is not int
+                or log != expected):
+            raise ValueError("trace header, digest or length mismatch")
+        for index, row in enumerate(rows):
+            try:
+                if not isinstance(row, dict) or type(row.get("seq")) is not int:
+                    raise ValueError("invalid sequence")
+                if row["seq"] != index or type(row.get("accepted")) is not bool:
+                    raise ValueError("invalid sequence or outcome")
+                driver.advance(row.get("tick"))
+                driver.deliver(row.get("event"))
+                if driver.records[-1] != row:
+                    raise ValueError("divergent outcome")
+            except ValueError as exc:
+                raise ValueError(f"record {index}: {exc}") from exc
+        return driver
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--dot", action="store_true")
     action.add_argument("--replay", nargs="*")
+    action.add_argument("--trace", type=Path, help="validate a virtual driver JSON trace")
+    action.add_argument("--timers", nargs="+", metavar="TICK:EVENT",
+                        help="schedule all inputs at absolute nanoseconds and emit a JSON trace")
     action.add_argument("--absorbing")
     action.add_argument("--response", nargs="+", metavar="STATE",
                         help="trigger followed by one or more alternative goal states")
@@ -202,7 +297,17 @@ def main():
             print("\n".join(machine.dot()))
             return
         result = dict(machine=machine.name, digest=machine.digest, initial=machine.initial)
-        if args.replay is not None:
+        if args.timers:
+            driver = VirtualDriver(machine, len(args.timers))
+            for timer in args.timers:
+                deadline, _, event = timer.partition(":")
+                driver.schedule(int(deadline), event)
+            driver.advance(2**64 - 1)
+            result = driver.snapshot()
+        elif args.trace:
+            log = json.loads(args.trace.read_text(encoding="utf-8"))
+            result = VirtualDriver.replay(machine, log).snapshot()
+        elif args.replay is not None:
             result["trace"] = machine.replay(args.replay)
         elif args.absorbing is not None:
             result.update(machine.check_absorbing(args.absorbing, args.steps))
