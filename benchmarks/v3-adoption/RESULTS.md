@@ -12,7 +12,7 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
-## 2026-12-25, merged #439 (`54ee8333`, Windows x64, Z3 4.13.3)
+## 2026-12-25, PR #439 with main incorporated (`54ee8333`, Windows x64, Z3 4.13.3)
 
 All 332 programs ran. Including the 22 intentional traps, **169/332**
 passed before and **200/332 (60.2%)** after. All 22 failed V3 as expected.
