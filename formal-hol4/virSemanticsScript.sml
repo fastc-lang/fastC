@@ -281,16 +281,18 @@ Inductive bind_params:
   bind_params w vals (p :: ps) (upd s p.p_name v)
 End
 
-(* Where a call's result goes: nowhere, or into its destination; a result
-   VIR does not know (a void callee, or one it does not model) is any value
-   of the destination's type. *)
+(* Where a call's result goes: nowhere, or into its destination. A known
+   result is the destination's value; only a result VIR does not know (a
+   void callee, or one it does not model: rv = NONE) is any value of the
+   destination's type. So a call whose callee returns a value is
+   deterministic (#234 M2c: a forward simulation must match it). *)
 Inductive bind_dest:
 [~none:]
   bind_dest w s NONE rv s
 [~known:]
   bind_dest w s (SOME (x, ty)) (SOME v) (upd s x v)
 [~any:]
-  admissible w v ty ==> bind_dest w s (SOME (x, ty)) rv (upd s x v)
+  admissible w v ty ==> bind_dest w s (SOME (x, ty)) NONE (upd s x v)
 End
 
 (* result bound for the @ensures of a return. *)
