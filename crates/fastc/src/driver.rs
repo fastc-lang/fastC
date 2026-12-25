@@ -1497,6 +1497,25 @@ fn analyze_loaded(
                     || !keep(name)
             },
         );
+        // Resolve cast diagnostics after cache reuse: a function can move
+        // without changing its proof or the IDs of its assertions.
+        let mut cast_lines = std::collections::HashMap::new();
+        for ob in &report.obligations {
+            if ob.kind == crate::discharge::ObligationKind::Assert {
+                cast_lines.insert(ob.id.clone(), ob.span.start);
+            }
+        }
+        for ob in &mut report.obligations {
+            if let crate::discharge::Status::Disproved { reason, .. }
+            | crate::discharge::Status::Runtime { reason } = &mut ob.status
+                && let Some(rest) = reason.strip_prefix(crate::discharge::CAST_RANGE)
+                && let Some((id, _)) = rest.split_once(": ")
+                && let Some(pos) = cast_lines.get(id)
+                && let Some((line, _)) = crate::diag::json::line_col(source, *pos)
+            {
+                reason.push_str(&format!(" at line {line}"));
+            }
+        }
         // Calls into the prelude: reported, but their callee's entry
         // check always stays (#169).
         for o in report.obligations.iter_mut() {

@@ -437,6 +437,98 @@ fn parameter_reads_get_solver_checked_bounds() {
 }
 
 #[test]
+fn prove_attributes_assert_cast_to_its_clause() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "casts.fc",
+        "fn f(y: i8) -> i8 {
+    if (y >= cast(i8, 0)) {
+        @assert(((y / cast(i8, 2)) * cast(i8, 2)) <= y);
+    }
+    @assert(cast(i8, cast(u32, y)) == y);
+    return y;
+}
+",
+    );
+    let run = |extra: &[&str]| {
+        fastc(tmp.path())
+            .args(["prove", "casts.fc", "--level", "V3", "--no-suggest"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let out = run(&[]);
+    assert!(!out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    for expected in [
+        "cast(i8, cast(u32, y)) in @assert(",
+        "may not fit",
+        "at line 5",
+        "y=-",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(!text.contains("DISPROVED"), "{text}");
+    let report = json(&run(&["--output-format", "json"]));
+    let obs = report["obligations"].as_array().unwrap();
+    assert_eq!(obs.len(), 2, "{report}");
+    assert_eq!(obs[0]["status"], "runtime", "{report}");
+    assert_eq!(obs[1]["status"], "disproved", "{report}");
+    assert!(obs[0]["solver_model"]["y"].as_i64().unwrap() < 0);
+    assert!(obs[1]["counterexample"]["y"].as_i64().unwrap() < 0);
+    for ob in obs {
+        assert_eq!(ob["runtime_check"], true, "{ob}");
+        assert!(ob["reason"].as_str().unwrap().contains("at line 5"), "{ob}");
+    }
+    assert!(!report.to_string().contains("condition false"), "{report}");
+}
+
+#[test]
+fn prove_keeps_a_real_assert_failure_with_a_guarded_cast() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "guard.fc",
+        "fn f(y: i8) -> i8 {
+    @assert((y < cast(i8, 0)) || (cast(i8, cast(u32, y)) != y));
+    return y;
+}
+",
+    );
+    let out = fastc(tmp.path())
+        .args([
+            "prove",
+            "guard.fc",
+            "--level",
+            "V3",
+            "--no-suggest",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let report = json(&out);
+    let ob = &report["obligations"][0];
+    assert_eq!(ob["status"], "disproved", "{report}");
+    assert!(ob["counterexample"]["y"].as_i64().unwrap() >= 0);
+    assert!(
+        ob["reason"].as_str().unwrap().contains("condition false"),
+        "{ob}"
+    );
+    assert!(
+        !ob["reason"].as_str().unwrap().contains("may not fit"),
+        "{ob}"
+    );
+}
+
+#[test]
 fn prove_explains_loop_models_and_attributes_cast_to_its_invariant() {
     if !z3_available() {
         return;

@@ -268,6 +268,8 @@ pub const DISAGREEMENT: &str = "solver disagreement";
 /// and `allow_runtime_checks` say ([`Status::is_unencoded_assumption`]).
 pub const UNENCODED_ASSUMPTION: &str = "not disproved";
 
+pub(crate) const CAST_RANGE: &str = "cast range: ";
+
 impl Status {
     /// Did the solvers disagree on this obligation (#90)?
     pub fn is_disagreement(&self) -> bool {
