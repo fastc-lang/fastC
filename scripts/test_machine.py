@@ -7,6 +7,25 @@ SOURCE = Path(__file__).with_name("fetch.machine").read_text(encoding="utf-8")
 
 
 class MachineTests(unittest.TestCase):
+    def test_at_most_once(self):
+        m = Machine(SOURCE)
+        for event, steps in [("Close", 1000000), ("Done", 3), ("Start", 0)]:
+            self.assertEqual(m.check_at_most_once(event, steps)["status"],
+                             "no_witness_within_bound")
+        result = m.check_at_most_once("Done", 4)
+        self.assertEqual(result["status"], "counterexample")
+        self.assertEqual(result["events"], ["Start", "Done", "Start", "Done"])
+        self.assertEqual(result["trace"], m.replay(result["events"]))
+        for event, steps in [("Missing", 1), ("Done", -1), ("Start", True)]:
+            with self.assertRaises(ValueError):
+                m.check_at_most_once(event, steps)
+
+    def test_accepted_self_loop_counts(self):
+        m = Machine(SOURCE.replace("reject Pending + Start;", "on Pending + Start => Pending;"))
+        self.assertEqual(m.check_at_most_once("Start", 2)["events"], ["Start", "Start"])
+        self.assertEqual(Machine(SOURCE).check_at_most_once("Start", 2)["status"],
+                         "no_witness_within_bound")
+
     def test_virtual_deadlines(self):
         m = Machine(SOURCE)
         d = VirtualDriver(m, 3)
