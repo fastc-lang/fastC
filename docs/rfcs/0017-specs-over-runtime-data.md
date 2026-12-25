@@ -156,7 +156,10 @@ fn main() -> i32 {
     let line: Str = str::from_cstr(cstr("banana"));
     let a = count_a(str::as_bytes(addrm(line)));
     str::dispose(addrm(line));
-    return cast(i32, a) - 3;
+    if (a == cast(usize, 3)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
