@@ -14,11 +14,25 @@ use vec::new;
 use vec::push;
 use vec::map;
 use vec::get;
-use vec::len;
 use vec::release;
 
+@requires((x >= -1073741824) && (x <= 1073741823))
 fn dbl_i32(x: i32) -> i32 {
     return (x + x);
+}
+
+fn check_map(values: ref(Vec[i32])) -> i32 {
+    if (deref(values).len != cast(usize, 4)) {
+        return 1;
+    }
+    let a: i32 = get(values, cast(usize, 0));
+    let b: i32 = get(values, cast(usize, 1));
+    let c: i32 = get(values, cast(usize, 2));
+    let d: i32 = get(values, cast(usize, 3));
+    if ((a != 2) || (b != 4) || (c != 6) || (d != 8)) {
+        return 1;
+    }
+    return ((((a + b) + c) + d) + 4);
 }
 
 fn main() -> i32 {
@@ -31,15 +45,11 @@ fn main() -> i32 {
     // map(addr(src), dbl_i32) -> Vec[i32] containing [2, 4, 6, 8].
     let dbl_i32d: Vec[i32] = map(addr(src), dbl_i32);
 
-    let n: i32 = cast(i32, len(addr(dbl_i32d)));   // 4
-    let a: i32 = get(addr(dbl_i32d), cast(usize, 0));   // 2
-    let b: i32 = get(addr(dbl_i32d), cast(usize, 1));   // 4
-    let c: i32 = get(addr(dbl_i32d), cast(usize, 2));   // 6
-    let d: i32 = get(addr(dbl_i32d), cast(usize, 3));   // 8
+    let score: i32 = check_map(addr(dbl_i32d));
 
     release(addrm(src));
     release(addrm(dbl_i32d));
 
     // 2 + 4 + 6 + 8 + 4 = 24
-    return ((((a + b) + c) + d) + n);
+    return score;
 }
