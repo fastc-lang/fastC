@@ -293,19 +293,23 @@ generated C converts each narrow result straight back to its type, so
 an intermediate result never exceeds its type, in a comparison or a
 contract clause any more than in a stored value. Since 1.3, #149.)
 
-- Unsigned overflow wraps modulo 2^N, for `+ - *`, unary `-`, `~` and
-  `<<`: for `u8` `a = 200`, `b = 100`, `a + b` is 44 and `(a + b) < a` is
-  true.
-- Signed overflow in safe code traps: `+ - *`, unary `-`, and `/` and `%`
-  of the minimum value by -1 (`cast(i8, -128) / cast(i8, -1)`).
+- Integer overflow traps, signed and, since 1.6 (RFC 0033), unsigned: `+ -
+  *` whose exact result doesn't fit the type (an unsigned one also below
+  0: for `u8` `a = 200`, `b = 100`, `a + b` traps, and so does `b - a`),
+  unary `-` (signed at the minimum, unsigned for anything but 0), and `/`
+  and `%` of the signed minimum by -1 (`cast(i8, -128) / cast(i8, -1)`).
+- Wrapping is explicit: `math::add_wrap_u8(a, b)` is 44 (and `sub_wrap`
+  / `mul_wrap` for every integer type), and in a function marked
+  `@overflow(wrap)` unsigned `+ - *` and `-x` wrap modulo 2^N. `~` and
+  unsigned `<<` (the bits shifted out are dropped) never trap.
 - Division and remainder by zero trap.
 - Shift counts outside `[0, width)` trap, and so does a signed `<<` whose
   value (`x * 2^n`) doesn't fit the type. `>>` of a negative value is
   arithmetic (it shifts in the sign bit). The count has the value's type,
   and the width of `usize` is the target's (32 bits on wasm32).
 - Bitwise `& | ^` never overflow.
-- Inside `unsafe` blocks overflow, division and shift checks are left
-  out; unsigned narrow results still wrap at their width.
+- The same checks run inside `unsafe` blocks (#336), where no proof
+  removes them; a wrapping narrow result wraps at its width.
 
 ### Floating point
 

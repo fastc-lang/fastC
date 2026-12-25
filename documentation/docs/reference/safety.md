@@ -15,7 +15,7 @@ For safety-critical style rules, see [Power of 10](power-of-10.md).
 |------------|-----------------|
 | Null pointer dereference | `ref(T)` / `mref(T)` come from `addr` / `addrm` of a value; "maybe absent" is `opt(T)`; raw pointers need `unsafe` to dereference |
 | Buffer overflow | `at()` on slices and arrays is bounds-checked; a failed check traps |
-| Signed integer overflow, division by zero | Checked; a failed check traps |
+| Integer overflow (signed, and unsigned since 1.6), division by zero | Checked; a failed check traps. Wrapping is explicit: `math::add_wrap_u32`, `@overflow(wrap)` |
 | Uninitialized locals | Every `let` needs an initialiser |
 | Type confusion | Static typing; numeric conversions are explicit with `cast` |
 | Dangling references to locals | Rejected at compile time since 1.5: a reference to a local can't outlive it (see [How long references live](#how-long-references-live)) |
@@ -518,7 +518,7 @@ matches them) is not checked by fastC. See
   (or `HashMap`, `Str`) can outlive a release of the original, and there
   is no thread-safety analysis. References to locals can't escape since
   1.5.
-- **Unsigned arithmetic wraps** rather than trapping.
+- **`@overflow(wrap)` functions and `math::*_wrap_*`** wrap unsigned arithmetic modulo 2^N on purpose (since 1.6, RFC 0033); everywhere else unsigned overflow traps.
 
 ## Best Practices
 
@@ -534,8 +534,9 @@ matches them) is not checked by fastC. See
 `fc_trap()` is called when a runtime check fails:
 
 - an out-of-bounds `at()`
-- signed integer overflow, division or remainder by zero, `MIN / -1`, and
-  out-of-range shift counts
+- integer overflow (signed, and since 1.6 unsigned, outside
+  `@overflow(wrap)` functions), division or remainder by zero, `MIN / -1`,
+  and out-of-range shift counts
 - a contract (`@requires`, `@ensures`), `@assert`, `@invariant` or
   refinement check that was not proven
 
@@ -573,7 +574,7 @@ owner, that every `use` names a module listed in `@depends`, and that
 | `NULL` dereference | `ref` / `opt(T)` in safe code; raw pointers only in `unsafe` |
 | Buffer overflow | `at()` with a bounds check |
 | Uninitialized variables | Mandatory initialisers |
-| Signed overflow UB | Traps (at V2/V3, a check proven unreachable is removed) |
+| Signed overflow UB, silent unsigned wraparound | Traps (at V2/V3, a check proven unreachable is removed); wrapping only where asked for (`@overflow(wrap)`, `math::*_wrap_*`) |
 | Dangling pointers to locals | Rejected at compile time (since 1.5) |
 | Use after free of heap memory | Rejected in safe code (since 1.5): one owner per buffer, releases consume |
 | Memory leaks | Not checked; explicit `release` / `dispose` / `defer` |

@@ -127,7 +127,10 @@ fn rs_total(s: ref(RangeSet)) -> u64 {
     let t: u64 = 0;
     @invariant(i <= n)
     for (let i: usize = 0; i < n; i += 1) {
-        t += at64(addr(deref(s).hi), i) - at64(addr(deref(s).lo), i);
+        // Every range has lo <= hi <= 2^32, and there are at most 16, so
+        // neither saturates; saturating says so without an invariant about
+        // the set's elements (RFC 0033: unsigned `+ -` are checked).
+        t = math::add_sat_u64(t, math::sub_sat_u64(at64(addr(deref(s).hi), i), at64(addr(deref(s).lo), i)));
     }
     return t;
 }

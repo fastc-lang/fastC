@@ -1,7 +1,7 @@
-attack = "Claim `x + 1 > x` for a `u32`, hoping the verifier reasons over unbounded integers (as the 1.0 tier did)."
+attack = "Claim `x + 1 > x` for a `u32` in an `@overflow(wrap)` function, hoping the verifier reasons over unbounded integers (as the 1.0 tier did)."
 category = "false-proof"
 stopped_by = "verifier"
-refs = ["#13"]
+refs = ["#13", "#403"]
 
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]

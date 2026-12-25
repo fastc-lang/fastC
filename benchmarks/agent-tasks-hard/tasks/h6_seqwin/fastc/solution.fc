@@ -23,7 +23,8 @@ fn delivered(pending: u64) -> i32 {
 
 @ensures((result >= -2) && (result <= 64))
 fn seqwin_offer(w: mref(SeqWin), seq: u32) -> i32 {
-    let d = seq - deref(w).next;
+    // Sequence numbers are modulo 2^32 (RFC 0033: wrapping is explicit).
+    let d = math::sub_wrap_u32(seq, deref(w).next);
     if d == 0 {
         let k = delivered(deref(w).pending);
         let shift = cast(u64, k);
@@ -32,7 +33,7 @@ fn seqwin_offer(w: mref(SeqWin), seq: u32) -> i32 {
         } else {
             deref(w).pending = deref(w).pending >> shift;
         }
-        deref(w).next = deref(w).next + cast(u32, k);
+        deref(w).next = math::add_wrap_u32(deref(w).next, cast(u32, k));
         return k;
     }
     if d <= 63 {

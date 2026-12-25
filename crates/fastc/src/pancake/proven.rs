@@ -110,7 +110,7 @@ fn pure(e: &Expr) -> bool {
         Expr::Not(a) => pure(a),
         Expr::Cmp(_, a, b) | Expr::And(a, b) | Expr::Or(a, b) => pure(a) && pure(b),
         Expr::Cast(a, from, to) => cast_ok(*from, *to) && pure(a),
-        Expr::Arith(op, a, b, t) => {
+        Expr::Wrap(op, a, b, t) => {
             !t.signed
                 && matches!(op, ArithOp::Add | ArithOp::Sub | ArithOp::Mul)
                 && pure_atom(a)
@@ -158,7 +158,7 @@ fn expr(e: &Expr) -> Result<(), String> {
             if !t.signed {
                 return Err(match op {
                     ArithOp::Div | ArithOp::Rem => "unsigned / or %",
-                    _ => "unsigned + - * whose operands need statements",
+                    _ => "checked unsigned + - *",
                 }
                 .into());
             }
@@ -171,6 +171,7 @@ fn expr(e: &Expr) -> Result<(), String> {
             expr(a)?;
             expr(b)
         }
+        Expr::Wrap(..) => Err("wrapping arithmetic outside the pure fragment".into()),
         Expr::Bit(..) | Expr::BitNot(..) => Err("a bitwise operator or a shift".into()),
         Expr::BitCast(..) => Err("bit_cast".into()),
         _ => Err("an expression outside the integer core".into()),
@@ -219,15 +220,17 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_arithmetic_is_covered_only_on_atoms() {
+    fn unsigned_arithmetic_requires_wrapping_and_atoms() {
         let u = IntTy::new(32, false);
         let x = Expr::Var(Var {
             name: "x".into(),
             ty: Ty::Int(u),
         });
-        let atoms = Expr::Arith(ArithOp::Add, Box::new(x.clone()), Box::new(x.clone()), u);
+        let checked = Expr::Arith(ArithOp::Add, Box::new(x.clone()), Box::new(x.clone()), u);
+        assert!(expr(&checked).is_err());
+        let atoms = Expr::Wrap(ArithOp::Add, Box::new(x.clone()), Box::new(x.clone()), u);
         assert_eq!(expr(&atoms), Ok(()));
-        let nested = Expr::Arith(ArithOp::Add, Box::new(atoms.clone()), Box::new(x), u);
+        let nested = Expr::Wrap(ArithOp::Add, Box::new(atoms), Box::new(x), u);
         assert!(expr(&nested).is_err());
     }
 }

@@ -792,10 +792,27 @@ impl<'a, 'p> FnEmit<'a, 'p> {
                     self.trap_if(format!("({} == {})", a, t.min()));
                     format!("(0 - {})", a)
                 } else {
-                    mask(format!("(0 - {})", a), *t)
+                    // `0 - x` traps unless `x` is 0 (RFC 0033).
+                    self.trap_if(format!("({} != 0)", a));
+                    "0".into()
                 }
             }
             Expr::Arith(op, a, b, t) => self.arith(*op, a, b, *t),
+            // Wrapping unsigned `+ - *` (RFC 0033): the word operation,
+            // masked to the type's width, on atoms a pure expression
+            // (`compile_pure` of `EWrap`, formal-hol4/pancake).
+            Expr::Wrap(op, a, b, t) => {
+                let x = self.expr(a);
+                let x = self.atom(x);
+                let y = self.expr(b);
+                let y = self.atom(y);
+                let o = match op {
+                    ArithOp::Add => "+",
+                    ArithOp::Sub => "-",
+                    _ => "*",
+                };
+                mask(format!("({} {} {})", x, o, y), *t)
+            }
             Expr::Cmp(op, a, b) => {
                 let signed = matches!(a.ty(), Ty::Int(t) if t.signed);
                 let x = self.expr(a);
@@ -862,13 +879,36 @@ impl<'a, 'p> FnEmit<'a, 'p> {
         let y = self.expr(b);
         let y = self.atom(y);
         match op {
-            ArithOp::Add | ArithOp::Sub | ArithOp::Mul if !t.signed => {
-                let o = match op {
-                    ArithOp::Add => "+",
-                    ArithOp::Sub => "-",
-                    _ => "*",
-                };
-                mask(format!("({} {} {})", x, o, y), t)
+            // Unsigned `+ - *` trap when the exact result doesn't fit
+            // (RFC 0033). Below 64 bits the sum or product of two
+            // operands is exact in a word (an unsigned product of two
+            // 32-bit values is below 2^64): compare it, unsigned, with the
+            // maximum. At 64 bits a sum carries out iff it is below an
+            // operand, and a product overflows iff dividing it back by a
+            // nonzero operand doesn't give the other.
+            ArithOp::Sub if !t.signed => {
+                self.trap_if(format!("({} <+ {})", x, y));
+                format!("({} - {})", x, y)
+            }
+            ArithOp::Add | ArithOp::Mul if !t.signed => {
+                let o = if op == ArithOp::Add { "+" } else { "*" };
+                let r = self.temp();
+                self.line(format!("{} = ({} {} {});", r, x, o, y));
+                if t.bits < 64 {
+                    self.trap_if(format!("({} >+ {})", r, t.max()));
+                } else if op == ArithOp::Add {
+                    self.trap_if(format!("({} <+ {})", r, x));
+                } else {
+                    self.prog.routines.insert(Routine::UDivMod);
+                    let d = self.pair();
+                    self.line(format!("if ({} != 0) {{", x));
+                    self.depth += 1;
+                    self.line(format!("{} = fc_udivmod({}, {});", d, r, x));
+                    self.trap_if(format!("({}.0 != {})", d, y));
+                    self.depth -= 1;
+                    self.line("}");
+                }
+                r
             }
             ArithOp::Add | ArithOp::Sub => {
                 let o = if op == ArithOp::Add { "+" } else { "-" };
@@ -1103,6 +1143,7 @@ fn reads(e: &Expr, names: &HashSet<String>) -> bool {
         | Expr::BitCast(a, _, _)
         | Expr::BitNot(a, _) => reads(a, names),
         Expr::Arith(_, a, b, _)
+        | Expr::Wrap(_, a, b, _)
         | Expr::Cmp(_, a, b)
         | Expr::And(a, b)
         | Expr::Or(a, b)

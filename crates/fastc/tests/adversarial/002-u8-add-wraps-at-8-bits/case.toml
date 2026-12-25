@@ -1,7 +1,7 @@
-attack = "Claim a `u8` sum is at least its operand, as if C's promotion to `int` kept the carry."
+attack = "Claim a wrapping (`@overflow(wrap)`) `u8` sum is at least its operand, as if C's promotion to `int` kept the carry."
 category = "false-proof"
 stopped_by = "verifier"
-refs = ["#149"]
+refs = ["#149", "#403"]
 
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]

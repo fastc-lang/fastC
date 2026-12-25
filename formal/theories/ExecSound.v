@@ -69,6 +69,8 @@ Proof.
     destruct (neg W z t); simpl; reflexivity.
   - sub_sound IHe1; simpl; auto; sub_sound IHe2; simpl; auto.
     destruct (arith W op z z0 t); reflexivity.
+  - sub_sound IHe1; simpl; auto; sub_sound IHe2; simpl; auto.
+    destruct (wrapping W op z z0 t); reflexivity.
   - (* ECmp: both sides first *)
     destruct (xeval W E e1) as [[va|]| |] eqn:H1; simpl in IHe1; simpl; auto;
     destruct (xeval W E e2) as [[vb|]| |] eqn:H2; simpl in IHe2; simpl; auto;
