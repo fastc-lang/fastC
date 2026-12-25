@@ -75,7 +75,7 @@ switch (value) {
 FastC code is **safe by default**:
 
 - Array and slice access with `at()` is bounds-checked
-- Signed integer arithmetic is overflow-checked; unsigned arithmetic wraps, as in C
+- Integer arithmetic is overflow-checked, signed and (since 1.6) unsigned; wrapping is explicit (`math::add_wrap_u32`, `@overflow(wrap)`)
 - Division by zero traps
 - There is no `null`: an absent value is `opt(T)` and must be unwrapped explicitly
 - File, directory, process and network access through the prelude needs a capability parameter; stdin and printing don't (see [Capabilities](capabilities.md))

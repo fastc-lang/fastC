@@ -1,3 +1,4 @@
+@overflow(wrap)
 @verify(V3)
 @requires(y > 0)
 @ensures(result >= x)

@@ -388,7 +388,8 @@ fn main() -> i32 {
         }
         k = k + 1;
     }
-    let big: res(Vec[u8], AllocError) = vec::try_with_capacity(cast(u8, 0), cast(usize, 0) - cast(usize, 1));
+    // SIZE_MAX: `0 - 1` traps since 1.6 (RFC 0033), so wrap explicitly.
+    let big: res(Vec[u8], AllocError) = vec::try_with_capacity(cast(u8, 0), math::sub_wrap_usize(cast(usize, 0), cast(usize, 1)));
     if let ok(b) = big {
         vec::release(addrm(b));
         return 2;

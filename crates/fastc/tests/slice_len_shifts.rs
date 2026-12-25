@@ -250,24 +250,62 @@ fn slice_length_counterexamples_name_the_length() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    let src = r#"
+    let report_of = |src: &str| {
+        let (_, _, report) = fastc::compile_with_policy(
+            src,
+            "t.fc",
+            P10Config::relaxed(),
+            &DischargeConfig {
+                enable: true,
+                ..DischargeConfig::default()
+            },
+            &VerifyPolicy::at(VerifyLevel::V2),
+        )
+        .unwrap();
+        report
+    };
+    // `s.len - 1` below zero traps (RFC 0033): the @ensures holds on every
+    // run that returns, and the overflow check's counterexample names the
+    // length.
+    let report = report_of(
+        r#"
 @ensures(result < s.len)
 fn last_index(s: slice(u8)) -> usize {
     return s.len - cast(usize, 1);
 }
 fn main() -> i32 { return 0; }
-"#;
-    let (_, _, report) = fastc::compile_with_policy(
-        src,
-        "t.fc",
-        P10Config::relaxed(),
-        &DischargeConfig {
-            enable: true,
-            ..DischargeConfig::default()
-        },
-        &VerifyPolicy::at(VerifyLevel::V2),
-    )
-    .unwrap();
+"#,
+    );
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(
+        matches!(ens.status, Status::Proven { .. }),
+        "{:?}",
+        ens.status
+    );
+    let check = report
+        .checks
+        .iter()
+        .find(|o| o.kind == ObligationKind::Overflow)
+        .expect("the overflow check of `s.len - 1`");
+    let Status::Runtime { reason } = &check.status else {
+        panic!("{:?}", check.status);
+    };
+    assert!(reason.contains("s.len=0"), "{}", reason);
+    // Wrapping, the @ensures is about the wrapped value, and false there.
+    let report = report_of(
+        r#"
+@overflow(wrap)
+@ensures(result < s.len)
+fn last_index(s: slice(u8)) -> usize {
+    return s.len - cast(usize, 1);
+}
+fn main() -> i32 { return 0; }
+"#,
+    );
     let ob = report
         .obligations
         .iter()
@@ -452,15 +490,15 @@ fn constants_that_would_trap_are_rejected() {
 fn constants_are_evaluated_with_the_body_s_rules() {
     let src = r#"
 const BIG: u64 = 1 << 40;
-const WRAP: u32 = cast(u32, 65536) * cast(u32, 65536);
+const WRAP: u32 = cast(u32, 65536) * cast(u32, 65535);
 const MIN: i32 = -1 << 31;
 const NOT: u8 = ~1;
 const MASK: u16 = (cast(u16, 1) << cast(u16, 12)) - cast(u16, 1);
 const SAR: i64 = cast(i64, -16) >> cast(i64, 2);
-const BOTH: bool = (BIG > 0) && (WRAP == 0);
+const BOTH: bool = (BIG > 0) && (WRAP == 4294901760);
 fn main() -> i32 {
     if (BIG != cast(u64, 1099511627776)) { return 1; }
-    if (WRAP != cast(u32, 0)) { return 2; }
+    if (WRAP != cast(u32, 4294901760)) { return 2; }
     if (MIN != -2147483648) { return 3; }
     if (NOT != cast(u8, 254)) { return 4; }
     if (MASK != cast(u16, 4095)) { return 5; }

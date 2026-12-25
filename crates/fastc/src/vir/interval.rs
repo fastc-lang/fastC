@@ -273,20 +273,25 @@ impl An<'_> {
                     })
                 } else if a == (Iv { lo: 0, hi: 0 }) {
                     Val::Int(a)
-                } else if a.lo > 0 {
-                    let m = 1i128 << t.bits;
-                    Val::Int(Iv {
-                        lo: m - a.hi,
-                        hi: m - a.lo,
-                    })
+                } else if mode == Mode::Goal {
+                    // Unsigned `-x` traps unless `x` is 0 (RFC 0033).
+                    return Err(Stop::Unprovable);
+                } else if a.contains(0) {
+                    // It ran, so `x` was 0.
+                    Val::Int(Iv { lo: 0, hi: 0 })
                 } else {
-                    Val::Int(full(*t, self.w32))
+                    return Err(Stop::Unreachable);
                 }
             }
             Expr::Arith(op, a, b, t) => {
                 let a = int(self.eval(a, env, mode)?)?;
                 let b = int(self.eval(b, env, mode)?)?;
                 Val::Int(self.arith(*op, a, b, *t, mode)?)
+            }
+            Expr::Wrap(op, a, b, t) => {
+                let a = int(self.eval(a, env, mode)?)?;
+                let b = int(self.eval(b, env, mode)?)?;
+                Val::Int(self.wrapping(*op, a, b, *t)?)
             }
             Expr::Cmp(op, x, y) => {
                 let (a, b) = (self.eval(x, env, mode)?, self.eval(y, env, mode)?);
@@ -592,6 +597,28 @@ impl An<'_> {
         }
     }
 
+    /// Wrapping unsigned `a op b` (RFC 0033): the exact range when it
+    /// fits, else every value of the type.
+    fn wrapping(&self, op: ArithOp, a: Iv, b: Iv, t: IntTy) -> Result<Iv, Stop> {
+        let range = full(t, self.w32);
+        let exact = match op {
+            ArithOp::Add => a.lo.checked_add(b.lo).zip(a.hi.checked_add(b.hi)),
+            ArithOp::Sub => a.lo.checked_sub(b.hi).zip(a.hi.checked_sub(b.lo)),
+            ArithOp::Mul if a.lo >= 0 && b.lo >= 0 => {
+                a.lo.checked_mul(b.lo).zip(a.hi.checked_mul(b.hi))
+            }
+            _ => return Err(Stop::Unprovable),
+        }
+        .map(|(lo, hi)| Iv { lo, hi });
+        Ok(match exact {
+            Some(x) if x.within(range) => x,
+            Some(x) if crate::fault::active("iv-unsigned-clamped") => {
+                x.meet(range).unwrap_or(range)
+            }
+            _ => range,
+        })
+    }
+
     fn arith(&self, op: ArithOp, a: Iv, b: Iv, t: IntTy, mode: Mode) -> Result<Iv, Stop> {
         let range = full(t, self.w32);
         let corners = |f: fn(i128, i128) -> Option<i128>, xs: [i128; 2], ys: [i128; 2]| {
@@ -678,19 +705,17 @@ impl An<'_> {
                 out
             }
         };
-        let traps = t.signed || matches!(op, ArithOp::Div | ArithOp::Rem);
+        // Every operation here traps when its result doesn't fit: unsigned
+        // `+ - *` too, since 1.6 (RFC 0033).
         match exact {
             Some(x) if x.within(range) => Ok(x),
-            // Unsigned + - * wrap.
-            Some(x)
-                if !t.signed
-                    && !matches!(op, ArithOp::Div | ArithOp::Rem)
-                    && crate::fault::active("iv-unsigned-clamped") =>
+            _ if !t.signed
+                && !matches!(op, ArithOp::Div | ArithOp::Rem)
+                && crate::fault::active("iv-unsigned-overflow-wraps") =>
             {
-                Ok(x.meet(range).unwrap_or(range))
+                Ok(range)
             }
-            _ if !t.signed && !matches!(op, ArithOp::Div | ArithOp::Rem) => Ok(range),
-            _ if traps && mode == Mode::Goal => Err(Stop::Unprovable),
+            _ if mode == Mode::Goal => Err(Stop::Unprovable),
             // Code that ran didn't trap: its result fits.
             Some(x) => x.meet(range).ok_or(Stop::Unreachable),
             None => Ok(range),
@@ -767,7 +792,11 @@ impl An<'_> {
             }
             CheckGoal::Op(Expr::Neg(a, t)) => {
                 let a = int(self.eval(a, env, Mode::Exec)?)?;
-                Ok(!(t.signed && a.contains(t.min())))
+                Ok(if t.signed {
+                    !a.contains(t.min())
+                } else {
+                    a == (Iv { lo: 0, hi: 0 })
+                })
             }
             CheckGoal::Op(Expr::Bit(op, a, b, t)) => {
                 let a = int(self.eval(a, env, Mode::Exec)?)?;
@@ -996,6 +1025,21 @@ impl An<'_> {
         let Some(h) = self.exec(&facts, head.clone())? else {
             return Ok((None, None));
         };
+        // The checks of the condition's operations hold at this head (#403);
+        // the head is a post-fixpoint when `checking` is on.
+        for s in &l.cond_checks {
+            if let Stmt::Check { site, goal: check } = s
+                && self.checking
+                && let Goal::Check(target) = &self.goal
+                && *target == site
+                && !matches!(
+                    self.check_holds(check, &h),
+                    Ok(true) | Err(Stop::Unreachable)
+                )
+            {
+                return Err(());
+            }
+        }
         if self.ran(&l.cond, &h)?.is_none() {
             return Ok((None, None));
         }
@@ -1244,7 +1288,7 @@ impl Mentions {
                 self.int(*t);
                 self.expr(a);
             }
-            Expr::Arith(_, a, b, t) => {
+            Expr::Arith(_, a, b, t) | Expr::Wrap(_, a, b, t) => {
                 self.int(*t);
                 self.expr(a);
                 self.expr(b);
@@ -1654,12 +1698,34 @@ mod tests {
     }
 
     #[test]
-    fn unsigned_overflow_wraps_to_the_full_range() {
+    fn unsigned_overflow_traps_and_only_wrapping_ops_wrap() {
+        // RFC 0033: a checked unsigned `+` must fit as a goal, and code
+        // that ran fits; a wrapping one covers the full range.
         let u = IntTy::new(32, false);
         let a = Iv { lo: 1, hi: u.max() };
         assert_eq!(
             an().arith(ArithOp::Add, a, a, u, Mode::Goal),
-            Ok(full(u, false))
+            Err(Stop::Unprovable)
+        );
+        assert_eq!(
+            an().arith(ArithOp::Add, a, a, u, Mode::Exec),
+            Ok(Iv { lo: 2, hi: u.max() })
+        );
+        assert_eq!(
+            an().arith(
+                ArithOp::Sub,
+                Iv { lo: 0, hi: 3 },
+                Iv { lo: 1, hi: 1 },
+                u,
+                Mode::Goal
+            ),
+            Err(Stop::Unprovable)
+        );
+        assert_eq!(an().wrapping(ArithOp::Add, a, a, u), Ok(full(u, false)));
+        let small = Iv { lo: 1, hi: 5 };
+        assert_eq!(
+            an().wrapping(ArithOp::Mul, small, small, u),
+            Ok(Iv { lo: 1, hi: 25 })
         );
     }
 
@@ -1805,7 +1871,7 @@ mod tests {
     }
 
     #[test]
-    fn usize_wraps_at_the_width_of_each_world() {
+    fn usize_is_checked_and_wraps_at_the_width_of_each_world() {
         let s = IntTy::USIZE;
         let mut a = an();
         let small = Iv { lo: 0, hi: 10 };
@@ -1813,22 +1879,27 @@ mod tests {
             lo: 0,
             hi: IntTy::SIZE_MAX_ALL,
         };
-        // Fits 64 bits but not 32: exact in one world, wraps in the other.
-        assert_eq!(
-            a.arith(ArithOp::Add, big, small, s, Mode::Exec),
-            Ok(Iv {
-                lo: 0,
-                hi: IntTy::SIZE_MAX_ALL + 10
-            })
-        );
+        let sum = Iv {
+            lo: 0,
+            hi: IntTy::SIZE_MAX_ALL + 10,
+        };
+        // Fits 64 bits but not 32: exact in one world; in the other it
+        // traps (RFC 0033), so code that ran fits, and a goal fails.
+        assert_eq!(a.arith(ArithOp::Add, big, small, s, Mode::Exec), Ok(sum));
+        assert_eq!(a.arith(ArithOp::Add, big, small, s, Mode::Goal), Ok(sum));
         a.w32 = true;
         assert_eq!(a.arith(ArithOp::Add, big, small, s, Mode::Exec), Ok(big));
-        // Below zero wraps in both.
-        a.w32 = false;
         assert_eq!(
-            a.arith(ArithOp::Sub, small, big, s, Mode::Exec),
-            Ok(full(s, false))
+            a.arith(ArithOp::Add, big, small, s, Mode::Goal),
+            Err(Stop::Unprovable)
         );
+        // A wrapping `+` covers the 32-bit range there.
+        assert_eq!(a.wrapping(ArithOp::Add, big, small, s), Ok(big));
+        // Below zero: in both worlds, a checked `-` that ran was not, and
+        // a wrapping one covers the full range.
+        a.w32 = false;
+        assert_eq!(a.arith(ArithOp::Sub, small, big, s, Mode::Exec), Ok(small));
+        assert_eq!(a.wrapping(ArithOp::Sub, small, big, s), Ok(full(s, false)));
     }
 
     #[test]

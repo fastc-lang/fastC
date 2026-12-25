@@ -96,6 +96,13 @@ pub struct Lower {
     /// Lowering a named predicate (RFC 0023), whose expression has an
     /// `@assert`-kind obligation that it never traps: once proven, the
     /// expression is lowered without its safety checks.
+    /// The function being lowered is `@overflow(wrap)` (RFC 0033): its
+    /// unsigned `+ - *` and `-x` wrap instead of trapping.
+    current_wraps: bool,
+    /// The steps of the function's counted loops (the termination rule,
+    /// RFC 0018), which can't overflow: an unsigned one needs no check
+    /// (RFC 0033).
+    counted_steps: std::collections::HashSet<ast::Span>,
     current_pred: bool,
     /// Does the function being lowered check contracts, `@assert` and
     /// `@invariant` at all? False at V0.
@@ -241,6 +248,8 @@ impl Lower {
             current_elides_proven: true,
             keep_checks: false,
             current_proven_by_build: false,
+            current_wraps: false,
+            counted_steps: Default::default(),
             current_pred: false,
             current_checks_contracts: true,
             source_text: None,
@@ -2017,6 +2026,11 @@ impl Lower {
         self.current_proven_by_build =
             crate::prelude::is_proven_by_build(fn_decl) && !self.keep_checks;
         let prev_pred = std::mem::replace(&mut self.current_pred, fn_decl.is_pred());
+        let prev_wraps = std::mem::replace(&mut self.current_wraps, fn_decl.wraps_unsigned());
+        let prev_steps = std::mem::replace(
+            &mut self.counted_steps,
+            crate::discharge::termination::counted_step_spans(fn_decl),
+        );
         let mut level = fn_decl
             .verify
             .map_or(self.verify_level, |v| v.max(self.verify_level));
@@ -2184,6 +2198,8 @@ impl Lower {
         self.current_elides_proven = prev_elides;
         self.current_proven_by_build = prev_proven_by_build;
         self.current_pred = prev_pred;
+        self.current_wraps = prev_wraps;
+        self.counted_steps = prev_steps;
         self.current_checks_contracts = prev_checks;
         self.keep_ghosts = prev_ghosts;
         // A self tail call (`become`, RFC 0024) jumps back here, before
@@ -3271,8 +3287,10 @@ impl Lower {
                         narrow_cast(quotient, &div_ty)
                     }
                     ast::BinOp::Add | ast::BinOp::Sub | ast::BinOp::Mul => {
-                        // Signed integer arithmetic traps on overflow, in
-                        // safe code and in `unsafe` blocks (#336).
+                        // Integer arithmetic traps on overflow, in safe
+                        // code and in `unsafe` blocks (#336): signed, and
+                        // since 1.6 unsigned (RFC 0033) outside an
+                        // `@overflow(wrap)` function.
                         let expr_ty = self.infer_expr_type(lhs);
                         let (c_lhs, c_rhs) = self.lower_operand_pair(lhs, rhs, pre_stmts);
 
@@ -3291,7 +3309,12 @@ impl Lower {
                                 rhs: Box::new(c_rhs),
                             };
                             narrow_cast(plain, &expr_ty)
-                        } else if Self::is_signed_integer(&expr_ty) {
+                        } else if Self::is_signed_integer(&expr_ty)
+                            || (Self::is_unsigned_integer(&expr_ty)
+                                && !self.current_wraps
+                                && !self.counted_steps.contains(span)
+                                && !crate::fault::active("lower-unsigned-unchecked"))
+                        {
                             let tmp = self.fresh_temp();
                             let (decl, check) = match op {
                                 ast::BinOp::Add => {
@@ -3309,10 +3332,10 @@ impl Lower {
                             pre_stmts.push(check);
                             CExpr::Ident(tmp)
                         } else {
-                            // Unsigned: wraps, `u8` / `u16` at their width
-                            // (#148, #149). Signed arithmetic is checked in
-                            // `unsafe` blocks too: its overflow is undefined
-                            // in C (#336).
+                            // Unsigned in an `@overflow(wrap)` function (RFC
+                            // 0033): wraps, `u8` / `u16` at their width
+                            // (#148, #149). The step of a counted loop: it
+                            // can't overflow. Floats: IEEE 754.
                             narrow_arith(self.lower_binop(*op), c_lhs, c_rhs, &expr_ty)
                         }
                     }
@@ -3333,11 +3356,16 @@ impl Lower {
                 let operand_ty = self.infer_expr_type(operand);
                 let c_operand = self.lower_expr(operand, pre_stmts);
                 // Signed negation overflows for MIN (`-INT32_MIN` is UB in
-                // C), so it traps like signed + - *. Negated literals are
-                // constants and need no check, nor does a negation
-                // discharge proved never sees MIN (#63).
+                // C), so it traps like signed + - *; unsigned negation
+                // (`0 - x`) traps unless `x` is 0, since 1.6 (RFC 0033),
+                // outside an `@overflow(wrap)` function. Negated literals
+                // are constants and need no check, nor does a negation
+                // discharge proved can't overflow (#63).
                 if matches!(op, ast::UnaryOp::Neg)
-                    && Self::is_signed_integer(&operand_ty)
+                    && (Self::is_signed_integer(&operand_ty)
+                        || (Self::is_unsigned_integer(&operand_ty)
+                            && !self.current_wraps
+                            && !crate::fault::active("lower-unsigned-unchecked")))
                     && !matches!(**operand, ast::Expr::IntLit { .. })
                     && !self.safety_check_removed(
                         crate::discharge::ObligationKind::Overflow,
@@ -4534,6 +4562,15 @@ impl Lower {
         matches!(
             ty,
             CType::Int8 | CType::Int16 | CType::Int32 | CType::Int64 | CType::PtrDiffT
+        )
+    }
+
+    /// `u8` .. `u64` and `usize`, whose `+ - *` are checked since 1.6 (RFC
+    /// 0033).
+    fn is_unsigned_integer(ty: &CType) -> bool {
+        matches!(
+            ty,
+            CType::UInt8 | CType::UInt16 | CType::UInt32 | CType::UInt64 | CType::SizeT
         )
     }
 
