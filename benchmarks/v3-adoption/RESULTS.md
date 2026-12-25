@@ -12,6 +12,18 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
+## Integration through #470 (`69f22c50`, Windows x64, Z3 4.13.3)
+
+The 64-trial run passed the count baseline. Pooled adoption reached
+90.7%, but the examples needed one more pass to reach 90% independently.
+The older table rounded 111/124 to 90%.
+
+| corpus | programs | before | after `fix --v3` | changed | clauses added | intentional traps |
+|---|---:|---:|---:|---:|---:|---:|
+| examples | 124 | 102 | 111 (89.5%) | 11 | 18 | 5 |
+| documentation | 188 | 150 | 172 (91.5%) | 22 | 28 | 17 |
+| total | 312 | 252 | 283 (90.7%) | 33 | 46 | 22 |
+
 ## 2026-12-25, PR #439 with main incorporated (`54ee8333`, Windows x64, Z3 4.13.3)
 
 All 332 programs ran. Including the 22 intentional traps, **169/332**
@@ -225,9 +237,13 @@ body keeps blocking until a person decides.
 `.github/workflows/ci.yml` (job `skill`) runs
 
     python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc \
-        --check benchmarks/v3-adoption/baseline.json --tolerance 10
+        --check benchmarks/v3-adoption/baseline.json --tolerance 10 --min-percent 90
 
 and fails when fewer programs pass V3 after the fix than `baseline.json`
 records, minus the tolerance per corpus (the runner's apt Z3 is older
 than the 5.5.0 the baseline was made with, and Z3 releases prove a
 little more or less). Raise the baseline when the numbers go up.
+
+Independently, `--min-percent 90` requires at least 90% after fixes
+in each corpus, using integer counts without the solver tolerance.
+It requires `--check` and rejects partial runs selected with `--only`.

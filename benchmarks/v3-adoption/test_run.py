@@ -7,6 +7,24 @@ import run
 
 
 class Adoption(unittest.TestCase):
+    def test_percentage_does_not_round_or_pool_corpora(self):
+        stats = {"example": dict(programs=124, pass_after=111),
+                 "docs": dict(programs=188, pass_after=188)}
+        errors = list(run.adoption_errors(stats, stats, 10, 90))
+        self.assertEqual(errors, ["example: 111/124 pass after fix; 90% requires 112"])
+        stats["example"]["pass_after"] = 112
+        stats["docs"]["pass_after"] = 170
+        self.assertFalse(list(run.adoption_errors(stats, stats, 0, 90)))
+        stats["docs"]["pass_after"] = 169
+        self.assertEqual(len(list(run.adoption_errors(stats, stats, 10, 90))), 1)
+
+    def test_empty_corpus_and_count_regression(self):
+        stats = {"example": dict(programs=0, pass_after=0),
+                 "docs": dict(programs=100, pass_after=90)}
+        base = {"example": dict(pass_after=0), "docs": dict(pass_after=94)}
+        self.assertEqual(len(list(run.adoption_errors(stats, base, 3, 90))), 2)
+        self.assertFalse(list(run.adoption_errors(stats, base, 4, None)))
+
     def errors(self, before, **kwargs):
         row = dict(name="demo", before=before, after=before)
         row.update(kwargs)

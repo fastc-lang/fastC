@@ -592,7 +592,9 @@ jobs:
       - name: V3 adoption
         # The runner's apt Z3 is older than the 5.5.0 of the baseline, so a
         # wider tolerance.
-        run: python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 4 --check benchmarks/v3-adoption/baseline.json --tolerance 10
+        run: |
+          python3 -B benchmarks/v3-adoption/test_run.py
+          python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 4 --check benchmarks/v3-adoption/baseline.json --tolerance 10 --min-percent 90
 
       # Offline: the cross-language agent tasks (#98). Hidden tests match
       # gen_hidden.py, and each reference solution passes the grader in
