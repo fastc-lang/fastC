@@ -328,7 +328,19 @@ index, a field or a pointer, and calling only other transparent
 functions, with no recursion. For one that returns an `opt` / `res`, the
 variant and the payload are inlined separately (the payload is the value
 of `result`'s payload variable at the first `return`,
-`vir::lower::body_expr_of`), each bound to the same arguments. Only from
+`vir::lower::body_expr_of`), each bound to the same arguments.
+
+A *transparent procedure* (`spec_calls::procedure_shape`) returns nothing
+and, otherwise of the same shape, stores only through its `mref`
+parameters to an integer, a `bool` or a struct (`deref(x) = e`, `p.f =
+e`), to places it tracks (#271; a store to anything else leaves the body
+uninlined, `Lowerer::store`). Its value is, for each place it writes, the
+value the place holds when it returns (`Inline::writes`). At a call the
+caller computes each into a temporary from the places' values before
+the call, then gives them to the places its arguments point to (a
+local lent by `addrm`, a tracked struct local's field, its own place),
+instead of the unknown value a lent place otherwise gets; a place the
+procedure leaves alone, or one it doesn't track, still gets one. Only from
 the caller's own source file or the prelude (`vir::same_unit`), and only
 in proofs (`Ctx::exact_calls`): the reference evaluator and the Pancake
 backend keep every call a call.

@@ -2286,14 +2286,15 @@ fn inline_table(
             continue;
         };
         let guarded = level_of(lw.decl).checks_contracts();
-        if let Ok(def) = crate::vir::lower::inline_def_within(
+        let r = crate::vir::lower::inline_def_within(
             lw.decl,
             &name,
             lw.types,
             ctx,
             guarded,
             crate::vir::lower::MAX_TRANSPARENT_SIZE,
-        ) {
+        );
+        if let Ok(def) = r {
             ctx.transparent.insert(name, (def, lw.decl.span.start));
         }
     }

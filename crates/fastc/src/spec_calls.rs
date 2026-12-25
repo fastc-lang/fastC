@@ -319,7 +319,11 @@ const MAX_TRANSPARENT_STMTS: usize = 24;
 /// only reads its arguments (no
 /// parameter is or holds an `mref`, a raw pointer, an `own` or a function
 /// pointer), and whose body is short and has no loop, no `unsafe` block
-/// and no store through an index, a field or a pointer. Its calls are
+/// and no store through an index, a field or a pointer. Or (a
+/// *transparent procedure*, #285) it returns nothing and stores only
+/// through its `mref` parameters to scalars or structs (`deref(x) = e`,
+/// `p.f = e`): a call then gives the caller's places the values the body
+/// leaves there ([`procedure_shape`]). Its calls are
 /// checked by [`SpecFns::transparent`] (only to other transparent
 /// functions, no recursion); the verifier then inlines it as it inlines a
 /// specification function (`crate::vir::lower::inline_def`), which also
@@ -329,6 +333,7 @@ const MAX_TRANSPARENT_STMTS: usize = 24;
 /// (`crate::db::units`): a caller's proof may depend on it, so editing it
 /// re-checks the modules that may call it.
 pub fn transparent_shape(f: &FnDecl, enums: &HashMap<String, EnumDecl>) -> bool {
+    let procedure = procedure_shape(f);
     if !f.generics.is_empty()
         || !f.ensures.is_empty()
         || f.implements.is_some()
@@ -336,22 +341,80 @@ pub fn transparent_shape(f: &FnDecl, enums: &HashMap<String, EnumDecl>) -> bool 
         || f.is_test
         || f.is_stub()
         || f.name == "main"
-        || !transparent_return(&f.return_type)
-        || f.params.iter().any(|p| !value_only(&p.ty, enums, 0))
+        || !(procedure || transparent_return(&f.return_type))
+        || f.params
+            .iter()
+            .any(|p| !value_only(&p.ty, enums, 0) && !(procedure && out_param(&p.ty)))
     {
         return false;
     }
+    let outs: Vec<&str> = f
+        .params
+        .iter()
+        .filter(|p| procedure && out_param(&p.ty))
+        .map(|p| p.name.as_str())
+        .collect();
     let mut ok = true;
     let mut count = 0usize;
     crate::vir::lower::for_each_stmt_in_block(&f.body, &mut |s| {
         count += 1;
         match s {
             Stmt::While { .. } | Stmt::For { .. } | Stmt::Unsafe { .. } => ok = false,
-            Stmt::Assign { lhs, .. } if !matches!(lhs, Expr::Ident { .. }) => ok = false,
+            Stmt::Assign { lhs, .. }
+                if !matches!(lhs, Expr::Ident { .. })
+                    && !out_root(lhs).is_some_and(|r| outs.contains(&r)) =>
+            {
+                ok = false
+            }
             _ => {}
         }
     });
     ok && count <= MAX_TRANSPARENT_STMTS
+}
+
+/// Is `f` shaped as a transparent procedure (#285): it returns nothing
+/// and takes at least one `mref` of a scalar or a struct ([`out_param`])?
+pub fn procedure_shape(f: &FnDecl) -> bool {
+    matches!(f.return_type, TypeExpr::Void) && f.params.iter().any(|p| out_param(&p.ty))
+}
+
+/// `mref(T)` for an integer or `bool` `T`, or a named type (a struct whose
+/// scalar fields VIR tracks as places; anything else it can't state keeps
+/// the procedure from being inlined).
+fn out_param(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Mref(t) => match t.as_ref() {
+            TypeExpr::Primitive(p) => !p.is_float(),
+            TypeExpr::Named(_) => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The parameter a store `deref(x) = e`, `p.f = e` or `deref(p).f = e`
+/// writes through, if it has that shape.
+fn out_root(lhs: &Expr) -> Option<&str> {
+    fn strip(e: &Expr) -> &Expr {
+        match e {
+            Expr::Paren { inner, .. } => strip(inner),
+            other => other,
+        }
+    }
+    fn name(e: &Expr) -> Option<&str> {
+        match strip(e) {
+            Expr::Ident { name, .. } => Some(name.as_str()),
+            _ => None,
+        }
+    }
+    match strip(lhs) {
+        Expr::Deref { operand, .. } => name(operand),
+        Expr::Field { base, .. } => match strip(base) {
+            Expr::Deref { operand, .. } => name(operand),
+            b => name(b),
+        },
+        _ => None,
+    }
 }
 
 /// Is a value of type `ty` plain data that can't be used to write memory
@@ -561,14 +624,17 @@ impl<'a> SpecFns<'a> {
         if f.is_test {
             return Err("it is a test".to_string());
         }
-        if matches!(f.return_type, TypeExpr::Void) {
+        // A transparent procedure (#285) returns nothing and writes through
+        // its out-parameters; `transparent_shape` checked its stores.
+        let procedure = self.transparent && procedure_shape(f);
+        if matches!(f.return_type, TypeExpr::Void) && !procedure {
             return Err("it returns nothing".to_string());
         }
         // A transparent function may also take plain-data enums by value
         // (#285); a specification function only what `writable` allows.
         let reads_only = |t: &TypeExpr| {
             if self.transparent {
-                value_only(t, &self.enums, 0)
+                value_only(t, &self.enums, 0) || (procedure && out_param(t))
             } else {
                 !writable(t)
             }
@@ -599,8 +665,15 @@ impl<'a> SpecFns<'a> {
                 }
                 Stmt::Unsafe { .. } => why = Some("it has an `unsafe` block".to_string()),
                 // Only its own locals may change: no store through an
-                // index, a field or a pointer.
-                Stmt::Assign { lhs, .. } if !matches!(lhs, Expr::Ident { .. }) => {
+                // index, a field or a pointer (a transparent procedure's
+                // stores through its out-parameters aside, #285).
+                Stmt::Assign { lhs, .. }
+                    if !matches!(lhs, Expr::Ident { .. })
+                        && !(procedure
+                            && out_root(lhs).is_some_and(|r| {
+                                f.params.iter().any(|p| p.name == r && out_param(&p.ty))
+                            })) =>
+                {
                     why = Some(format!(
                         "it writes memory (`{} = ...`)",
                         crate::fmt::expr_to_source(lhs)

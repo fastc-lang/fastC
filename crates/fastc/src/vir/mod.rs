@@ -1072,6 +1072,13 @@ pub struct Inline {
     /// function is only ever inlined at a call (#285), never into an
     /// expression.
     pub tagged: bool,
+    /// For a transparent procedure (#285: it returns nothing and writes
+    /// through `mref` parameters), the value each place behind a
+    /// reference parameter (#271) holds when it returns, by the place's
+    /// parameter variable; `body` is then `true` and means nothing. Only
+    /// ever applied at a call, to the caller's places the arguments point
+    /// to.
+    pub writes: Vec<(Var, Expr)>,
 }
 
 /// May a function starting at `caller` use the body of a transparent

@@ -1340,9 +1340,11 @@ fn only_names(e: &Expr, names: &HashSet<&str>, result: bool) -> bool {
         | Expr::Paren { .. }
         | Expr::Cast { .. }
         | Expr::Field { .. }
-        // `is_some(o)`, `unwrap_or(o, 0)` (#285).
+        // `is_some(o)`, `unwrap_or(o, 0)`, and `deref(x)` of a reference
+        // parameter: a place a clause reads (#271, #285).
         | Expr::Is { .. }
-        | Expr::UnwrapOr { .. } => {}
+        | Expr::UnwrapOr { .. }
+        | Expr::Deref { .. } => {}
         _ => ok = false,
     });
     ok
@@ -1527,6 +1529,11 @@ impl Walk {
                 Stmt::Let { name, init, .. } => self.assign(name, init),
                 Stmt::Assign { lhs, rhs, .. } => match ident(lhs) {
                     Some(x) => self.assign(x, rhs),
+                    // A field of a reference parameter (`p.x`, `deref(p).x`,
+                    // #285): only that place is no longer its entry value.
+                    None if field_place(lhs).is_some() => {
+                        self.unknown.insert(field_place(lhs).expect("checked"));
+                    }
                     None => {
                         if let Some(base) = base_name(lhs) {
                             self.forget(&base);
@@ -1656,8 +1663,28 @@ fn reads_any(e: &Expr, names: &HashSet<String>) -> bool {
         if let Expr::Ident { name, .. } = x {
             hit |= names.contains(name);
         }
+        // A field place written before the site (`p.x`, #285).
+        if let Some(key) = field_place(x) {
+            hit |= names.contains(&key);
+        }
     });
     hit
+}
+
+/// `p.f` for the field place `p.f` / `deref(p).f` of a variable `p` (a
+/// key no identifier can be: it has a `.`).
+fn field_place(e: &Expr) -> Option<String> {
+    let Expr::Field { base, field, .. } = strip(e) else {
+        return None;
+    };
+    let root = match strip(base) {
+        Expr::Deref { operand, .. } => strip(operand),
+        b => b,
+    };
+    match root {
+        Expr::Ident { name, .. } => Some(format!("{}.{}", name, field)),
+        _ => None,
+    }
 }
 
 fn base_name(e: &Expr) -> Option<String> {
@@ -1752,13 +1779,12 @@ fn range_clause(x: &str, lo: i128, hi: i128, ty: (i128, i128)) -> Option<String>
     }
     match parts.len() {
         0 => None,
-        1 => Some(
-            parts
-                .remove(0)
-                .trim_start_matches('(')
-                .trim_end_matches(')')
-                .to_string(),
-        ),
+        // The one part without its own outer parentheses (only those: the
+        // subject may be parenthesized itself, `(deref(x)) <= 9`).
+        1 => {
+            let p = parts.remove(0);
+            Some(p[1..p.len() - 1].to_string())
+        }
         _ => Some(parts.join(" && ")),
     }
 }
@@ -1825,7 +1851,12 @@ fn no_overflow(op: BinOp, a: &Expr, b: &Expr, ty: &str) -> Option<String> {
 fn paren_src(e: &Expr) -> String {
     let s = crate::fmt::expr_to_source(e);
     match strip(e) {
-        Expr::Ident { .. } | Expr::IntLit { .. } | Expr::Call { .. } | Expr::Field { .. } => s,
+        Expr::Ident { .. }
+        | Expr::IntLit { .. }
+        | Expr::Call { .. }
+        | Expr::Field { .. }
+        | Expr::Deref { .. }
+        | Expr::UnwrapOr { .. } => s,
         _ if s.starts_with('(') && s.ends_with(')') => s,
         _ => format!("({})", s),
     }

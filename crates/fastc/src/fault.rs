@@ -276,6 +276,16 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "`unwrap_or(o, d)` is `o`'s payload whatever its variant",
     ),
     (
+        "lower-lent-struct-fields-kept",
+        "vir-lower",
+        "a struct local lent whole by `addrm` keeps its tracked fields across the call",
+    ),
+    (
+        "lower-procedure-writes-in-place",
+        "vir-lower",
+        "a transparent procedure's writes are given to the caller's places one after the other, so a later one reads an earlier one's value",
+    ),
+    (
         "lower-unknown-payload-kept",
         "vir-lower",
         "an `opt` / `res` assigned a value whose payload is unknown keeps its old payload",

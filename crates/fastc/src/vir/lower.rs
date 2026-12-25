@@ -1125,13 +1125,59 @@ pub fn inline_def_within(
     // An `opt` / `res` (#285): its variant, and its payload when VIR
     // models it.
     let tagged = is_tagged(&f.return_type);
+    // A procedure (#285): it returns nothing, and what it leaves in its
+    // places is its value.
+    let procedure = f.return_type == TypeExpr::Void && !f.params.is_empty();
     if f.return_type != TypeExpr::Primitive(ast::PrimitiveType::Bool)
         && !matches!(Ty::of(&f.return_type), Some(Ty::Int(_)))
         && !tagged
+        && !procedure
     {
         return Err("it returns a type VIR does not model".into());
     }
     let (func, body) = lower_function_with(f, name, types, Some(ctx), true);
+    if procedure {
+        let stmts = func.body.as_ref().map_err(Clone::clone)?;
+        let places: Vec<Var> = func
+            .params
+            .iter()
+            .filter(|p| p.var.name.contains(super::PLACE_MARK))
+            .map(|p| p.var.clone())
+            .collect();
+        if places.is_empty() {
+            return Err("it returns nothing and writes no place VIR tracks".into());
+        }
+        let mut writes = Vec::new();
+        for p in places {
+            let v = body_expr_of(stmts, true, &mut 0, Some(&p))?;
+            if super::size(&v) > max_size {
+                return Err("its body is too large to inline".into());
+            }
+            // A place the body leaves alone needs no write.
+            if v != Expr::Var(p.clone()) {
+                writes.push((p, v));
+            }
+        }
+        if writes.is_empty() {
+            return Err("it writes nothing VIR tracks".into());
+        }
+        let guard = if guarded && !crate::fault::active("inline-unguarded") {
+            func.requires
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|why| format!("its @requires is not modelled: {}", why))?
+        } else {
+            Vec::new()
+        };
+        return Ok(super::Inline {
+            params: func.params,
+            guard,
+            body: Expr::Bool(true),
+            payload: None,
+            tagged: false,
+            writes,
+        });
+    }
     let body = body.ok_or("it has no body")??;
     let payload = match (&func.result_payload, &func.body) {
         (Some(rp), Ok(stmts)) => Some(body_expr_of(stmts, true, &mut 0, Some(rp))?),
@@ -1160,6 +1206,7 @@ pub fn inline_def_within(
         body,
         payload,
         tagged,
+        writes: Vec::new(),
     })
 }
 
@@ -1174,7 +1221,12 @@ fn def_reads(def: &super::Inline, name: &str) -> bool {
         }
     };
     super::walk(&def.body, &mut look);
-    for g in def.guard.iter().chain(&def.payload) {
+    for g in def
+        .guard
+        .iter()
+        .chain(&def.payload)
+        .chain(def.writes.iter().map(|(_, w)| w))
+    {
         super::walk(g, &mut look);
     }
     found
@@ -1201,10 +1253,14 @@ fn body_expr_of(
     let body_expr =
         |stmts: &[Stmt], entry: bool, fresh: &mut usize| body_expr_of(stmts, entry, fresh, proj);
     let Some((first, rest)) = stmts.split_first() else {
-        return Err("it can fall off the end".into());
+        // A procedure (#285) may end without a `return`.
+        return match proj {
+            Some(p) => Ok(Expr::Var(p.clone())),
+            None => Err("it can fall off the end".into()),
+        };
     };
     Ok(match first {
-        Stmt::Return(Some(_)) if proj.is_some() => Expr::Var(proj.expect("checked").clone()),
+        Stmt::Return(_) if proj.is_some() => Expr::Var(proj.expect("checked").clone()),
         Stmt::Return(Some(e)) => e.clone(),
         Stmt::Return(None) => return Err("it returns no value".into()),
         Stmt::Assume(_) if entry => return body_expr(rest, true, fresh),
@@ -4218,6 +4274,12 @@ impl<'a> Lowerer<'a> {
                 .and_then(|c| c.inline.get(&key))
                 .or_else(|| self.transparent_def(&key))
             {
+                if !def.writes.is_empty() {
+                    return Err(format!(
+                        "it calls `{}`, which writes through a reference",
+                        name
+                    ));
+                }
                 let (value, payload) = self.inline_call_parts(&name, &key, def, args)?;
                 let var = match dest {
                     Some(d) if d.ty == value.ty() => d,
@@ -4519,6 +4581,54 @@ impl<'a> Lowerer<'a> {
             self.assign_payload(pd, payload_read, span.start, &mut stmts);
             self.lifted.as_mut().expect("lifting").extend(stmts);
         }
+        // A transparent procedure (#285): what its body leaves in the
+        // caller's places its arguments point to, from their values before
+        // the call (into temporaries here), given to them once the havocs
+        // of lent places below have run. All or nothing.
+        let mut out_writes: Vec<(Var, Var)> = Vec::new();
+        if direct
+            && dest.is_none()
+            && !self.ctx.is_some_and(|c| c.inline.contains_key(&key))
+            && let Some(def) = self.transparent_def(&key)
+            && !def.writes.is_empty()
+        {
+            let mut stmts = Vec::new();
+            let mut pending = Vec::new();
+            for (pvar, w) in &def.writes {
+                let target = def
+                    .params
+                    .iter()
+                    .find(|p| p.var.name == pvar.name)
+                    .and_then(|p| vargs.get(p.index).cloned().flatten());
+                let (Some(Expr::Var(target)), Some(value)) = (
+                    target,
+                    self.instantiate_with(&key, def, w, &vargs, &elem_args),
+                ) else {
+                    pending.clear();
+                    break;
+                };
+                if target.ty != value.ty() {
+                    pending.clear();
+                    break;
+                }
+                // Each from the values before the call: a temporary, so one
+                // write can't feed another (`swap`).
+                let tmp = if crate::fault::active("lower-procedure-writes-in-place") {
+                    target.clone()
+                } else {
+                    self.fresh("out", value.ty())
+                };
+                stmts.push(Stmt::Assign {
+                    var: tmp.clone(),
+                    value,
+                });
+                pending.push((target, tmp));
+            }
+            if pending.len() == def.writes.len() {
+                self.lifted.as_mut().expect("lifting").extend(stmts);
+                out_writes = pending;
+            }
+        }
         // The callee may have written through any slice it can reach (RFC
         // 0012): unless it never writes memory, every slice's elements are
         // unknown after the call, and a slice it returns has unknown
@@ -4562,6 +4672,10 @@ impl<'a> Lowerer<'a> {
                 }
             }
             for v in lent {
+                // A transparent procedure's write gives it its value below.
+                if out_writes.iter().any(|(t, _)| t.name == v.name) {
+                    continue;
+                }
                 self.lifted.as_mut().expect("lifting").push(Stmt::Call {
                     site: span.start..span.start,
                     callee: "<written through a reference>".to_string(),
@@ -4574,6 +4688,38 @@ impl<'a> Lowerer<'a> {
                 let mut stmts = Vec::new();
                 self.len_after_call(&key, direct, &len, &vargs, args, a, span.start, &mut stmts);
                 self.lifted.as_mut().expect("lifting").extend(stmts);
+            }
+        }
+        // Struct locals whose fields are tracked lent whole by `addrm`
+        // (#285): whatever the callee left in their fields.
+        for a in args
+            .iter()
+            .filter(|_| !crate::fault::active("lower-lent-struct-fields-kept"))
+        {
+            let ast::Expr::AddrM { operand, .. } = strip_parens(a) else {
+                continue;
+            };
+            let ast::Expr::Ident { name, .. } = strip_parens(operand) else {
+                continue;
+            };
+            let mut fields: Vec<(String, Var)> = self
+                .local_fields
+                .iter()
+                .filter(|((l, _), _)| l == name)
+                .map(|((_, f), v)| (f.clone(), v.clone()))
+                .collect();
+            fields.sort_by(|x, y| x.0.cmp(&y.0));
+            for (_, v) in fields {
+                if out_writes.iter().any(|(t, _)| t.name == v.name) {
+                    continue;
+                }
+                self.lifted.as_mut().expect("lifting").push(Stmt::Call {
+                    site: span.start..span.start,
+                    callee: "<written through addrm>".to_string(),
+                    args: Vec::new(),
+                    elems: Vec::new(),
+                    dest: Some(v),
+                });
             }
         }
         // Locals lent by `addrm` (#271): whatever the callee left in them.
@@ -4592,6 +4738,9 @@ impl<'a> Lowerer<'a> {
                     _ => Vec::new(),
                 };
                 for v in vars {
+                    if out_writes.iter().any(|(t, _)| t.name == v.name) {
+                        continue;
+                    }
                     self.lifted.as_mut().expect("lifting").push(Stmt::Call {
                         site: span.start..span.start,
                         callee: "<written through addrm>".to_string(),
@@ -4601,6 +4750,13 @@ impl<'a> Lowerer<'a> {
                     });
                 }
             }
+        }
+        // The places a transparent procedure wrote (#285).
+        for (target, tmp) in out_writes {
+            self.lifted.as_mut().expect("lifting").push(Stmt::Assign {
+                var: target,
+                value: Expr::Var(tmp),
+            });
         }
         // A tracked local `Vec` lent mutably to the callee: its new length.
         for a in args {
@@ -5020,9 +5176,10 @@ impl<'a> Lowerer<'a> {
         def: &super::Inline,
         args: &[ast::Expr],
     ) -> Result<Expr, String> {
-        if def.tagged {
+        if def.tagged || !def.writes.is_empty() {
             return Err(format!(
-                "`{}` returns an opt / res, which is modelled only as a call's value",
+                "`{}` returns an opt / res or writes through a reference, which is modelled \
+                 only at a call",
                 name
             ));
         }
@@ -6038,6 +6195,12 @@ impl<'a> Lowerer<'a> {
         rhs: &ast::Expr,
         out: &mut Vec<Stmt>,
     ) -> Result<(), String> {
+        // A body being inlined (a transparent procedure, #285) is a value
+        // only if every store goes to a place it tracks: one that changes no
+        // VIR variable would read as "left alone".
+        if self.inline_mode {
+            return Err("it stores to memory VIR does not track".into());
+        }
         match strip_parens(lhs) {
             ast::Expr::At { base, index, span } => {
                 if !self.inert(base) {
@@ -6835,6 +6998,11 @@ fn trackable_structs(f: &FnDecl) -> HashSet<String> {
     for e in &exprs {
         visit(e, &mut |x| match x {
             ast::Expr::Closure { .. } => hazard = true,
+            // The whole struct lent to a call (an address is only ever a
+            // call's argument): its fields are given new values after the
+            // call, or what a transparent procedure leaves there (#285).
+            ast::Expr::AddrM { operand, .. }
+                if matches!(strip_parens(operand), ast::Expr::Ident { .. }) => {}
             ast::Expr::AddrM { operand, .. } => {
                 let mut root = strip_parens(operand);
                 loop {

@@ -1034,3 +1034,155 @@ fn fix_v3_bounds_typed_counters_and_accumulators() {
         "{blocking:?}"
     );
 }
+
+/// #285: a call to a transparent procedure (returns nothing, writes only
+/// through its `mref` parameters to scalars or structs) gives the
+/// caller's places the values its body leaves there; what the program
+/// can't know stays unknown.
+#[test]
+fn transparent_procedures_write_their_out_parameters_soundly() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    const PROCS: &str = "\
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+@requires(deref(x) < 2147483647)
+fn increment(x: mref(i32)) -> void {
+    deref(x) = deref(x) + 1;
+}
+
+fn reset(x: mref(i32), to_zero: bool) -> void {
+    if (to_zero) {
+        deref(x) = 0;
+    }
+}
+
+fn swap_xy(p: mref(Point)) -> void {
+    let t: i32 = p.x;
+    p.x = p.y;
+    p.y = t;
+}
+
+fn zap(p: mref(Point)) -> void {
+    let i: i32 = 0;
+    while (i < 3) {
+        p.x = 0;
+        i = i + 1;
+    }
+}
+
+";
+    let prog = |body: &str| format!("{PROCS}fn main() -> i32 {{\n{body}\n}}\n");
+    let (passes, blocking) = v3_blocking(&prog(
+        "let v: i32 = 10;\n\
+         increment(addrm(v));\n\
+         reset(addrm(v), false);\n\
+         let p: Point = Point { x: 1, y: 2 };\n\
+         swap_xy(addrm(p));\n\
+         return ((v - 11) + (p.x - 2)) + (p.y - 1);",
+    ));
+    assert!(passes, "{blocking:?}");
+    // The values are the body's: a zero it writes is a zero.
+    let (passes, blocking) = v3_blocking(&prog(
+        "let v: i32 = 5;\n\
+         reset(addrm(v), true);\n\
+         return 100 / v;",
+    ));
+    assert!(
+        !passes,
+        "a division by a zero written through addrm passed V3"
+    );
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+    // Both writes of `swap_xy` read the values before the call (the fault
+    // `lower-procedure-writes-in-place` gives `p.y` the new `p.x`, 2).
+    let (passes, blocking) = v3_blocking(&prog(
+        "let p: Point = Point { x: 1, y: 2 };\n\
+         swap_xy(addrm(p));\n\
+         return 100 / (p.y - 1);",
+    ));
+    assert!(!passes, "swap_xy's writes fed each other");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+    // A procedure with a loop is not transparent: the struct it gets is
+    // unknown after the call (the fault `lower-lent-struct-fields-kept`
+    // keeps `p.x == 5`, and the division would pass).
+    let (passes, _) = v3_blocking(&prog(
+        "let p: Point = Point { x: 5, y: 2 };\n\
+         zap(addrm(p));\n\
+         return 100 / p.x;",
+    ));
+    assert!(!passes, "a struct lent to an opaque callee kept its fields");
+    // Two `mref(i32)` parameters may alias as far as VIR knows: such a
+    // procedure is not transparent, and its writes are unknown.
+    let two = "fn both(a: mref(i32), b: mref(i32)) -> void {\n\
+                   deref(a) = 1;\n\
+                   deref(b) = 1;\n\
+               }\n\n\
+               fn main() -> i32 {\n\
+                   let v: i32 = 0;\n\
+                   let w: i32 = 0;\n\
+                   both(addrm(v), addrm(w));\n\
+                   return 100 / v;\n\
+               }\n";
+    let (passes, _) = v3_blocking(two);
+    assert!(!passes, "an untracked procedure's write was assumed");
+}
+
+/// #285: `fastc fix --v3` states a precondition over a place behind a
+/// reference parameter (`deref(x) <= 2147483646`), and one per field a
+/// procedure computes with, each reading its entry value.
+#[test]
+fn fix_v3_states_place_preconditions() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "m.fc",
+        "struct Point {\n    x: i32,\n    y: i32,\n}\n\n\
+         fn increment(x: mref(i32)) -> void {\n\
+             deref(x) = deref(x) + 1;\n\
+         }\n\n\
+         fn move_point(p: mref(Point), dx: i32, dy: i32) -> void {\n\
+             deref(p).x = deref(p).x + dx;\n\
+             p.y = p.y + dy;\n\
+         }\n\n\
+         fn main() -> i32 {\n\
+             let v: i32 = 10;\n\
+             increment(addrm(v));\n\
+             let p: Point = Point { x: 10, y: 20 };\n\
+             move_point(addrm(p), 1, 2);\n\
+             return ((v - 11) + (p.x - 11)) + (p.y - 22);\n\
+         }\n",
+    );
+    assert!(!passes_v3(tmp.path(), "m.fc"));
+    let v = fix(tmp.path(), "m.fc", &["--write"]);
+    let clauses: Vec<String> = v["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|a| a["clauses"].as_array().unwrap().clone())
+        .map(|c| c.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        clauses.contains(&"deref(x) <= 2147483646".to_string()),
+        "{clauses:?}"
+    );
+    assert!(
+        clauses.iter().any(|c| c.contains("cast(i64, p.y)")),
+        "{clauses:?}"
+    );
+    assert!(passes_v3(tmp.path(), "m.fc"));
+}

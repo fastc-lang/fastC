@@ -52,7 +52,7 @@ It adds three kinds of clause:
 | `@invariant(i <= n)`, `@invariant(i >= 0)`, `@invariant(count <= i)` | above a loop | the loop counts `i` up to `n`, and `count` only grows by one per step (`cast(usize, count) <= i` when `count` is an `i32` and `i` a `usize`, since 2.0) |
 | `@invariant(total <= (cast(i64, i) * 2147483647))` and its lower bound | above a loop | `total` only grows by a literal or by a value of a narrower type (`cast(i64, x)` for an `i32` `x`), so it is bounded by the steps taken times the term's range (since 2.0; useful when the loop's count is bounded) |
 | `@ensures(result == (value * 2))` | above a function whose result a check reads | its body is loop-free and calls nothing: the clause is its exact result, one implication per `return` (for an `opt` / `res`, since 2.0: `is_some(result) && (unwrap_or(result, 0) == v)` or `is_none(result)`) |
-| `@requires(...)` | above a function **with no contract** | exactly the condition under which its body does not trap, over its parameters (and, since 2.0, the payload of an `opt` / `res` parameter an `if let` binds: `unwrap_or(o, 0)`) |
+| `@requires(...)` | above a function **with no contract** | exactly the condition under which its body does not trap, over its parameters (and, since 2.0, the payload of an `opt` / `res` parameter an `if let` binds, `unwrap_or(o, 0)`, and the places behind reference parameters, `deref(x) <= 2147483646`, each read where the body has not yet written it) |
 
 What it never does:
 
@@ -103,6 +103,15 @@ so the checks that read them need no clause at all:
   `vec::get(addr(v), 1)` after three `vec::push` calls is the second
   value pushed. A vector passed by `addrm` to anything else (a user
   function, `vec::as_bytes`) is not tracked.
+- **Out-parameters of small procedures.** A direct call to a function
+  that returns nothing, has the same shape as a transparent helper and
+  writes only through `mref` parameters to an integer, a `bool` or a
+  struct of them (`deref(x) = deref(x) + 1`, `p.x = p.x + dx`) gives the
+  caller's variables what its body leaves there:
+  `increment(addrm(value)); return value - 11;` is proven. A procedure
+  with two `mref` parameters that may point to the same memory (two
+  `mref(i32)`) is not seen through, and a struct local passed whole by
+  `addrm` to anything else gets unknown fields.
 - **The payload of an `opt` / `res`** whose payload type is an integer
   or `bool`: `some(v)` holds `v`, `if let some(x) = o`, `match` and
   `unwrap_or(o, d)` read it under the variant that has it, it follows
