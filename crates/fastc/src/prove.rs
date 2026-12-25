@@ -564,6 +564,9 @@ pub fn render_text(report: &DischargeReport) -> String {
             {
                 "proven at every call site (entry check removed)".to_string()
             }
+            Status::Runtime { reason } if reason.starts_with(crate::discharge::CAST_RANGE) => {
+                format!("runtime check ({reason})")
+            }
             Status::Runtime { .. } => "runtime check".to_string(),
             Status::Unknown {
                 timed_out: true, ..
@@ -575,6 +578,11 @@ pub fn render_text(report: &DischargeReport) -> String {
                 format!("unknown: {}, runtime check", missing.join(", "))
             }
             Status::Unknown { .. } => "unknown (runtime check)".to_string(),
+            Status::Disproved { reason, model }
+                if reason.starts_with(crate::discharge::CAST_RANGE) =>
+            {
+                crate::verify::cast_failure_description(reason, model)
+            }
             Status::Disproved { model, .. } => {
                 let mut cx: Vec<String> =
                     model.iter().map(|(k, v)| format!("{}={}", k, v)).collect();

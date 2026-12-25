@@ -906,11 +906,25 @@ fn kind_word(kind: ObligationKind) -> &'static str {
     kind.as_str()
 }
 
+pub(crate) fn cast_failure_description(
+    reason: &str,
+    model: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let values = model
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>();
+    format!("{reason} {}", values.join(" "))
+}
+
 /// One human-readable line per unproven obligation:
 /// `PO-.. fn `f` ensures `goal`: disproved (counterexample a=1 result=-1)`.
 pub fn describe(ob: &ContractObligation) -> String {
     let goal = crate::fmt::expr_to_source(&ob.expr);
     let detail = match &ob.status {
+        Status::Disproved { reason, model } if reason.starts_with(crate::discharge::CAST_RANGE) => {
+            cast_failure_description(reason, model)
+        }
         Status::Disproved { model, .. } if model.is_empty() => {
             "disproved (it fails on every execution that reaches it)".to_string()
         }
@@ -953,6 +967,10 @@ pub fn describe(ob: &ContractObligation) -> String {
 
 /// What to do about one unproven obligation.
 pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
+    if matches!(&ob.status, Status::Disproved { reason, .. } | Status::Runtime { reason } if reason.starts_with(crate::discharge::CAST_RANGE))
+    {
+        return "bound the cast operand to the target range or use matching types".into();
+    }
     if let Some(s) = &ob.suggestion {
         return format!(
             "add `@requires({})` to `{}`; Z3 confirmed it makes the goal hold",

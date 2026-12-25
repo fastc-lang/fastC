@@ -263,6 +263,9 @@ struct Gen<'a> {
     /// Did the VC havoc anything (go through a loop)?
     havocked: bool,
     invariant_mode: InvariantMode,
+    // Diagnostic replay only: guard assertions by their cast ranges,
+    // except at the optional site whose range failure we are isolating.
+    cast_probe: Option<CastProbe<'a>>,
     /// The symbols of call results the VC leaves free and reads.
     called: Vec<String>,
     /// Checking an `@ensures` one `return` at a time (RFC 0012): the
@@ -282,6 +285,7 @@ impl<'a> Gen<'a> {
             loops: Vec::new(),
             havocked: false,
             invariant_mode: InvariantMode::Normal,
+            cast_probe: None,
             called: Vec::new(),
             split: None,
             returns: 0,
@@ -411,17 +415,20 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
 /// generated check evaluates it only when needed (since v1.0, #56).
 /// Unguarded, they made spurious counterexamples (#93).
 fn required(e: &Expr) -> Result<String, String> {
-    required_in(e, None)
+    required_in(e, None, false)
 }
 
 /// [`required`], encoding quantifiers with `quants` when it is set (RFC
 /// 0012; see `bv::QuantState`): a goal is at positive polarity.
-fn required_in(e: &Expr, quants: Option<&Quants>) -> Result<String, String> {
+fn required_in(e: &Expr, quants: Option<&Quants>, probe: bool) -> Result<String, String> {
     let mut enc = match quants {
         Some(q) => Encoder::with(q, Pol::Pos),
         None => Encoder::new(),
     };
     let g = enc.encode(e)?;
+    if probe {
+        guard_casts(&mut enc);
+    }
     let mut all = enc.ub;
     if !crate::fault::active("vc-goal-traps-dropped") {
         all.extend(enc.traps);
@@ -442,7 +449,7 @@ impl Gen<'_> {
 
     /// A goal: [`required_in`] with this query's quantifier state.
     fn required(&self, e: &Expr) -> Result<String, String> {
-        required_in(e, self.quants.as_ref())
+        required_in(e, self.quants.as_ref(), false)
     }
 
     fn invariant_goal(&self, e: &Expr) -> Result<String, String> {
@@ -598,11 +605,16 @@ impl Gen<'_> {
                 guard(enc, &body)
             }
             Stmt::Assert { site, cond } => {
+                let probe = site.kind == super::SiteKind::Assert
+                    && self.cast_probe.is_some_and(|p| p.keep != Some(&site.span));
                 if matches!(self.goal, Goal::Point(target) if target == site) {
-                    self.required(cond)?
+                    required_in(cond, self.quants.as_ref(), probe)?
                 } else {
                     let mut enc = self.assumed().relevant_to(&q);
                     let t = enc.encode(cond)?;
+                    if probe {
+                        guard_casts(&mut enc);
+                    }
                     let mut hyps = std::mem::take(&mut enc.traps);
                     hyps.push(t);
                     guard(enc, &implies(&hyps, &q))
@@ -1379,6 +1391,37 @@ const LOOP_MODEL: &str = "the model is a loop state the invariants allow, which 
 /// `@requires` and the extra entry assumptions `extra`? Needs a modelled
 /// body.
 pub fn point_query(f: &Function, site: &Site, extra: &[Expr]) -> Result<Query, String> {
+    point_vc(f, site, extra, None)
+}
+
+#[derive(Clone, Copy)]
+struct CastProbe<'a> {
+    keep: Option<&'a Span>,
+}
+
+// In the diagnostic replay only, stop the path at an out-of-range
+// conversion. Never assume away mixed or unrelated definedness facts.
+fn guard_casts(enc: &mut Encoder) {
+    if enc.ub.len() == enc.ub_casts {
+        enc.defs.append(&mut enc.ub);
+    }
+}
+
+/// Diagnostic only. Never discharge an obligation with this query.
+pub(crate) fn assert_cast_probe(
+    f: &Function,
+    site: &Site,
+    keep: Option<&Span>,
+) -> Result<Query, String> {
+    point_vc(f, site, &[], Some(CastProbe { keep }))
+}
+
+fn point_vc(
+    f: &Function,
+    site: &Site,
+    extra: &[Expr],
+    cast_probe: Option<CastProbe<'_>>,
+) -> Result<Query, String> {
     let body = f.body.as_ref().map_err(Clone::clone)?;
     match count(
         body,
@@ -1394,6 +1437,7 @@ pub fn point_query(f: &Function, site: &Site, extra: &[Expr]) -> Result<Query, S
     let also: Vec<&Expr> = extra.iter().collect();
     with_exact(|exact| {
         let mut g = Gen::new(Goal::Point(site), None);
+        g.cast_probe = cast_probe;
         let mut decls = param_decls(f);
         install(&mut g, &mut decls, Some(f), &also, exact);
         let vc = g.block(body, "true".to_string())?;
