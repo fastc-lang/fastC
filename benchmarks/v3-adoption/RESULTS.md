@@ -1,8 +1,8 @@
 # V3 adoption: examples and documentation programs (#285)
 
-Since 2.0 (#50) V3 is the default level of `fastc build --release`, so
-these numbers are the share of the repository's programs whose release
-build passes as written (before) or after `fastc fix --v3` (after).
+The proposed 2.0 release default (#50) is V3. These numbers measure
+how many repository programs meet V3 as written (before) or after
+`fastc fix --v3` (after).
 
 `run.py` proves every program of `examples/` (module files of
 project examples are proven through their `main.fc`) and every
@@ -11,6 +11,21 @@ under `documentation/docs/` and `docs/`) with `fastc prove --level V3`,
 then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
+
+## Integration through #474 (runner `1057b7bf`, Windows x64, Z3 4.13.3)
+
+Both corpora passed the exact 90% gate. All 22 marked traps had V3
+blockers. The run used the integrated compiler built at `26057be3`,
+four workers, 64 trials, `--check benchmarks/v3-adoption/baseline.json`
+and `--min-percent 90`. It passed the previous count baseline; the
+new baseline records this run. The gains include source changes in
+the examples and guides. Linux CI must confirm its own results.
+
+| corpus | programs | before | after `fix --v3` | changed | clauses added | intentional traps |
+|---|---:|---:|---:|---:|---:|---:|
+| examples | 124 | 105 | 114 (91.9%) | 10 | 17 | 5 |
+| documentation | 188 | 154 | 176 (93.6%) | 22 | 28 | 17 |
+| total | 312 | 259 | 290 (92.9%) | 32 | 45 | 22 |
 
 ## Integration through #470 (`69f22c50`, Windows x64, Z3 4.13.3)
 
@@ -240,9 +255,8 @@ body keeps blocking until a person decides.
         --check benchmarks/v3-adoption/baseline.json --tolerance 10 --min-percent 90
 
 and fails when fewer programs pass V3 after the fix than `baseline.json`
-records, minus the tolerance per corpus (the runner's apt Z3 is older
-than the 5.5.0 the baseline was made with, and Z3 releases prove a
-little more or less). Raise the baseline when the numbers go up.
+records, minus the tolerance per corpus (Z3 versions can prove slightly
+different sets of goals). Raise the baseline when the numbers go up.
 
 Independently, `--min-percent 90` requires at least 90% after fixes
 in each corpus, using integer counts without the solver tolerance.
