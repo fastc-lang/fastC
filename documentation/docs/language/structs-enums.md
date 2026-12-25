@@ -272,10 +272,18 @@ enum Shape {
 fn area(s: Shape) -> i32 {
     match s {
         Shape_Circle(r) => {
+            // Negative dimensions and areas outside i32 return -1.
+            if ((r < 0) || (r > 26754)) {
+                return -1;
+            }
             return (3 * (r * r));
         }
         Shape_Rect(w, h) => {
-            return (w * h);
+            let product: i64 = cast(i64, w) * cast(i64, h);
+            if ((w < 0) || (h < 0) || (product > cast(i64, 2147483647))) {
+                return -1;
+            }
+            return cast(i32, product);
         }
         Shape_Empty => {
             return 0;
@@ -286,7 +294,10 @@ fn area(s: Shape) -> i32 {
 fn main() -> i32 {
     let a: i32 = area(Shape_Rect(2, 3));
     let b: i32 = area(Shape_Empty);
-    return (a + b) - 6;
+    if ((a == 6) && (b == 0)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
