@@ -251,6 +251,9 @@ fn larger[T: Ord](a: T, b: T) -> T {
 fn main() -> i32 {
     let mi: i32 = larger(7, 35);
     let mf: f64 = larger(1.5, 2.5);
+    if ((mi != 35) || (mf != 2.5)) {
+        return 1;
+    }
     print_int((mi + cast(i32, mf)));
     put_char(10);
     return 0;
