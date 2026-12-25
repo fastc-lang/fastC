@@ -110,7 +110,7 @@ Proof outcomes must be explicit: termination moves from "never covered" to "cove
 
 ## Compatibility
 
-Additive. `@decreases` and `@terminates` are new tokens; programs without them compile to the same C. `@nodiverg` stays an unchecked documentation flag; `@terminates` is the checked claim. Reports gain a `termination` section and the ledger a `termination` kind (both unreleased before 1.6). `require_termination` defaults to `false`, and the recorded gate policy only mentions it when set, so existing `specs.lock` hashes are unchanged.
+Additive. `@decreases` and `@terminates` are new tokens; programs without them compile to the same C. `@nodiverg` stays an unchecked documentation flag; `@terminates` is the checked claim. Reports gain a `termination` section and the ledger a `termination` kind (both new in 1.6). `require_termination` defaults to `false`, and the recorded gate policy only mentions it when set, so existing `specs.lock` hashes are unchanged.
 
 ## Cost
 

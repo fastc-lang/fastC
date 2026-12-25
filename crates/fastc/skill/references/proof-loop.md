@@ -195,4 +195,4 @@ them; it never changes a contract.
 
 Quote the obligation ID, the goal and the counterexample when you ask.
 
-In 1.7 (unreleased), V3 requires the solver. Use `fastc prove --brittleness 5` to find unstable SMT answers and `fastc test --exhaustive` to include blocks such as `test "byte"(x in 0..256) { @assert(x >= 0); }` (up to 65,536 tuples).
+Since 1.6, V3 requires the solver. Use `fastc prove --brittleness 5` to find unstable SMT answers and `fastc test --exhaustive` to include blocks such as `test "byte"(x in 0..256) { @assert(x >= 0); }` (up to 65,536 tuples).

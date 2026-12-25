@@ -140,8 +140,7 @@ same checks, and so are `-= *= /= %= &= |= ^= <<= >>=`. It is a statement.
 **What is checked at runtime** (and can be proven away, see
 [Safety](../reference/safety.md)):
 
-- `+ - *` and negation trap on overflow, signed and, since 1.6
-  (unreleased, RFC 0033), unsigned: an unsigned result above the type's
+- `+ - *` and negation trap on overflow, signed and, since 1.6 (RFC 0033), unsigned: an unsigned result above the type's
   maximum or below 0 traps (`cast(u8, 250) + cast(u8, 10)`,
   `cast(usize, 0) - cast(usize, 1)`, `-x` for any `x` but 0), at the
   type's own width (`usize` at the target's);

@@ -5,7 +5,7 @@ tries several approaches. Each task gets its own copy of the project: an
 [agentvfs](https://github.com/tokenshore/agentvfs) fork when `avfs` is
 installed, a git worktree otherwise. The rules are the same either way.
 
-## Work orders (1.7, unreleased)
+## Work orders (since 1.6)
 
 For an assigned `fastc plan --json` order, match the ID and approved hash
 before editing. Claim the task, check its dependencies and coordinate edits

@@ -144,7 +144,7 @@ Read the value out of an `opt(T)` with `if let some(NAME) = EXPR { }`
 `if let x = o {` without `some(...)` is a parse error. `str::from_cstr(p)`
 turns a `raw(u8)` such as `cstr("...")` into the `Str` that `fs::read_*` take.
 String literals take only the escapes `\n` `\r` `\t` `\0` `\\` `\"`; any other
-(`"\xff"`, `"\."`) is a parse error since 1.6 (unreleased): push other bytes
+(`"\xff"`, `"\."`) is a parse error since 1.6: push other bytes
 as values (`vec::push(addrm(v), cast(u8, 255))`) and write a literal
 backslash as `\\`.
 
@@ -458,7 +458,7 @@ fn main() -> i32 {
 - A `let` of a refined type keeps its annotation (`let p: Port = ...;`):
   `let p = ...;` would be the base type, without the refinement.
 
-## Library boundaries (since 1.6 (unreleased), RFC 0024)
+## Library boundaries (since 1.6, RFC 0024)
 
 - `@export_checked` above a function a C or Rust host calls: every
   `@requires` stays checked on entry at every level, even where your own
