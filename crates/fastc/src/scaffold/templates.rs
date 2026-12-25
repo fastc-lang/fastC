@@ -519,9 +519,9 @@ own branch: `agent/<name>/<order>`, with `::` written as `-`. In your copy:
    honestly, roll back (`avfs --vault <fork> checkpoint restore NAME`, or
    `git reset --hard`) and try another fix. Never weaken a contract to get
    a green build.
-5. Never edit `specs/`, `specs.lock` or `fastc.toml`, and never run
-   `fastc spec approve`. If the spec is wrong, file a spec-change request and
-   stop.
+5. Never edit `specs/`, `specs.lock` or `fastc.toml`, and
+   never run `fastc spec approve`. If the spec is wrong, file a spec-change
+   request and stop.
 6. Done means `fastc merge-gate --base <base branch> --order <id>` passes in
    your copy (MCP tool `merge_gate`). Commit on your branch and hand it back;
    whoever merges runs the same gate on the merged tree.
