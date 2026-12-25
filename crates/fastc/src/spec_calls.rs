@@ -373,7 +373,7 @@ pub fn transparent_shape(f: &FnDecl, enums: &HashMap<String, EnumDecl>) -> bool 
 }
 
 /// Is `f` shaped as a transparent procedure (#285): it returns nothing
-/// and takes at least one `mref` of a scalar or a struct ([`out_param`])?
+/// and takes at least one `mref` of a scalar or a struct (`out_param`)?
 pub fn procedure_shape(f: &FnDecl) -> bool {
     matches!(f.return_type, TypeExpr::Void) && f.params.iter().any(|p| out_param(&p.ty))
 }

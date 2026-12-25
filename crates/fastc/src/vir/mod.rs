@@ -1823,7 +1823,7 @@ pub fn payload_ty(
 /// The parameters (by position) of a function with parameter types
 /// `params` whose payload VIR models ([`payload_ty`], #285), in order:
 /// each is a VIR parameter after the declared ones and their places
-/// ([`lower::places_of`]), which calls bind.
+/// (`lower::places_of`), which calls bind.
 pub fn payloads_of(
     params: &[crate::ast::TypeExpr],
     enums: Option<&std::collections::HashMap<String, crate::ast::EnumDecl>>,
