@@ -223,7 +223,10 @@ fn main() -> i32 {
     if (is_some(where_7) && is_none(missing)) {
         let at_or_end: usize = unwrap_or(missing, (deref(addr(v))).len);
         vec::release(addrm(v));
-        return cast(i32, at_or_end) - 1;
+        if (at_or_end == cast(usize, 1)) {
+            return 0;
+        }
+        return 1;
     }
     vec::release(addrm(v));
     return 1;
