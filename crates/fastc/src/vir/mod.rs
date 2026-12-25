@@ -1378,7 +1378,7 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
     for (n, ..) in &structs {
         covered.insert(n.clone());
     }
-    fn ok(ty: &TypeExpr, in_prelude: bool, covered: &std::collections::HashSet<String>) -> bool {
+    fn ok(ty: &TypeExpr, in_prelude: bool, covered: &dyn Fn(&str) -> bool) -> bool {
         match ty {
             TypeExpr::Primitive(_) | TypeExpr::Void => true,
             TypeExpr::Ref(t)
@@ -1392,9 +1392,9 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
                 crate::fault::active("vir-noalias-raw-covered")
                     || (in_prelude && ok(t, in_prelude, covered))
             }
-            TypeExpr::Named(n) => covered.contains(n),
+            TypeExpr::Named(n) => covered(n),
             TypeExpr::NamedGeneric(n, args) => {
-                covered.contains(n) && args.iter().all(|a| ok(a, in_prelude, covered))
+                covered(n) && args.iter().all(|a| ok(a, in_prelude, covered))
             }
             TypeExpr::Fn { .. } | TypeExpr::Own(_) | TypeExpr::Infer => false,
         }
@@ -1403,10 +1403,11 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
         let before = covered.len();
         for (n, in_prelude, fields, generics) in &structs {
             // A generic declaration's own type parameters stand for
-            // whatever its uses pass, which are checked there.
-            let mut with_params = covered.clone();
-            with_params.extend(generics.iter().cloned());
-            if covered.contains(n) && !fields.iter().all(|t| ok(t, *in_prelude, &with_params)) {
+            // whatever its uses pass, which are checked there. (Looked up
+            // beside the set, not added to a copy of it: a copy per struct
+            // was quadratic, 6 s of a build at 1M lines, #231.)
+            let is_covered = |t: &str| covered.contains(t) || generics.iter().any(|g| g == t);
+            if covered.contains(n) && !fields.iter().all(|t| ok(t, *in_prelude, &is_covered)) {
                 covered.remove(n);
             }
         }

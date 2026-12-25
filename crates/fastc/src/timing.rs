@@ -20,6 +20,11 @@ pub struct PassTiming {
     pub pass: String,
     /// Elapsed wall-clock time in milliseconds.
     pub ms: u64,
+    /// CPU time of the compiler's thread in the pass, in milliseconds
+    /// (less sensitive to machine load than `ms`; worker threads, such
+    /// as parallel proofs, are not counted). Absent where unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_ms: Option<u64>,
     /// Salsa cache status. "miss" until the query system lands; "hit" / "miss"
     /// after stage 0.8 Salsa migration.
     pub cache: CacheStatus,
@@ -101,9 +106,21 @@ impl TimingBuilder {
 
     /// Record a pass that completed in `elapsed`.
     pub fn record(&mut self, pass: impl Into<String>, elapsed: Duration, cache: CacheStatus) {
+        self.record_cpu(pass, elapsed, None, cache);
+    }
+
+    /// [`TimingBuilder::record`], with the thread's CPU time in the pass.
+    pub fn record_cpu(
+        &mut self,
+        pass: impl Into<String>,
+        elapsed: Duration,
+        cpu: Option<Duration>,
+        cache: CacheStatus,
+    ) {
         self.passes.push(PassTiming {
             pass: pass.into(),
             ms: elapsed.as_millis() as u64,
+            cpu_ms: cpu.map(|c| c.as_millis() as u64),
             cache,
         });
     }
@@ -148,6 +165,24 @@ pub fn take() -> Option<TimingReport> {
     CURRENT.with(|cell| cell.borrow_mut().take().map(|b| b.finish()))
 }
 
+/// CPU time of the calling thread so far, where the platform says.
+fn thread_cpu() -> Option<Duration> {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, writable timespec.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        (rc == 0).then(|| Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 /// Run `body` with `pass` timing recorded into the current builder. If no
 /// builder is installed, this is a zero-overhead pass-through.
 pub fn time_pass<R>(pass: &'static str, body: impl FnOnce() -> R) -> R {
@@ -156,14 +191,46 @@ pub fn time_pass<R>(pass: &'static str, body: impl FnOnce() -> R) -> R {
         return body();
     }
     let start = Instant::now();
+    let cpu = thread_cpu();
     let result = body();
     let elapsed = start.elapsed();
+    let cpu = thread_cpu().zip(cpu).map(|(b, a)| b.saturating_sub(a));
     CURRENT.with(|cell| {
         if let Some(b) = cell.borrow_mut().as_mut() {
-            b.record(pass, elapsed, CacheStatus::Miss);
+            b.record_cpu(pass, elapsed, cpu, CacheStatus::Miss);
         }
     });
     result
+}
+
+/// A guard that records `pass` (like [`time_pass`]) when it is dropped,
+/// for a pass that is a block of statements rather than an expression.
+pub struct Scope {
+    pass: &'static str,
+    start: Option<(Instant, Option<Duration>)>,
+}
+
+/// Start timing `pass` until the returned guard is dropped.
+pub fn scope(pass: &'static str) -> Scope {
+    let active = CURRENT.with(|cell| cell.borrow().is_some());
+    Scope {
+        pass,
+        start: active.then(|| (Instant::now(), thread_cpu())),
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Some((start, cpu)) = self.start {
+            let elapsed = start.elapsed();
+            let cpu = thread_cpu().zip(cpu).map(|(b, a)| b.saturating_sub(a));
+            CURRENT.with(|cell| {
+                if let Some(b) = cell.borrow_mut().as_mut() {
+                    b.record_cpu(self.pass, elapsed, cpu, CacheStatus::Miss);
+                }
+            });
+        }
+    }
 }
 
 /// Record a cached query's outcome (a module's check served from its
@@ -213,6 +280,7 @@ mod tests {
             passes: vec![PassTiming {
                 pass: "lex".into(),
                 ms: 50,
+                cpu_ms: None,
                 cache: CacheStatus::Miss,
             }],
             salsa_cache_hits: 0,

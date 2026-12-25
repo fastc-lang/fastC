@@ -493,6 +493,7 @@ pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), Comp
         refined_param_fns: HashSet::new(),
         type_params: HashSet::new(),
         defer_depth: 0,
+        fn_values: None,
     };
     let mut decls = Vec::new();
     let mut type_names = HashSet::new();
@@ -679,9 +680,21 @@ struct Prep<'s> {
     type_params: HashSet<String>,
     /// Nesting depth of `defer` bodies around the statement being walked.
     defer_depth: usize,
+    /// The names the body being walked uses as values, when a build
+    /// records them with its C (RFC 0015, #231).
+    fn_values: Option<Vec<String>>,
 }
 
 impl Prep<'_> {
+    /// `name` is used as a value (a function named so may be entered
+    /// other than by a direct call).
+    fn value_name(&mut self, name: String) {
+        if let Some(v) = self.fn_values.as_mut() {
+            v.push(name.clone());
+        }
+        self.out.value_names.insert(name);
+    }
+
     fn error(&mut self, message: String, span: Span, hint: &str) {
         let span = if span.end <= self.source.len() && span.start <= span.end {
             span
@@ -1082,7 +1095,25 @@ impl Prep<'_> {
         for c in f.decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
             expr_types(self, c, &span);
         }
+        // A build that replays an elided body's C (RFC 0015) takes the
+        // names it uses as values from its record, and records them for
+        // the bodies it lowers.
+        let elision = crate::db::units::elision();
+        let start = f.span.start;
+        if let Some(l) = elision.as_ref().and_then(|e| e.lowered(start)) {
+            self.out.value_names.extend(l.values.iter().cloned());
+        }
+        let noting = elision.filter(|e| e.collects_lowering(start));
+        if noting.is_some() {
+            self.fn_values = Some(Vec::new());
+        }
         w.block(self, &mut f.body);
+        if let Some(e) = noting {
+            let mut values = self.fn_values.take().unwrap_or_default();
+            values.sort();
+            values.dedup();
+            e.note_values(start, values);
+        }
         // A function that calls a function with refined parameters by its
         // bare name can't also have a local of that name: the call must be
         // unambiguously direct, so its arguments are checked there.
@@ -1718,7 +1749,7 @@ impl FnWalk {
         match e {
             Expr::Ident { name, span: at } => {
                 if self.lookup(name).is_none() {
-                    p.out.value_names.insert(bare(name).to_string());
+                    p.value_name(bare(name).to_string());
                 }
                 if ctx == Ctx::Exec && self.lookup(name).is_some_and(|b| b.ghost) {
                     p.error(
@@ -1788,7 +1819,7 @@ impl FnWalk {
             }
             Expr::Field { base, field, .. } => {
                 // `m.f` could name a function; count it, conservatively.
-                p.out.value_names.insert(field.clone());
+                p.value_name(field.clone());
                 self.expr(p, base, ctx, span);
             }
             Expr::Unary { operand, .. }

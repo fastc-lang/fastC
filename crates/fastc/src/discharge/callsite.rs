@@ -70,7 +70,7 @@ use super::{
 /// Every function's `@requires` and parameter names, keyed by the name
 /// call sites use (`f`, or `m::f` inside modules). This is the table
 /// call-site obligations substitute into.
-pub(super) fn callee_table(file: &File) -> HashMap<String, CalleeContract> {
+pub(super) fn callee_table(file: &File) -> HashMap<String, CalleeContract<'_>> {
     let mut callees = HashMap::new();
     collect_callees(&file.items, &[], &mut callees);
     callees
@@ -81,7 +81,7 @@ pub(super) fn callee_table(file: &File) -> HashMap<String, CalleeContract> {
 pub(super) fn run_fn(
     lw: &super::Lowered<'_>,
     program: &Program<'_>,
-    callees: &HashMap<String, CalleeContract>,
+    callees: &HashMap<String, CalleeContract<'_>>,
     cfg: &DischargeConfig,
     smt: Option<&super::smt::SmtBackend>,
 ) -> Vec<ContractObligation> {
@@ -129,28 +129,29 @@ pub(super) fn run_fn(
 
 /// What every call-site discharge needs to see.
 struct Ctx<'a> {
-    callees: &'a HashMap<String, CalleeContract>,
+    callees: &'a HashMap<String, CalleeContract<'a>>,
     program: &'a Program<'a>,
     cfg: &'a DischargeConfig,
     smt: Option<&'a super::smt::SmtBackend>,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct CalleeContract {
+pub(super) struct CalleeContract<'a> {
     /// Callee parameter names, used for the substitution table when
     /// rewriting `@requires(x ...)` to use the call-site arg in
     /// position of `x`.
     param_names: Vec<String>,
-    /// Callee `@requires` clauses to discharge at every call site.
-    requires: Vec<Expr>,
+    /// Callee `@requires` clauses to discharge at every call site
+    /// (borrowed: the table holds every function of the program, #231).
+    requires: &'a [Expr],
     /// The callee's mangled (`mod__fn`) name, its key in [`Program`].
     vir_key: String,
 }
 
-fn collect_callees(
-    items: &[Item],
+fn collect_callees<'a>(
+    items: &'a [Item],
     module_path: &[String],
-    out: &mut HashMap<String, CalleeContract>,
+    out: &mut HashMap<String, CalleeContract<'a>>,
 ) {
     for item in items {
         match item {
@@ -160,7 +161,7 @@ fn collect_callees(
                     key,
                     CalleeContract {
                         param_names: f.params.iter().map(|p| p.name.clone()).collect(),
-                        requires: f.requires.clone(),
+                        requires: &f.requires,
                         vir_key: super::mangled_name(module_path, &f.name),
                     },
                 );
@@ -468,7 +469,7 @@ fn discharge_call(
     w: &mut Walker<'_, '_>,
     call_span: crate::ast::Span,
     callee_name: &str,
-    callee: &CalleeContract,
+    callee: &CalleeContract<'_>,
     args: &[Expr],
 ) {
     let caller = w.caller;
@@ -620,7 +621,7 @@ fn discharge_call(
 fn call_vc(
     program: &Program<'_>,
     caller: &CallerCtx,
-    callee: &CalleeContract,
+    callee: &CalleeContract<'_>,
     idx: usize,
     site: &crate::ast::Span,
     args: &[Expr],

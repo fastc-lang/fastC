@@ -89,7 +89,7 @@ relative to the project root.
 | `target_mb` | Peak resident memory target in megabytes (`peak_rss` only) |
 | `regression_threshold` | Fraction over target that still only warns (default 0.20) |
 | `inputs` | Glob of `.fc` files, relative to the project root |
-| `fixture` | Generated fixture to run against instead of `inputs` (`contracts_10k`, `scale_10k`, `scale_50k`, `scale_100k`, `scale_250k`) |
+| `fixture` | Generated fixture to run against instead of `inputs` (`contracts_10k`, `scale_10k`, `scale_50k`, `scale_100k`, `scale_250k`, `scale_1000k`) |
 | `enforce` | `false` makes the budget warn-only: it never fails the gate (default `true`) |
 | `note` | Text carried into the report, e.g. the last measured value of a warn-only budget |
 
@@ -122,13 +122,14 @@ the per-module front end and a compiler service to reach 100 ms.
 
 ### Scale fixtures (#231)
 
-`scale_10k`, `scale_50k`, `scale_100k` and `scale_250k` are multi-module
-projects of about 10K to 250K lines: one `mod mNNNN;` file per 500 lines,
-each with a refined type, a struct, a generic struct and function, `Vec`
-and `HashMap` use, syntactic and Z3-only contracts, a loop with
-`@invariant`s, a refinement flow, a call into the previous module and an
-`@implements` binding to `specs/core.fcs`. Nothing is disproved at any
-level. In `check_incremental` and `prove_incremental` the edit is to the
+`scale_10k`, `scale_50k`, `scale_100k`, `scale_250k` and `scale_1000k`
+are multi-module projects of about 10K to 1M lines: one `mod mNNNN;` file
+per 500 lines, each with a refined type, a struct, a generic struct and
+function, `Vec` and `HashMap` use, syntactic and Z3-only contracts, a loop
+with `@invariant`s, a refinement flow, a call into the previous module and
+an `@implements` binding to `specs/core.fcs`. Nothing is disproved at any
+level, and every obligation is proven at V3, so `fastc build --level V3`
+builds them. In `check_incremental` and `prove_incremental` the edit is to the
 contract of `g0_grow` in the middle module, written to disk before the
 clock starts. A `_nospec` suffix (`scale_100k_nospec`) gives the same
 project without specs, which `fastc build` accepts without a person's
@@ -144,7 +145,10 @@ fastc bench --write-fixture scale_100k --fixture-dir /tmp/fx --edit reset
 ```
 
 `--edit body` changes the body of that `g0_grow`, `--edit contract` its
-`@requires`; distinct `--edit-n` values give distinct edits. Results are in
+`@requires`, `--edit signature` renames its parameter (its interface
+changes, its callers stay valid) and `--edit newfn` adds a function with a
+contract to its module; distinct `--edit-n` values give distinct edits.
+Results are in
 [benchmarks/scale/RESULTS.md](https://github.com/fastc-lang/fastC/blob/main/benchmarks/scale/RESULTS.md).
 
 `fastc prove` and `fastc build` prove functions on several threads:

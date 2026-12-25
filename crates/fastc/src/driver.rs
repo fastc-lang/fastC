@@ -1,5 +1,6 @@
 //! Compilation driver - orchestrates the compilation phases
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::ast::File;
@@ -420,7 +421,11 @@ fn plan_units(ast: &mut File, session: &mut crate::db::units::Session) -> Result
         } else {
             u.modpath.join("::")
         };
-        let query = if session.proving() { "prove" } else { "check" };
+        let query = match (session.builds(), session.proving()) {
+            (true, _) => "build",
+            (false, true) => "prove",
+            (false, false) => "check",
+        };
         crate::timing::record_query(format!("{}({})", query, name), *hit);
     }
     for (u, hit) in session.units.iter().zip(&hits) {
@@ -818,6 +823,70 @@ fn run_pipeline_for(
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
     emission: Emission,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    // A build goes module by module too (RFC 0015, #231): an unchanged
+    // module's obligations, and its C, come from its record. Not a build
+    // that keeps proven checks (it lowers twice), records a proof bundle
+    // (#184), or computes the stack report (it reads the whole C).
+    if emission == Emission::Normal
+        && tests.is_none()
+        && discharge_config.cache_root.is_some()
+        && !crate::discharge::recording()
+    {
+        let config = config_key(p10_config.clone(), discharge_config, policy, emit_header);
+        let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver).identity();
+        // The file name is in the C (`#line`), and fixes how every other
+        // file's path is written there.
+        let mode = format!("build {} z3={} file={}", config, smt, filename);
+        for no_hits in [false, true] {
+            let analyzed = analyze_once(
+                source,
+                filename,
+                p10_config.clone(),
+                discharge_config,
+                policy,
+                dep_dirs.clone(),
+                &|_| true,
+                emit_header,
+                false,
+                false,
+                Some((mode.clone(), true, no_hits, true)),
+            );
+            let (analyzed, _, pending) = match analyzed {
+                Ok(a) => a,
+                Err(Retry::Decode) if !no_hits => continue,
+                Err(e) => return Err(e.into_error()),
+            };
+            let elision = pending.as_ref().map(|p| p.elision.clone());
+            let out = finish_pipeline(
+                analyzed,
+                source,
+                filename,
+                emit_header,
+                discharge_config,
+                policy,
+                enforce_v3,
+                None,
+                Emission::Normal,
+                elision,
+            );
+            if let Some(p) = pending {
+                // A record that did not hold (a callee's body changed what
+                // its callers may assume, or what an elided function's C
+                // depends on changed): build again, eliding nothing.
+                if !p.session.validate(&p.elision) {
+                    if !no_hits {
+                        crate::timing::record_query("build(records stale)", false);
+                        continue;
+                    }
+                } else if out.is_ok() {
+                    let _t = crate::timing::scope("query_store");
+                    p.session.store_records(&p.elision);
+                }
+            }
+            return out;
+        }
+        unreachable!("the second build elides nothing, so its records hold");
+    }
     // A proof (`fastc prove`: no C wanted) goes module by module.
     let analyzed = analyze_for(
         source,
@@ -842,6 +911,7 @@ fn run_pipeline_for(
         enforce_v3,
         tests,
         emission,
+        None,
     )
 }
 
@@ -856,9 +926,15 @@ fn finish_pipeline(
     enforce_v3: bool,
     tests: Option<&mut (Vec<crate::testrun::TestCase>, SourceFiles)>,
     emission: Emission,
+    elision: Option<std::rc::Rc<crate::db::units::Elision>>,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     let (mono_ast, discharge_report, refinements, files) = analyzed;
+    // A build eliding unchanged modules (RFC 0015): their functions' C is
+    // replayed from their records, and the C of the functions of the
+    // modules it records is noted for them.
+    let elision = elision.filter(|e| e.lowering());
     if enforce_v3 {
+        let _t = crate::timing::scope("gates");
         // A `@stub` (#268) first: its own obligations failing is expected.
         crate::verify::stub_gate(&discharge_report, policy, source)
             .map_err(|e| e.relocate(&files))?;
@@ -902,18 +978,34 @@ fn finish_pipeline(
         lowerer.set_files(files);
         lowerer
     };
-    let (mut c_ast, trap_facts) = time_pass("lower", || {
-        let mut lowerer = prepare_lowerer(discharge_report.clone(), refinements, files);
-        let c = lowerer.lower(&mono_ast);
+    let mut discharge_report = discharge_report;
+    let (mut c_ast, trap_facts, recorded) = time_pass("lower", || {
+        // The report goes to the lowerer and comes back: at 100K lines a
+        // copy of it costs 0.1 s of every build (#231).
+        let mut lowerer =
+            prepare_lowerer(std::mem::take(&mut discharge_report), refinements, files);
+        let c = crate::db::units::with_elision(elision.clone(), || lowerer.lower(&mono_ast));
         if let Some(tests) = tests {
             *tests = (lowerer.take_tests(), error_files.clone());
         }
-        (c, lowerer.take_trap_facts())
+        // The functions whose C is recorded, with their lowering context.
+        let mut recorded = Vec::new();
+        if let Some(e) = &elision {
+            for (start, art) in lowerer.take_artifacts() {
+                if e.collects_lowering(start) && !art.table {
+                    let context = lowerer.lowering_context(&art.mangled, start);
+                    recorded.push((start, art, context));
+                }
+            }
+        }
+        discharge_report = lowerer.take_discharge();
+        (c, lowerer.take_trap_facts(), recorded)
     });
     // RFC 0014: no runtime trap may remain in a V3 function's C, even
     // one no obligation describes (an unmodelled body, a missing return).
-    let mut discharge_report = discharge_report;
-    discharge_report.residual = crate::verify::residual_traps(&discharge_report, &trap_facts);
+    discharge_report.residual = time_pass("residual", || {
+        crate::verify::residual_traps(&discharge_report, &trap_facts)
+    });
     if enforce_v3 {
         crate::verify::residual_gate(&discharge_report, policy, source)
             .map_err(|e| e.relocate(&error_files))?;
@@ -921,6 +1013,7 @@ fn finish_pipeline(
     // `@panics(never)` (#179): every trap site each such function can
     // reach must be proven unreachable, at any level. Needs the C.
     if trap_facts.values().any(|f| f.user && f.never) {
+        let _t = crate::timing::scope("panics");
         let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver)
             .with_rlimit(discharge_config.smt_rlimit)
             .with_rlimit_max(discharge_config.smt_rlimit_max);
@@ -949,6 +1042,9 @@ fn finish_pipeline(
     }
     let (c_code, header) = time_pass("emit", || {
         let mut emitter = Emitter::new();
+        if elision.is_some() {
+            emitter.capture_bodies();
+        }
         // A build split into units (RFC 0015 phase 3) gets them with the
         // single file, from one emission.
         let c_code = match SPLIT.with(|s| s.borrow().clone()) {
@@ -968,10 +1064,35 @@ fn finish_pipeline(
         } else {
             None
         };
+        if let Some(e) = &elision {
+            // What a later build replays of each function lowered here.
+            let bodies = emitter.take_bodies();
+            let defs: HashMap<&str, &crate::lower::CFnDef> =
+                c_ast.fn_defs.iter().map(|d| (d.name.as_str(), d)).collect();
+            for (start, art, context) in &recorded {
+                if let (Some(body), Some(def), Some(facts)) = (
+                    bodies.get(&art.c_name),
+                    defs.get(art.c_name.as_str()),
+                    trap_facts.get(&art.mangled),
+                ) {
+                    e.note_lowered(
+                        *start,
+                        crate::db::units::LoweredRec::new(
+                            body.clone(),
+                            def,
+                            art,
+                            facts,
+                            context.clone(),
+                        ),
+                    );
+                }
+            }
+        }
         (c_code, header)
     });
 
     if emission == Emission::Stack || trap_facts.values().any(|f| f.stack_limit.is_some()) {
+        let _t = crate::timing::scope("stack");
         discharge_report.stack = crate::stack::analyze(&c_code, &trap_facts, source)
             .map_err(|e| e.relocate(&error_files))?;
     }
@@ -1041,6 +1162,7 @@ pub(crate) fn compile_order(
         true,
         Some(&mut found),
         Emission::Normal,
+        None,
     )?;
     Ok(test_program(code, report, found, source, filename))
 }
@@ -1173,8 +1295,9 @@ fn analyze_for(
             exported,
             tests,
             lints_only,
-            mode.clone().map(|(m, prove)| (m, prove, no_hits)),
+            mode.clone().map(|(m, prove)| (m, prove, no_hits, false)),
         )
+        .map(|(analyzed, valid, _)| (analyzed, valid))
     };
     match run(false) {
         Ok((analyzed, true)) => Ok(analyzed),
@@ -1196,7 +1319,7 @@ fn config_key(
 ) -> String {
     format!(
         "{:?} enable={} syntactic={} budget={} rlimit={} rlimit_max={} lint_smt={} solver={} \
-         cache={} {:?} exported={}",
+         cache={} {:?} exported={} fault={:?}",
         p10_config,
         cfg.enable,
         cfg.syntactic,
@@ -1208,13 +1331,26 @@ fn config_key(
         cfg.solver,
         cfg.cache_root.is_some(),
         policy,
-        exported
+        exported,
+        // An injected fault (`FASTC_FAULT`, the soundness tests) changes
+        // what the passes decide, and records made without it must not
+        // stand in for its runs.
+        std::env::var("FASTC_FAULT").ok().filter(|v| !v.is_empty())
     )
 }
 
+/// A per-module session whose records are stored after the C is
+/// generated: a build's records carry each function's C (RFC 0015).
+struct PendingRecords {
+    session: crate::db::units::Session,
+    elision: std::rc::Rc<crate::db::units::Elision>,
+}
+
 /// One run of [`analyze_for`]. `mode` is the per-module session's
-/// configuration, whether it proves, and whether it must elide nothing.
-/// Also returns whether every record it used held
+/// configuration, whether it proves, whether it must elide nothing, and
+/// whether it is a build's (its records carry C, and are left to the
+/// caller to store once the C is generated: the third result). Also
+/// returns whether every record it used held
 /// ([`crate::db::units::Session::validate`]).
 #[allow(clippy::too_many_arguments)]
 fn analyze_once(
@@ -1228,8 +1364,8 @@ fn analyze_once(
     exported: bool,
     tests: bool,
     lints_only: bool,
-    mode: Option<(String, bool, bool)>,
-) -> Result<(Analyzed, bool), Retry> {
+    mode: Option<(String, bool, bool, bool)>,
+) -> Result<(Analyzed, bool, Option<PendingRecords>), Retry> {
     let tokens = time_pass("lex", || {
         let lexer = Lexer::new(source);
         strip_comments(lexer.collect())
@@ -1240,8 +1376,10 @@ fn analyze_once(
         parser.parse_file().map(|f| (f, parser.closures()))
     })?;
 
-    let mut session = mode.and_then(|(mode, prove, no_hits)| {
+    let lowering = mode.as_ref().is_some_and(|m| m.3);
+    let mut session = mode.and_then(|(mode, prove, no_hits, lower)| {
         let s = check_session(filename, mode, prove, &p10_config)?;
+        let s = if lower { s.lowering() } else { s };
         Some(if no_hits { s.without_hits() } else { s })
     });
     if let Some(s) = session.as_mut() {
@@ -1260,14 +1398,16 @@ fn analyze_once(
     // A program whose proof reads its generated C is proven whole: one
     // with `@panics(never)` or `@example` (a spec may give them, #24, so
     // this is only known after binding), or with a `@verify(V3)` function
-    // (RFC 0014: V3 checks the C for residual traps).
+    // (RFC 0014: V3 checks the C for residual traps). A build's records
+    // carry each function's C and trap facts, so it may elide at V3.
     if let Some(s) = &session
         && s.proving()
         && s.elided_count() > 0
         && (crate::verify::needs_proofs(&ast)
-            || crate::verify::declared_levels(&ast)
-                .values()
-                .any(|l| *l == VerifyLevel::V3))
+            || (!lowering
+                && crate::verify::declared_levels(&ast)
+                    .values()
+                    .any(|l| *l == VerifyLevel::V3)))
     {
         return Err(Retry::Decode);
     }
@@ -1277,7 +1417,9 @@ fn analyze_once(
         // The assumptions ledger (#183) needs the program as written,
         // modules included and before the prelude is added (the prelude is
         // trusted and listed as such, not walked).
-        let trust = crate::trust_surface::TrustSurface::collect(&ast, exported);
+        let trust = time_pass("trust_surface", || {
+            crate::trust_surface::TrustSurface::collect(&ast, exported)
+        });
         let analyzed = crate::diag::files::with_files(&files, || {
             analyze_loaded(
                 ast,
@@ -1295,14 +1437,23 @@ fn analyze_once(
     });
     let (mono_ast, mut report, refinements) = analyzed.map_err(|e| e.relocate(&files))?;
     let mut valid = true;
-    if let (Some(s), Some(e)) = (&session, &elision) {
-        valid = s.validate(e);
-        if valid {
-            s.store_records(e);
+    let mut pending = None;
+    if let (Some(s), Some(e)) = (session, elision) {
+        if lowering {
+            pending = Some(PendingRecords {
+                session: s,
+                elision: e,
+            });
+        } else {
+            let _t = crate::timing::scope("query_store");
+            valid = s.validate(&e);
+            if valid {
+                s.store_records(&e);
+            }
         }
     }
     report.trust = trust;
-    Ok(((mono_ast, report, refinements, files), valid))
+    Ok(((mono_ast, report, refinements, files), valid, pending))
 }
 
 /// What [`analyze`] returns: the monomorphized AST, the discharge
@@ -1373,18 +1524,23 @@ fn analyze_loaded(
         crate::testrun::check_tests(&ast, source)?;
     }
     semantic_checks(&ast, source, p10_config)?;
-    let ast = if tests {
-        strip_main(ast)
-    } else {
-        strip_test_fns(ast)
-    };
-    refinements.attach(&ast);
+    let ast = time_pass("strip_attach", || {
+        let ast = if tests {
+            strip_main(ast)
+        } else {
+            strip_test_fns(ast)
+        };
+        refinements.attach(&ast);
+        ast
+    });
 
     // Generic functions are erased here; every call site is rewritten to the
     // mangled specialized name. Non-generic programs see no change.
     let mono_ast = time_pass("mono", || monomorphize(&ast, &symbols, source))?;
     // The verifier reads generic enum instances by the names mono gave them.
-    crate::mono::remap_types(&mut types, &ast, &mono_ast);
+    time_pass("remap_types", || {
+        crate::mono::remap_types(&mut types, &ast, &mono_ast)
+    });
 
     // Stage 2.1 — collect contract obligations and run the three-tier
     // pipeline (syntactic → SMT → runtime). Cheap when `discharge_config.enable`
@@ -1441,16 +1597,19 @@ fn analyze_loaded(
         } else {
             crate::discharge::discharge_program
         };
-        let mut report = program(
-            &mono_ast,
-            Some(&types),
-            Some(&refinements),
-            discharge_config,
-            policy.level,
-            &|name| {
-                crate::prelude::is_prelude_fn(&prelude_fns.0, &prelude_fns.1, name) || !keep(name)
-            },
-        );
+        let mut report = time_pass("discharge_program", || {
+            program(
+                &mono_ast,
+                Some(&types),
+                Some(&refinements),
+                discharge_config,
+                policy.level,
+                &|name| {
+                    crate::prelude::is_prelude_fn(&prelude_fns.0, &prelude_fns.1, name)
+                        || !keep(name)
+                },
+            )
+        });
         // Calls into the prelude: reported, but their callee's entry
         // check always stays (#169).
         for o in report.obligations.iter_mut() {
@@ -1474,14 +1633,16 @@ fn analyze_loaded(
         }
         // #87: entry checks every call site proves, in functions nothing
         // else can enter.
-        crate::discharge::plan_entry_checks(
-            &mut report,
-            &mono_ast,
-            exported,
-            discharge_config.enable,
-        );
+        time_pass("entry_checks", || {
+            crate::discharge::plan_entry_checks(
+                &mut report,
+                &mono_ast,
+                exported,
+                discharge_config.enable,
+            )
+        });
         // Allocation (#295): a call-graph pass over the whole program.
-        report.alloc = crate::alloc_check::analyze(&mono_ast);
+        report.alloc = time_pass("alloc", || crate::alloc_check::analyze(&mono_ast));
         report
     });
     Ok((mono_ast, discharge_report, refinements))
