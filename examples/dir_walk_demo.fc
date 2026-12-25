@@ -37,19 +37,7 @@ fn walk(rd: ref(CapFsRead), dir: ref(Str), depth: i32) -> void {
         return;
     }
     if let names = unwrap_checked(fs::list_dir(rd, dir)) {
-        let i: usize = cast(usize, 0);
-        while (i < names.len) {
-            // `vec::get` can't copy a `Str` out (it owns heap memory, #217):
-            // `get_clone` makes a copy this loop owns and disposes.
-            let name: Str = vec::get_clone(addr(names), i);
-            let path: Str = join(dir, addr(name));
-            indent(depth);
-            io::print_str(addr(name));
-            show_entry(rd, addr(path), depth);
-            str::dispose(addrm(path));
-            str::dispose(addrm(name));
-            i = (i + cast(usize, 1));
-        }
+        walk_names(rd, dir, depth, addr(names));
         vec::release_with(addrm(names), str::dispose);
     } else {
         indent(depth);
@@ -60,11 +48,29 @@ fn walk(rd: ref(CapFsRead), dir: ref(Str), depth: i32) -> void {
 }
 
 @requires(depth >= 0)
+fn walk_names(rd: ref(CapFsRead), dir: ref(Str), depth: i32, names: ref(Vec[Str])) -> void {
+    let i: usize = cast(usize, 0);
+    while (i < deref(names).len) {
+        // `get_clone` makes a copy this loop owns and disposes.
+        let name: Str = vec::get_clone(names, i);
+        let path: Str = join(dir, addr(name));
+        indent(depth);
+        io::print_str(addr(name));
+        show_entry(rd, addr(path), depth);
+        str::dispose(addrm(path));
+        str::dispose(addrm(name));
+        i = (i + cast(usize, 1));
+    }
+}
+
+@requires(depth >= 0)
 fn show_entry(rd: ref(CapFsRead), path: ref(Str), depth: i32) -> void {
     if let st = unwrap_checked(fs::stat(rd, path)) {
         if (st.kind == FileKind_Dir) {
             io::println(cstr("/"));
-            walk(rd, path, (depth + 1));
+            if (depth < 32) {
+                walk(rd, path, (depth + 1));
+            }
         } else if (st.kind == FileKind_Symlink) {
             io::println(cstr(" -> link"));
         } else {
