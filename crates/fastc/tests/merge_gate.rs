@@ -272,6 +272,9 @@ fn plan_lists_claims() {
     assert!(ok, "{out}");
     let v: serde_json::Value = serde_json::from_str(&out[out.find('{').unwrap()..]).unwrap();
     assert_eq!(v["orders"][0]["claim"], "order:calc::dec");
+    for order in v["orders"].as_array().unwrap() {
+        assert_eq!(order["shared_files"], serde_json::json!({}));
+    }
     let (ok, out) = run(tmp.path(), &["plan", "--grite"], &[]);
     assert!(ok, "{out}");
     assert_eq!(out.matches("grite issue create").count(), 1, "{out}");
@@ -279,6 +282,61 @@ fn plan_lists_claims() {
     assert!(out.contains("--label 'spec:"), "{out}");
     let (ok, out) = run(tmp.path(), &["plan", "--apply"], &[]);
     assert!(!ok, "{out}");
+}
+
+#[test]
+fn plan_flags_shared_files_in_unfinished_work() {
+    let tmp = fixture();
+    let dir = tmp.path();
+    edit(dir, "src/calc.fc", IMPL_INC, &format!("@stub\n{IMPL_INC}"));
+    let plan = |args: &[&str]| {
+        let (ok, out) = run(dir, args, &[]);
+        assert!(ok, "{out}");
+        out
+    };
+    for args in [&["plan"][..], &["plan", "--grite"]] {
+        let out = plan(args);
+        for peer in ["calc::inc", "calc::dec"] {
+            assert!(
+                out.contains(&format!("Shared files: src/calc.fc with {peer}")),
+                "{out}"
+            );
+        }
+        assert_eq!(out.matches("one fork").count(), 2, "{out}");
+        assert!(out.contains("one file per order"), "{out}");
+    }
+    // Sync builds issues from the verified plan.
+    let verified = fastc::plan::verified_orders(dir).unwrap();
+    assert_eq!(verified.len(), 2);
+    for order in verified {
+        assert!(order.body().contains("Shared files: src/calc.fc"));
+    }
+    // Missing implementations share both suggested paths.
+    fs::write(dir.join("src/calc.fc"), "").unwrap();
+    let json = |args: &[&str]| {
+        let out = plan(args);
+        serde_json::from_str::<serde_json::Value>(&out[out.find('{').unwrap()..]).unwrap()
+    };
+    let v = json(&["plan", "--json"]);
+    for (order, peer) in v["orders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(["calc::inc", "calc::dec"])
+    {
+        assert_eq!(
+            order["shared_files"],
+            serde_json::json!({
+                "src/calc.fc": [peer], "src/main.fc": [peer]
+            })
+        );
+        assert_eq!(order["dependencies"], serde_json::json!([]));
+    }
+    edit(dir, "specs/calc.fcs", "x > 0", "x > 1");
+    write_lock(dir);
+    let v = json(&["plan", "--since", "HEAD", "--json"]);
+    assert_eq!(v["orders"].as_array().unwrap().len(), 1);
+    assert_eq!(v["orders"][0]["shared_files"], serde_json::json!({}));
 }
 
 #[cfg(unix)]

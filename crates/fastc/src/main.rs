@@ -2268,6 +2268,12 @@ fn real_main() -> Result<()> {
             if apply {
                 let actions = fastc::plan::grite::sync(&root, &orders)
                     .map_err(|e| miette::miette!("{}", e))?;
+                // Kept issues may predate the current file layout.
+                for order in &orders {
+                    if let Some(warning) = order.overlap_warning() {
+                        eprintln!("{}: {warning}", order.id());
+                    }
+                }
                 for a in &actions {
                     println!("{:10} {}  {}", a.action, a.issue_id, a.order);
                 }

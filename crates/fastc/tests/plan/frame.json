@@ -15,6 +15,7 @@
         "frame::payload_end",
         "frame_wide::payload_end"
       ],
+      "shared_files": {},
       "source": "@requires(offset <= buf_len)\n@ensures((result >= offset) && (result <= buf_len))\n@ensures((len > (buf_len - offset)) || (result == (offset + len)))\n@ensures((len <= (buf_len - offset)) || (result == offset))\nspec fn payload_end(buf_len: BufLen, offset: u32, len: u32) -> u32;\n",
       "spec_file": "specs/frame.fcs",
       "status": "done"
