@@ -2,10 +2,12 @@
 // Verifies monomorphization end-to-end: id[T] is emitted as id_i32 and
 // id_bool with call sites rewritten.
 
+@ensures(result == x)
 fn id[T](x: T) -> T {
     return x;
 }
 
+@ensures(result == a)
 fn pick[A, B](a: A, b: B) -> A {
     return a;
 }

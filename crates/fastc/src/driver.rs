@@ -119,6 +119,29 @@ pub fn inferred_lets(
         .collect())
 }
 
+// Keep discharge, VIR evaluation and Pancake lowering on the same types.
+// Use mono's substitution, never infer types from a mangled name. Missing
+// and ambiguous expression entries stay unknown.
+fn specialise_user_types(
+    types: &mut crate::typecheck::TypeTable,
+    instances: &[crate::mono::Instance],
+    prelude: &(
+        std::collections::HashSet<String>,
+        std::collections::HashSet<String>,
+    ),
+) {
+    for (mangled, generic, subst) in instances {
+        if !crate::prelude::is_prelude_fn(&prelude.0, &prelude.1, mangled)
+            && subst
+                .values()
+                .all(|ty| matches!(ty, crate::ast::TypeExpr::Primitive(_)))
+            && types.function(mangled).is_none()
+        {
+            types.specialise(mangled, generic, subst);
+        }
+    }
+}
+
 /// The user functions of `source` in the verification IR, as discharge
 /// proves them at `level` (#187): parse, modules, prelude, desugar,
 /// refinements, resolve, typecheck and monomorphization as `compile`
@@ -149,7 +172,8 @@ pub fn vir_program(
         let mut types = typechecker.take_types();
         let ast = strip_test_fns(ast);
         refinements.attach(&ast);
-        let mono = monomorphize(&ast, &symbols, source)?;
+        let (mono, instances) = crate::mono::monomorphize_with_instances(&ast, &symbols, source)?;
+        specialise_user_types(&mut types, &instances, &names);
         crate::mono::remap_types(&mut types, &ast, &mono);
         Ok(crate::discharge::vir_functions(
             &mono,
@@ -191,7 +215,8 @@ pub fn compile_pancake(
         let mut types = typechecker.take_types();
         let ast = strip_test_fns(ast);
         refinements.attach(&ast);
-        let mono = monomorphize(&ast, &symbols, source)?;
+        let (mono, instances) = crate::mono::monomorphize_with_instances(&ast, &symbols, source)?;
+        specialise_user_types(&mut types, &instances, &names);
         crate::mono::remap_types(&mut types, &ast, &mono);
         let is_prelude = |name: &str| crate::prelude::is_prelude_fn(&names.0, &names.1, name);
         let vir = crate::discharge::vir_functions(
@@ -1385,6 +1410,7 @@ fn analyze_loaded(
     let (mono_ast, instances) = time_pass("mono", || {
         crate::mono::monomorphize_with_instances(&ast, &symbols, source)
     })?;
+    specialise_user_types(&mut types, &instances, &prelude_fns);
     // A run that proves the prelude (`DischargeConfig::prove_prelude`)
     // gives its proven generic functions' specialisations the types of
     // the generic body, so VIR can model them. A user build never
