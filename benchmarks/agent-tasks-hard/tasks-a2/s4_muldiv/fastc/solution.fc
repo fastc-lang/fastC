@@ -59,7 +59,9 @@ fn div128(nhi: u64, nlo: u64, d: u64) -> DivRes {
         qhi = (qhi << 1) | (qlo >> 63);
         qlo = qlo << 1;
         if (top == 1) || (r >= d) {
-            r = r - d;
+            // With the top bit shifted out, r + 2^64 >= d: the difference
+            // is taken modulo 2^64 on purpose (RFC 0033).
+            r = math::sub_wrap_u64(r, d);
             qlo = qlo | 1;
         }
     }
@@ -94,7 +96,9 @@ fn scale(a: i64, num: i64, den: i64, mode: i32) -> opt(i64) {
         } else if mode == 2 {
             up = false;
         } else {
-            let half = d - r;
+            // r < d (a remainder), so this is d - r; saturating says so
+            // without a proof about div128's result.
+            let half = math::sub_sat_u64(d, r);
             if r > half {
                 up = true;
             } else if r == half {

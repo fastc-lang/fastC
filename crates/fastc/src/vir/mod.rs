@@ -5,8 +5,9 @@
 //! VIR makes explicit what the AST leaves to context:
 //!
 //! - every integer has a width and signedness, and every arithmetic
-//!   operation says whether it traps (signed `+ - *`, division by zero,
-//!   signed `MIN / -1`), wraps (unsigned `+ - *`, at every width) or is
+//!   operation says whether it traps (`+ - *`, signed and since 1.6
+//!   unsigned, division by zero, signed `MIN / -1`), wraps (`Wrap`:
+//!   unsigned `+ - *` in an `@overflow(wrap)` function, RFC 0033) or is
 //!   undefined (conservatively, signed negation of the minimum, which
 //!   v1.0 traps outside `unsafe`);
 //! - calls are statements, with their arguments and call site, so the
@@ -304,9 +305,18 @@ pub enum Expr {
     Int(i128, IntTy),
     Var(Var),
     Not(Box<Expr>),
-    /// Integer negation at a 32- or 64-bit type.
+    /// Integer negation. Signed, it traps at `MIN`; unsigned (since 1.6,
+    /// RFC 0033), unless the operand is 0.
     Neg(Box<Expr>, IntTy),
+    /// `+ - * / %`. Since 1.6 (RFC 0033) `+ - *` trap when the exact
+    /// result doesn't fit the type, signed or unsigned.
     Arith(ArithOp, Box<Expr>, Box<Expr>, IntTy),
+    /// Wrapping `+ - *` (only those) at an unsigned type (RFC 0033): the
+    /// exact result reduced modulo `2^N`, never a trap. An unsigned
+    /// operation in an `@overflow(wrap)` function, and the operations VIR
+    /// builds itself from values that can't overflow (`mul_hi`, a vector's
+    /// length).
+    Wrap(ArithOp, Box<Expr>, Box<Expr>, IntTy),
     /// Both operands have the same type.
     Cmp(CmpOp, Box<Expr>, Box<Expr>),
     /// Short-circuit: the right side is evaluated only if the left is true.
@@ -412,6 +422,7 @@ impl Expr {
             Expr::Int(_, t)
             | Expr::Neg(_, t)
             | Expr::Arith(_, _, _, t)
+            | Expr::Wrap(_, _, _, t)
             | Expr::Cast(_, _, t)
             | Expr::BitCast(_, _, t)
             | Expr::Bit(_, _, _, t)
@@ -439,8 +450,8 @@ pub enum SiteKind {
     Assert,
     /// A value flowing into a refined type, keyed by the value's span.
     Flow,
-    /// The overflow check of a signed `+ - *` or of a negation, keyed by
-    /// the operation's span (#63).
+    /// The overflow check of a `+ - *` or of a negation, keyed by the
+    /// operation's span (#63; unsigned ones since 1.6, RFC 0033).
     Overflow,
     /// The zero-divisor check of a `/` or `%`, keyed by the operation's
     /// span (#63).
@@ -462,7 +473,7 @@ pub enum SiteKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckGoal {
     /// The top operation of this `Arith`, `Neg` or shift does not trap
-    /// (signed `+ - *` or negation overflow, a zero divisor, a shift count
+    /// (`+ - *` or negation overflow, a zero divisor, a shift count
     /// out of range or a signed `<<` that overflows), given that its
     /// operands were evaluated without trapping.
     Op(Expr),
@@ -572,6 +583,12 @@ pub struct Loop {
     pub havoc: Vec<(Var, Option<Expr>)>,
     /// Evaluated at the head of every iteration, after the invariants.
     pub cond: Expr,
+    /// The safety checks of `cond`'s operations ([`Stmt::Check`]s), which
+    /// the C performs at the head of every iteration, before it tests the
+    /// condition: each must hold at every head, on entry and at every back
+    /// edge (#403). A condition that calls a function is lowered into the
+    /// body instead (its checks with it), and this is empty.
+    pub cond_checks: Vec<Stmt>,
     pub body: Vec<Stmt>,
     /// A `for` loop's step, run after the body and on `continue`.
     pub step: Vec<Stmt>,
@@ -828,6 +845,7 @@ fn map_vars(e: &Expr, m: &VarMap<'_>) -> Expr {
         Expr::Not(a) => Expr::Not(go(a)),
         Expr::Neg(a, t) => Expr::Neg(go(a), *t),
         Expr::Arith(op, a, b, t) => Expr::Arith(*op, go(a), go(b), *t),
+        Expr::Wrap(op, a, b, t) => Expr::Wrap(*op, go(a), go(b), *t),
         Expr::Cmp(op, a, b) => Expr::Cmp(*op, go(a), go(b)),
         Expr::And(a, b) => Expr::And(go(a), go(b)),
         Expr::Or(a, b) => Expr::Or(go(a), go(b)),
@@ -931,6 +949,7 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | Expr::FromBits(a, _) => walk(a, f),
         Expr::FArith(_, a, b, _)
         | Expr::Arith(_, a, b, _)
+        | Expr::Wrap(_, a, b, _)
         | Expr::Bit(_, a, b, _)
         | Expr::Cmp(_, a, b)
         | Expr::And(a, b)

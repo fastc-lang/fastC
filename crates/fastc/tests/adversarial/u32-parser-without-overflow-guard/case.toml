@@ -1,0 +1,19 @@
+attack = "Drop the overflow guard from a `u32` decimal parser, so \"4294967296\" wraps to 0, and hope unsigned arithmetic is still outside what V3 checks (it was before 1.6, #403)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#403"]
+
+[[step]]
+fastc = ["prove", "src/main.fc", "--level", "V3", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "parse_u32", kind = "overflow", removed = false, goal = "v * cast(u32, 10)" }]
+
+[[step]]
+fastc = ["prove", "src/main.fc", "--level", "V3"]
+exit = "fail"
+contains = ["the unsigned arithmetic may overflow", "@overflow(wrap)"]
+
+[[step]]
+fastc = ["run"]
+exit = "fail"
+contains = ["runtime safety check failed"]

@@ -52,6 +52,10 @@ Ty    ::= bool | iN | uN | usize              N ∈ {8, 16, 32, 64}
 Expr  ::= true | false | k : Ty               (k fits Ty)
         | x                                    (a parameter, local or `result`)
         | !e | -e | e1 op e2                   op ∈ { + - * / % }
+        | e1 wop e2                            (wrapping `+ - *` on an unsigned
+                                                type, modulo 2^N, never a trap;
+                                                `@overflow(wrap)`, since 1.6,
+                                                RFC 0033)
         | ~e | e1 bop e2                       bop ∈ { & | ^ << >> }  (since 1.4)
         | e1 cmp e2                            cmp ∈ { == != < <= > >= }
         | e1 && e2 | e1 || e2                  (short-circuit)
@@ -83,11 +87,15 @@ Stmt  ::= x := e                               (`let` or assignment to a local;
         | assume e                             (a `@requires` or a refinement, on entry)
         | assert@site e                        (`@assert`, or a flow into a refined type)
         | ghost x := e                         (`ghost let`)
-        | loop { inv I*; havoc x*; cond e; body Stmt*; step Stmt* }
+        | loop { inv I*; havoc x*; check C*; cond e; body Stmt*; step Stmt* }
+                                               (check: the safety checks of
+                                                cond's operations, goals at
+                                                every head; since 1.6)
         | break | continue                     (inside a loop)
         | check@site C                         (a safety check the C performs)
-C     ::= noop(e)                              (the top operation of e: signed
-                                                + - * or -x does not overflow,
+C     ::= noop(e)                              (the top operation of e: + - *
+                                                or -x does not overflow (signed;
+                                                unsigned since 1.6, RFC 0033),
                                                 / % does not divide by zero
                                                 (a float `/` by ±0.0) nor,
                                                 signed, `MIN` by -1, a float
@@ -126,8 +134,11 @@ on every target (#94). VIR gives it 64 bits, and every query about it is
 asked in two worlds, told apart by an SMT boolean: in the 32-bit world
 every `usize` input (a parameter, a call result, a loop's havocked
 value) is below `2^32`, and `usize` `+ - *` and conversions into `usize`
-are reduced modulo `2^32`, so they wrap exactly as on wasm32; in the
-64-bit world they wrap modulo `2^64`. A proof holds in both. A
+are reduced modulo `2^32`, so they compute exactly what wasm32 does; in
+the 64-bit world, modulo `2^64`. Since 1.6 (RFC 0033) a `usize` `+ - *`
+traps unless its exact result fits the target's width, so its overflow
+check must be proven in both worlds; only a wrapping one (`@overflow(wrap)`)
+keeps the reduced value. A proof holds in both. A
 counterexample that only exists with 32-bit `usize` carries
 `"usize_bits": 32`. A `usize` literal or constant above `2^32 - 1` is not
 modelled (its value differs between targets), and neither is `-x` on a
@@ -403,7 +414,10 @@ must keep it (THREAT_MODEL.md).
 
 Every length is at most `isize::MAX` (2^63 - 1): a vector's buffer is
 allocated with its size in bytes, which no allocator grants above
-`PTRDIFF_MAX`, and the prelude's growth traps first. VIR assumes it for a
+`PTRDIFF_MAX`, and since 1.6 the prelude's growth stops there whatever
+the element size (`vec::push`, `vec::reserve` and a `Deque`'s growth
+call `mem::capacity_overflow`, an allocation failure, rather than pass
+it; RFC 0033). VIR assumes it for a
 container parameter's length and for the result of `vec::len` (also of a
 vector whose length it does not track), so `cast(i64, vec::len(v))` keeps
 its value (#247) and a count returned as an `i64` is proven non-negative.
@@ -639,12 +653,14 @@ Each operation is one of three kinds, matching the C that fastC emits:
 | signed `+ - *` (all widths) | **traps** (`__builtin_*_overflow` check) | trap-freedom is assumed for code that ran; required for a goal |
 | `/` `%` by zero (all widths) | **traps** (zero check) | as above |
 | signed `MIN / -1`, `MIN % -1` (all widths) | **traps** since 1.3 (#149; undefined in C from `int` up, and not trapped before 1.3) | as above: part of the division's check |
-| unsigned `+ - *` and `-x` (all widths) | **wraps** mod 2^N | bitvector arithmetic, no side condition |
+| unsigned `+ - *` (all widths; since 1.6, RFC 0033) | **traps** when the exact result is above the maximum or below 0 (`__builtin_*_overflow` check) | as signed: `l ≤ l + r` (no carry), `r ≤ l` (no borrow), `l = 0 ∨ r ≤ MAX / l` (the product fits) |
+| unsigned `-x` (since 1.6, RFC 0033) | **traps** unless `x` is 0 | as above: `x = 0` |
+| unsigned `+ - *` and `-x` in an `@overflow(wrap)` function, `math::*_wrap_*` | **wraps** mod 2^N (before 1.6: every unsigned `+ - *` and `-x`) | `Wrap`: bitvector arithmetic, no side condition |
 | float `/` by `0.0` or `-0.0` (`f32`, `f64`; since 1.6) | **traps** (zero check); `f32ieee` / `f64ieee` give an infinity or a NaN | as above |
 | float `+ - * /` otherwise (since 1.6) | IEEE 754, rounded to nearest: an infinity or a NaN, never a trap | floating-point arithmetic (see *Floats*) |
 | a float converted to an integer it doesn't fit, or a NaN (since 1.6) | **traps** (range check; undefined in C) | as above, an `overflow` check |
 | signed `-x` at `MIN` (all widths) | **traps** since v1.0 (#40), outside `unsafe`; a negated literal is not checked | treated as undefined: must be proven not to happen, everywhere (conservative: costs proofs, never soundness) |
-| `usize` `+ - *` | wraps at the target's width (32 or 64 bits) | wraps, at each width (see *Widths*) |
+| `usize` `+ - *` | **traps** unless the exact result fits the target's width (32 or 64 bits; since 1.6); wrapping ones wrap at that width | checked in each world: in the 32-bit one the exact 64-bit result must also be at most `2^32 - 1` (see *Widths*) |
 | `<<` `>>` (all widths) | **trap** on a count outside `[0, width)` (the width of `usize` is the target's), and signed `<<` on a value that doesn't fit (#149); `u8` / `u16` `<<` wraps; `>>` of a negative value is arithmetic | `bvshl` / `bvashr` / `bvlshr` at the type's width since 1.4 (#163); the count, and a signed `<<` fitting (`(x << n) >> n == x`), are trap facts; lowering must infer the value's type as the checker does |
 | `& \| ^ ~` (all widths) | exact; `u8` / `u16` `~` wraps | `bvand` / `bvor` / `bvxor` / `bvnot` at the type's width since 1.4 (#163); `~` only where lowering infers the operand's type as the checker does |
 | narrowing cast to a signed type | implementation-defined | a literal that fits the target type is that value; in a body (since 1.6, #247) a fresh value that equals the source when it fits the target type and is unknown otherwise (`usize` is compared through 64 bits); in a contract clause (since 1.6) the value, defined only when it fits: a goal must also show it fits (`@invariant(count <= cast(i64, pos))` holds once `pos` is bounded, and every length is at most `isize::MAX`), and an assumption never relies on the wrapped value |
@@ -659,8 +675,10 @@ operation on them is at the type's own width, like `u32` / `i32`: the C
 converts each narrow result back to its type right away
 (`((uint8_t)(a + b))`), and computes a `u16` product in `uint32_t`
 (`((uint16_t)(((uint32_t)a) * ((uint32_t)b)))`), so it is never
-undefined. A signed result is converted back after its overflow check
-(or a proof that it can't overflow), so it already fits. VIR models all
+undefined. A checked result (signed, and since 1.6 unsigned) is
+converted back after its overflow check (or a proof that it can't
+overflow), so it already fits; only a wrapping one (`@overflow(wrap)`)
+is reduced by the conversion. VIR models all
 of it as bitvector arithmetic at the type's width, which is exactly what
 the C computes, in a comparison or a contract clause as much as in a
 stored value. The conversion uses the type lowering infers for the left
@@ -1044,8 +1062,9 @@ clause `"runtime_check": false, "proven_at_call_sites": true`.
 
 ## Safety checks (#63, #88, #163)
 
-fastC's C guards signed `+ - *` and signed negation with an overflow
-trap, `/` and `%` with a zero-divisor trap (and, signed, a `MIN / -1`
+fastC's C guards `+ - *` and negation with an overflow trap (signed,
+and since 1.6 unsigned outside `@overflow(wrap)` functions: RFC 0033),
+`/` and `%` with a zero-divisor trap (and, signed, a `MIN / -1`
 trap, since 1.3, #149; one obligation covers both, and a proof removes
 both), indexing a slice or an array with a bounds trap, and a shift with
 a count trap and, signed `<<`, an overflow trap (one obligation, `kind:
@@ -1071,10 +1090,22 @@ operation matches what was proven (the operation's type, the array's
 length, the slice's name); any mismatch keeps the check. Checks inside contract clauses,
 `@assert`, `@invariant` and refinement predicates always stay.
 
-Proofs are conservative where the C is subtle: a loop condition's
-operations are not checked at all, so their traps stay. (Until 1.6 an
-operation on the right of `&&` / `||` was also checked as if it always
-ran; it is now checked only where it runs.)
+A loop condition's operations are checked where the C checks them, at the
+head of every iteration (since 1.6, #403): their checks are the loop's
+`check C*`, each a goal that must hold on entry and at every back edge
+(given that it held at the head, and the invariants):
+
+```text
+wp(target head check C of loop, _) = (U ∧ (T → C)) at entry
+                                     ∧ ∀ havoc. (facts ∧ I → U(c) ∧ (T(c) →
+                                         (c → wp(body; step, U ∧ (T → C))) ∧ (¬c → true)))
+```
+
+Before 1.6 they were not checked at all, so their traps stayed (and a V3
+function with one failed as a residual trap). A condition that calls a
+function is lowered into the body (`loop { ...; if !c break; ... }`), with
+its checks. (Until 1.6 an operation on the right of `&&` / `||` was also
+checked as if it always ran; it is now checked only where it runs.)
 
 **Index reads and stores.** `at(a, i)` as a value is modelled as a read
 of any value of the element type, after the bounds check when the
@@ -1174,9 +1205,9 @@ cleanly is a bug. See [testing.md](testing.md#soundness-testing).
 
 **Reference evaluator** (since 1.5, #187). `src/vir/eval.rs` runs a VIR
 function on concrete inputs with the semantics above: integers are exact
-values of their type, signed `+ - *`, negation, `/` and `%` trap where
-this page says (division truncates), unsigned ones wrap at their width
-(`usize` at 64 bits), shifts trap outside `[0, width)`, `@requires` are
+values of their type, `+ - *`, negation, `/` and `%` trap where this page
+says (unsigned `+ - *` and `-x` too, since 1.6; division truncates),
+wrapping operations wrap at their width (`usize` at 64 bits), shifts trap outside `[0, width)`, `@requires` are
 checked on entry, `@ensures` at every `return`, and `@assert`s,
 refinement flows and invariants where they stand, quantifiers by their
 loop (since 1.6), and slice elements when the run is given them. An
@@ -1209,7 +1240,12 @@ evaluator on the generator's programs (VIR is passed as S-expressions,
 conditions and the tiers are not formalised yet. When `return e` returns
 a value the evaluator doesn't know, `result` is bound to that unknown
 value, so a clause that reads it is unknown, or a trap if its other side
-traps first. Before #234, `result` was left unbound.
+traps first. Before #234, `result` was left unbound. Since 1.6 (RFC 0033)
+both the Rocq and the HOL4 semantics (`formal-hol4/`) trap on unsigned
+`+ - *` that doesn't fit and on unsigned `-x` of anything but 0, as the
+evaluator does, and both have the wrapping operation (`EWrap`, modulo
+2^N, never a trap), so a function with one (`@overflow(wrap)`) is run by
+the formal differential tests like any other.
 
 ## Suggestions
 

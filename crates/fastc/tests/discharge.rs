@@ -579,8 +579,8 @@ fn extract_fn(c: &str, name: &str) -> String {
     lines.join("\n")
 }
 
-// ---- Soundness: unsigned arithmetic wraps, so Int proofs about it
-// ---- must not elide runtime checks.
+// ---- Soundness: wrapping unsigned arithmetic (`@overflow(wrap)`, RFC
+// ---- 0033) wraps, so Int proofs about it must not elide runtime checks.
 
 #[test]
 fn unsigned_wrapping_ensures_is_not_proven() {
@@ -588,10 +588,11 @@ fn unsigned_wrapping_ensures_is_not_proven() {
         eprintln!("skipping: z3 not on PATH");
         return;
     }
-    // Over unbounded Int, y > 0 implies x + y > x. In C, u32 addition
-    // wraps: add(UINT32_MAX, 1) == 0. Eliding the check would let the
+    // Over unbounded Int, y > 0 implies x + y > x. With wrapping u32
+    // addition, add(UINT32_MAX, 1) == 0. Eliding the check would let the
     // program return a result that violates its "proven" contract.
     let src = r#"
+        @overflow(wrap)
         @requires(y > 0)
         @ensures(result > x)
         fn add(x: u32, y: u32) -> u32 { return x + y; }
@@ -614,6 +615,77 @@ fn unsigned_wrapping_ensures_is_not_proven() {
         ens.status
     );
     assert!(extract_fn(&c, "add").contains("fc_contract_fail"));
+}
+
+/// RFC 0033: an unsigned `+` is checked. The same `@ensures` is proven
+/// (a run that returns didn't overflow), and the overflow check is an
+/// obligation of its own, kept in the C until a bound proves it.
+#[test]
+fn unsigned_overflow_is_a_checked_obligation() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let cfg = || DischargeConfig {
+        enable: true,
+        ..DischargeConfig::default()
+    };
+    let src = r#"
+        @verify(V2)
+        @requires(y > 0)
+        @ensures(result > x)
+        fn add(x: u32, y: u32) -> u32 { return x + y; }
+    "#;
+    let (c, report) = run(src, cfg());
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Ensures)
+        .unwrap();
+    assert!(
+        matches!(ens.status, Status::Proven { .. }),
+        "{:?}",
+        ens.status
+    );
+    let check = report
+        .obligations
+        .iter()
+        .chain(report.checks.iter())
+        .find(|o| o.kind == ObligationKind::Overflow)
+        .expect("an overflow obligation for the unsigned `+`");
+    assert!(
+        !matches!(check.status, Status::Proven { .. }),
+        "{:?}",
+        check.status
+    );
+    assert!(
+        extract_fn(&c, "add").contains("__builtin_add_overflow"),
+        "{}",
+        c
+    );
+    // Bounded operands: proven, and the check is gone.
+    let src = r#"
+        @verify(V2)
+        @requires((x <= 100) && (y <= 100))
+        fn add(x: u32, y: u32) -> u32 { return x + y; }
+    "#;
+    let (c, report) = run(src, cfg());
+    let check = report
+        .obligations
+        .iter()
+        .chain(report.checks.iter())
+        .find(|o| o.kind == ObligationKind::Overflow)
+        .expect("an overflow obligation for the unsigned `+`");
+    assert!(
+        matches!(check.status, Status::Proven { .. }),
+        "{:?}",
+        check.status
+    );
+    assert!(
+        !extract_fn(&c, "add").contains("__builtin_add_overflow"),
+        "{}",
+        c
+    );
 }
 
 #[test]
@@ -968,8 +1040,9 @@ fn bv_unsigned_wrap_is_disproved_with_a_real_counterexample() {
         return;
     }
     // Under wrapping u32 arithmetic, x + y >= x fails when the sum wraps.
-    let st =
-        ensures_status("@ensures(result >= x)\nfn add(x: u32, y: u32) -> u32 { return x + y; }");
+    let st = ensures_status(
+        "@overflow(wrap)\n@ensures(result >= x)\nfn add(x: u32, y: u32) -> u32 { return x + y; }",
+    );
     let Status::Disproved { model, .. } = st else {
         panic!("expected Disproved, got {:?}", st);
     };
@@ -1049,20 +1122,20 @@ fn bv_usize_proofs_hold_on_every_target() {
         "@requires(n > 0)\n@ensures(result > 0)\nfn f(n: usize) -> usize { return n; }",
     );
     assert!(proven(&st), "{:?}", st);
-    // `n + 1` wraps at the maximum of either width.
+    // `n + 1` wraps (`@overflow(wrap)`) at the maximum of either width.
     let st = ensures_status(
-        "@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
+        "@overflow(wrap)\n@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
     );
     assert!(!proven(&st), "{:?}", st);
     // Below 2^32 - 1 it fits on every target...
     let st = ensures_status(
-        "@requires(n < 4294967295)\n@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
+        "@overflow(wrap)\n@requires(n < 4294967295)\n@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
     );
     assert!(proven(&st), "{:?}", st);
     // ...but at 2^32 - 1 it wraps to 0 on a 32-bit target, and the
     // counterexample says it needs one.
     let st = ensures_status(
-        "@requires(n <= 4294967295)\n@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
+        "@overflow(wrap)\n@requires(n <= 4294967295)\n@ensures(result > n)\nfn f(n: usize) -> usize { return n + cast(usize, 1); }",
     );
     let Status::Disproved { model, .. } = &st else {
         panic!("{:?}", st);

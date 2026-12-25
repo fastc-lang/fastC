@@ -14,7 +14,7 @@
 //! | `MC003` | `tautology` | The clause is true by its shape (`x >= x`, `true`, `(a + 0) == a`). |
 //! | `MC004` | `constrains-nothing` | An `@ensures` mentions neither `result`, an `mref` parameter nor the elements of a slice parameter (since 1.6): it says nothing about what the function produces. |
 //! | `MC005` | `unconstrained-output` | A function with `@ensures` leaves an output unconstrained: its result, a field of its struct result, or an `mref` parameter (or, since 1.6, the elements of a slice parameter) its body writes. |
-//! | `MC006` | `wrapping-arithmetic` | Unsigned `+` or `-` in a clause can wrap within the `@requires` range, so the clause holds (or fails) about the wrapped value. |
+//! | `MC006` | `wrapping-arithmetic` | Unsigned `+` or `-` in a clause can overflow within the `@requires` range: since 1.6 (RFC 0033) its check traps there, and in an `@overflow(wrap)` function the clause holds (or fails) about the wrapped value. |
 //! | `MC007` | `refinement-implied-by-base` | A refinement predicate is implied by its base type (`u8 where self <= 255`). |
 //! | `MC008` | `empty-range` | A quantifier's range is empty whenever the `@requires` hold (since 1.6, RFC 0012): its `forall` is true and its `exists` false, whatever the body says. |
 //!
@@ -82,7 +82,7 @@ pub const LINTS: &[(&str, &str, &str)] = &[
     (
         "MC006",
         "wrapping-arithmetic",
-        "unsigned arithmetic in the clause can wrap within the @requires range",
+        "unsigned arithmetic in the clause can overflow (or wrap) within the @requires range",
     ),
     (
         "MC007",
@@ -537,7 +537,7 @@ fn function(
         }
     }
 
-    // MC006: unsigned arithmetic in a clause that can wrap.
+    // MC006: unsigned arithmetic in a clause that can overflow (or wrap).
     if let Some(s) = solver
         && !unsat
     {
@@ -586,18 +586,23 @@ fn function(
             // (`a + b >= a`) is about the wrap everywhere in the clause.
             let mut tested = Vec::new();
             wrap_tests(clause, &mut tested);
-            ops.retain(|(_, op, a, b, t)| {
-                let e = crate::vir::Expr::Arith(*op, Box::new(a.clone()), Box::new(b.clone()), *t);
+            ops.retain(|(_, op, a, b, t, wraps)| {
+                let (a, b) = (Box::new(a.clone()), Box::new(b.clone()));
+                let e = if *wraps {
+                    crate::vir::Expr::Wrap(*op, a, b, *t)
+                } else {
+                    crate::vir::Expr::Arith(*op, a, b, *t)
+                };
                 !tested.contains(&e)
             });
-            for (guards, op, a, b, t) in ops {
+            for (guards, op, a, b, t, wraps) in ops {
                 let goal = match op {
                     ArithOp::Sub => {
                         crate::vir::Expr::Cmp(CmpOp::Ge, Box::new(a.clone()), Box::new(b.clone()))
                     }
                     _ => crate::vir::Expr::Cmp(
                         CmpOp::Ge,
-                        Box::new(crate::vir::Expr::Arith(
+                        Box::new(crate::vir::Expr::Wrap(
                             ArithOp::Add,
                             Box::new(a.clone()),
                             Box::new(b.clone()),
@@ -614,14 +619,24 @@ fn function(
                     &param_decls
                 };
                 if let Some(Some(model)) = s.implies(d, &h, &goal) {
+                    // An unsigned `+` / `-` is checked since 1.6 (RFC
+                    // 0033): out of range, the clause's check traps; only
+                    // in an `@overflow(wrap)` function is it about the
+                    // wrapped value.
+                    let what = if wraps {
+                        "can wrap (at {t}, `@overflow(wrap)`) for inputs the @requires allow, \
+                         so the clause is about the wrapped value"
+                    } else {
+                        "can overflow (at {t}) for inputs the @requires allow, so checking the \
+                         clause traps there instead of deciding it"
+                    };
                     let mut l = Lint::new("MC006", &name, "smt", e.span())
                         .at(kind, i, e)
                         .says(format!(
-                            "unsigned `{}` in this clause can wrap (at {}) for inputs the \
-                             @requires allow, so the clause is about the wrapped value; add a \
-                             bound such as `{}`, or compare without subtracting",
+                            "unsigned `{}` in this clause {}; add a bound such as `{}`, or \
+                             compare without subtracting",
                             if op == ArithOp::Sub { "-" } else { "+" },
-                            t.name(),
+                            what.replace("{t}", &t.name()),
                             if op == ArithOp::Sub {
                                 "a >= b"
                             } else {
@@ -858,12 +873,16 @@ fn writes_through(body: &crate::ast::Block, p: &str) -> bool {
     found
 }
 
+/// An unsigned `+` / `-` in a clause: the conditions it is evaluated
+/// under, the operation, its operands and type, and whether it wraps
+/// (`@overflow(wrap)`, RFC 0033) rather than traps.
 type WrapOp = (
     Vec<crate::vir::Expr>,
     ArithOp,
     crate::vir::Expr,
     crate::vir::Expr,
     IntTy,
+    bool,
 );
 
 /// Every unsigned `+` / `-` in `e`, with the conditions under which it is
@@ -871,11 +890,12 @@ type WrapOp = (
 fn wrapping_ops(e: &crate::vir::Expr, guards: &mut Vec<crate::vir::Expr>, out: &mut Vec<WrapOp>) {
     use crate::vir::Expr as V;
     match e {
-        V::Arith(op, a, b, t) => {
+        V::Arith(op, a, b, t) | V::Wrap(op, a, b, t) => {
             wrapping_ops(a, guards, out);
             wrapping_ops(b, guards, out);
             if !t.signed && matches!(op, ArithOp::Add | ArithOp::Sub) {
-                out.push((guards.clone(), *op, (**a).clone(), (**b).clone(), *t));
+                let wraps = matches!(e, V::Wrap(..));
+                out.push((guards.clone(), *op, (**a).clone(), (**b).clone(), *t, wraps));
             }
         }
         V::And(a, b) => {
@@ -934,7 +954,8 @@ fn wrap_tests(e: &crate::vir::Expr, out: &mut Vec<crate::vir::Expr>) {
     match e {
         V::Cmp(_, a, b) => {
             for (x, y) in [(a, b), (b, a)] {
-                if let V::Arith(ArithOp::Add | ArithOp::Sub, p, q, t) = &**x
+                if let V::Arith(ArithOp::Add | ArithOp::Sub, p, q, t)
+                | V::Wrap(ArithOp::Add | ArithOp::Sub, p, q, t) = &**x
                     && !t.signed
                     && (**p == **y || **q == **y)
                 {
@@ -945,6 +966,7 @@ fn wrap_tests(e: &crate::vir::Expr, out: &mut Vec<crate::vir::Expr>) {
             wrap_tests(b, out);
         }
         V::Arith(_, a, b, _)
+        | V::Wrap(_, a, b, _)
         | V::Bit(_, a, b, _)
         | V::And(a, b)
         | V::Or(a, b)

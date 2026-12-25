@@ -8,8 +8,12 @@
 
   This first part covers expressions the backend lowers to a Pancake
   expression with no statement around it (compile_pure): booleans,
-  integer literals and variables, comparisons, &&, ||, !, unsigned
-  + - * on atoms, and the casts that keep or mask the bits.
+  integer literals and variables, comparisons, &&, ||, !, wrapping
+  unsigned + - * on atoms (EWrap, an @overflow(wrap) function's
+  arithmetic), and the casts that keep or mask the bits. A checked
+  + - * (EArith: signed, and unsigned since RFC 0033) traps on overflow,
+  so the backend tests it in a statement before the expression and calls
+  fc_trap; it is not a pure expression, and comes with the statements.
 
   A VIR value is held in Pancake as its canonical 64-bit word (enc): an
   integer by i2w (sign-extended when signed, zero-extended when unsigned,
@@ -144,6 +148,7 @@ Definition ty_of_def:
   ty_of (ENot _) = TBool /\
   ty_of (ENeg _ t) = TInt t /\
   ty_of (EArith _ _ _ t) = TInt t /\
+  ty_of (EWrap _ _ _ t) = TInt t /\
   ty_of (ECmp _ _ _) = TBool /\
   ty_of (EAnd _ _) = TBool /\
   ty_of (EOr _ _) = TBool /\
@@ -202,7 +207,9 @@ End
 
 (* The translation of an expression that the backend lowers to a Pancake
    expression alone, with no statement before it. NONE for every other
-   expression (those come later). nu names VIR variables in Pancake. *)
+   expression (those come later), among them every EArith: a checked
+   + - * has an overflow test and a trap before it, and / and % call
+   the routines. nu names VIR variables in Pancake. *)
 Definition compile_pure_def:
   compile_pure nu (EBool b) = SOME (panLang$Const (if b then 1 else 0)) /\
   compile_pure nu (EInt z _) = SOME (panLang$Const z) /\
@@ -225,7 +232,7 @@ Definition compile_pure_def:
     (case compile_pure nu a of
        SOME x => cast_exp fr to x
      | NONE => NONE) /\
-  compile_pure nu (EArith op a b t) =
+  compile_pure nu (EWrap op a b t) =
     (if t.signed then NONE else
      case (compile_pure nu a, compile_pure nu b) of
        (SOME x, SOME y) =>
@@ -240,8 +247,8 @@ Definition compile_pure_def:
   compile_pure nu _ = NONE
 End
 
-(* An unsigned operation's result, wrapped at usize width 64, is the
-   masked word of the exact result. *)
+(* An unsigned result wrapped at usize width 64 is the masked word of the
+   exact result. *)
 Theorem i2w_wrap_unsigned:
   wf_ity t /\ ~t.signed ==>
   (i2w (wrap 64 t z) : word64) =
@@ -311,6 +318,7 @@ Definition ints_ok_def:
   ints_ok (ENot a) = ints_ok a /\
   ints_ok (ENeg a t) = (wf_ity t /\ ints_ok a) /\
   ints_ok (EArith _ a b t) = (wf_ity t /\ ints_ok a /\ ints_ok b) /\
+  ints_ok (EWrap _ a b t) = (wf_ity t /\ ints_ok a /\ ints_ok b) /\
   ints_ok (ECmp _ a b) = (ints_ok a /\ ints_ok b) /\
   ints_ok (EAnd a b) = (ints_ok a /\ ints_ok b) /\
   ints_ok (EOr a b) = (ints_ok a /\ ints_ok b) /\
@@ -363,16 +371,16 @@ Proof
       simp[has_type_def, enc_def] >> gvs[has_type_def])
   (* ! *)
   >- (Cases_on `b` >> simp[enc_def, wordSemTheory.word_op_def])
-  (* unsigned + - * *)
-  >- (simp[arith_def, fit_def, lift_def, i2w_wrap_unsigned, mask_def] >>
+  (* wrapping unsigned + - * *)
+  >- (simp[wrapping_def, lift_def, i2w_wrap_unsigned, mask_def] >>
       rw[panSemTheory.eval_def, wordSemTheory.word_op_def, word_i2w_add, enc_def,
          i2w_pow_minus_1,
          wrap_in_range, wf_width_def] >> simp[i2w_wrap_unsigned])
-  >- (simp[arith_def, fit_def, lift_def, i2w_wrap_unsigned, mask_def] >>
+  >- (simp[wrapping_def, lift_def, i2w_wrap_unsigned, mask_def] >>
       rw[panSemTheory.eval_def, wordSemTheory.word_op_def, i2w_sub_norm, enc_def,
          i2w_pow_minus_1,
          wrap_in_range, wf_width_def] >> simp[i2w_wrap_unsigned])
-  >- (simp[arith_def, fit_def, lift_def, i2w_wrap_unsigned, mask_def] >>
+  >- (simp[wrapping_def, lift_def, i2w_wrap_unsigned, mask_def] >>
       rw[panSemTheory.eval_def, pan_op_def, word_i2w_mul, enc_def,
          wordSemTheory.word_op_def,
          i2w_pow_minus_1,

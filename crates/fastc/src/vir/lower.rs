@@ -8,14 +8,15 @@
 //! - **Types come from the typechecker.** Integer literals take the type
 //!   recorded in the side table; every other node's type is derived from
 //!   declared variable types and cross-checked against the table.
-//! - **The overflow check's type.** Lowering to C checks signed `+ - *`
-//!   at the type it infers for the *left* operand (an integer literal is
+//! - **The overflow check's type.** Lowering to C checks `+ - *` (signed,
+//!   and since 1.6 unsigned outside `@overflow(wrap)`: RFC 0033) at the
+//!   type it infers for the *left* operand (an integer literal is
 //!   `i32` there). Arithmetic where that differs from the checker's type
 //!   is refused, so a trap is never assumed that the C does not perform.
 //! - **Narrow integers** (#149). `u8` / `u16` / `i8` / `i16` arithmetic
 //!   is at the type's own width: lowering to C converts every result back
-//!   to its type (C computes it in `int`), so unsigned results wrap at
-//!   their width and signed ones trap if they don't fit. That conversion
+//!   to its type (C computes it in `int`), so wrapping results wrap at
+//!   their width and checked ones trap if they don't fit. That conversion
 //!   uses the type lowering infers for the left operand, so, as for the
 //!   overflow check, arithmetic where that differs is refused.
 //! - **No aliasing.** A function that takes the address of a variable
@@ -631,6 +632,9 @@ fn param_binding(
 /// Lowering state for one function.
 pub struct Lowerer<'a> {
     types: &'a FnTypes,
+    /// The function is `@overflow(wrap)` (RFC 0033): its unsigned `+ - *`
+    /// and negation are [`Expr::Wrap`], not checked.
+    wrap: bool,
     scopes: Vec<HashMap<String, Binding>>,
     /// Calls lifted out of the expression being lowered; `None` when
     /// calls are not allowed (contract clauses).
@@ -1382,6 +1386,7 @@ fn lower_function_with(
     }
 
     let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
+    lw.wrap = f.wraps_unsigned();
     lw.inline_mode = inline_mode;
     let prelude = ctx.map(|c| &c.prelude);
     lw.lens_stable = lens_stable(f, prelude);
@@ -1893,6 +1898,7 @@ pub fn entry_expr(f: &FnDecl, types: Option<&FnTypes>, e: &ast::Expr) -> Result<
         scope.insert(p.name.clone(), b);
     }
     let mut lw = Lowerer::new(types, f.is_unsafe, None, "");
+    lw.wrap = f.wraps_unsigned();
     lw.scopes = vec![scope];
     match types.get(e) {
         // An `opt` / `res` argument: its variant (#137).
@@ -2473,6 +2479,7 @@ impl<'a> Lowerer<'a> {
     fn new(types: &'a FnTypes, is_unsafe: bool, ctx: Option<&'a Ctx<'a>>, fn_name: &str) -> Self {
         Lowerer {
             types,
+            wrap: false,
             scopes: vec![HashMap::new()],
             lifted: None,
             short_circuit: 0,
@@ -3806,6 +3813,20 @@ impl<'a> Lowerer<'a> {
             span: d.span.clone(),
             kind: super::MeasureKind::Explicit(d.exprs.iter().map(|c| self.measure(c)).collect()),
         });
+        // A condition whose only lifted statements are safety checks keeps
+        // its place, and its checks are goals at the loop's head (#403).
+        let head_checks = match cond {
+            Some(c) => {
+                let saved = self.lifted.replace(Vec::new());
+                let r = self.expr(c);
+                let pre = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+                match r {
+                    Ok(_) if pre.iter().all(|s| matches!(s, Stmt::Check { .. })) => Some(pre),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
         let (cond, cond_pre) = match cond {
             Some(c) => {
                 let saved = self.lifted.take();
@@ -3832,6 +3853,7 @@ impl<'a> Lowerer<'a> {
         if cond.ty() != Ty::Bool {
             return Err("the loop condition is not a bool".into());
         }
+        let cond_pre_used = !cond_pre.is_empty();
         let (cond, mut body_stmts) = if cond_pre.is_empty() {
             (cond, Vec::new())
         } else {
@@ -3892,6 +3914,11 @@ impl<'a> Lowerer<'a> {
             span: span.clone(),
             invariants,
             havoc,
+            cond_checks: if cond_pre_used {
+                Vec::new()
+            } else {
+                head_checks.unwrap_or_default()
+            },
             cond,
             body: body_stmts,
             step: step_stmts,
@@ -4905,6 +4932,8 @@ impl<'a> Lowerer<'a> {
         if first && (is("vec__push") || is("vec__insert_at")) {
             out.push(Stmt::Assign {
                 var: len.clone(),
+                // A length below `isize::MAX` (assumed below): never
+                // overflows.
                 value: Expr::Arith(ArithOp::Add, cur(), one(), usize_ty),
             });
             // The vector grew, so it could (its buffer was allocated).
@@ -5459,6 +5488,13 @@ impl<'a> Lowerer<'a> {
             E::Field { base, .. } if self.is_place(base) => self.types.get(e).and_then(Ty::of),
             // Lowering types `deref(p)` by `p`'s pointee (#271).
             E::Deref { .. } if self.place_of(e).is_some() => self.place_of(e).map(|v| v.ty),
+            // `bit_cast(T, x)`: lowering types it as `T`; `mul_hi(a, b)` as
+            // its first operand (as `Lower::infer_expr_type` does).
+            E::IntFn {
+                op: ast::IntFn::BitCast(ty),
+                ..
+            } => Ty::of(ty),
+            E::IntFn { args, .. } => args.first().and_then(|a| self.c_view(a)),
             // A direct call: lowering reads the callee's declared return
             // type (only for a plain name, not `m.f` field syntax).
             E::Call { callee, .. } => match callee.as_ref() {
@@ -5546,14 +5582,19 @@ impl<'a> Lowerer<'a> {
                     (UnaryOp::Neg, Ty::Int(t)) if t.size => {
                         return Err("negating a `usize` wraps differently on each target".into());
                     }
-                    // Signed negation is checked at the operand's type
-                    // (`__builtin_sub_overflow(0, x, ..)` into an `iN`),
-                    // and a narrow unsigned one converted back to it
-                    // (#149): both by the type lowering infers.
+                    // Negation is checked at the operand's type
+                    // (`__builtin_sub_overflow(0, x, ..)` into an `iN` or,
+                    // since 1.6, a `uN`: RFC 0033), and a narrow unsigned
+                    // one in an `@overflow(wrap)` function converted back
+                    // to it (#149): both by the type lowering infers.
                     (UnaryOp::Neg, Ty::Int(t))
                         if t.bits >= 32 || self.c_view(operand) == Some(Ty::Int(t)) =>
                     {
-                        Expr::Neg(Box::new(a), t)
+                        if self.wrap && !t.signed {
+                            Expr::Wrap(ArithOp::Sub, Box::new(Expr::Int(0, t)), Box::new(a), t)
+                        } else {
+                            Expr::Neg(Box::new(a), t)
+                        }
                     }
                     (UnaryOp::Neg, Ty::Int(_)) => {
                         return Err("the C negation would use a different type".into());
@@ -6146,6 +6187,7 @@ impl<'a> Lowerer<'a> {
                         of,
                     },
                 );
+                // `lo <= hi` is the check just placed: never overflows.
                 Ok(Expr::Arith(
                     ArithOp::Sub,
                     Box::new(h),
@@ -6535,6 +6577,10 @@ impl<'a> Lowerer<'a> {
             {
                 return Err("the C overflow check would use a different type".into());
             }
+            // `@overflow(wrap)` (RFC 0033): unsigned `+ - *` wrap.
+            if self.wrap && !t.signed && matches!(a, ArithOp::Add | ArithOp::Sub | ArithOp::Mul) {
+                return Ok(Expr::Wrap(a, Box::new(l.clone()), Box::new(r.clone()), t));
+            }
             Ok(Expr::Arith(a, Box::new(l.clone()), Box::new(r.clone()), t))
         };
         match op {
@@ -6717,6 +6763,7 @@ fn free_vars(e: &Expr) -> Vec<String> {
             | Expr::Bits(a, _)
             | Expr::FromBits(a, _) => go(a, out),
             Expr::Arith(_, a, b, _)
+            | Expr::Wrap(_, a, b, _)
             | Expr::FArith(_, a, b, _)
             | Expr::Bit(_, a, b, _)
             | Expr::Cmp(_, a, b)
@@ -6778,18 +6825,17 @@ fn free_vars(e: &Expr) -> Vec<String> {
 }
 
 /// The kind of runtime check the C performs for this operation, if any:
-/// signed `+ - *` and signed negation overflow, and `/` `%` by zero; a
-/// float `/` (outside the IEEE types) by zero, and a float conversion to
-/// an integer that may not fit (RFC 0020).
+/// `+ - *` and negation overflow (signed, and since 1.6 unsigned: RFC
+/// 0033; never a wrapping operation), and `/` `%` by zero; a float `/`
+/// (outside the IEEE types) by zero, and a float conversion to an integer
+/// that may not fit (RFC 0020).
 fn checked_op(e: &Expr) -> Option<SiteKind> {
     match e {
         Expr::FArith(ArithOp::Div, _, _, t) if !t.ieee => Some(SiteKind::DivZero),
         Expr::FCast(_, Ty::Float(_), Ty::Int(_)) => Some(SiteKind::Overflow),
-        Expr::Arith(ArithOp::Add | ArithOp::Sub | ArithOp::Mul, _, _, t) if t.signed => {
-            Some(SiteKind::Overflow)
-        }
+        Expr::Arith(ArithOp::Add | ArithOp::Sub | ArithOp::Mul, ..) => Some(SiteKind::Overflow),
         Expr::Arith(ArithOp::Div | ArithOp::Rem, ..) => Some(SiteKind::DivZero),
-        Expr::Neg(_, t) if t.signed => Some(SiteKind::Overflow),
+        Expr::Neg(..) => Some(SiteKind::Overflow),
         Expr::Bit(BitOp::Shl | BitOp::Shr, ..) => Some(SiteKind::Shift),
         _ => None,
     }
@@ -7239,8 +7285,10 @@ fn trackable_mref_params(f: &FnDecl, prelude: Option<&PreludeTypes>) -> HashSet<
 
 /// `len <= isize::MAX` (2^63 - 1, or 2^31 - 1 on a 32-bit target): no
 /// `Vec` or `Deque` is longer, since its buffer is
-/// allocated with a size in bytes no allocator grants above `PTRDIFF_MAX`
-/// (the prelude's growth traps first). So `cast(i64, vec::len(v))` keeps
+/// allocated with a size in bytes no allocator grants above `PTRDIFF_MAX`,
+/// and since 1.6 the prelude's growth stops there whatever the element
+/// size (`mem::capacity_overflow`, RFC 0033; the proofs of the prelude's
+/// containers don't use this fact). So `cast(i64, vec::len(v))` keeps
 /// its value (#247) and a count returned as an `i64` can be proven
 /// non-negative.
 fn len_fits_isize(len: &Var) -> Expr {
@@ -7340,6 +7388,8 @@ pub(crate) fn callee_name(callee: &ast::Expr) -> Option<String> {
 /// which wraps either.
 pub(crate) fn mul_hi(a: Expr, b: Expr, t: IntTy) -> Expr {
     let bin = |op, x: Expr, y: Expr, ty| Expr::Bit(op, Box::new(x), Box::new(y), ty);
+    // None of these overflows, so their trap facts (unsigned `+ - *` are
+    // checked since 1.6, RFC 0033) always hold.
     let arith = |op, x: Expr, y: Expr, ty| Expr::Arith(op, Box::new(x), Box::new(y), ty);
     if t.bits <= 32 {
         let w = IntTy::new(t.bits * 2, false);

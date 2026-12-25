@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Type { message: "struct `List` contains itself by value through field `next: opt(List)`, so it has no finite size", span: 107..122, src: "// #425: a struct can't contain itself by value, not even through `opt`.\nstruct List {\n    value: i32,\n    next: opt(List),\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("use an indirection: keep the nodes in an arena (`Vec[List]`) and link them by index (`usize`, or `opt(usize)` for a link that may be absent), hold a `Vec[List]`, or point at one (`ref(List)`, `raw(List)`)"), file: None }

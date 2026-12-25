@@ -29,11 +29,32 @@
       "status": "runtime"
     },
     {
+      "check_removed": true,
+      "function": "parse_port",
+      "goal": "i + cast(usize, 1)",
+      "kind": "overflow",
+      "status": "proven"
+    },
+    {
       "check_removed": false,
       "function": "find_eq",
       "goal": "at(s, i)",
       "kind": "bounds",
       "status": "runtime"
+    },
+    {
+      "check_removed": true,
+      "function": "find_eq",
+      "goal": "i + cast(usize, 1)",
+      "kind": "overflow",
+      "status": "proven"
+    },
+    {
+      "check_removed": true,
+      "function": "port_setting",
+      "goal": "eq + cast(usize, 1)",
+      "kind": "overflow",
+      "status": "proven"
     }
   ],
   "disproved": 0,
@@ -102,7 +123,7 @@
   "runtime": 3,
   "safety_checks": {
     "kept": 2,
-    "removed": 3
+    "removed": 6
   },
   "tiers": {
     "interval": 4,

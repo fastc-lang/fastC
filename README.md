@@ -128,7 +128,7 @@ fastC aims for the most practical correctness per millisecond, per megabyte and 
 | Soundness nets: fault injection (67/72 caught), 112-case adversarial corpus, gcc/clang/zig differential with a VIR reference evaluator, caches keyed on the solver | Evidence the verifier catches its own bugs, published in `docs/soundness-record.md` | **1.5** |
 | Standard library: integer formatting/parsing, `HashSet`, `Deque`, TCP server (`CapNetListen`), CSV | Everyday programs without FFI | **1.5** |
 
-See it work: [examples/showcase/agent-bug](examples/showcase/agent-bug), an agent-written frame parser whose `u32` wraparound `fastc prove` finds with the exact input, while the same C compiles cleanly and overflows the heap.
+See it work: [examples/showcase/agent-bug](examples/showcase/agent-bug), an agent-written frame parser whose `u32` overflow `fastc prove` finds with the exact input (fastC's `+` traps where C's wraps, since 1.6), while the same C compiles cleanly and overflows the heap.
 
 The design borrows ideas, not code, from Anthropic's research language [Rattle](https://github.com/anthropics/rattle): obligations as an API, verification levels, separate specifications and a published threat model. fastC is not affiliated with Anthropic. All milestones: [github.com/fastc-lang/fastC/milestones](https://github.com/fastc-lang/fastC/milestones).
 

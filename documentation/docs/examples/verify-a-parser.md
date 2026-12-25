@@ -138,14 +138,14 @@ reports the safety checks it looked at:
 ```text
 $ fastc prove step1_runtime.fc
 0 obligations: 0 proven (0 syntactic, 0 interval, 0 smt), 0 runtime, 0 unknown, 0 disproved
-5 safety checks (overflow, division, bounds, shifts): 1 removed as proven, 4 kept
+8 safety checks (overflow, division, bounds, shifts): 3 removed as proven, 5 kept
 Termination: 2/2 function(s) with loops or recursion proven to terminate
   find_eq: proven to terminate
   parse_port: proven to terminate
 What this run guarantees (V2, does not meet V3):
   - Contracts: no goal to prove.
-  - Removed from the C as proven (can't fire): 1 safety.
-  - Runtime checks left: 4 safety; each aborts the program if it fails.
+  - Removed from the C as proven (can't fire): 3 safety.
+  - Runtime checks left: 5 safety; each aborts the program if it fails.
   - Assumptions: none listed; the trusted base still applies.
   - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
   See https://docs.fastc-lang.com/language/what-proofs-guarantee/
@@ -153,9 +153,13 @@ What this run guarantees (V2, does not meet V3):
 
 The checks are the two operations in `push_digit` that can overflow
 (`value * 10`, and the sum), `cast(i32, c) - 48`, which can't (the
-subtraction is removed), and the bounds checks on `at(s, i)` in
+subtraction is removed), the bounds checks on `at(s, i)` in
 `parse_port` and `find_eq`, which stay: nothing says yet that `i` is
-below `s.len`, the slice's length.
+below `s.len`, the slice's length, and three unsigned `+ 1`s (unsigned
+arithmetic is checked too, since 1.6): the loop steps `i + 1` in
+`parse_port` and `find_eq` are proven (`i` is below a length when they
+run), and `eq + 1` in `port_setting` stays until step 2's `@ensures` on
+`find_eq` bounds `eq`.
 
 ## Step 2: say what the functions promise
 
@@ -181,7 +185,7 @@ PO-b7cdc2044c  parse_port                   ensures   (result >= -1) && (result 
 PO-c59ade5b04  find_eq                      ensures   result <= n                      runtime check
 PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result <= 65535) proven (interval)
 4 obligations: 2 proven (0 syntactic, 2 interval, 0 smt), 1 runtime, 0 unknown, 1 disproved
-5 safety checks (overflow, division, bounds, shifts): 1 removed as proven, 4 kept
+8 safety checks (overflow, division, bounds, shifts): 4 removed as proven, 4 kept
 Termination: 2/2 function(s) with loops or recursion proven to terminate
   find_eq: proven to terminate
   parse_port: proven to terminate
@@ -192,7 +196,7 @@ Assumptions (4): 2 callee_runtime_check, 2 runtime_check
   fn push_digit: runtime_check PO-d6f739c131: ensures `result >= 0`: disproved, checked at runtime
 What this run guarantees (V2, does not meet V3):
   - Contracts: 2 of 4 goals proven; a proven @ensures holds on every return, so callers may rely on it.
-  - Removed from the C as proven (can't fire): 2 contract, 1 safety.
+  - Removed from the C as proven (can't fire): 2 contract, 4 safety.
   - Runtime checks left: 2 contract, 4 safety; each aborts the program if it fails.
   - Rests on 4 assumption(s) (listed above) and the trusted base.
   - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
@@ -215,7 +219,7 @@ says so in the obligation's `reason`:
 
 ```text
 $ fastc prove --output-format json step2_prove.fc | grep '"find_eq", "clause": "ensures"'
-    {"id": "PO-c59ade5b04", "function": "find_eq", "clause": "ensures", "index": 0, "status": "runtime", "level": "V2", "display_function": "find_eq", "runtime_check": true, "goal": "result <= n", "reason": "the model is a loop state the invariants allow, which may not be reachable; strengthen the @invariant clauses (solver model: n=547099363 result=3272907190 s.len=2584292286 s[0]=61 s[1]=61 s[2]=61 s[3]=61 s[4]=61 s[5]=61 s[6]=61 s[7]=61 usize_bits=32); the runtime check stays", "solver_model": {"n":547099363,"result":3272907190,"s.len":2584292286,"s[0]":61,"s[1]":61,"s[2]":61,"s[3]":61,"s[4]":61,"s[5]":61,"s[6]":61,"s[7]":61,"usize_bits":32}},
+    {"id": "PO-c59ade5b04", "function": "find_eq", "clause": "ensures", "index": 0, "status": "runtime", "level": "V2", "display_function": "find_eq", "runtime_check": true, "goal": "result <= n", "reason": "the model is a loop state the invariants allow, which may not be reachable; strengthen the @invariant clauses (solver model: loop.i=3272907190 n=547099363 result=3272907190 s.len=3642767566 s[0]=61 s[1]=61 s[2]=61 s[3]=61 s[4]=61 s[5]=61 s[6]=61 s[7]=61 usize_bits=32); the runtime check stays", "solver_model": {"loop.i":3272907190,"n":547099363,"result":3272907190,"s.len":3642767566,"s[0]":61,"s[1]":61,"s[2]":61,"s[3]":61,"s[4]":61,"s[5]":61,"s[6]":61,"s[7]":61,"usize_bits":32}},
 ```
 
 ## Step 3: write the preconditions
@@ -255,7 +259,7 @@ PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result 
 PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <= 6553)  runtime check
 PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
 8 obligations: 3 proven (0 syntactic, 3 interval, 0 smt), 1 proven at call sites, 3 runtime, 0 unknown, 1 disproved
-5 safety checks (overflow, division, bounds, shifts): 3 removed as proven, 2 kept
+8 safety checks (overflow, division, bounds, shifts): 6 removed as proven, 2 kept
 Termination: 2/2 function(s) with loops or recursion proven to terminate
   find_eq: proven to terminate
   parse_port: proven to terminate
@@ -268,7 +272,7 @@ Assumptions (5): 2 callee_runtime_check, 3 runtime_check
 What this run guarantees (V2, does not meet V3):
   - Contracts: 3 of 6 goals proven; a proven @ensures holds on every return, so callers may rely on it.
   - @requires proven at every call site: 1 (no caller passes bad input, entry check removed for this run; header builds keep it).
-  - Removed from the C as proven (can't fire): 2 contract, 3 safety.
+  - Removed from the C as proven (can't fire): 2 contract, 6 safety.
   - Runtime checks left: 2 contract, 1 entry, 2 safety; each aborts the program if it fails.
   - Rests on 5 assumption(s) (listed above) and the trusted base.
   - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
@@ -302,7 +306,7 @@ PO-db26dd38e1  port_setting                 ensures   (result >= -1) && (result 
 PO-3917de8945  parse_port::call0->push_digit call_site (value >= 0) && (value <= 6553)  runtime check
 PO-dbca8d4ea1  parse_port::call1->push_digit call_site (c >= 48) && (c <= 57)           proven (interval)
 8 obligations: 4 proven (0 syntactic, 4 interval, 0 smt), 1 proven at call sites, 3 runtime, 0 unknown, 0 disproved
-5 safety checks (overflow, division, bounds, shifts): 3 removed as proven, 2 kept
+8 safety checks (overflow, division, bounds, shifts): 6 removed as proven, 2 kept
 Termination: 2/2 function(s) with loops or recursion proven to terminate
   find_eq: proven to terminate
   parse_port: proven to terminate
@@ -313,7 +317,7 @@ Assumptions (3): 1 callee_runtime_check, 2 runtime_check
 What this run guarantees (V2, does not meet V3):
   - Contracts: 4 of 6 goals proven; a proven @ensures holds on every return, so callers may rely on it.
   - @requires proven at every call site: 1 (no caller passes bad input, entry check removed for this run; header builds keep it).
-  - Removed from the C as proven (can't fire): 3 contract, 3 safety.
+  - Removed from the C as proven (can't fire): 3 contract, 6 safety.
   - Runtime checks left: 1 contract, 1 entry, 2 safety; each aborts the program if it fails.
   - Rests on 3 assumption(s) (listed above) and the trusted base.
   - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
@@ -322,9 +326,10 @@ What this run guarantees (V2, does not meet V3):
 
 Three things changed:
 
-- The overflow checks in `push_digit` are proven and removed (`3
-  removed as proven`): the new `@requires` rule out overflow. The two
-  checks kept are the bounds checks; step 4 deals with them.
+- The overflow checks in `push_digit` are proven and removed (`6
+  removed as proven`, with `cast(i32, c) - 48`, the two loop steps and
+  `eq + 1`): the new `@requires` rule out overflow. The two checks kept are the bounds
+  checks; step 4 deals with them.
 - `parse_port` calls `push_digit`, so each `@requires` is now a
   call-site obligation owned by `parse_port`. The digit clause is
   proven at the only call (the `if` before it returned on a non-digit),
@@ -458,14 +463,14 @@ PO-e64c60a4e6  port_setting::call0->find_eq call_site n <= s.len                
 PO-32f551ddcc  port_setting::call1->parse_port call_site n <= s.len                       proven (smt)
 PO-ac9adc1eb4  show::call0->port_setting    call_site s.len <= s.len                   proven (smt)
 16 obligations: 11 proven (0 syntactic, 5 interval, 6 smt), 5 proven at call sites, 0 runtime, 0 unknown, 0 disproved
-5 safety checks (overflow, division, bounds, shifts): 5 removed as proven, 0 kept
+8 safety checks (overflow, division, bounds, shifts): 8 removed as proven, 0 kept
 Termination: 2/2 function(s) with loops or recursion proven to terminate
   find_eq: proven to terminate
   parse_port: proven to terminate
 What this run guarantees (V2, meets V3):
   - Contracts: 11 of 11 goals proven; a proven @ensures holds on every return, so callers may rely on it.
   - @requires proven at every call site: 5 (no caller passes bad input, entry check removed for this run; header builds keep it).
-  - Removed from the C as proven (can't fire): 5 contract, 5 safety.
+  - Removed from the C as proven (can't fire): 5 contract, 8 safety.
   - Runtime checks left: none in the bodies the verifier models.
   - Assumptions: none listed; the trusted base still applies.
   - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
@@ -475,7 +480,7 @@ What this run guarantees (V2, meets V3):
 The `requires` lines count as `runtime` in the summary because a
 precondition is always the caller's to prove, but each says `proven at
 every call site (entry check removed)`: no check is left for them in
-the C. The safety-check line counts all five checks, the two bounds
+the C. The safety-check line counts all eight checks, the two bounds
 checks included, as removed.
 
 ## Step 5: find what the contracts don't say
@@ -529,7 +534,7 @@ The other three functions score low, and that is expected:
 $ fastc mutate step5_mutate.fc | grep -E '^[a-z_]+: '
 push_digit: 8 mutants: 8 killed, 0 survived, 0 inconclusive, 0 stillborn; score 100% (8/8)
 parse_port: 47 mutants: 0 killed, 33 survived, 14 inconclusive, 0 stillborn; score 0% (0/33)
-find_eq: 17 mutants: 2 killed, 11 survived, 4 inconclusive, 0 stillborn; score 15% (2/13)
+find_eq: 17 mutants: 2 killed, 12 survived, 3 inconclusive, 0 stillborn; score 14% (2/14)
 port_setting: 13 mutants: 0 killed, 11 survived, 2 inconclusive, 0 stillborn; score 0% (0/11)
 ```
 
@@ -570,14 +575,14 @@ PO-e64c60a4e6  port_setting::call0->find_eq call_site n <= s.len                
 PO-32f551ddcc  port_setting::call1->parse_port call_site n <= s.len                       proven (smt)  [V3]
 PO-ac9adc1eb4  show::call0->port_setting    call_site s.len <= s.len                   proven (smt)
 16 obligations: 11 proven (0 syntactic, 4 interval, 7 smt), 5 proven at call sites, 0 runtime, 0 unknown, 0 disproved
-5 safety checks (overflow, division, bounds, shifts): 5 removed as proven, 0 kept
+8 safety checks (overflow, division, bounds, shifts): 8 removed as proven, 0 kept
 Termination: 2/2 function(s) with loops or recursion proven to terminate
   find_eq: proven to terminate
   parse_port: proven to terminate
 What this run guarantees (V2, meets V3):
   - Contracts: 11 of 11 goals proven; a proven @ensures holds on every return, so callers may rely on it.
   - @requires proven at every call site: 5 (no caller passes bad input, entry check removed for this run; header builds keep it).
-  - Removed from the C as proven (can't fire): 5 contract, 5 safety.
+  - Removed from the C as proven (can't fire): 5 contract, 8 safety.
   - Runtime checks left: none in the bodies the verifier models.
   - Assumptions: none listed; the trusted base still applies.
   - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.

@@ -113,6 +113,7 @@ fn attr_kind(tok: &Token) -> Option<AttrKind> {
         Token::AtDecreases => AttrKind::Decreases,
         Token::AtValidator => AttrKind::Flag("validator"),
         Token::AtExportChecked => AttrKind::Flag("export_checked"),
+        Token::AtOverflow => AttrKind::Flag("overflow(wrap)"),
         Token::AtPure => AttrKind::Flag("pure"),
         Token::AtStub => AttrKind::Flag("stub"),
         Token::AtRequires => AttrKind::Requires,

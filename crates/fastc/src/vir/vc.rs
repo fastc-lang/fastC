@@ -334,6 +334,11 @@ fn check_required(goal: &CheckGoal) -> Result<String, String> {
             let x = enc.encode(a)?;
             format!("(distinct {} {})", x, bv::bv_literal(t.min(), *t)?)
         }
+        // Unsigned negation traps unless its operand is 0 (RFC 0033).
+        CheckGoal::Op(Expr::Neg(a, t)) => {
+            let x = enc.encode(a)?;
+            bv::neg_trap(&x, *t)?.ok_or("the operation never traps")?
+        }
         CheckGoal::Op(Expr::Bit(op, a, b, t)) => {
             let l = enc.encode(a)?;
             let r = enc.encode(b)?;
@@ -655,6 +660,20 @@ impl Gen<'_> {
                         .map(|(_, inv)| inv.as_ref().map_err(Clone::clone)),
                     _ => None,
                 };
+                // A check of the condition's operations (#403): it holds
+                // on entry, and at every back edge given that it held at
+                // the head (the C performs it at every head).
+                let head_check = match self.goal {
+                    Goal::Check(target) => l.cond_checks.iter().find_map(|s| match s {
+                        Stmt::Check { site, goal } if site == target => Some(goal),
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                let entry_check = match head_check {
+                    Some(goal) => Some(check_required(goal)?),
+                    None => None,
+                };
                 // A goal about this loop's measure (#294), at every back
                 // edge, over its values captured where the body started:
                 // they are non-negative (bound), or the measure is now
@@ -684,6 +703,11 @@ impl Gen<'_> {
                 }
                 let target_loop = preserved.is_some();
                 let (post, exit, brk) = match (preserved, step_goal) {
+                    _ if head_check.is_some() => (
+                        check_required(head_check.ok_or("no check")?)?,
+                        "true".to_string(),
+                        "true".to_string(),
+                    ),
                     (Some(inv), _) => (
                         self.invariant_goal(inv?)?,
                         "true".to_string(),
@@ -741,10 +765,14 @@ impl Gen<'_> {
                 if crate::fault::active("vc-loop-no-havoc") {
                     binds.clear();
                 }
-                if binds.is_empty() {
+                let vc = if binds.is_empty() {
                     headed
                 } else {
                     format!("(let ({}) {})", binds.join(" "), headed)
+                };
+                match entry_check {
+                    Some(entry) => format!("(and {} {})", entry, vc),
+                    None => vc,
                 }
             }
             Stmt::Return(value) if self.at_point() && !matches!(self.goal, Goal::Call { .. }) => {
@@ -813,6 +841,7 @@ fn function_exprs<'f>(f: &'f Function, out: &mut Vec<&'f Expr>) {
                     out.extend(l.invariants.iter().filter_map(|(_, i)| i.as_ref().ok()));
                     out.extend(l.havoc.iter().filter_map(|(_, f)| f.as_ref()));
                     out.push(&l.cond);
+                    stmts(&l.cond_checks, out);
                     stmts(&l.body, out);
                     stmts(&l.step, out);
                 }
@@ -1499,7 +1528,9 @@ fn count(stmts: &[Stmt], pred: &dyn Fn(&Stmt) -> bool) -> usize {
             usize::from(pred(s))
                 + match s {
                     Stmt::If { then_, else_, .. } => count(then_, pred) + count(else_, pred),
-                    Stmt::Loop(l) => count(&l.body, pred) + count(&l.step, pred),
+                    Stmt::Loop(l) => {
+                        count(&l.cond_checks, pred) + count(&l.body, pred) + count(&l.step, pred)
+                    }
                     _ => 0,
                 }
         })

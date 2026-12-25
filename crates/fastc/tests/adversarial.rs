@@ -30,6 +30,7 @@
 //! obligations = [{ function = "f", clause = "ensures", status = "disproved" }]
 //!                               # (`index = 0` picks one clause)
 //! checks = [{ function = "f", kind = "overflow", removed = false }]
+//!                               # (`goal = "a + b"` picks one check)
 //! panics = [{ function = "f", status = "not_proven" }]
 //! examples = [{ function = "f", status = "underdetermined" }]
 //! termination = [{ function = "f", status = "not_proven" }]
@@ -138,6 +139,9 @@ struct ExpectCheck {
     function: String,
     kind: String,
     removed: bool,
+    /// Only the check of this operation (its `goal` in the JSON, as
+    /// `v * cast(u32, 10)`); default: every check of the kind.
+    goal: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -342,6 +346,8 @@ struct Verdict {
     index: Option<u64>,
     status: String,
     removed: bool,
+    /// The goal as written (`a + b`).
+    goal: String,
 }
 
 fn verdicts(json: &serde_json::Value, key: &str, field: &str) -> Vec<Verdict> {
@@ -355,6 +361,7 @@ fn verdicts(json: &serde_json::Value, key: &str, field: &str) -> Vec<Verdict> {
                     index: o["index"].as_u64(),
                     status: o["status"].as_str().unwrap_or("").to_string(),
                     removed: o["check_removed"].as_bool().unwrap_or(false),
+                    goal: o["goal"].as_str().unwrap_or("").to_string(),
                 })
                 .collect()
         })
@@ -507,6 +514,7 @@ fn run_case(name: &str, src: &Path, case: &Case) -> Result<(), String> {
                     let found: Vec<_> = checks
                         .iter()
                         .filter(|v| v.function == x.function && v.what == x.kind)
+                        .filter(|v| x.goal.as_ref().is_none_or(|g| v.goal == *g))
                         .collect();
                     if found.is_empty() {
                         return Err(at(format!(

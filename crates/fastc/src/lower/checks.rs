@@ -59,17 +59,18 @@ pub fn null_check(ptr: CExpr) -> CStmt {
     }
 }
 
-/// Insert a signed overflow check using __builtin_add_overflow
+/// Insert an overflow check using __builtin_add_overflow (signed, and
+/// since 1.6 unsigned: RFC 0033)
 pub fn overflow_check_add(lhs: CExpr, rhs: CExpr, result_var: &str, ty: CType) -> (CStmt, CStmt) {
     overflow_check_with_builtin("__builtin_add_overflow", lhs, rhs, result_var, ty)
 }
 
-/// Insert a signed overflow check using __builtin_sub_overflow
+/// Insert an overflow check using __builtin_sub_overflow
 pub fn overflow_check_sub(lhs: CExpr, rhs: CExpr, result_var: &str, ty: CType) -> (CStmt, CStmt) {
     overflow_check_with_builtin("__builtin_sub_overflow", lhs, rhs, result_var, ty)
 }
 
-/// Insert a signed overflow check using __builtin_mul_overflow
+/// Insert an overflow check using __builtin_mul_overflow
 pub fn overflow_check_mul(lhs: CExpr, rhs: CExpr, result_var: &str, ty: CType) -> (CStmt, CStmt) {
     overflow_check_with_builtin("__builtin_mul_overflow", lhs, rhs, result_var, ty)
 }

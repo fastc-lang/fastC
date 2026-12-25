@@ -37,6 +37,22 @@ pub fn monomorphize(
     symbols: &SymbolTable,
     source: &str,
 ) -> Result<File, CompileError> {
+    monomorphize_with_instances(file, symbols, source).map(|(f, _)| f)
+}
+
+/// One specialisation [`monomorphize_with_instances`] emitted: its mangled
+/// name, the mangled name of the generic function it copies (`vec__push`)
+/// and the type arguments by type parameter.
+pub type Instance = (String, String, HashMap<String, TypeExpr>);
+
+/// [`monomorphize`], also returning every specialisation it emitted, so a
+/// caller can give one the typechecker's types of its generic function
+/// (`TypeTable::specialise`).
+pub fn monomorphize_with_instances(
+    file: &File,
+    symbols: &SymbolTable,
+    source: &str,
+) -> Result<(File, Vec<Instance>), CompileError> {
     let mut ctx = MonoCtx::new(file, symbols, source);
 
     // Pass 1: collect every generic call reachable from non-generic
@@ -148,9 +164,11 @@ pub fn monomorphize(
         rewrite_errors: Default::default(),
         requests: None,
     };
+    let mut instances: Vec<Instance> = Vec::new();
     for (mangled, (fn_name, type_args)) in entries {
         if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
             let subst = build_subst(&generic_fn.generics, &type_args);
+            instances.push((mangled.clone(), fn_name.replace("::", "__"), subst.clone()));
             // `all_fns` holds signatures only (#290), so the chosen
             // hasher's body comes from the file itself.
             let implementation = if fn_name == "hashmap::hm_hash"
@@ -194,6 +212,7 @@ pub fn monomorphize(
         },
         source,
     )
+    .map(|f| (f, instances))
 }
 
 /// After monomorphization, name generic enum instances in the type

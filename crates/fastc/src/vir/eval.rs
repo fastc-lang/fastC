@@ -11,9 +11,11 @@
 //!
 //! The semantics, per operation:
 //!
-//! - integers are exact values of their type; signed `+ - *` and
-//!   negation of the minimum trap on overflow, unsigned ones wrap at
-//!   their width (`usize` at 64 bits, the host's); `/` and `%` trap on a
+//! - integers are exact values of their type; `+ - *` trap when the
+//!   exact result doesn't fit, signed or unsigned (since 1.6, RFC 0033;
+//!   `usize` at 64 bits, the host's), as do signed negation of the
+//!   minimum and unsigned negation of anything but 0; a wrapping
+//!   operation ([`Expr::Wrap`]) is modulo 2^N; `/` and `%` trap on a
 //!   zero divisor and, signed, on `MIN / -1`; division truncates;
 //! - a shift traps on a count outside `[0, width)` and, signed `<<`, on a
 //!   result that doesn't fit; `>>` is arithmetic for signed values;
@@ -607,12 +609,20 @@ impl<'a> Evaluator<'a> {
                     }
                     Value::Int(-x)
                 } else {
-                    Value::Int(wrap(-x, *t))
+                    // `0 - x`: exact only for 0 (RFC 0033).
+                    if x != 0 {
+                        return Err(Stop::Trap);
+                    }
+                    Value::Int(0)
                 }
             }
             Expr::Arith(op, a, b, t) => {
                 let (x, y) = (self.int(a, env)?, self.int(b, env)?);
                 Value::Int(arith(*op, x, y, *t)?)
+            }
+            Expr::Wrap(op, a, b, t) => {
+                let (x, y) = (self.int(a, env)?, self.int(b, env)?);
+                Value::Int(wrapping(*op, x, y, *t)?)
             }
             Expr::Cmp(op, a, b) => {
                 let (x, y) = (self.eval(a, env)?, self.eval(b, env)?);
@@ -856,13 +866,29 @@ fn wrap(v: i128, t: IntTy) -> i128 {
     if t.signed && r > t.max() { r - m } else { r }
 }
 
+/// Wrapping unsigned `x op y` (RFC 0033): modulo 2^N, never a trap.
+fn wrapping(op: ArithOp, x: i128, y: i128, t: IntTy) -> Result<i128, Stop> {
+    Ok(match op {
+        ArithOp::Add => wrap(x + y, t),
+        ArithOp::Sub => wrap(x - y, t),
+        // Operands fit 64 bits, so an unsigned product fits a `u128`.
+        ArithOp::Mul => wrap((x as u128).wrapping_mul(y as u128) as i128, t),
+        ArithOp::Div | ArithOp::Rem => {
+            return Err(Stop::Unknown("a wrapping division".into()));
+        }
+    })
+}
+
+/// `x op y`: `+ - *` trap unless the exact result fits `t`, signed or
+/// unsigned (since 1.6, RFC 0033).
 fn arith(op: ArithOp, x: i128, y: i128, t: IntTy) -> Result<i128, Stop> {
     let exact = match op {
         ArithOp::Add => x + y,
         ArithOp::Sub => x - y,
         // Operands fit 64 bits, so an unsigned product fits a `u128`.
         ArithOp::Mul if !t.signed => {
-            return Ok(wrap((x as u128).wrapping_mul(y as u128) as i128, t));
+            let p = (x as u128).checked_mul(y as u128).ok_or(Stop::Trap)?;
+            i128::try_from(p).map_err(|_| Stop::Trap)?
         }
         ArithOp::Mul => x.checked_mul(y).ok_or(Stop::Trap)?,
         ArithOp::Div | ArithOp::Rem => {
@@ -873,14 +899,10 @@ fn arith(op: ArithOp, x: i128, y: i128, t: IntTy) -> Result<i128, Stop> {
             if op == ArithOp::Div { x / y } else { x % y }
         }
     };
-    if t.signed {
-        if exact < t.min() || exact > t.max() {
-            return Err(Stop::Trap);
-        }
-        Ok(exact)
-    } else {
-        Ok(wrap(exact, t))
+    if exact < t.min() || exact > t.max() {
+        return Err(Stop::Trap);
     }
+    Ok(exact)
 }
 
 fn bit(op: BitOp, x: i128, y: i128, t: IntTy) -> Result<i128, Stop> {
@@ -997,6 +1019,8 @@ mod tests {
     fn arithmetic_traps_and_wraps_like_the_c() {
         let src = "fn f(x: i32) -> i32 { return x + 1; }\n\
                    fn g(x: u8) -> u8 { return x * cast(u8, 3); }\n\
+                   @overflow(wrap)\n\
+                   fn w(x: u8) -> u8 { return x * cast(u8, 3); }\n\
                    fn h(x: i8, y: i8) -> i8 { return x / y; }\n\
                    fn main() -> i32 { return 0; }\n";
         assert_eq!(
@@ -1004,14 +1028,28 @@ mod tests {
             Outcome::Returned(Some(Value::Int(42)))
         );
         assert_eq!(run(src, "f", &[i32::MAX as i128]), Outcome::Trap);
+        // Unsigned `*` traps since 1.6 (RFC 0033), unless it wraps.
         assert_eq!(
-            run(src, "g", &[100]),
+            run(src, "g", &[85]),
+            Outcome::Returned(Some(Value::Int(255)))
+        );
+        assert_eq!(run(src, "g", &[100]), Outcome::Trap);
+        assert_eq!(
+            run(src, "w", &[100]),
             Outcome::Returned(Some(Value::Int(44)))
         );
-        assert_eq!(
-            arith(ArithOp::Mul, 1 << 63, 6, IntTy::new(64, false)).ok(),
-            Some(0)
-        );
+        assert!(matches!(
+            arith(ArithOp::Mul, 1 << 63, 6, IntTy::new(64, false)),
+            Err(Stop::Trap)
+        ));
+        assert!(matches!(
+            wrapping(ArithOp::Mul, 1 << 63, 6, IntTy::new(64, false)),
+            Ok(0)
+        ));
+        assert!(matches!(
+            arith(ArithOp::Sub, 2, 3, IntTy::USIZE),
+            Err(Stop::Trap)
+        ));
         assert_eq!(run(src, "h", &[-128, -1]), Outcome::Trap);
         assert_eq!(
             run(src, "h", &[-7, 2]),

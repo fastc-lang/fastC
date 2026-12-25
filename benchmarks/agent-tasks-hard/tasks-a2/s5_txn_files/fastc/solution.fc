@@ -72,9 +72,11 @@ fn apply_batch(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), paths: ref(Ve
         return -1;
     }
     let off: usize = 0;
+    let dn = vec::len(data);
     let had: Vec[i32] = vec::new(0);
     let made: usize = 0;
     let failed = false;
+    @invariant(off <= dn)
     for (let i: usize = 0; (i < n) && !failed; i += 1) {
         let p = vec::get_clone(paths, i);
         let tmp = suffixed(addr(p), cstr(".tmp"));
@@ -85,8 +87,15 @@ fn apply_batch(fs_read: ref(CapFsRead), fs_write: ref(CapFsWrite), paths: ref(Ve
         } else {
             vec::push(addrm(had), h);
             made = i + 1;
-            let part = slice_of(data, off, vec::get(lens, i));
-            off = off + vec::get(lens, i);
+            let len_i = vec::get(lens, i);
+            let part = slice_of(data, off, len_i);
+            // Past the end of `data` every part is empty, so the offset
+            // stops there (and `+` on a usize can't overflow: RFC 0033).
+            if len_i > (dn - off) {
+                off = dn;
+            } else {
+                off = off + len_i;
+            }
             if !fs::write_bytes(fs_write, addr(tmp), addr(part)) {
                 failed = true;
             }

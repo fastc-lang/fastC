@@ -346,6 +346,11 @@ impl Encoder {
                         since,
                     );
                 }
+                // Unsigned negation is `0 - x`: it traps unless `x` is 0
+                // (RFC 0033).
+                if let Some(fact) = neg_trap(&x, *t)? {
+                    self.trap(fact);
+                }
                 format!("(bvneg {})", x)
             }
             Expr::Arith(op, a, b, t) => {
@@ -361,6 +366,16 @@ impl Encoder {
                 } else {
                     res
                 }
+            }
+            // Wrapping unsigned `+ - *` (RFC 0033): no trap, modulo 2^N
+            // (a `usize` at the target's width).
+            Expr::Wrap(op, a, b, t) => {
+                let (l, r) = (self.encode(a)?, self.encode(b)?);
+                if t.signed || !matches!(op, ArithOp::Add | ArithOp::Sub | ArithOp::Mul) {
+                    return Err("a wrapping operation that is not an unsigned + - *".into());
+                }
+                let res = format!("({} {} {})", arith_fn(*op, *t), l, r);
+                if t.size { wrap32(&res) } else { res }
             }
             Expr::Cmp(op @ (CmpOp::Eq | CmpOp::Ne), a, b)
                 if a.ty() == Ty::Bool
@@ -1155,9 +1170,9 @@ fn arith_fn(op: ArithOp, t: IntTy) -> &'static str {
 }
 
 /// The condition under which the top operation `l op r` at `t` does not
-/// trap in the C fastC emits, or `None` when it never traps: signed
-/// `+ - *` overflow (`__builtin_*_overflow`), a zero divisor and signed
-/// `MIN / -1` / `MIN % -1`. This is
+/// trap in the C fastC emits, or `None` when it never traps: `+ - *`
+/// overflow (`__builtin_*_overflow`; unsigned since 1.6, RFC 0033), a zero
+/// divisor and signed `MIN / -1` / `MIN % -1`. This is
 /// the condition a removed check must be proven to satisfy (#63).
 pub(crate) fn arith_trap(
     op: ArithOp,
@@ -1191,6 +1206,12 @@ pub(crate) fn arith_trap(
                 sx(r)
             ))
         }
+        ArithOp::Add | ArithOp::Sub | ArithOp::Mul
+            if crate::fault::active("bv-unsigned-overflow-dropped") =>
+        {
+            None
+        }
+        ArithOp::Add | ArithOp::Sub | ArithOp::Mul => Some(unsigned_fits(op, l, r, t)?),
         // A zero divisor; signed, also `MIN / -1` and `MIN % -1` (#149).
         ArithOp::Div | ArithOp::Rem if t.signed => Some(format!(
             "(and (distinct {} {}) (not (and (= {} {}) (= {} {}))))",
@@ -1202,8 +1223,52 @@ pub(crate) fn arith_trap(
             bv_literal(-1, t)?
         )),
         ArithOp::Div | ArithOp::Rem => Some(format!("(distinct {} {})", r, bv_literal(0, t)?)),
-        _ => None,
     })
+}
+
+/// Unsigned `l op r` (`+ - *`) at `t` gives its exact result, so its
+/// overflow check passes (RFC 0033): `l + r` does not carry out (`l <=
+/// l + r` modulo 2^N), `r <= l`, and `l == 0` or `r <= MAX / l`. A
+/// `usize` must also fit 32 bits in the 32-bit world,
+/// where both operands are below 2^32, so the 64-bit sum or product is
+/// exact and is compared with `2^32 - 1`.
+fn unsigned_fits(op: ArithOp, l: &str, r: &str, t: IntTy) -> Result<String, String> {
+    let at_width = match op {
+        ArithOp::Add => format!("(bvule {} (bvadd {} {}))", l, l, r),
+        ArithOp::Sub => return Ok(format!("(bvule {} {})", r, l)),
+        // `l * r <= MAX` iff `l == 0` or `r <= MAX / l` (exact, by
+        // floor division): cheaper for the solvers than a product at twice
+        // the width, and the same shape as the usual guard.
+        _ => format!(
+            "(or (= {} {}) (bvule {} (bvudiv {} {})))",
+            l,
+            bv_literal(0, t)?,
+            r,
+            bv_literal(t.max(), t)?,
+            l
+        ),
+    };
+    if !t.size {
+        return Ok(at_width);
+    }
+    let exact = format!("({} {} {})", arith_fn(op, t), l, r);
+    Ok(format!(
+        "(ite {} (bvule {} {}) {})",
+        W32,
+        exact,
+        bv_literal(IntTy::SIZE_MAX_ALL, t)?,
+        at_width
+    ))
+}
+
+/// The condition under which negating `x` at `t` does not trap: an
+/// unsigned `-x` is `0 - x`, exact only for 0 (RFC 0033). `None` for a
+/// signed type, whose negation of `MIN` is treated as undefined instead.
+pub(crate) fn neg_trap(x: &str, t: IntTy) -> Result<Option<String>, String> {
+    if t.signed || crate::fault::active("bv-unsigned-overflow-dropped") {
+        return Ok(None);
+    }
+    Ok(Some(format!("(= {} {})", x, bv_literal(0, t)?)))
 }
 
 /// A 64-bit `usize` value as the target computes it: reduced modulo 2^32
@@ -1420,10 +1485,10 @@ mod tests {
     }
 
     #[test]
-    fn signed_ops_trap_and_unsigned_ops_wrap() {
+    fn signed_and_unsigned_ops_trap_and_wrapping_ones_do_not() {
         let u32_ = IntTy::new(32, false);
         let mut enc = Encoder::new();
-        enc.encode(&Expr::Arith(
+        enc.encode(&Expr::Wrap(
             ArithOp::Add,
             Box::new(var("a", u32_)),
             Box::new(var("b", u32_)),
@@ -1431,6 +1496,16 @@ mod tests {
         ))
         .unwrap();
         assert!(enc.traps.is_empty() && enc.ub.is_empty());
+        // Unsigned `+` is checked since 1.6 (RFC 0033).
+        enc.encode(&Expr::Arith(
+            ArithOp::Add,
+            Box::new(var("a", u32_)),
+            Box::new(var("b", u32_)),
+            u32_,
+        ))
+        .unwrap();
+        assert_eq!(enc.traps, vec!["(bvule a (bvadd a b))".to_string()]);
+        enc.traps.clear();
         enc.encode(&Expr::Arith(
             ArithOp::Add,
             Box::new(var("x", IntTy::I32)),
