@@ -11,7 +11,7 @@
 //! every free function, including those in modules, counts as public.
 //!
 //! - its signature, as canonical source;
-//! - the capabilities it takes (`ref(Cap*)` parameters);
+//! - the capabilities it takes (`ref(Cap*)` parameters) or initializes in `main`;
 //! - its `@requires` and `@ensures`, as canonical source, each with its
 //!   obligation ID, status and tier;
 //! - the call-site obligations in its body (its side of other functions'
@@ -118,6 +118,9 @@ pub struct Strength {
     /// Its own obligations and its call sites, by status.
     pub proven: usize,
     pub runtime: usize,
+    /// Subsets of `runtime` for preconditions, which retain their discharge status.
+    pub entry_checks_proven: usize,
+    pub entry_checks_removed: usize,
     pub unknown: usize,
     pub disproved: usize,
     pub lints: Vec<crate::discharge::Lint>,
@@ -224,12 +227,12 @@ pub struct ReviewGate {
     pub relaxed: Vec<String>,
 }
 
-/// A spec item (`spec fn` or spec `type`) in the manifest.
+/// A spec item (`spec fn`, `pred` or spec `type`) in the manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewSpec {
     /// `module::name`.
     pub name: String,
-    /// `fn` or `type`.
+    /// `fn`, `pred` or `type`.
     pub kind: &'static str,
     /// `specs/module.fcs`.
     pub file: String,
@@ -476,6 +479,20 @@ fn obligation(o: &ContractObligation) -> Obligation {
     }
 }
 
+fn capabilities(file: &File) -> BTreeMap<String, Vec<String>> {
+    let mut caps: BTreeMap<_, _> = crate::caps_summary::CapsSummary::from_file(file)
+        .functions
+        .into_iter()
+        .map(|f| (f.name, f.caps))
+        .collect();
+    if crate::cap_check::main_initializes_caps(file) {
+        caps.entry("main".into())
+            .or_default()
+            .push("caps::init".into());
+    }
+    caps
+}
+
 /// Build the manifest. `report` is the discharge report of `file`
 /// (`fastc prove`'s, unfiltered), `base_level` the level it ran at, and
 /// `types` the file's type table, for the Z3 spec comparison in `--since`
@@ -488,11 +505,8 @@ pub fn manifest(
     base: Option<Base<'_>>,
     types: Option<&crate::typecheck::TypeTable>,
 ) -> Result<Manifest, CompileError> {
-    let caps: BTreeMap<String, Vec<String>> = crate::caps_summary::CapsSummary::from_file(file)
-        .functions
-        .into_iter()
-        .map(|f| (f.name, f.caps))
-        .collect();
+    let caps = capabilities(file);
+    let callers_proven = crate::discharge::review_callers_proven(report, file);
     let trust = crate::trust_surface::TrustSurface::from_file(file);
     let mut entries = Vec::new();
     for (name, f) in functions(file) {
@@ -572,9 +586,24 @@ pub fn manifest(
                     .filter(|l| l.function == name && l.clause != Some("type"))
                     .cloned()
                     .collect();
+                let mut entry_checks_removed = 0;
+                let mut entry_checks_proven = 0;
+                for o in &mine {
+                    if o.kind == ObligationKind::Requires
+                        && matches!(o.status, Status::Runtime { .. })
+                    {
+                        if report.entry_check_removed(&mangled, o.index) {
+                            entry_checks_removed += 1;
+                        } else if callers_proven.contains(&(mangled.clone(), o.index)) {
+                            entry_checks_proven += 1;
+                        }
+                    }
+                }
                 Strength {
                     proven: count("proven"),
                     runtime: count("runtime"),
+                    entry_checks_removed,
+                    entry_checks_proven,
                     unknown: count("unknown"),
                     disproved: count("disproved"),
                     unconstrained: lints
@@ -652,16 +681,8 @@ pub fn manifest(
             .map(crate::trust_surface::TrustSurface::from_file)
             .unwrap_or_default();
         externs.retain(|e| !old_trust.externs.iter().any(|o| o.name == e.name));
-        let old_caps: BTreeMap<String, Vec<String>> = old_file
-            .as_ref()
-            .map(|f| {
-                crate::caps_summary::CapsSummary::from_file(f)
-                    .functions
-                    .into_iter()
-                    .map(|f| (f.name, f.caps))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let old_caps: BTreeMap<String, Vec<String>> =
+            old_file.as_ref().map(capabilities).unwrap_or_default();
         let old_types_defs: BTreeMap<String, String> = old_file
             .as_ref()
             .map(|f| {
@@ -1053,6 +1074,7 @@ fn review_specs(
     for sf in &specs.files {
         for item in &sf.file.items {
             let (name, kind) = match item {
+                Item::Fn(f) if f.is_pred() => (sf.qualify(&f.name), "pred"),
                 Item::Fn(f) => (sf.qualify(&f.name), "fn"),
                 Item::TypeAlias(a) => (sf.qualify(&a.name), "type"),
                 _ => continue,
@@ -1527,7 +1549,8 @@ impl Manifest {
             if !self.grants.is_empty() {
                 let _ = writeln!(s, "## New capability grants\n");
                 for (f, c) in &self.grants {
-                    let _ = writeln!(s, "- `{}` takes `{}`", f, c);
+                    let verb = if c == "caps::init" { "calls" } else { "takes" };
+                    let _ = writeln!(s, "- `{}` {} `{}`", f, verb, c);
                 }
                 s.push('\n');
             }
@@ -1710,6 +1733,8 @@ fn strength_json(st: &Strength) -> serde_json::Value {
     serde_json::json!({
         "proven": st.proven,
         "runtime": st.runtime,
+        "entry_checks_proven": st.entry_checks_proven,
+        "entry_checks_removed": st.entry_checks_removed,
         "unknown": st.unknown,
         "disproved": st.disproved,
         "lints": st.lints.iter().map(|l| l.json()).collect::<Vec<_>>(),
@@ -1725,10 +1750,25 @@ fn strength_json(st: &Strength) -> serde_json::Value {
 
 /// `Spec strength: ...`, one line.
 fn strength_line(st: &Strength) -> String {
-    let mut parts = vec![format!(
-        "{} proven, {} runtime, {} unknown, {} disproved",
-        st.proven, st.runtime, st.unknown, st.disproved
-    )];
+    let runtime = st.runtime - st.entry_checks_proven - st.entry_checks_removed;
+    let mut counts = vec![format!("{} proven", st.proven)];
+    for (n, label) in [
+        (st.entry_checks_proven, "(callers proven)"),
+        (st.entry_checks_removed, "removed"),
+    ] {
+        if n > 0 {
+            let plural = if n == 1 { "" } else { "s" };
+            counts.push(format!("{n} entry check{plural} {label}"));
+        }
+    }
+    if runtime > 0 || st.runtime == 0 {
+        counts.push(format!("{runtime} runtime"));
+    }
+    counts.push(format!(
+        "{} unknown, {} disproved",
+        st.unknown, st.disproved
+    ));
+    let mut parts = vec![counts.join(", ")];
     match &st.mutation {
         Some(m) => parts.push(format!(
             "mutation: {} killed, {} survived",

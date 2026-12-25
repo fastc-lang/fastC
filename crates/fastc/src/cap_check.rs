@@ -98,6 +98,15 @@ pub fn check_caps(file: &File, source: &str) -> Result<(), CompileError> {
     }
 }
 
+/// Does the entry point call the bundle constructor, possibly via `use`?
+pub(crate) fn main_initializes_caps(file: &File) -> bool {
+    let aliases = collect_init_aliases(&file.items);
+    file.items.iter().any(|item| {
+        matches!(item, Item::Fn(f) if f.name == "main"
+            && crate::discharge::direct_callees(f).any(|name| is_init_call(&name, &aliases)))
+    })
+}
+
 /// Scan the file's `use` items for anything that imports
 /// `caps::init` and record the bare name(s) it can be called by.
 /// Today the canonical form is `use caps::init;` which binds `init`

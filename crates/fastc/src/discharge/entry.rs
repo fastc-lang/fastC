@@ -45,8 +45,48 @@ pub fn plan_entry_checks(
     if (exported && !crate::fault::active("entry-removed-exported")) || !static_discharge {
         return;
     }
+    let removed = proven_entries(report, file, Purpose::Removal);
+    for ob in &mut report.obligations {
+        if ob.kind == ObligationKind::Requires && removed.contains(&(ob.function.clone(), ob.index))
+        {
+            ob.status = Status::Runtime {
+                reason: "precondition: proven at every call site, and the function is only \
+                         called directly, so its entry check is removed"
+                    .to_string(),
+            };
+        }
+    }
+    report.entry_checks_removed.extend(removed);
+}
+
+pub(crate) fn direct_callees(f: &FnDecl) -> impl Iterator<Item = String> {
+    let mut scan = Scan::default();
+    scan.block(&f.body, &f.name);
+    scan.calls.into_iter().map(|c| c.callee)
+}
+
+/// Review reports proofs at direct program calls even at levels that keep
+/// checks. It must still account for every site, including missing proofs.
+pub(crate) fn review_callers_proven(
+    report: &DischargeReport,
+    file: &File,
+) -> HashSet<(String, usize)> {
+    proven_entries(report, file, Purpose::Review)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Removal,
+    Review,
+}
+
+fn proven_entries(
+    report: &DischargeReport,
+    file: &File,
+    purpose: Purpose,
+) -> HashSet<(String, usize)> {
     let mut scan = Scan {
-        elision: crate::db::units::elision().filter(|e| e.proving()),
+        elision: crate::db::units::elision().filter(|e| purpose == Purpose::Removal && e.proving()),
         ..Scan::default()
     };
     scan.items(&file.items, &mut Vec::new());
@@ -72,11 +112,11 @@ pub fn plan_entry_checks(
         }
     }
 
-    let mut removed = Vec::new();
+    let mut proven = HashSet::new();
     for ob in &report.obligations {
         if ob.kind != ObligationKind::Requires
             || matches!(ob.status, Status::Proven { .. })
-            || !ob.level.elides_proven()
+            || (purpose == Purpose::Removal && !ob.level.elides_proven())
         {
             continue;
         }
@@ -98,7 +138,7 @@ pub fn plan_entry_checks(
         if calls.is_empty() || calls.iter().any(|c| c.callee != f.path) {
             continue;
         }
-        let one_site = crate::fault::active("entry-one-site-enough");
+        let one_site = purpose == Purpose::Removal && crate::fault::active("entry-one-site-enough");
         let proven_at_site = |c: &&Call| {
             let same_site = per_site
                 .get(&(c.caller.as_str(), &c.span))
@@ -113,6 +153,7 @@ pub fn plan_entry_checks(
                     c,
                     &f.path,
                     ob.index,
+                    purpose,
                 )
         };
         let proven_everywhere = if one_site {
@@ -121,29 +162,10 @@ pub fn plan_entry_checks(
             calls.iter().all(proven_at_site)
         };
         if proven_everywhere {
-            removed.push((ob.function.clone(), ob.index));
+            proven.insert((ob.function.clone(), ob.index));
         }
     }
-    let removed_set: HashSet<(&str, usize)> =
-        removed.iter().map(|(f, i)| (f.as_str(), *i)).collect();
-    let removed_now: Vec<bool> = report
-        .obligations
-        .iter()
-        .map(|ob| {
-            ob.kind == ObligationKind::Requires
-                && removed_set.contains(&(ob.function.as_str(), ob.index))
-        })
-        .collect();
-    for (ob, gone) in report.obligations.iter_mut().zip(removed_now) {
-        if gone {
-            ob.status = Status::Runtime {
-                reason: "precondition: proven at every call site, and the function is only \
-                         called directly, so its entry check is removed"
-                    .to_string(),
-            };
-        }
-    }
-    report.entry_checks_removed.extend(removed);
+    proven
 }
 
 /// The last segment of every function a specification in `items` calls
@@ -168,7 +190,13 @@ fn spec_callees(items: &[Item], out: &mut HashSet<String>) {
 
 /// Is the call-site obligation of the callee's `@requires[index]` at `call`
 /// proven, in a way sound enough to remove the callee's entry check?
-fn proven_at(obs: &[&ContractObligation], call: &Call, callee: &str, index: usize) -> bool {
+fn proven_at(
+    obs: &[&ContractObligation],
+    call: &Call,
+    callee: &str,
+    index: usize,
+    purpose: Purpose,
+) -> bool {
     let mut found = obs.iter().filter(|o| {
         o.kind == ObligationKind::CallSite
             && o.span == call.span
@@ -177,7 +205,9 @@ fn proven_at(obs: &[&ContractObligation], call: &Call, callee: &str, index: usiz
             && o.function.rsplit_once("->").map(|(_, c)| c) == Some(callee)
     });
     match (found.next(), found.next()) {
-        (Some(o), None) => o.level.elides_proven() && removal_grade(o),
+        (Some(o), None) => {
+            (purpose == Purpose::Review || o.level.elides_proven()) && removal_grade(o)
+        }
         _ => false,
     }
 }
