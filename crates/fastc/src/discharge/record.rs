@@ -101,8 +101,36 @@ impl Files {
             return (path == "@" && start <= end).then_some(start..end);
         }
         let (_, base, len) = self.files.iter().find(|(p, _, _)| p == path)?;
+        TOUCHED.with(|t| {
+            if let Some(t) = t.borrow_mut().as_mut() {
+                t.insert((path.clone(), *base, *len));
+            }
+        });
         (*e <= *len && s <= e).then(|| base + s..base + e)
     }
+
+    /// Run `f`, and return with its result every file (path, base,
+    /// length) a [`Files::load`] on this thread read while it ran: what
+    /// decoding a record depends on besides the record (`fastc daemon`
+    /// keeps decoded records while those files stay where they are).
+    pub(crate) fn touched<R>(f: impl FnOnce() -> R) -> (R, Vec<(String, usize, usize)>) {
+        let prev = TOUCHED.with(|t| t.borrow_mut().replace(Default::default()));
+        let out = f();
+        let touched = TOUCHED.with(|t| std::mem::replace(&mut *t.borrow_mut(), prev));
+        (out, touched.unwrap_or_default().into_iter().collect())
+    }
+
+    /// Is every file of `files` (path, base, length) where it is in this
+    /// compilation?
+    pub(crate) fn has_all(&self, files: &[(String, usize, usize)]) -> bool {
+        files.iter().all(|f| self.files.contains(f))
+    }
+}
+
+thread_local! {
+    /// The files [`Files::load`] read, while [`Files::touched`] runs.
+    static TOUCHED: std::cell::RefCell<Option<std::collections::BTreeSet<(String, usize, usize)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// A verification condition's facts that later passes read: why the

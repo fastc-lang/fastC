@@ -56,6 +56,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -65,7 +66,7 @@ use crate::discharge::record::{Files, ObRec, SpanRec};
 use crate::lexer::{Span, Spanned, Token};
 
 /// Bumped whenever the key inputs or a record format change.
-pub(crate) const FORMAT: &str = "fastc-query-v5";
+pub(crate) const FORMAT: &str = "fastc-query-v6";
 
 /// A body (the span of its block, braces included) that may be elided,
 /// relative to the start of its file.
@@ -111,7 +112,7 @@ pub struct Unit {
     /// Offset of the file's first byte in the merged AST's spans.
     pub base: usize,
     /// The file's text.
-    pub text: Rc<str>,
+    pub text: Arc<str>,
     /// SHA-256 (hex) of the text.
     pub text_hash: String,
     pub info: UnitInfo,
@@ -171,6 +172,136 @@ pub struct ProveSummary {
     /// (the allocation and termination passes and the proofs of generic
     /// functions read the specialisations).
     instances: Vec<(String, Vec<String>)>,
+    /// For a build: its C, and what lowering it contributed to the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lowered: Option<LoweredRec>,
+}
+
+/// A function's C as a build lowered it, with everything else its body
+/// contributed to the program (RFC 0015, #231): what lets a build take an
+/// unchanged module's C from its record instead of from its blank bodies.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoweredRec {
+    /// The body as emitted, with what each whole-file pass reads of it.
+    body: crate::lower::Verbatim,
+    /// Its `bytes("...")` buffers: `(name, value)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    buffers: Vec<(String, String)>,
+    /// What the residual-trap check (RFC 0014) reads of its C.
+    facts: FactsRec,
+    #[serde(default, skip_serializing_if = "is_false")]
+    musttail: bool,
+    /// [`crate::lower::Lower::lowering_context`] when it was lowered.
+    context: String,
+    /// The names its body uses as values, as the refinement pass found
+    /// them (a function whose name is used as a value checks its refined
+    /// parameters on entry).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    values: Vec<String>,
+    /// The generic struct and enum instances its body names:
+    /// `(mangled name, generic, type arguments)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    types: Vec<(String, String, Vec<String>)>,
+}
+
+/// [`crate::panics::CFacts`] as stored, without the name and span (the
+/// declaration gives them).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct FactsRec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stack_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    never: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    user: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    elides_proven: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    entry_checks: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    proven_by_build: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    traps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    calls: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    indirect: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    unsafe_code: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program_level: Option<String>,
+}
+
+impl FactsRec {
+    fn of(f: &crate::panics::CFacts) -> Self {
+        Self {
+            stack_limit: f.stack_limit,
+            never: f.never,
+            user: f.user,
+            elides_proven: f.elides_proven,
+            entry_checks: f.entry_checks,
+            proven_by_build: f.proven_by_build,
+            traps: f.traps.clone(),
+            calls: f.calls.iter().cloned().collect(),
+            indirect: f.indirect,
+            unsafe_code: f.unsafe_code,
+            program_level: f.program_level.map(|l| l.to_string()),
+        }
+    }
+
+    fn load(&self) -> Option<crate::panics::CFacts> {
+        Some(crate::panics::CFacts {
+            stack_limit: self.stack_limit,
+            c_name: String::new(),
+            span: 0..0,
+            never: self.never,
+            user: self.user,
+            elides_proven: self.elides_proven,
+            entry_checks: self.entry_checks,
+            proven_by_build: self.proven_by_build,
+            traps: self.traps.clone(),
+            calls: self.calls.iter().cloned().collect(),
+            indirect: self.indirect,
+            unsafe_code: self.unsafe_code,
+            program_level: match &self.program_level {
+                Some(l) => Some(l.parse().ok()?),
+                None => None,
+            },
+        })
+    }
+}
+
+impl LoweredRec {
+    /// The record of a function a build lowered: `body` its emitted
+    /// statements, `def` its definition, `art` what else it contributed,
+    /// `facts` its trap facts, `context` its lowering context.
+    pub fn new(
+        body: String,
+        def: &crate::lower::CFnDef,
+        art: &crate::lower::FnArtifacts,
+        facts: &crate::panics::CFacts,
+        context: String,
+    ) -> Self {
+        Self {
+            body: crate::lower::Verbatim {
+                text: body,
+                refs: crate::lower::body_refs(&def.body),
+                used: crate::emit::body_used_idents(&def.body),
+                generics: crate::lower::Lower::body_generics(&def.body),
+                fn_ptrs: crate::emit::body_fn_ptrs(&def.body),
+            },
+            buffers: art
+                .buffers
+                .iter()
+                .map(|b| (b.name.clone(), b.value.clone()))
+                .collect(),
+            facts: FactsRec::of(facts),
+            musttail: art.musttail,
+            context,
+            values: Vec::new(),
+            types: Vec::new(),
+        }
+    }
 }
 
 /// A call in a body, as the allocation and termination passes found it.
@@ -302,6 +433,38 @@ fn store_calls(calls: &[BodyCall], files: &Files) -> Option<Vec<CallRec>> {
             })
         })
         .collect()
+}
+
+/// A function's recorded C, decoded ([`LoweredRec`]).
+fn load_lowered(l: &LoweredRec) -> Option<ElidedLowered> {
+    Some(ElidedLowered {
+        body: std::sync::Arc::new(l.body.clone()),
+        buffers: l
+            .buffers
+            .iter()
+            .map(|(name, value)| crate::lower::CByteBuffer {
+                name: name.clone(),
+                value: value.clone(),
+            })
+            .collect(),
+        facts: l.facts.load()?,
+        musttail: l.musttail,
+        context: l.context.clone(),
+        values: l.values.clone(),
+        types: l
+            .types
+            .iter()
+            .map(|(mangled, generic, args)| {
+                Some((
+                    mangled.clone(),
+                    (
+                        generic.clone(),
+                        args.iter().map(|a| parse_type(a)).collect::<Option<_>>()?,
+                    ),
+                ))
+            })
+            .collect::<Option<_>>()?,
+    })
 }
 
 /// Stored calls back in this compilation's offsets.
@@ -615,6 +778,24 @@ pub struct ElidedProof {
     pub term: ElidedTermination,
     /// The generic instantiations its body asks for.
     pub instances: Vec<(String, Vec<crate::ast::TypeExpr>)>,
+    /// For a build: its C and what lowering it contributed.
+    pub lowered: Option<Arc<ElidedLowered>>,
+}
+
+/// What a build reads of an elided function's record to put its C back
+/// ([`LoweredRec`]).
+#[derive(Debug, Clone)]
+pub struct ElidedLowered {
+    pub body: std::sync::Arc<crate::lower::Verbatim>,
+    pub buffers: Vec<crate::lower::CByteBuffer>,
+    /// Its trap facts, but for its name and span.
+    pub facts: crate::panics::CFacts,
+    pub musttail: bool,
+    pub context: String,
+    /// The names its body uses as values (the refinement pass).
+    pub values: Vec<String>,
+    /// The generic struct and enum instances its body names.
+    pub types: Vec<(String, (String, Vec<crate::ast::TypeExpr>))>,
 }
 
 /// `(span, callee, last segment)` of each direct call in a body.
@@ -676,13 +857,16 @@ struct Collected {
     alloc: Option<Vec<BodyCall>>,
     term: Option<ElidedTermination>,
     instances: Option<Vec<(String, Vec<crate::ast::TypeExpr>)>>,
+    lowered: Option<LoweredRec>,
+    values: Vec<String>,
+    types: Vec<(String, (String, Vec<crate::ast::TypeExpr>))>,
 }
 
 /// The elided functions of the program being checked, by the start of
 /// their span, and what to collect for the units being recorded.
 #[derive(Debug, Default)]
 pub struct Elision {
-    fns: HashMap<usize, ElidedFn>,
+    fns: HashMap<usize, Arc<ElidedFn>>,
     /// Absolute ranges of the units whose functions' contributions are
     /// collected for their records.
     collect: Vec<std::ops::Range<usize>>,
@@ -693,6 +877,8 @@ pub struct Elision {
     files: Files,
     /// A proof (`fastc prove`) rather than a check.
     prove: bool,
+    /// A build: records carry each function's C ([`LoweredRec`]).
+    lower: bool,
     /// A record did not hold for this program (a pass found the program
     /// around an elided function changed in a way its record can't
     /// answer for): the proof runs again without eliding
@@ -720,7 +906,7 @@ pub fn prelude_items() -> Vec<Item> {
 impl Elision {
     /// The elided function starting at `start`, if any.
     pub fn get(&self, start: usize) -> Option<&ElidedFn> {
-        self.fns.get(&start)
+        self.fns.get(&start).map(|v| &**v)
     }
 
     /// Is any function elided?
@@ -858,6 +1044,52 @@ impl Elision {
         }
     }
 
+    /// Is this elision for a build (its records carry C)?
+    pub fn lowering(&self) -> bool {
+        self.lower
+    }
+
+    /// Is the function at `start` collected for a build's record?
+    pub fn collects_lowering(&self, start: usize) -> bool {
+        self.lower && self.collecting(start)
+    }
+
+    /// Record the C a build lowered for the function at `start`.
+    pub fn note_lowered(&self, start: usize, rec: LoweredRec) {
+        if self.collects_lowering(start) {
+            self.collected
+                .borrow_mut()
+                .entry(start)
+                .or_default()
+                .lowered = Some(rec);
+        }
+    }
+
+    /// Record the names the body of the function at `start` uses as
+    /// values (the refinement pass).
+    pub fn note_values(&self, start: usize, values: Vec<String>) {
+        if self.collects_lowering(start) {
+            self.collected.borrow_mut().entry(start).or_default().values = values;
+        }
+    }
+
+    /// Record the generic struct and enum instances the body of the
+    /// function at `start` names (monomorphisation).
+    pub fn note_types(
+        &self,
+        start: usize,
+        types: Vec<(String, (String, Vec<crate::ast::TypeExpr>))>,
+    ) {
+        if self.collects_lowering(start) {
+            self.collected.borrow_mut().entry(start).or_default().types = types;
+        }
+    }
+
+    /// The C recorded for the elided function at `start`, for a build.
+    pub fn lowered(&self, start: usize) -> Option<Arc<ElidedLowered>> {
+        self.fns.get(&start)?.prove.as_ref()?.lowered.clone()
+    }
+
     /// Record a lint of the function at `start`.
     pub fn note_lint(&self, start: usize, lint: &Lint) {
         if self.collecting(start) {
@@ -926,6 +1158,22 @@ pub fn is_elided(start: usize) -> bool {
     })
 }
 
+/// The C recorded for the elided function starting at `start`, when the
+/// build running on this thread replays it.
+pub fn elided_lowering(start: usize) -> Option<Arc<ElidedLowered>> {
+    ELISION.with(|e| e.borrow().as_ref().and_then(|e| e.lowered(start)))
+}
+
+/// A record does not hold for the program on this thread
+/// ([`Elision::mark_stale`]).
+pub fn mark_stale() {
+    ELISION.with(|e| {
+        if let Some(e) = e.borrow().as_ref() {
+            e.mark_stale();
+        }
+    })
+}
+
 /// Run `f` with `elision` installed on this thread.
 pub fn with_elision<R>(elision: Option<Rc<Elision>>, f: impl FnOnce() -> R) -> R {
     let prev = ELISION.with(|e| std::mem::replace(&mut *e.borrow_mut(), elision));
@@ -944,7 +1192,7 @@ pub struct Session {
     /// The entry file first, then every module file in load order.
     pub units: Vec<Unit>,
     /// `check(u)` of each unit, once planned.
-    records: Vec<Option<CheckRecord>>,
+    records: Vec<Option<Arc<CheckRecord>>>,
     /// `check(u)` key of each unit, once planned.
     keys: Vec<String>,
     /// `deps(u)` of each unit, once planned.
@@ -955,6 +1203,9 @@ pub struct Session {
     /// Plan no unit as elided (a proof whose records did not hold, run
     /// again): every unit is checked and recorded.
     no_hits: bool,
+    /// A build: records carry each function's C, and a unit is elided
+    /// only when its record has the C of every function.
+    lower: bool,
 }
 
 /// Where a query's records live, relative to a proof cache directory.
@@ -978,7 +1229,14 @@ impl Session {
             deps: Vec::new(),
             prove,
             no_hits: false,
+            lower: false,
         }
+    }
+
+    /// A session for a build ([`Self::lower`]).
+    pub fn lowering(mut self) -> Self {
+        self.lower = true;
+        self
     }
 
     /// Plan every unit as checked in full (see [`Self::validate`]).
@@ -996,6 +1254,11 @@ impl Session {
     /// Is this session for a proof?
     pub fn proving(&self) -> bool {
         self.prove
+    }
+
+    /// Is this session for a build (its records carry C)?
+    pub fn builds(&self) -> bool {
+        self.lower
     }
 
     fn rel(&self, path: &str) -> String {
@@ -1021,6 +1284,18 @@ impl Session {
         })
     }
 
+    /// [`Self::load`], kept decoded in memory by a compiler service
+    /// ([`super::memo`]): a record's file is a function of its key.
+    fn load_shared<T: for<'de> Deserialize<'de> + Send + Sync + 'static>(
+        &self,
+        query: &str,
+        key: &str,
+    ) -> Option<Arc<T>> {
+        super::memo::get_or(format!("{}/{}/{}", FORMAT, query, key), || {
+            self.load(query, key)
+        })
+    }
+
     fn store<T: Serialize>(&self, query: &str, key: &str, value: &T) {
         let Ok(body) = serde_json::to_string(value) else {
             return;
@@ -1037,7 +1312,7 @@ impl Session {
     /// whole.
     pub fn text_to_parse(&self, text: &str) -> Option<(String, UnitInfo, String)> {
         let hash = hash_hex(text.as_bytes());
-        let info: UnitInfo = self.load("units", &hash)?;
+        let info: UnitInfo = (*self.load_shared::<UnitInfo>("units", &hash)?).clone();
         if !info.elidable || info.fns.is_empty() {
             return None;
         }
@@ -1066,7 +1341,9 @@ impl Session {
                 let info = unit_info(text, tokens, file, base, closures);
                 // The entry file is parsed before the session exists and
                 // never blanked: its info is not stored.
-                if base != 0 && self.load::<UnitInfo>("units", &hash).as_ref() != Some(&info) {
+                if base != 0
+                    && self.load_shared::<UnitInfo>("units", &hash).as_deref() != Some(&info)
+                {
                     self.store("units", &hash, &info);
                 }
                 (info, hash, false)
@@ -1078,7 +1355,7 @@ impl Session {
             rel,
             modpath,
             base,
-            text: Rc::from(text),
+            text: Arc::from(text),
             text_hash,
             info,
             blanked,
@@ -1091,8 +1368,8 @@ impl Session {
         let text = crate::prelude::PRELUDE_SRC;
         let base = crate::diag::files::PRELUDE_BASE;
         let hash = hash_hex(text.as_bytes());
-        let info = match self.load::<UnitInfo>("units", &hash) {
-            Some(info) => info,
+        let info = match self.load_shared::<UnitInfo>("units", &hash) {
+            Some(info) => (*info).clone(),
             None => {
                 let Ok((file, tokens)) =
                     crate::deps::parse_at(text, crate::diag::files::PRELUDE_FILE, base)
@@ -1109,7 +1386,7 @@ impl Session {
             rel: crate::diag::files::PRELUDE_FILE.to_string(),
             modpath: Vec::new(),
             base,
-            text: Rc::from(text),
+            text: Arc::from(text),
             text_hash: hash,
             info,
             blanked: false,
@@ -1248,20 +1525,21 @@ impl Session {
         // Proving a program with `@panics(never)` or `@example` lowers it
         // to C, which needs every body.
         let proofs = self.prove && self.units.iter().any(|u| u.info.proofs);
-        self.records = self
-            .units
-            .iter()
-            .zip(&keys)
-            .map(|(u, key)| {
-                if self.no_hits || proofs || !u.info.elidable || u.info.fns.is_empty() {
-                    return None;
-                }
-                let rec: CheckRecord = self.load("modules", key)?;
-                let usable = rec.fns.len() == u.info.fns.len()
-                    && rec.fns.iter().all(|f| !self.prove || f.prove.is_some());
-                usable.then_some(rec)
-            })
-            .collect();
+        let pairs: Vec<(&Unit, &String)> = self.units.iter().zip(&keys).collect();
+        self.records = super::par_map(&pairs, |(u, key)| {
+            if self.no_hits || proofs || !u.info.elidable || u.info.fns.is_empty() {
+                return None;
+            }
+            let rec = self.load_shared::<CheckRecord>("modules", key)?;
+            let usable = rec.fns.len() == u.info.fns.len()
+                && rec.fns.iter().all(|f| {
+                    !self.prove
+                        || f.prove
+                            .as_ref()
+                            .is_some_and(|p| !self.lower || p.lowered.is_some())
+                });
+            usable.then_some(rec)
+        });
         self.keys = keys;
         let modules = self
             .units
@@ -1282,91 +1560,52 @@ impl Session {
         let mut fns = HashMap::new();
         let mut collect = Vec::new();
         let mut prelude = None;
-        // Goals repeat (`x >= 0`): parse each text once.
-        let mut parsed: HashMap<String, crate::ast::Expr> = HashMap::new();
-        let mut parse = |text: &str| -> Option<crate::ast::Expr> {
-            if let Some(e) = parsed.get(text) {
-                return Some(e.clone());
+        // Each unit's record decoded, on several threads (a build waits on
+        // this before any pass runs).
+        type Decoded = (Vec<(usize, Arc<ElidedFn>)>, Vec<(String, usize, usize)>);
+        let jobs: Vec<(&Unit, &Arc<CheckRecord>, &String)> = self
+            .units
+            .iter()
+            .zip(&self.records)
+            .zip(&self.keys)
+            .filter_map(|((u, rec), key)| Some((u, rec.as_ref()?, key)))
+            .collect();
+        let decoded = super::par_map(&jobs, |(u, rec, key)| -> Option<Arc<Decoded>> {
+            // A compiler service keeps a decoded record while the files
+            // its spans are in stay where they are.
+            let memo_key = format!(
+                "decoded/{}/{}/{}/{}/{}",
+                key, u.base, self.prove, self.lower, FORMAT
+            );
+            if let Some(d) = super::memo::get::<Decoded>(&memo_key)
+                && files.has_all(&d.1)
+            {
+                return Some(d);
             }
-            let e = crate::discharge::record::parse_expr(text)?;
-            parsed.insert(text.to_string(), e.clone());
-            Some(e)
-        };
+            // Goals repeat (`x >= 0`): parse each text once.
+            let mut parsed: HashMap<String, crate::ast::Expr> = HashMap::new();
+            let mut parse = |text: &str| -> Option<crate::ast::Expr> {
+                if let Some(e) = parsed.get(text) {
+                    return Some(e.clone());
+                }
+                let e = crate::discharge::record::parse_expr(text)?;
+                parsed.insert(text.to_string(), e.clone());
+                Some(e)
+            };
+            let (out, touched) = Files::touched(|| self.decode_unit(u, rec, &files, &mut parse));
+            let d = Arc::new((out?, touched));
+            super::memo::put(memo_key, d.clone());
+            Some(d)
+        });
+        let mut decoded = decoded.into_iter();
         for (u, rec) in self.units.iter().zip(&self.records) {
             match rec {
-                Some(rec) => {
+                Some(_) => {
                     if u.prelude {
                         prelude = Some(blank(&u.text, &u.info));
                     }
-                    for (f, s) in u.info.fns.iter().zip(&rec.fns) {
-                        let prove = match &s.prove {
-                            Some(p) if self.prove => {
-                                let obs = |v: &[ObRec], parse: &mut dyn FnMut(&str) -> Option<crate::ast::Expr>| {
-                                    v.iter()
-                                        .map(|o| o.load(&files, parse))
-                                        .collect::<Option<Vec<_>>>()
-                                };
-                                let t = &p.term;
-                                Some(ElidedProof {
-                                    own: obs(&p.own, &mut parse)?,
-                                    sites: obs(&p.sites, &mut parse)?,
-                                    safety: obs(&p.safety, &mut parse)?,
-                                    params_stable: p.params_stable,
-                                    calls: p
-                                        .calls
-                                        .iter()
-                                        .map(|(sp, callee, bare)| {
-                                            Some((files.load(sp)?, callee.clone(), bare.clone()))
-                                        })
-                                        .collect::<Option<_>>()?,
-                                    values: p.values.clone(),
-                                    unsafe_blocks: p.unsafe_blocks,
-                                    uses: p.uses.clone(),
-                                    unmodelled: p.unmodelled.clone(),
-                                    alloc: load_calls(&p.alloc, &files)?,
-                                    term: ElidedTermination {
-                                        calls: load_calls(&t.calls, &files)?,
-                                        user: t.user,
-                                        loops: t.loops,
-                                        loops_proven: t.loops_proven,
-                                        blocking: t
-                                            .blocking
-                                            .iter()
-                                            .map(|b| b.load(&files))
-                                            .collect::<Option<_>>()?,
-                                        scc: t.scc.clone(),
-                                        obligations: obs(&t.obligations, &mut parse)?,
-                                    },
-                                    instances: p
-                                        .instances
-                                        .iter()
-                                        .map(|(name, args)| {
-                                            Some((
-                                                name.clone(),
-                                                args.iter()
-                                                    .map(|a| parse_type(a))
-                                                    .collect::<Option<_>>()?,
-                                            ))
-                                        })
-                                        .collect::<Option<_>>()?,
-                                })
-                            }
-                            _ => None,
-                        };
-                        fns.insert(
-                            u.base + f.start,
-                            ElidedFn {
-                                noalloc_calls: s.noalloc_calls.clone(),
-                                annot_calls: s.annot_calls.clone(),
-                                lints: s
-                                    .lints
-                                    .iter()
-                                    .map(|l| l.to_lint(&files))
-                                    .collect::<Option<_>>()?,
-                                prove,
-                            },
-                        );
-                    }
+                    let d = decoded.next().expect("one decode per record")?;
+                    fns.extend(d.0.iter().cloned());
                 }
                 None => {
                     if u.info.elidable && !u.info.fns.is_empty() {
@@ -1382,8 +1621,95 @@ impl Session {
             prelude,
             files,
             prove: self.prove,
+            lower: self.lower,
             stale: Default::default(),
         })
+    }
+
+    /// The elided functions of unit `u` from its record `rec`, by the
+    /// start of their spans in this compilation (`files`); `None` when the
+    /// record does not decode.
+    fn decode_unit(
+        &self,
+        u: &Unit,
+        rec: &CheckRecord,
+        files: &Files,
+        parse: &mut dyn FnMut(&str) -> Option<crate::ast::Expr>,
+    ) -> Option<Vec<(usize, Arc<ElidedFn>)>> {
+        let mut out = Vec::with_capacity(rec.fns.len());
+        for (f, s) in u.info.fns.iter().zip(&rec.fns) {
+            let prove = match &s.prove {
+                Some(p) if self.prove => {
+                    let obs =
+                        |v: &[ObRec], parse: &mut dyn FnMut(&str) -> Option<crate::ast::Expr>| {
+                            v.iter()
+                                .map(|o| o.load(files, parse))
+                                .collect::<Option<Vec<_>>>()
+                        };
+                    let t = &p.term;
+                    Some(ElidedProof {
+                        own: obs(&p.own, &mut *parse)?,
+                        sites: obs(&p.sites, &mut *parse)?,
+                        safety: obs(&p.safety, &mut *parse)?,
+                        params_stable: p.params_stable,
+                        calls: p
+                            .calls
+                            .iter()
+                            .map(|(sp, callee, bare)| {
+                                Some((files.load(sp)?, callee.clone(), bare.clone()))
+                            })
+                            .collect::<Option<_>>()?,
+                        values: p.values.clone(),
+                        unsafe_blocks: p.unsafe_blocks,
+                        uses: p.uses.clone(),
+                        unmodelled: p.unmodelled.clone(),
+                        alloc: load_calls(&p.alloc, files)?,
+                        term: ElidedTermination {
+                            calls: load_calls(&t.calls, files)?,
+                            user: t.user,
+                            loops: t.loops,
+                            loops_proven: t.loops_proven,
+                            blocking: t
+                                .blocking
+                                .iter()
+                                .map(|b| b.load(files))
+                                .collect::<Option<_>>()?,
+                            scc: t.scc.clone(),
+                            obligations: obs(&t.obligations, &mut *parse)?,
+                        },
+                        instances: p
+                            .instances
+                            .iter()
+                            .map(|(name, args)| {
+                                Some((
+                                    name.clone(),
+                                    args.iter().map(|a| parse_type(a)).collect::<Option<_>>()?,
+                                ))
+                            })
+                            .collect::<Option<_>>()?,
+                        lowered: match (&p.lowered, self.lower) {
+                            (Some(l), true) => Some(Arc::new(load_lowered(l)?)),
+                            _ => None,
+                        },
+                    })
+                }
+                _ => None,
+            };
+            out.push((
+                u.base + f.start,
+                Arc::new(ElidedFn {
+                    noalloc_calls: s.noalloc_calls.clone(),
+                    annot_calls: s.annot_calls.clone(),
+                    lints: s
+                        .lints
+                        .iter()
+                        .map(|l| l.to_lint(files))
+                        .collect::<Option<_>>()?,
+                    prove,
+                }),
+            ));
+        }
+        Some(out)
     }
 
     /// Whether each elidable function of `u` keeps its parameters, as a
@@ -1512,6 +1838,24 @@ impl Session {
                                 ))
                             })
                             .collect::<Option<_>>()?,
+                        lowered: if self.lower {
+                            let mut l = c.lowered?;
+                            l.values = c.values;
+                            l.types = c
+                                .types
+                                .iter()
+                                .map(|(mangled, (generic, args))| {
+                                    Some((
+                                        mangled.clone(),
+                                        generic.clone(),
+                                        args.iter().map(type_source).collect::<Option<_>>()?,
+                                    ))
+                                })
+                                .collect::<Option<_>>()?;
+                            Some(l)
+                        } else {
+                            None
+                        },
                     })
                 } else {
                     None

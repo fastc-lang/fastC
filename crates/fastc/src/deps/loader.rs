@@ -201,16 +201,23 @@ impl ModuleLoader {
         // its function bodies blanked (RFC 0015).
         if let Some((blanked, info, hash)) =
             self.session.as_ref().and_then(|s| s.text_to_parse(&source))
-            && let Ok((file, tokens)) = parse_at(&blanked, &filename, base)
+            && let Some(file) = crate::db::memo::get_or(
+                // A compiler service keeps the parse (RFC 0015 phase 4).
+                format!("blank/{}/{}/{}", hash, filename, base),
+                || parse_at(&blanked, &filename, base).ok().map(|(f, _)| f),
+            )
         {
+            let file = (*file).clone();
             if let Some(session) = self.session.as_mut() {
+                // The tokens and items are read only for a file parsed
+                // whole: a blanked one comes with its info.
                 session.add_unit(
                     &filename,
                     self.modpath.clone(),
                     base,
                     &source,
                     Some((info, hash)),
-                    &tokens,
+                    &[],
                     &file,
                     0,
                 );

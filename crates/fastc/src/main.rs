@@ -917,7 +917,8 @@ enum Commands {
         fixture_dir: Option<PathBuf>,
 
         /// With --write-fixture: apply edit number --edit-n of this kind
-        /// (`body`, `contract`, or `reset` to undo) to the fixture.
+        /// (`body`, `contract`, `signature`, `newfn`, or `reset` to undo)
+        /// to the fixture.
         #[arg(long, value_name = "KIND", hide = true, requires = "write_fixture")]
         edit: Option<String>,
 
@@ -1250,6 +1251,21 @@ enum Commands {
     /// https://docs.fastc-lang.com/cli/mcp/
     Mcp {},
 
+    /// Serve `fastc build` for this project from a long-lived process
+    /// (experimental, Unix)
+    ///
+    /// Runs in the foreground until stopped. A `fastc build` run with
+    /// `FASTC_DAEMON=1` in the project is built by the daemon, which keeps
+    /// the unchanged modules' records and parsed files in memory between
+    /// builds (RFC 0015, #231, #31). The build and its output are the same
+    /// as without it.
+    #[command(hide = true)]
+    Daemon {
+        /// Stop the project's daemon instead
+        #[arg(long)]
+        stop: bool,
+    },
+
     /// Show or clean fastC's build, proof and dependency caches
     ///
     /// `fastc cache info` lists each cache with its location, entry count
@@ -1543,6 +1559,12 @@ enum TargetAction {
 const MAIN_STACK_BYTES: usize = 64 << 20;
 
 fn main() -> Result<()> {
+    // `FASTC_DAEMON=1 fastc build` in a project whose daemon is running:
+    // the daemon builds it (RFC 0015 phase 4).
+    #[cfg(unix)]
+    if let Some(code) = fastc::daemon::forward(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let worker = std::thread::Builder::new()
         .name("fastc".to_string())
         .stack_size(MAIN_STACK_BYTES)
@@ -1578,8 +1600,47 @@ fn needs_guide(d: &dyn miette::Diagnostic) -> bool {
     }
 }
 
+/// Run the command line `args` in this process on a fresh thread, as
+/// `main` does, and return its exit code: how `fastc daemon` serves a
+/// request.
+#[cfg(unix)]
+fn run_for_daemon(args: Vec<String>) -> i32 {
+    let worker = std::thread::Builder::new()
+        .name("fastc".to_string())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(move || {
+            let cli = match Cli::try_parse_from(&args) {
+                Ok(cli) => cli,
+                Err(e) => {
+                    let _ = e.print();
+                    return e.exit_code();
+                }
+            };
+            match real_main_with(cli) {
+                Ok(()) => 0,
+                Err(report) if is_compile_error(&report) => {
+                    let text = format!("{report:?}");
+                    eprintln!("Error: {text}");
+                    eprintln!("hint: {}", fastc::guide::hint_for(&text));
+                    1
+                }
+                Err(report) => {
+                    eprintln!("Error: {report:?}");
+                    1
+                }
+            }
+        });
+    match worker.map(|w| w.join()) {
+        Ok(Ok(code)) => code,
+        _ => 101,
+    }
+}
+
 fn real_main() -> Result<()> {
-    let cli = Cli::parse();
+    real_main_with(Cli::parse())
+}
+
+fn real_main_with(cli: Cli) -> Result<()> {
     if let Some(dir) = &cli.cache_dir {
         fastc::cache_admin::set_proof_cache_dir(dir);
     }
@@ -2822,19 +2883,11 @@ fn real_main() -> Result<()> {
                     None => fixture::write_project(&name, &dir),
                     Some(kind) => {
                         let main = dir.join(&name).join("src").join("main.fc");
-                        match kind {
-                            "body" => {
-                                fixture::write_edit(&name, &main, fixture::EditKind::Body, edit_n)
-                            }
-                            "contract" => fixture::write_edit(
-                                &name,
-                                &main,
-                                fixture::EditKind::Contract,
-                                edit_n,
-                            ),
-                            "reset" => fixture::reset_edit(&name, &main),
-                            other => Err(format!(
-                                "unknown --edit '{}' (body, contract or reset)",
+                        match (kind, fixture::EditKind::parse(kind)) {
+                            ("reset", _) => fixture::reset_edit(&name, &main),
+                            (_, Some(k)) => fixture::write_edit(&name, &main, k, edit_n),
+                            (other, None) => Err(format!(
+                                "unknown --edit '{}' (body, contract, signature, newfn or reset)",
                                 other
                             )),
                         }
@@ -3264,6 +3317,30 @@ fn real_main() -> Result<()> {
             println!("{record}");
         }
         Commands::Cache { action } => run_cache(action)?,
+        Commands::Daemon { stop } => {
+            #[cfg(unix)]
+            {
+                let cwd = std::env::current_dir().into_diagnostic()?;
+                let root = cwd
+                    .ancestors()
+                    .find(|d| d.join("fastc.toml").is_file())
+                    .map(std::path::Path::to_path_buf)
+                    .ok_or_else(|| miette::miette!("not in a fastC project (no fastc.toml)"))?;
+                if stop {
+                    if !fastc::daemon::stop(&root) {
+                        return Err(miette::miette!("no daemon is serving {}", root.display()));
+                    }
+                    eprintln!("fastc daemon: stopped");
+                } else {
+                    fastc::daemon::serve(&root, &run_for_daemon).into_diagnostic()?;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = stop;
+                return Err(miette::miette!("`fastc daemon` needs a Unix system"));
+            }
+        }
 
         Commands::Sbom {
             format,

@@ -30,6 +30,8 @@ pub mod cap_check;
 pub mod caps_report;
 pub mod caps_summary;
 pub mod consteval;
+#[cfg(unix)]
+pub mod daemon;
 pub mod db;
 pub mod deps;
 pub mod desugar;

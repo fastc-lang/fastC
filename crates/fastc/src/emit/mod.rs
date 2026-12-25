@@ -132,6 +132,10 @@ pub struct Emitter {
     /// Declaring functions in the shared header of translation units:
     /// `FC_UNIT_INTERNAL` instead of `FC_INTERNAL` ([`units`]).
     unit_linkage: bool,
+    /// The text of each function body emitted, by function name, when
+    /// [`Emitter::capture_bodies`] asked for them: what a build records
+    /// to replay as [`crate::lower::Verbatim`] (RFC 0015, #231).
+    bodies: Option<std::collections::HashMap<String, String>>,
 }
 
 impl Emitter {
@@ -142,7 +146,20 @@ impl Emitter {
             def_ranges: None,
             last_internal: None,
             unit_linkage: false,
+            bodies: None,
         }
+    }
+
+    /// Keep the text of every function body the next emission writes
+    /// ([`Emitter::take_bodies`]).
+    pub fn capture_bodies(&mut self) {
+        self.bodies = Some(std::collections::HashMap::new());
+    }
+
+    /// The bodies captured since [`Emitter::capture_bodies`], by function
+    /// name: the statements between the braces, as written.
+    pub fn take_bodies(&mut self) -> std::collections::HashMap<String, String> {
+        self.bodies.take().unwrap_or_default()
     }
 
     /// Emit a C header file with include guards, type definitions,
@@ -686,8 +703,12 @@ impl Emitter {
         self.line(&format!("{}{decl} {{", linkage(def)));
         self.indent += 1;
 
+        let body_start = self.output.len();
         for stmt in &def.body {
             self.emit_stmt(stmt);
+        }
+        if let Some(bodies) = self.bodies.as_mut() {
+            bodies.insert(def.name.clone(), self.output[body_start..].to_string());
         }
 
         self.indent -= 1;
@@ -706,6 +727,8 @@ impl Emitter {
 
     fn emit_stmt(&mut self, stmt: &CStmt) {
         match stmt {
+            // Written as it was the first time, at the body's indentation.
+            CStmt::Verbatim(v) => self.output.push_str(&v.text),
             CStmt::VarDecl { name, ty, init } => {
                 // Handle array types specially: int arr[10] not int[10] arr
                 let decl = self.declare(ty, name);
@@ -1257,82 +1280,6 @@ fn is_fully_parenthesized(s: &str) -> bool {
 fn collect_fn_ptr_types(file: &CFile) -> Vec<CType> {
     use std::collections::BTreeSet;
 
-    fn walk_type(ty: &CType, acc: &mut BTreeSet<String>, store: &mut Vec<CType>) {
-        match ty {
-            CType::FnPtr { params, ret } => {
-                // Recurse first so nested fn-ptr typedefs are collected
-                // before any that depend on them.
-                for p in params {
-                    walk_type(p, acc, store);
-                }
-                walk_type(ret, acc, store);
-                // Key by the debug representation; FnPtr doesn't impl Eq/Hash
-                // but Debug is sufficient for dedup.
-                let key = format!("{:?}", ty);
-                if acc.insert(key) {
-                    store.push(ty.clone());
-                }
-            }
-            CType::Ptr(inner)
-            | CType::ConstPtr(inner)
-            | CType::Slice(inner)
-            | CType::Opt(inner)
-            | CType::Array(inner, _) => walk_type(inner, acc, store),
-            CType::Res(a, b) => {
-                walk_type(a, acc, store);
-                walk_type(b, acc, store);
-            }
-            _ => {}
-        }
-    }
-
-    fn walk_stmt(stmt: &CStmt, acc: &mut BTreeSet<String>, store: &mut Vec<CType>) {
-        match stmt {
-            CStmt::VarDecl { ty, .. } => walk_type(ty, acc, store),
-            CStmt::If { then, else_, .. } => {
-                for s in then {
-                    walk_stmt(s, acc, store);
-                }
-                if let Some(b) = else_ {
-                    for s in b {
-                        walk_stmt(s, acc, store);
-                    }
-                }
-            }
-            CStmt::While { body, .. } => {
-                for s in body {
-                    walk_stmt(s, acc, store);
-                }
-            }
-            CStmt::For { init, body, .. } => {
-                if let Some(b) = init {
-                    walk_stmt(b, acc, store);
-                }
-                for s in body {
-                    walk_stmt(s, acc, store);
-                }
-            }
-            CStmt::Block(b) => {
-                for s in b {
-                    walk_stmt(s, acc, store);
-                }
-            }
-            CStmt::Switch { cases, default, .. } => {
-                for (_, body) in cases {
-                    for s in body {
-                        walk_stmt(s, acc, store);
-                    }
-                }
-                if let Some(b) = default {
-                    for s in b {
-                        walk_stmt(s, acc, store);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     let mut acc = BTreeSet::new();
     let mut store = Vec::new();
 
@@ -1340,13 +1287,13 @@ fn collect_fn_ptr_types(file: &CFile) -> Vec<CType> {
         match decl {
             CDecl::Struct { fields, .. } => {
                 for f in fields {
-                    walk_type(&f.ty, &mut acc, &mut store);
+                    fnptr_walk_type(&f.ty, &mut acc, &mut store);
                 }
             }
-            CDecl::Typedef { ty, .. } => walk_type(ty, &mut acc, &mut store),
+            CDecl::Typedef { ty, .. } => fnptr_walk_type(ty, &mut acc, &mut store),
             CDecl::TaggedUnion { members, .. } => {
                 for t in members.iter().flat_map(|(_, p)| p) {
-                    walk_type(t, &mut acc, &mut store);
+                    fnptr_walk_type(t, &mut acc, &mut store);
                 }
             }
             CDecl::Enum { .. } => {}
@@ -1354,21 +1301,122 @@ fn collect_fn_ptr_types(file: &CFile) -> Vec<CType> {
     }
     for proto in &file.fn_protos {
         for p in &proto.params {
-            walk_type(&p.ty, &mut acc, &mut store);
+            fnptr_walk_type(&p.ty, &mut acc, &mut store);
         }
-        walk_type(&proto.return_type, &mut acc, &mut store);
+        fnptr_walk_type(&proto.return_type, &mut acc, &mut store);
     }
     for def in &file.fn_defs {
         for p in &def.params {
-            walk_type(&p.ty, &mut acc, &mut store);
+            fnptr_walk_type(&p.ty, &mut acc, &mut store);
         }
-        walk_type(&def.return_type, &mut acc, &mut store);
+        fnptr_walk_type(&def.return_type, &mut acc, &mut store);
         for s in &def.body {
-            walk_stmt(s, &mut acc, &mut store);
+            fnptr_walk_stmt(s, &mut acc, &mut store);
         }
     }
 
     store
+}
+
+/// The function-pointer types a body names, in the order
+/// [`collect_fn_ptr_types`] meets them: what a
+/// [`crate::lower::Verbatim`] body records for it.
+pub(crate) fn body_fn_ptrs(body: &[CStmt]) -> Vec<CType> {
+    let mut acc = std::collections::BTreeSet::new();
+    let mut store = Vec::new();
+    for s in body {
+        fnptr_walk_stmt(s, &mut acc, &mut store);
+    }
+    store
+}
+
+fn fnptr_walk_type(
+    ty: &CType,
+    acc: &mut std::collections::BTreeSet<String>,
+    store: &mut Vec<CType>,
+) {
+    match ty {
+        CType::FnPtr { params, ret } => {
+            // Recurse first so nested fn-ptr typedefs are collected
+            // before any that depend on them.
+            for p in params {
+                fnptr_walk_type(p, acc, store);
+            }
+            fnptr_walk_type(ret, acc, store);
+            // Key by the debug representation; FnPtr doesn't impl Eq/Hash
+            // but Debug is sufficient for dedup.
+            let key = format!("{:?}", ty);
+            if acc.insert(key) {
+                store.push(ty.clone());
+            }
+        }
+        CType::Ptr(inner)
+        | CType::ConstPtr(inner)
+        | CType::Slice(inner)
+        | CType::Opt(inner)
+        | CType::Array(inner, _) => fnptr_walk_type(inner, acc, store),
+        CType::Res(a, b) => {
+            fnptr_walk_type(a, acc, store);
+            fnptr_walk_type(b, acc, store);
+        }
+        _ => {}
+    }
+}
+
+fn fnptr_walk_stmt(
+    stmt: &CStmt,
+    acc: &mut std::collections::BTreeSet<String>,
+    store: &mut Vec<CType>,
+) {
+    match stmt {
+        CStmt::VarDecl { ty, .. } => fnptr_walk_type(ty, acc, store),
+        CStmt::If { then, else_, .. } => {
+            for s in then {
+                fnptr_walk_stmt(s, acc, store);
+            }
+            if let Some(b) = else_ {
+                for s in b {
+                    fnptr_walk_stmt(s, acc, store);
+                }
+            }
+        }
+        CStmt::While { body, .. } => {
+            for s in body {
+                fnptr_walk_stmt(s, acc, store);
+            }
+        }
+        CStmt::For { init, body, .. } => {
+            if let Some(b) = init {
+                fnptr_walk_stmt(b, acc, store);
+            }
+            for s in body {
+                fnptr_walk_stmt(s, acc, store);
+            }
+        }
+        CStmt::Block(b) => {
+            for s in b {
+                fnptr_walk_stmt(s, acc, store);
+            }
+        }
+        CStmt::Switch { cases, default, .. } => {
+            for (_, body) in cases {
+                for s in body {
+                    fnptr_walk_stmt(s, acc, store);
+                }
+            }
+            if let Some(b) = default {
+                for s in b {
+                    fnptr_walk_stmt(s, acc, store);
+                }
+            }
+        }
+        CStmt::Verbatim(v) => {
+            for t in &v.fn_ptrs {
+                fnptr_walk_type(t, acc, store);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Render `s` as a C string literal. Printable ASCII passes through;
@@ -1444,89 +1492,101 @@ fn idents_in_expr(e: &CExpr, acc: &mut std::collections::HashSet<String>) {
 fn collect_used_idents(file: &CFile) -> std::collections::HashSet<String> {
     use std::collections::HashSet;
 
-    fn walk_expr(e: &CExpr, acc: &mut HashSet<String>) {
-        idents_in_expr(e, acc);
-    }
-
-    fn walk_stmt(s: &CStmt, acc: &mut HashSet<String>) {
-        match s {
-            CStmt::VarDecl { init, .. } => {
-                if let Some(e) = init {
-                    walk_expr(e, acc);
-                }
-            }
-            CStmt::Assign { lhs, rhs } => {
-                walk_expr(lhs, acc);
-                walk_expr(rhs, acc);
-            }
-            CStmt::If { cond, then, else_ } => {
-                walk_expr(cond, acc);
-                for s in then.iter().chain(else_.iter().flatten()) {
-                    walk_stmt(s, acc);
-                }
-            }
-            CStmt::While { cond, body } => {
-                walk_expr(cond, acc);
-                for s in body {
-                    walk_stmt(s, acc);
-                }
-            }
-            CStmt::For {
-                init,
-                cond,
-                step,
-                body,
-            } => {
-                if let Some(i) = init {
-                    walk_stmt(i, acc);
-                }
-                for e in cond.iter().chain(step.iter()) {
-                    walk_expr(e, acc);
-                }
-                for s in body {
-                    walk_stmt(s, acc);
-                }
-            }
-            CStmt::Return(Some(e)) | CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => {
-                walk_expr(e, acc)
-            }
-            CStmt::Block(body) => {
-                for s in body {
-                    walk_stmt(s, acc);
-                }
-            }
-            CStmt::Switch {
-                expr,
-                cases,
-                default,
-            } => {
-                walk_expr(expr, acc);
-                for (v, body) in cases {
-                    walk_expr(v, acc);
-                    for s in body {
-                        walk_stmt(s, acc);
-                    }
-                }
-                for s in default.iter().flatten() {
-                    walk_stmt(s, acc);
-                }
-            }
-            CStmt::Return(None)
-            | CStmt::Goto(_)
-            | CStmt::Label(_)
-            | CStmt::Break
-            | CStmt::Continue
-            | CStmt::SourceMark { .. } => {}
-        }
-    }
-
     let mut acc = HashSet::new();
     for def in &file.fn_defs {
-        for s in &def.body {
-            walk_stmt(s, &mut acc);
-        }
+        used_idents_in(&def.body, &mut acc);
     }
     acc
+}
+
+/// [`collect_used_idents`] of one body.
+pub(crate) fn used_idents_in(body: &[CStmt], acc: &mut std::collections::HashSet<String>) {
+    for s in body {
+        used_walk_stmt(s, acc);
+    }
+}
+
+/// The identifiers [`collect_used_idents`] finds in a body, sorted: what a
+/// [`crate::lower::Verbatim`] body records for it.
+pub(crate) fn body_used_idents(body: &[CStmt]) -> Vec<String> {
+    let mut acc = std::collections::HashSet::new();
+    used_idents_in(body, &mut acc);
+    let mut v: Vec<String> = acc.into_iter().collect();
+    v.sort();
+    v
+}
+
+fn used_walk_stmt(s: &CStmt, acc: &mut std::collections::HashSet<String>) {
+    match s {
+        CStmt::VarDecl { init, .. } => {
+            if let Some(e) = init {
+                idents_in_expr(e, acc);
+            }
+        }
+        CStmt::Assign { lhs, rhs } => {
+            idents_in_expr(lhs, acc);
+            idents_in_expr(rhs, acc);
+        }
+        CStmt::If { cond, then, else_ } => {
+            idents_in_expr(cond, acc);
+            for s in then.iter().chain(else_.iter().flatten()) {
+                used_walk_stmt(s, acc);
+            }
+        }
+        CStmt::While { cond, body } => {
+            idents_in_expr(cond, acc);
+            for s in body {
+                used_walk_stmt(s, acc);
+            }
+        }
+        CStmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            if let Some(i) = init {
+                used_walk_stmt(i, acc);
+            }
+            for e in cond.iter().chain(step.iter()) {
+                idents_in_expr(e, acc);
+            }
+            for s in body {
+                used_walk_stmt(s, acc);
+            }
+        }
+        CStmt::Return(Some(e)) | CStmt::Expr(e) | CStmt::TailCall { call: e, .. } => {
+            idents_in_expr(e, acc)
+        }
+        CStmt::Block(body) => {
+            for s in body {
+                used_walk_stmt(s, acc);
+            }
+        }
+        CStmt::Switch {
+            expr,
+            cases,
+            default,
+        } => {
+            idents_in_expr(expr, acc);
+            for (v, body) in cases {
+                idents_in_expr(v, acc);
+                for s in body {
+                    used_walk_stmt(s, acc);
+                }
+            }
+            for s in default.iter().flatten() {
+                used_walk_stmt(s, acc);
+            }
+        }
+        CStmt::Verbatim(v) => acc.extend(v.used.iter().cloned()),
+        CStmt::Return(None)
+        | CStmt::Goto(_)
+        | CStmt::Label(_)
+        | CStmt::Break
+        | CStmt::Continue
+        | CStmt::SourceMark { .. } => {}
+    }
 }
 
 /// An integer literal that C reads with the value fastC means (#206). C

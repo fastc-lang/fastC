@@ -23,6 +23,12 @@ pub const PRELUDE_BASE: usize = 1 << 30;
 /// The name the prelude's spans are reported under.
 pub const PRELUDE_FILE: &str = "<prelude>";
 
+/// The span offsets a module file of `len` bytes takes, its end-of-file
+/// position included ([`SourceFiles::next_module_base`]).
+fn module_slot(len: usize) -> usize {
+    (len + 1 + len / 4).next_power_of_two().max(4096)
+}
+
 /// One file parsed at a base offset.
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -49,12 +55,17 @@ pub struct SourceFiles {
 }
 
 impl SourceFiles {
-    /// The base offset the next module file gets.
+    /// The base offset the next module file gets. Each file gets a slot
+    /// of a power of two, at least 4 KiB and at least 1.25 times its
+    /// length, so an edit that changes a file's length rarely moves the
+    /// files loaded after it: their spans stay where they were, which a
+    /// compiler service keeps parsed files and decoded records by (RFC
+    /// 0015, #231).
     pub fn next_module_base(&self) -> usize {
         self.files
             .iter()
             .filter(|f| f.base < PRELUDE_BASE)
-            .map(|f| f.base + f.text.len() + 1)
+            .map(|f| f.base + module_slot(f.text.len()))
             .max()
             .unwrap_or(MODULE_BASE)
     }
@@ -188,7 +199,10 @@ mod tests {
         assert_eq!(base, MODULE_BASE);
         files.add(base, "src/a.fc", "fn a() {}\n");
         let b = files.next_module_base();
-        assert_eq!(b, MODULE_BASE + 11);
+        assert_eq!(b, MODULE_BASE + 4096);
+        // A slot has room to grow: a longer `a.fc` would not move `b.fc`.
+        assert_eq!(module_slot(10), module_slot(3000));
+        assert_eq!(module_slot(25_000), 32_768);
         files.add(b, "src/b.fc", "fn b() {}\n");
         files.add_prelude();
         assert!(files.locate(5).is_none());

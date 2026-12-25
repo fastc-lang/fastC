@@ -1189,6 +1189,7 @@ impl BuildContext {
         // Create output directory
         std::fs::create_dir_all(output_dir).map_err(|e| BuildError::Io(e.to_string()))?;
 
+        let _t = crate::timing::scope("write_c");
         write_if_changed(&c_file, &c_code).map_err(|e| BuildError::Io(e.to_string()))?;
         eprintln!("  Wrote: {}", c_file.display());
         match &units {
@@ -1209,10 +1210,13 @@ impl BuildContext {
             std::fs::write(&h_file, h).map_err(|e| BuildError::Io(e.to_string()))?;
             eprintln!("  Wrote: {}", h_file.display());
         }
+        drop(_t);
 
         // #183: what the verdict rests on, next to the C.
+        let _t = crate::timing::scope("assumptions");
         let doc = self.assumptions_of(&report, &policy);
         let ledger = doc.to_json();
+        drop(_t);
         let ledger_path = output_dir.join(ASSUMPTIONS);
         std::fs::write(&ledger_path, &ledger).map_err(|e| BuildError::Io(e.to_string()))?;
         print_assumptions(&doc, &ledger_path);
@@ -1243,6 +1247,7 @@ impl BuildContext {
             );
         }
 
+        let _t = crate::timing::scope("provenance_and_store");
         let inventory = &report.trust.definitions;
         crate::provenance::write(&self.project_root, output_dir, inventory, digest)
             .map_err(BuildError::Io)?;

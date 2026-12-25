@@ -184,11 +184,15 @@ fn units_build_like_the_single_file_and_recompile_what_changed() {
         // external linkage in the units.
         let single = std::fs::read_to_string(dir.join("build/main.c")).unwrap();
         assert!(single.contains("FC_INTERNAL int32_t shapes__area("));
-        let header = std::fs::read_to_string(units.join("main_units.h")).unwrap();
+        // Each unit declares the functions it defines and calls (#231);
+        // the shared header has the types.
+        let main_unit = std::fs::read_to_string(units.join("u_main.c")).unwrap();
         assert!(
-            header.contains("FC_UNIT_INTERNAL int32_t shapes__area("),
-            "{header}"
+            main_unit.contains("FC_UNIT_INTERNAL int32_t shapes__area("),
+            "{main_unit}"
         );
+        let header = std::fs::read_to_string(units.join("main_units.h")).unwrap();
+        assert!(!header.contains("shapes__area("), "{header}");
         for e in std::fs::read_dir(&units).unwrap().flatten() {
             let text = std::fs::read_to_string(e.path()).unwrap_or_default();
             if e.path().extension().is_some_and(|x| x == "c" || x == "h")
@@ -235,11 +239,28 @@ fn units_build_like_the_single_file_and_recompile_what_changed() {
 
         // A body edit recompiles its module's unit only.
         let edited = SHAPES.replace("return y + 1;", "return y + 2;");
-        std::fs::write(dir.join("src/shapes.fc"), edited).unwrap();
+        std::fs::write(dir.join("src/shapes.fc"), &edited).unwrap();
         let out = build(dir, &cc, &[]);
         assert!(out.contains(&format!("1 of {n} unit(s)")), "{out}");
         let after = run(&exe);
         assert_eq!(after.0, split.0.map(|c| (c + 1) % 256), "{}", cc.name);
+
+        // A signature edit recompiles the units that define or call the
+        // function (shapes and main), not the others; a new function only
+        // its own module's unit (#231).
+        let renamed = edited.replace(
+            "@requires(x >= 0)\n@requires(x <= LIMIT)\npub fn grow(x: i32) -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), x);",
+            "@requires(z >= 0)\n@requires(z <= LIMIT)\npub fn grow(z: i32) -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), z);",
+        );
+        assert_ne!(renamed, edited);
+        std::fs::write(dir.join("src/shapes.fc"), &renamed).unwrap();
+        let out = build(dir, &cc, &[]);
+        assert!(out.contains(&format!("2 of {n} unit(s)")), "{out}");
+        let added = format!("{renamed}\npub fn unused(x: i32) -> i32 {{\n    return x;\n}}\n");
+        std::fs::write(dir.join("src/shapes.fc"), &added).unwrap();
+        let out = build(dir, &cc, &[]);
+        assert!(out.contains(&format!("1 of {n} unit(s)")), "{out}");
+        assert_eq!(run(&exe), after, "{}", cc.name);
 
         // A release build compiles the single file, and drops the units.
         // (At V2: this program is not proven at V3, the release default

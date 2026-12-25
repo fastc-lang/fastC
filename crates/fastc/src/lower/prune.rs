@@ -168,10 +168,23 @@ fn stmt_idents(s: &CStmt, out: &mut HashSet<String>) {
                 block(b, out);
             }
         }
+        CStmt::Verbatim(v) => out.extend(v.refs.iter().cloned()),
         CStmt::Goto(_)
         | CStmt::Label(_)
         | CStmt::Break
         | CStmt::Continue
         | CStmt::SourceMark { .. } => {}
     }
+}
+
+/// The names [`prune_unreachable_prelude`] follows from a body, sorted:
+/// what a [`super::Verbatim`] body records for it.
+pub(crate) fn body_refs(body: &[CStmt]) -> Vec<String> {
+    let mut out = HashSet::new();
+    for s in body {
+        stmt_idents(s, &mut out);
+    }
+    let mut v: Vec<String> = out.into_iter().collect();
+    v.sort();
+    v
 }
