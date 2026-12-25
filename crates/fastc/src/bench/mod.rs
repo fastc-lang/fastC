@@ -619,11 +619,13 @@ fn run_one_mode(
             let elapsed = start.elapsed().as_millis() as u64;
             if !out.status.success() {
                 return Err(format!(
-                    "fastc build failed: {}",
+                    "fastc build failed ({}): {}",
+                    out.status,
                     String::from_utf8_lossy(&out.stderr)
+                        .trim_end()
                         .lines()
                         .last()
-                        .unwrap_or_default()
+                        .unwrap_or("no diagnostic on stderr")
                 ));
             }
             return Ok(elapsed);
