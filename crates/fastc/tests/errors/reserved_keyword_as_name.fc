@@ -1,0 +1,8 @@
+// `view` is reserved for 2.1 (RFC 0031), not a name.
+fn sum(view: slice(i32)) -> i32 {
+    return cast(i32, view.len);
+}
+
+fn main() -> i32 {
+    return 0;
+}

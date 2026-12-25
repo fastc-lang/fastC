@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`view` is reserved for 2.1 (views and iteration); rename it — `fastc fix` can", span: 61..65, src: "// `view` is reserved for 2.1 (RFC 0031), not a name.\nfn sum(view: slice(i32)) -> i32 {\n    return cast(i32, view.len);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("`fastc fix` renames each `view` in the file to `view_2` (or the next free suffix); rename a public name in the files that use it too"), file: None }

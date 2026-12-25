@@ -38,6 +38,15 @@ one file: references from other files (`use untrusted::f;`, a call to a
 function or a field named `untrusted` declared elsewhere) and compound
 enum names such as `E_untrusted` must be renamed separately.
 
+Since 2.0, `capture`, `dyn`, `frozen` and `view` are reserved for 2.1
+features (RFC 0031) and have no production, so `fastc fix FILE` renames
+every identifier spelled like one, the same way: `view` becomes `view_2`
+(or the first free suffix), `frozen::share` becomes `frozen_2::share`.
+Comments and string literals are left alone. The same one-file limits
+apply. A type named like a reserved prelude type (`Handle`, `CapThread`,
+...) or a reserved annotation (`@packed`, ...) has no automatic fix: the
+error says what to rename or remove.
+
 `fastc verify` says when the errors of its check step have fix-its.
 
 ## Usage

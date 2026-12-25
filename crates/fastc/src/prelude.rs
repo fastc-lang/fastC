@@ -3093,7 +3093,7 @@ struct ProcOutput {
 mod proc {
     extern "C" {
         unsafe fn fc_proc_last_error() -> i32;
-        unsafe fn fc_proc_spawn(argv_buf: rawm(u8), argv_len: usize, argc: i32, capture: i32, max: usize, out: mref(rawm(u8)), out_len: mref(usize), code: mref(i32), sig: mref(i32)) -> i32;
+        unsafe fn fc_proc_spawn(argv_buf: rawm(u8), argv_len: usize, argc: i32, keep_output: i32, max: usize, out: mref(rawm(u8)), out_len: mref(usize), code: mref(i32), sig: mref(i32)) -> i32;
         unsafe fn fc_rawm_null() -> rawm(u8);
     }
 
@@ -6985,7 +6985,7 @@ mod hashmap {
         unsafe fn fc_hm_seed(second: bool) -> u64;
         unsafe fn fc_hm_bytes(p: rawm(u8), n: usize, a: u64, b: u64) -> usize;
         unsafe fn fc_hm_word(x: u64, a: u64, b: u64) -> usize;
-        unsafe fn fc_hm_data(view: slice(u8)) -> rawm(u8);
+        unsafe fn fc_hm_data(key: slice(u8)) -> rawm(u8);
     }
 
     fn hm_hash[K: Hash](key: ref(K), a: u64, b: u64) -> usize {
@@ -7244,10 +7244,10 @@ mod hashmap {
 
     /// Probe a Str map with borrowed bytes, including embedded NULs.
     /// No allocation. V must be copyable.
-    pub fn get[V](m: ref(HashMap[Str, V]), view: slice(u8)) -> opt(V) {
+    pub fn get[V](m: ref(HashMap[Str, V]), key: slice(u8)) -> opt(V) {
         unsafe {
             // Non-owning stack view only. Never mutate, store or release it.
-            let buf: Vec[u8] = Vec { data: fc_hm_data(view), len: view.len, cap: view.len };
+            let buf: Vec[u8] = Vec { data: fc_hm_data(key), len: key.len, cap: key.len };
             let k: Str = Str { data: buf };
             let idx: usize = hm_find_slot(m, addr(k));
             if ((idx < (deref(m)).cap) && (at((deref(m)).state, idx) == hm_st_occupied())) {

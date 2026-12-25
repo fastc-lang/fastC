@@ -93,7 +93,9 @@ BUILTIN_PAREN = {"cast", "addr", "addrm", "deref", "at", "sizeof", "cstr", "byte
 STMT_PAREN = {"if", "while", "for", "switch"}
 KEYWORDS = {"fn", "let", "const", "return", "if", "else", "while", "for", "switch", "case",
             "default", "break", "continue", "defer", "unsafe", "struct", "enum", "opaque",
-            "extern", "use", "mod", "pub", "impl", "trait", "void", "true", "false", "become"}
+            "extern", "use", "mod", "pub", "impl", "trait", "void", "true", "false", "become",
+            # Reserved since 2.0 for 2.1 features (RFC 0031): never names.
+            "capture", "dyn", "frozen", "view"}
 
 
 def int_value(text: str) -> int | None:

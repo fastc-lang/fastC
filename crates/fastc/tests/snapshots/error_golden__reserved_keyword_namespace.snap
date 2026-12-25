@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`frozen` is reserved for 2.1 (frozen values); rename it — `fastc fix` can", span: 100..106, src: "// `frozen::` is reserved for 2.1 (RFC 0031), with the keyword.\nfn main() -> i32 {\n    let x: i32 = frozen::share(1);\n    return x;\n}\n", hint: Some("`fastc fix` renames each `frozen` in the file to `frozen_2` (or the next free suffix); rename a public name in the files that use it too"), file: None }

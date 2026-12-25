@@ -528,6 +528,24 @@ fn main() -> i32 {
     assert!(hover_text(&s.hover(&uri, l, c)).contains("**untrusted(T)**"));
 }
 
+/// RFC 0031: a word reserved for 2.1 is a diagnostic, and its hover says
+/// what it is reserved for.
+#[test]
+fn reserved_word_is_diagnosed_and_hovered() {
+    let src = "fn main() -> i32 {\n    let view: i32 = 1;\n    return view;\n}\n";
+    let mut s = Server::start(&[("src/main.fc", src)], "");
+    let uri = s.open("src/main.fc", None);
+    let diags = s.diagnostics(&uri, 1);
+    assert!(
+        diags.iter().any(|d| d["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("`view` is reserved for 2.1 (views and iteration)"))),
+        "{diags:?}"
+    );
+    let (l, c) = pos(src, "view", 0, 1);
+    assert!(hover_text(&s.hover(&uri, l, c)).contains("Reserved word (2.1: views and iteration"));
+}
+
 #[test]
 fn hover_works_across_modules() {
     if !z3_available() {

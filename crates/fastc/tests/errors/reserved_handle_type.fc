@@ -1,0 +1,8 @@
+// `Handle` is reserved for the prelude's `Handle[T]` (RFC 0031).
+extern "C" {
+    opaque Handle;
+}
+
+fn main() -> i32 {
+    return 0;
+}

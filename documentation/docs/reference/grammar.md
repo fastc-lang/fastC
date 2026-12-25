@@ -609,9 +609,16 @@ ref mref raw rawm own untrusted slice arr opt res
 addr addrm deref at cast sizeof cstr bytes discard
 none some ok err is_some is_none is_ok is_err unwrap_or unwrap_checked
 become bit_cast mul_hi
+capture dyn frozen view                              (* since 2.0, reserved for 2.1 *)
 unwrap unwrap_err to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked
 true false
 ```
+
+`capture`, `dyn`, `frozen` and `view` (since 2.0) have no production
+yet: they are reserved for 2.1 features ([below](#reserved-for-later-releases)),
+cannot be names and are an error wherever they are written, including
+the namespaces `frozen::` and `view::`. `fastc fix` renames an old
+identifier to `view_2` (the first free suffix), one file at a time.
 
 The words on the second-to-last line (`unwrap`, `unwrap_err`, `to_raw`,
 ...) are reserved: they cannot be names, and no expression uses them
@@ -644,6 +651,46 @@ Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 @noalloc @nodiverg @pure @stub @test @mem @panics @purity @complexity @repr
 @alloc @stack @decreases @terminates @validator @export_checked @overflow
 ```
+
+Since 2.0 these annotations are tokens too, reserved for later releases:
+each is an error ("`@packed` is reserved for a later release"). Any other
+`@name` is an error as well, until a release implements it.
+
+```text
+@private @packed @align @bits @depends @globals @declassify
+@always @eventually @realtime @draft @step @steps
+```
+
+`//! @depends = "..."` in a module header is a comment, not an annotation.
+
+## Reserved for later releases
+
+Since 2.0 ([RFC 0031](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0031-stability.md))
+the grammar reserves the syntax that 2.x minors may give a meaning, so
+that no valid 2.0 program changes meaning when they do. None of these
+forms is accepted today. A reservation accepts no program by itself.
+
+| Reserved | Kind | For |
+|---|---|---|
+| `capture`, `dyn`, `frozen`, `view` (and `frozen::`, `view::`) | hard keywords | capturing closures, trait objects, frozen values, views and iteration |
+| the 13 annotations above | annotation tokens | data layout and privacy, information flow, state machines, real time, draft specs |
+| `CapThread`, `CapAlloc`, `CapMemoryPressure`, `CapLocalIpc`, `CapHandleTransfer`, `CapSignalWatch`, `CapExecMemory`, `Handle` | type names: no struct, enum, opaque type, alias, trait or type parameter may use one | capabilities for threads, allocation accounts, memory pressure, local IPC, handle transfer, signals and executable memory; `Handle[T]` |
+| `labelled(T, L)`, `secret(T)`, `perm(T, p)`, `caged(T)` | contextual, type position only | information flow, permissions, caged references |
+| `machine Name {`, `session Name {` | contextual, item start only | state machines, session-typed channels |
+| `ascii "..."` | contextual, pattern position only | byte-string patterns |
+| `spec pred`, `spec const`, `spec type`, `use spec path::{...}`, `use spec(pkg) path::{...}` | contextual, declaration and import position only | reusable specs |
+| `old(e)`, infix `in`, `..=` and `==>` | contextual, contract clauses only (`old` in postconditions) | reusable specs |
+| `in` after the binder in `for x in e` | contextual | iteration |
+| postfix `?` and `?[path]` | tokens | error propagation |
+| `extern "C" isolated(policy = name)` | contextual | isolated C libraries |
+
+`type`, `where`, `ghost`, `test`, `spec`, `self`, `Self`, `null`, `forall`,
+`exists`, `in`, `match`, `pred` and `embed` stay contextual. The words
+inside the contextual forms (`old`, `machine`, `session`, `ascii`,
+`labelled`, `secret`, `perm`, `caged`, `isolated`) stay ordinary names
+everywhere else: a call `match(x)` and an import `use spec::x;` keep
+working. `async`, `await`, `spawn`, `join`, `atomic`, `par_for`, `try`,
+`share`, `freeze`, `next` and `priv` are not reserved at all.
 
 ## See Also
 

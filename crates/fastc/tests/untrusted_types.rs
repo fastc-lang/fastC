@@ -1077,11 +1077,11 @@ fn main() -> i32 {{
 
 #[test]
 fn keyword_migration_handles_specs_and_skips_partial_edits() {
-    use fastc::fixit::{apply_all, rename_untrusted};
+    use fastc::fixit::{apply_all, rename_keywords};
     let spec = "spec fn echo(untrusted: untrusted(i32)) -> untrusted(i32);";
     assert_eq!(
-        apply_all(spec, rename_untrusted(spec, "echo.fcs")),
+        apply_all(spec, rename_keywords(spec, "echo.fcs")),
         "spec fn echo(untrusted_2: untrusted(i32)) -> untrusted(i32);"
     );
-    assert!(rename_untrusted("fn untrusted() -> void {", "broken.fc").is_empty());
+    assert!(rename_keywords("fn untrusted() -> void {", "broken.fc").is_empty());
 }

@@ -258,6 +258,7 @@ impl<'a> Parser<'a> {
                 ),
             ));
         }
+        self.reserved_for_later()?;
         let mut items = Vec::new();
 
         while !self.is_at_end() {
@@ -442,6 +443,63 @@ impl<'a> Parser<'a> {
             );
         }
         CompileError::parse(message, self.current_span(), self.source)
+    }
+
+    /// The name a declaration binds in the type namespace (a struct,
+    /// enum, opaque type, alias, trait or type parameter). The type names
+    /// a later release adds to the prelude are reserved (RFC 0031).
+    fn expect_type_binding(&mut self) -> Result<String, CompileError> {
+        let span = self.current_span();
+        let name = self.expect_ident()?;
+        if let Some((_, feature)) = crate::lexer::token::RESERVED_TYPE_NAMES
+            .iter()
+            .find(|(reserved, _)| *reserved == name)
+        {
+            return Err(CompileError::parse_with_hint(
+                format!(
+                    "`{name}` is reserved for a later release ({feature}): a program can't \
+                     define a type with this name"
+                ),
+                span,
+                self.source,
+                format!("rename it, for example to `{name}_2`, and its uses with it"),
+            ));
+        }
+        Ok(name)
+    }
+
+    /// RFC 0031: a keyword or annotation that 2.0 reserves for a later
+    /// release, wherever it is. No production accepts one, so the first
+    /// is the error, before any parse error it would cause.
+    fn reserved_for_later(&self) -> Result<(), CompileError> {
+        for t in self.tokens {
+            if let Some((word, feature)) = t.node.reserved_keyword() {
+                return Err(CompileError::parse_with_hint(
+                    format!(
+                        "`{word}` is reserved for 2.1 ({feature}); rename it \u{2014} `fastc fix` can"
+                    ),
+                    t.span.clone(),
+                    self.source,
+                    format!(
+                        "`fastc fix` renames each `{word}` in the file to `{word}_2` (or the \
+                         next free suffix); rename a public name in the files that use it too"
+                    ),
+                ));
+            }
+            if let Token::AtReserved(name) = &t.node {
+                let feature = crate::lexer::token::RESERVED_ANNOTATIONS
+                    .iter()
+                    .find(|(reserved, _)| reserved == name)
+                    .map_or("a later feature", |(_, feature)| feature);
+                return Err(CompileError::parse_with_hint(
+                    format!("`@{name}` is reserved for a later release ({feature})"),
+                    t.span.clone(),
+                    self.source,
+                    format!("remove it: fastC does not implement `@{name}` yet"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn expect_ident(&mut self) -> Result<String, CompileError> {
