@@ -1468,9 +1468,13 @@ mod json {
                 }
                 // Key matched. `after_key` points to the byte after
                 // the closing `"`. Walk past whitespace + colon +
-                // whitespace, then try to parse the int.
+                // whitespace; if no `:` follows, this was a string
+                // value that happened to equal `key`, so keep scanning.
                 let j: usize = skip_ws_colon_ws(text, after_key, max);
-                if (j >= max) { return fallback; }
+                if (j >= max) {
+                    i = after_key;
+                    continue;
+                }
                 return parse_int_at(text, j, fallback);
             }
             return fallback;
