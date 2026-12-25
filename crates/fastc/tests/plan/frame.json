@@ -2,6 +2,7 @@
   "orders": [
     {
       "approved_hash": "sha256:c018064073fe0b01a1e28c90dfaf0007ba53e121709b2285cd4bd4f28776a69d",
+      "claim": "order:frame::payload_end",
       "dependencies": [],
       "estimated_clauses": 5,
       "files": [

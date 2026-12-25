@@ -38,6 +38,7 @@ release it first shipped in.
 | `review` | Reviewer manifest of capabilities and contracts | [Review](review.md) | 1.2 |
 | `doc` | Standard library lookup | [Doc](doc.md) | 1.3 |
 | `plan` | Work orders for approved spec functions | [Plan](plan.md) | 1.6 |
+| `merge-gate` | May this change be merged (spec approvals, protected files, contracts, work orders, tests) | [Merge gate](merge-gate.md) | 2.0 |
 | `spec` | Spec files: check, list, approve | [Spec](spec.md) | 1.4 |
 | `cache` | Show or clean the build, proof and dependency caches | [Cache](cache.md) | 1.4 |
 | `sbom` | Software bill of materials, CycloneDX or SPDX | [SBOM & capabilities](sbom-caps.md) | 1.4 |

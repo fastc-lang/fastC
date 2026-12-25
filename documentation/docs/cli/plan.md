@@ -25,13 +25,16 @@ The frame example has one order. Its two implementations in `src/frame.fc` and `
 | `files` | Implementation files. For a missing body, suggested module file and entry point for wiring it in. |
 | `estimated_clauses` | Number of expanded preconditions, postconditions, examples and `@panics(never)` claims per implementation. Body safety checks and solver cost are unknown in advance. |
 | `gate` | Command to run from the project |
+| `claim` | Since 2.0: the lock resource to claim the order with, `order:<id>` (`grite lock acquire order:<id>`) |
 | `status` | `unimplemented` for no binding, `stub` for any marked implementation, `failing` for a static gate failure, `done` for static success |
 
 Planning never executes project tests or the application. **Run the gate before accepting an order**, even when the static status is `done`. Use the same compiler, solver and budgets when comparing plans. The command fails on missing or stale approvals, including policy or signature failures. An unfinished implementation is a normal plan result.
 
 `--since REF` compares approved versions with the lock at that Git revision. It includes changed or new functions and callers, and functions in files with changed type approvals. Implementation-only edits do not change this selection. When the base lists approvers, those keys check the approvals.
 
-`--grite` prints shell commands to create issues for unfinished orders. Review the commands and coordinate claims separately. fastC never invokes grite. See [Parallel agents](../guides/parallel-agents.md).
+`--grite` prints shell commands to create [grite](https://github.com/tokenshore/grite) issues for unfinished orders. Each issue is labelled `fastc`, `fastc-order`, `order:<id>` and `spec:<hash>` (the first 12 hex digits of the approved hash), and its body names the claim, the gate and the merge gate.
+
+`--grite --apply` (since 2.0) runs grite instead: it keeps one open issue per unfinished order, creates the missing ones, closes the issues of finished orders, and closes (with a comment) issues for a superseded spec version or a spec function that is no longer approved. It prints one line per issue: `created`, `kept`, `closed` or `superseded`, the issue ID and the order. Finished means the order passes its gate with its tests, so `--apply` runs project tests. It can't be combined with `--since`. Run it in the main checkout: grite keeps its state in the repository's git refs, and an agentvfs fork holds a copy of `.git`. fastC runs grite only for `--apply`; `FASTC_GRITE` names the executable (default `grite` on `PATH`). See [Parallel agents](../guides/parallel-agents.md) and [merge-gate](merge-gate.md).
 
 ## Scope of verification
 

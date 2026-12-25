@@ -2,6 +2,7 @@
   "orders": [
     {
       "approved_hash": "sha256:bb282ad74bb3952197e9e032db0fd2858c4bb3e8686ab6e5fb62ed37b253f5e1",
+      "claim": "order:api::broken",
       "dependencies": [],
       "estimated_clauses": 0,
       "files": [
@@ -18,6 +19,7 @@
     },
     {
       "approved_hash": "sha256:8e4dbf65a3baa94abb28a1202f37b01dbb11986ec939ddad97988c1a767edb85",
+      "claim": "order:api::later",
       "dependencies": [],
       "estimated_clauses": 0,
       "files": [
@@ -34,6 +36,7 @@
     },
     {
       "approved_hash": "sha256:76c0e5c961dba590d217fe4b094803952ff8107d689daeb1d06f481912c9d2c5",
+      "claim": "order:api::missing",
       "dependencies": [],
       "estimated_clauses": 0,
       "files": [
@@ -49,6 +52,7 @@
     },
     {
       "approved_hash": "sha256:4f1d905a7a535661786ae152571656cf9f5a77156fd4a3e621fe95d9ab9c9f8c",
+      "claim": "order:api::wrapper",
       "dependencies": [
         "base::identity"
       ],
@@ -67,6 +71,7 @@
     },
     {
       "approved_hash": "sha256:0507c3c0b8b675284237f18a3bd474e76e89cabc8740fd259dd7e7f6546dfe59",
+      "claim": "order:base::identity",
       "dependencies": [],
       "estimated_clauses": 1,
       "files": [
