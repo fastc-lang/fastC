@@ -1,85 +1,231 @@
 //! Which functions the HOL4 proof of the lowering covers (#234, M2b).
 //!
 //! `formal-hol4/pancake/vir_to_pan_stmtScript.sml` defines
-//! `compile_stmt` / `compile_block` (and `vir_to_pan_expScript.sml`,
-//! `compile_exp`), a transcription of what `super::FnEmit` emits for a
-//! subset of VIR, and proves it correct against Pancake's semantics
-//! (`compile_stmt_correct`): when VIR runs a statement to an outcome, the
-//! emitted Pancake ends the same way, a trap included (the `fc_trap` FFI
-//! call). [`covered`] tells whether a function's body is inside that
-//! subset, so that a reader of the output knows which functions the proof
-//! speaks about.
+//! `compile_stmt` / `compile_block` / `compile_fun` (and
+//! `vir_to_pan_expScript.sml`, `compile_exp`), a transcription of what
+//! `super::FnEmit` emits for a subset of VIR, and proves it correct
+//! against Pancake's semantics: when VIR runs a function's body to an
+//! outcome, the emitted Pancake ends the same way, a trap included (the
+//! `fc_trap` FFI call). `vir_to_pan_funScript.sml` adds the function
+//! prologue (declarations, parameters) and calls between compiled
+//! functions, by induction on VIR's derivation (`compile_fun_correct`,
+//! `compile_block_correct`). [`covered_all`] tells which functions are
+//! inside that subset, so that a reader of the output knows which
+//! functions the proof speaks about.
 //!
 //! What "covered" means, and does not:
 //!
 //! - it is decided on the VIR the backend lowers, by the same case split
-//!   as the HOL4 definitions (`compile_block` returns `SOME` exactly for
-//!   these functions' bodies);
+//!   as the HOL4 definitions (`compile_fun` returns `SOME` for these
+//!   functions), and for calls by the HOL4 `code_rel`: a covered function
+//!   calls only covered functions (itself included), with a modelled
+//!   argument per parameter, and stores a call's result only when the
+//!   callee returns a value;
 //! - the proof is about the HOL4 transcription, not this Rust code: that
-//!   the two emit the same Pancake (up to the parser's source
-//!   annotations) is by review until M2c checks it;
-//! - it is about the body's statements, from a state that holds the
-//!   function's variables: the prologue (declarations, parameters), calls
-//!   and the composition with the Pancake compiler's theorem are not
-//!   proven yet (RFC 0013, tracking table).
+//!   the two emit the same Pancake (up to the parser's source annotations
+//!   and the order of the declarations) is by review, and the
+//!   differential test `the_proven_fragment_runs_the_same_with_both_backends`
+//!   compares the two backends on random programs of the fragment;
+//! - the HOL4 theorems also assume that the program is well-typed (VIR's
+//!   typing, which the front end establishes) and that `fc_trap` does not
+//!   return (its C stub exits);
+//! - the whole-program step (the entry point, `main`'s I/O) and the
+//!   composition with the Pancake compiler's theorem are not proven yet
+//!   (RFC 0013, tracking table).
+
+use std::collections::HashMap;
 
 use crate::vir::{ArithOp, CheckGoal, Expr, Function, IntTy, Stmt};
 
-/// `Ok` when `f`'s body is inside the proven translation; otherwise the
-/// first construct that is not, as a phrase.
-pub fn covered(f: &Function) -> Result<(), String> {
+/// For each function of `fns` (mangled name), `Ok` when it is inside the
+/// proven translation, otherwise the first construct that is not, as a
+/// phrase. The covered set is the largest in which every function's own
+/// body is covered (`covered`) and every call goes to a function of the
+/// set, with as many modelled arguments as the callee has parameters and
+/// a destination only when the callee returns a value (a function may
+/// call itself, or functions that call it back): the HOL4 `code_rel`.
+pub fn covered_all(fns: &HashMap<String, &Function>) -> HashMap<String, Result<(), String>> {
+    let mut out: HashMap<String, Result<(), String>> = HashMap::new();
+    let mut calls: HashMap<String, Vec<Call>> = HashMap::new();
+    for (name, f) in fns {
+        let mut cs = Vec::new();
+        match covered(f, &mut cs) {
+            Ok(()) => {
+                out.insert(name.clone(), Ok(()));
+                calls.insert(name.clone(), cs);
+            }
+            Err(why) => {
+                out.insert(name.clone(), Err(why));
+            }
+        }
+    }
+    // Remove, until none changes, every function that calls one outside
+    // the set or calls one the wrong way.
+    loop {
+        let mut changed = false;
+        let mut names: Vec<&String> = calls.keys().collect();
+        names.sort();
+        let mut removed = Vec::new();
+        for name in names {
+            if out[name].is_err() {
+                continue;
+            }
+            for c in &calls[name] {
+                let why = match (fns.get(&c.callee), out.get(&c.callee)) {
+                    (Some(g), Some(Ok(()))) => {
+                        if c.args != g.params.len() {
+                            Some(format!(
+                                "a call to `{}` without one modelled argument per parameter",
+                                c.callee.replace("__", "::")
+                            ))
+                        } else if c.dest && !g.returns_value {
+                            Some(format!(
+                                "a call that stores the result of `{}`, which returns no value",
+                                c.callee.replace("__", "::")
+                            ))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => Some(format!(
+                        "a call to `{}`, which is not in the proven translation",
+                        c.callee.replace("__", "::")
+                    )),
+                };
+                if let Some(why) = why {
+                    removed.push((name.clone(), why));
+                    break;
+                }
+            }
+        }
+        for (name, why) in removed {
+            out.insert(name, Err(why));
+            changed = true;
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// A call in a body: the callee (mangled), the number of arguments, and
+/// whether the result is stored.
+struct Call {
+    callee: String,
+    args: usize,
+    dest: bool,
+}
+
+/// `Ok` when `f`'s own body is inside the proven translation
+/// (`compile_fun`, `fun_ok` but for the callees); its calls are pushed on
+/// `calls`. Otherwise the first construct that is not, as a phrase.
+fn covered(f: &Function, calls: &mut Vec<Call>) -> Result<(), String> {
     if !f.requires.is_empty() {
         return Err("a @requires (contract checks are not proven yet)".into());
     }
     if !f.ensures.is_empty() {
         return Err("an @ensures (contract checks are not proven yet)".into());
     }
+    // `params_ok`: every parameter modelled, at its position, under its
+    // own name.
+    for (i, p) in f.params.iter().enumerate() {
+        if p.index != i || f.params[..i].iter().any(|q| q.var.name == p.var.name) {
+            return Err("a parameter the verification IR does not model".into());
+        }
+    }
     let body = f
         .body
         .as_ref()
         .map_err(|_| "a body the verification IR does not model".to_string())?;
-    block(body)
+    let mut cx = Cx {
+        returns_value: f.returns_value,
+        calls,
+    };
+    cx.block(body)
 }
 
-fn block(b: &[Stmt]) -> Result<(), String> {
-    b.iter().try_for_each(stmt)
+struct Cx<'c> {
+    /// Does the function return a value (`stmt_ok`'s result type `rt`)?
+    returns_value: bool,
+    calls: &'c mut Vec<Call>,
 }
 
-/// `compile_stmt`.
-fn stmt(s: &Stmt) -> Result<(), String> {
-    match s {
-        Stmt::Assign { value, .. } | Stmt::Eval(value) => expr(value),
-        Stmt::If { cond, then_, else_ } => {
-            expr(cond)?;
-            block(then_)?;
-            block(else_)
+impl Cx<'_> {
+    fn block(&mut self, b: &[Stmt]) -> Result<(), String> {
+        b.iter().try_for_each(|s| self.stmt(s))
+    }
+
+    /// `compile_stmt` (and `stmt_ok` for returns and calls).
+    fn stmt(&mut self, s: &Stmt) -> Result<(), String> {
+        match s {
+            Stmt::Assign { value, .. } | Stmt::Eval(value) => expr(value),
+            Stmt::If { cond, then_, else_ } => {
+                expr(cond)?;
+                self.block(then_)?;
+                self.block(else_)
+            }
+            Stmt::Return(None) if self.returns_value => {
+                Err("a return without a value in a function that returns one".into())
+            }
+            Stmt::Return(Some(_)) if !self.returns_value => {
+                Err("a return with a value in a function that returns none".into())
+            }
+            Stmt::Return(v) => v.as_ref().map_or(Ok(()), expr),
+            // Facts: nothing is emitted.
+            Stmt::Assume(_) => Ok(()),
+            Stmt::Check {
+                goal: CheckGoal::Op(_),
+                ..
+            } => Ok(()),
+            Stmt::Check { .. } => Err("a bounds check".into()),
+            Stmt::Break | Stmt::Continue => Ok(()),
+            Stmt::Loop(l) => {
+                if !l.invariants.is_empty() {
+                    return Err("an @invariant (contract checks are not proven yet)".into());
+                }
+                if breaks(&l.step) || super::continues(&l.step) {
+                    return Err("a break or continue in a loop's step".into());
+                }
+                if !l.step.is_empty() && super::continues(&l.body) {
+                    return Err("a loop whose body continues and whose step is not empty".into());
+                }
+                expr(&l.cond)?;
+                self.block(&l.body)?;
+                self.block(&l.step)
+            }
+            Stmt::Call {
+                callee,
+                args,
+                elems,
+                dest,
+                ..
+            } => {
+                let k = super::key(callee);
+                if super::builtin(&k).is_some() {
+                    return Err(format!(
+                        "a call to `{}` (an FFI call passing memory)",
+                        callee
+                    ));
+                }
+                if elems.iter().any(Option::is_some) {
+                    return Err("a call that passes slice elements".into());
+                }
+                for a in args {
+                    let a = a
+                        .as_ref()
+                        .ok_or("a call argument the verification IR does not model")?;
+                    expr(a)?;
+                }
+                self.calls.push(Call {
+                    callee: k,
+                    args: args.len(),
+                    dest: dest.is_some(),
+                });
+                Ok(())
+            }
+            Stmt::Assert { .. } => Err("an @assert or refinement check".into()),
+            Stmt::Ghost { .. } => Err("ghost code".into()),
         }
-        Stmt::Return(v) => v.as_ref().map_or(Ok(()), expr),
-        // Facts: nothing is emitted.
-        Stmt::Assume(_) => Ok(()),
-        Stmt::Check {
-            goal: CheckGoal::Op(_),
-            ..
-        } => Ok(()),
-        Stmt::Check { .. } => Err("a bounds check".into()),
-        Stmt::Break | Stmt::Continue => Ok(()),
-        Stmt::Loop(l) => {
-            if !l.invariants.is_empty() {
-                return Err("an @invariant (contract checks are not proven yet)".into());
-            }
-            if breaks(&l.step) || super::continues(&l.step) {
-                return Err("a break or continue in a loop's step".into());
-            }
-            if !l.step.is_empty() && super::continues(&l.body) {
-                return Err("a loop whose body continues and whose step is not empty".into());
-            }
-            expr(&l.cond)?;
-            block(&l.body)?;
-            block(&l.step)
-        }
-        Stmt::Call { .. } => Err("a call".into()),
-        Stmt::Assert { .. } => Err("an @assert or refinement check".into()),
-        Stmt::Ghost { .. } => Err("ghost code".into()),
     }
 }
 

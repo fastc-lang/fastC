@@ -279,14 +279,16 @@ Inductive bind_params (W : Z) (vals : list (option value)) : list param -> env -
       bind_params W vals ps σ ->
       bind_params W vals (p :: ps) (upd σ (p_name p) v).
 
-(** Where a call's result goes: nowhere, or into its destination; a
-    result VIR does not know (a void callee, or one it does not model) is
-    any value of the destination's type. *)
+(** Where a call's result goes: nowhere, or into its destination. A
+    known result is the destination's value; only a result VIR does not
+    know (a void callee, or one it does not model: [rv = None]) is any
+    value of the destination's type. So a call whose callee returns a
+    value is deterministic (#234: a forward simulation must match it). *)
 Inductive bind_dest (W : Z) (σ : env) : option (string * ty) -> option value -> env -> Prop :=
   | bd_none : forall rv, bind_dest W σ None rv σ
   | bd_known : forall x τ v, bind_dest W σ (Some (x, τ)) (Some v) (upd σ x v)
-  | bd_any : forall x τ rv v,
-      admissible W v τ -> bind_dest W σ (Some (x, τ)) rv (upd σ x v).
+  | bd_any : forall x τ v,
+      admissible W v τ -> bind_dest W σ (Some (x, τ)) None (upd σ x v).
 
 (** [result] bound for the [@ensures] of a [return]. *)
 Definition bind_result (f : func) (v : value) (σ : env) : env :=

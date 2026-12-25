@@ -1,0 +1,5 @@
+### Added
+- Verified compiler (unreleased, 2.0 work): calls and the function prologue of the Pancake backend's lowering are proven in HOL4. Started from Pancake's call frame, a compiled function's declarations establish the state the statement proof assumes (`prologue_correct`), and a call between functions inside the proven translation, recursion of any depth included, ends as the callee's VIR run does: its value's word comes back, or the callee's trap is the caller's `fc_trap` call (`formal-hol4/pancake/vir_to_pan_funScript.sml`: `compile_fun_correct`, `compile_block_correct`). The `.pnk` marks a function as proven when its body is in the translation and it calls only such functions; contract checks, the entry point and the composition with the Pancake compiler's theorem are not proven yet (#234).
+
+### Changed
+- VIR's formal semantics (Rocq and HOL4): a call to a function VIR models stores exactly the callee's result in its destination; only a result VIR does not know (an unmodelled callee) is any value of the destination's type. Every evaluator-soundness proof is unchanged, and both evaluators agree with `fastc::vir::eval` as before (#234).

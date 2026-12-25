@@ -1173,7 +1173,9 @@ since 1.6). `formal/` states the semantics above in the Rocq
 Prover: the integer model at `usize` width 32 and 64, expressions as a
 function, and statements, loops, calls and contracts as a big-step
 relation. The relation is nondeterministic exactly where VIR leaves the C
-open: a call VIR doesn't model returns any value of its type or traps; an
+open: a call VIR doesn't model returns any value of its type or traps (a
+call to a function VIR models stores exactly what the callee returns,
+since #234's proof of calls); an
 argument VIR doesn't model may trap; and a bounds check placed early, or
 one VIR can't state, may fire. It is proven that the integer model is closed
 and that well-typed expressions never get stuck. An executable evaluator,
