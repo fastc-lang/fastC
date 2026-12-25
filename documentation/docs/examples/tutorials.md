@@ -127,7 +127,11 @@ fn main() -> i32 {
     }
 
     // switch statement
-    let day: i32 = 3;
+    return day_value(3);
+}
+
+fn day_value(day: i32) -> i32 {
+    let x: i32 = 0;
     switch (day) {
         case 1: { x = 10; }
         case 2: { x = 20; }
@@ -203,6 +207,9 @@ References and raw pointers:
 
 ```fastc
 fn increment(x: mref(i32)) -> void {
+    if (deref(x) == 2147483647) {
+        return;
+    }
     deref(x) = (deref(x) + 1);
 }
 
@@ -380,6 +387,7 @@ fn get_priority(status: Status) -> i32 {
         case Status_Pending: { return 2; }
         case Status_Complete: { return 3; }
         case Status_Failed: { return 0; }
+        default: { return 0; }
     }
 }
 
