@@ -720,6 +720,48 @@ fn test_error_untrusted_keyword_as_name() {
     );
 }
 
+// RFC 0031 (#326): what 2.0 reserves for later releases.
+
+#[test]
+fn test_error_reserved_keyword_as_name() {
+    test_error_snapshot(
+        "reserved_keyword_as_name",
+        include_str!("errors/reserved_keyword_as_name.fc"),
+    );
+}
+
+#[test]
+fn test_error_reserved_keyword_namespace() {
+    test_error_snapshot(
+        "reserved_keyword_namespace",
+        include_str!("errors/reserved_keyword_namespace.fc"),
+    );
+}
+
+#[test]
+fn test_error_reserved_annotation() {
+    test_error_snapshot(
+        "reserved_annotation",
+        include_str!("errors/reserved_annotation.fc"),
+    );
+}
+
+#[test]
+fn test_error_reserved_capability_name() {
+    test_error_snapshot(
+        "reserved_capability_name",
+        include_str!("errors/reserved_capability_name.fc"),
+    );
+}
+
+#[test]
+fn test_error_reserved_handle_type() {
+    test_error_snapshot(
+        "reserved_handle_type",
+        include_str!("errors/reserved_handle_type.fc"),
+    );
+}
+
 /// RFC 0025: untrusted data used as an index; the error names the
 /// validator that accepts it.
 #[test]

@@ -194,6 +194,16 @@ pub enum Token {
     // Guaranteed tail call (RFC 0024)
     #[token("become")]
     Become,
+    // Reserved since 2.0 for 2.1 features (RFC 0031): no production
+    // accepts them yet, and none can be a name ([`RESERVED_KEYWORDS`]).
+    #[token("capture")]
+    Capture,
+    #[token("dyn")]
+    Dyn,
+    #[token("frozen")]
+    Frozen,
+    #[token("view")]
+    View,
 
     // Conversion helpers
     #[token("to_raw")]
@@ -293,6 +303,13 @@ pub enum Token {
     AtDecreases,
     #[token("@terminates")]
     AtTerminates,
+    /// An annotation reserved since 2.0 for a later release (RFC 0031,
+    /// [`RESERVED_ANNOTATIONS`]), without the `@`. The parser rejects it.
+    #[regex(
+        "@(private|packed|align|bits|depends|globals|declassify|always|eventually|realtime|draft|step|steps)",
+        |lex| lex.slice()[1..].to_string()
+    )]
+    AtReserved(String),
 
     // Operators
     #[token("+")]
@@ -410,6 +427,62 @@ pub enum Token {
 
     // Special
     Eof,
+}
+
+/// The hard keywords 2.0 reserves for 2.1 (RFC 0031), each with the
+/// feature it is for. No production accepts them in 2.0; `fastc fix`
+/// renames an identifier spelled like one (`view` to `view_2`).
+pub const RESERVED_KEYWORDS: &[(&str, &str)] = &[
+    ("capture", "capturing closures"),
+    ("dyn", "trait objects"),
+    ("frozen", "frozen values"),
+    ("view", "views and iteration"),
+];
+
+/// The annotations 2.0 reserves for a later release (RFC 0031), each
+/// with the feature it is for.
+pub const RESERVED_ANNOTATIONS: &[(&str, &str)] = &[
+    ("private", "engine data types"),
+    ("packed", "engine data types"),
+    ("align", "engine data types"),
+    ("bits", "engine data types"),
+    ("depends", "information flow"),
+    ("globals", "information flow"),
+    ("declassify", "information flow"),
+    ("always", "state machines"),
+    ("eventually", "state machines"),
+    ("realtime", "parallelism"),
+    ("draft", "reusable specs"),
+    ("step", "reusable specs"),
+    ("steps", "reusable specs"),
+];
+
+/// The type names 2.0 reserves for the prelude of a later release (RFC
+/// 0031): capability types and `Handle[T]`. A program can't define a
+/// type, trait or type parameter with one of these names.
+pub const RESERVED_TYPE_NAMES: &[(&str, &str)] = &[
+    ("CapThread", "threads"),
+    ("CapAlloc", "allocation accounts"),
+    ("CapMemoryPressure", "memory pressure notifications"),
+    ("CapLocalIpc", "local IPC"),
+    ("CapHandleTransfer", "handle transfer"),
+    ("CapSignalWatch", "signal watching"),
+    ("CapExecMemory", "executable memory"),
+    ("Handle", "checked handles, `Handle[T]`"),
+];
+
+impl Token {
+    /// A reserved 2.1 keyword (RFC 0031): its spelling and its feature.
+    pub fn reserved_keyword(&self) -> Option<(&'static str, &'static str)> {
+        let word = match self {
+            Token::Capture => "capture",
+            Token::Dyn => "dyn",
+            Token::Frozen => "frozen",
+            Token::View => "view",
+            _ => return None,
+        };
+        RESERVED_KEYWORDS.iter().copied().find(|(w, _)| *w == word)
+    }
 }
 
 /// The escapes a string literal may contain, for diagnostics.
@@ -640,6 +713,10 @@ impl fmt::Display for Token {
             Token::BitCast => write!(f, "bit_cast"),
             Token::MulHi => write!(f, "mul_hi"),
             Token::Become => write!(f, "become"),
+            Token::Capture => write!(f, "capture"),
+            Token::Dyn => write!(f, "dyn"),
+            Token::Frozen => write!(f, "frozen"),
+            Token::View => write!(f, "view"),
             Token::ToRaw => write!(f, "to_raw"),
             Token::ToRawm => write!(f, "to_rawm"),
             Token::FromRaw => write!(f, "from_raw"),
@@ -684,6 +761,7 @@ impl fmt::Display for Token {
             Token::AtAlloc => write!(f, "@alloc"),
             Token::AtDecreases => write!(f, "@decreases"),
             Token::AtTerminates => write!(f, "@terminates"),
+            Token::AtReserved(name) => write!(f, "@{}", name),
             Token::Plus => write!(f, "+"),
             Token::Minus => write!(f, "-"),
             Token::Star => write!(f, "*"),

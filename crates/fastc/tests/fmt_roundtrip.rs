@@ -406,7 +406,7 @@ pub const LIMIT: i32 = 0o17;
 pub struct P { x: i32, /* after x */ y: i32 }
 enum E { A, // a
   B(i32, u8) }
-pub opaque Handle;
+pub opaque LibHandle;
 extern "C" {
     // libc
     unsafe fn puts(s: raw(u8)) -> i32; // trailing proto
@@ -481,7 +481,7 @@ fn fmt_round_trips_comments_and_layout_in_awkward_places() {
         "const SMALL: f64 = 1e-7;\n",
         "pub const LIMIT: i32 = 0o17;\n",
         "pub struct P {\n",
-        "pub opaque Handle;\n",
+        "pub opaque LibHandle;\n",
         "    unsafe @requires(true)\n    @pure\n    fn m(",
         "@requires(a > 0) // why\n/* before ensures */\n@ensures(result > 0)\npub unsafe fn f(",
         "foo(a, 0x10)",

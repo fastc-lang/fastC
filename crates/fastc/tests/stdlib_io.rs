@@ -745,7 +745,7 @@ fn run_simple(c: ref(CapProcSpawn)) -> void {
     show_status(cstr("nul arg"), proc::run(c, addr(t34), addr(bad)));
 }
 
-fn capture(c: ref(CapProcSpawn)) -> void {
+fn capture_output(c: ref(CapProcSpawn)) -> void {
     let args: Vec[Str] = args_of(cstr("a; rm -rf /tmp/fastc-never"), cstr("$HOME `id` *"));
     let t35: Str = s(cstr("echo"));
     if let o = unwrap_checked(proc::output(c, addr(t35), addr(args))) {
@@ -774,7 +774,7 @@ fn capture(c: ref(CapProcSpawn)) -> void {
 fn main() -> i32 {
     let caps: Caps = caps::init();
     run_simple(addr(caps.proc_spawn));
-    capture(addr(caps.proc_spawn));
+    capture_output(addr(caps.proc_spawn));
     return 0;
 }
 "#;

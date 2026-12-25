@@ -1118,7 +1118,7 @@ fn hashmap_doc_lists_borrows_and_postconditions() {
     for part in [
         "hashmap::random_map",
         "hashmap::seeded_map",
-        "view: slice(u8)",
+        "key: slice(u8)",
         "hashmap::get_mut",
         "hashmap::for_each_ctx",
     ] {
