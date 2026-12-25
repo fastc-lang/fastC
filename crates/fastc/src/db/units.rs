@@ -1233,7 +1233,7 @@ impl Session {
         }
     }
 
-    /// A session for a build ([`Self::lower`]).
+    /// A session for a build (`Self::lower`).
     pub fn lowering(mut self) -> Self {
         self.lower = true;
         self
