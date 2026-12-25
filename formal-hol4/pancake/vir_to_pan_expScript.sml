@@ -1,6 +1,28 @@
 (*
   The translation of VIR expressions that need statements, and its
-  correctness (#234, M2b).
+  correctness, traps included (#234, M2b).
+
+  compile_exp extends vir_to_pan's compile_pure (an expression the
+  backend lowers to a Pancake expression alone) to the expressions it
+  lowers with statements before them (crates/fastc/src/pancake/mod.rs,
+  FnEmit::expr): checked signed + and - (a range test below 64 bits, the
+  sign test at 64), checked signed * up to 32 bits, signed negation (a
+  test for the minimum), and !, comparisons, casts, && and || over such
+  operands (the right side of && and || runs under an if when it has
+  statements). Operands of an operation are first made atoms, in fresh
+  temporaries (tmp n, tmp (n+1), ...), as FnEmit::atom does. A failed
+  check calls the FFI function fc_trap (trap), whose C stub exits.
+
+  compile_exp_correct: for a well-typed expression and a Pancake state
+  whose locals hold the VIR environment's values, if VIR gives a value
+  the statements run to the end, changing only the temporaries, and the
+  expression evaluates to the value's word; if VIR traps, the statements
+  stop at the call of fc_trap.
+
+  Not covered yet: unsigned + - * with operands that need statements
+  (they wrap before RFC 0033 and are checked after it), 64-bit signed *
+  (fc_smul64), / and % (the proven division routines through Call),
+  shifts, bitwise operators, signed narrowing casts, unsigned negation.
 *)
 Theory vir_to_pan_exp
 Ancestors

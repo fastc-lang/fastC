@@ -1,6 +1,33 @@
 (*
   The translation of VIR statements to Pancake, and its correctness
   (#234, M2b).
+
+  compile_stmt and compile_block transcribe what
+  crates/fastc/src/pancake/mod.rs (FnEmit::stmt, FnEmit::lp, FnEmit::ret)
+  emits for a function without contracts: assignment and evaluation of an
+  expression (through compile_exp, vir_to_pan_expTheory), if, return,
+  while in VIR's loop form (condition, body, step; with no @invariant and
+  without the flag the backend adds when a body that continues has a
+  step), break, continue, assumptions (facts: nothing is emitted) and
+  operation checks (the operation checks itself). Every other statement
+  (calls, @assert, ghost code, bounds checks) is NONE: not covered yet.
+
+  compile_stmt_correct is a forward simulation from VIR's big-step
+  semantics (virSemanticsTheory.exec) to Pancake's (panSem.evaluate):
+  a VIR run of a statement, block or loop to an outcome other than a false
+  assumption is matched, with enough clock, by the compiled code ending
+  with the corresponding result (res_rel): a normal end, a break, a
+  continue, a return of the value's word, or the call of the fc_trap FFI
+  when VIR traps. compile_block_correct, compile_block_trap and
+  compile_block_return state it for a block.
+
+  What is assumed of the Pancake state (and is the function prologue's
+  job, not proven here): its locals hold the VIR environment's values
+  (locals_rel) and declare every temporary the translation uses
+  (temps_ok), the names of variables and temporaries are apart
+  (names_ok), and fc_trap does not return (trap_stops; its C stub exits).
+  The program is well-typed in a type environment G that the VIR
+  environment matches (stmt_ok, wt_env).
 *)
 Theory vir_to_pan_stmt
 Ancestors
@@ -689,4 +716,54 @@ Proof
       xloop_tac, skip_tac, bseq_tac, bstop_tac,
       lexit_tac, lctrap_tac, lbreak_tac, lbodystop_tac, lbodystop_tac,
       lstepstop_tac, lstepcont_tac, lnext_tac, lnextcont_tac]
+QED
+
+(* The theorem for a block, the form a function body has: if VIR runs the
+   block from environment s to s' with outcome out (not a false
+   assumption), the compiled Pancake code, from any state whose locals hold
+   s and declare the temporaries, ends, given enough clock, with the
+   result res_rel relates to out, changing only locals and clock. *)
+Theorem compile_block_correct:
+  names_ok nu tmp /\ f.f_ensures = [] /\
+  exec_block 64 P f s ss s' out /\ out <> OHalt HAssume /\
+  compile_block tmp nu n ss = SOME (c, n') /\ block_ok G ss /\ wt_env 64 G s /\
+  locals_rel nu s (ps : (64, 'ffi) panSem$state).locals /\ temps_ok tmp N ps.locals /\
+  n' <= N /\ trap_stops ps.ffi ==>
+  ?ck r lc k.
+    evaluate (c, ps with clock := ps.clock + ck) =
+      (r, ps with <| locals := lc; clock := k |>) /\
+    res_rel out r /\
+    (r = NONE \/ r = SOME Break \/ r = SOME Continue ==>
+       locals_rel nu s' lc /\ wt_env 64 G s')
+Proof
+  strip_tac >> drule (cj 2 (UNDISCH compile_stmt_correct)) >>
+  disch_then drule_all >> strip_tac >> metis_tac[]
+QED
+
+(* In particular, a trap in VIR is the fc_trap call in Pancake, and a
+   return of v is a Pancake Return of v's word. *)
+Theorem compile_block_trap:
+  names_ok nu tmp /\ f.f_ensures = [] /\
+  exec_block 64 P f s ss s' (OHalt HTrap) /\
+  compile_block tmp nu n ss = SOME (c, n') /\ block_ok G ss /\ wt_env 64 G s /\
+  locals_rel nu s (ps : (64, 'ffi) panSem$state).locals /\ temps_ok tmp N ps.locals /\
+  n' <= N /\ trap_stops ps.ffi ==>
+  ?ck outcome t.
+    evaluate (c, ps with clock := ps.clock + ck) =
+      (SOME (FinalFFI (Final_event (ExtCall «fc_trap») [] [] outcome)), t)
+Proof
+  strip_tac >> drule_at (Pos (el 3)) compile_block_correct >> simp[] >>
+  disch_then drule_all >> rw[res_rel_def, trapped_def] >> metis_tac[]
+QED
+
+Theorem compile_block_return:
+  names_ok nu tmp /\ f.f_ensures = [] /\
+  exec_block 64 P f s ss s' (OReturn (SOME v)) /\
+  compile_block tmp nu n ss = SOME (c, n') /\ block_ok G ss /\ wt_env 64 G s /\
+  locals_rel nu s (ps : (64, 'ffi) panSem$state).locals /\ temps_ok tmp N ps.locals /\
+  n' <= N /\ trap_stops ps.ffi ==>
+  ?ck t. evaluate (c, ps with clock := ps.clock + ck) = (SOME (Return (Val (enc v))), t)
+Proof
+  strip_tac >> drule_at (Pos (el 3)) compile_block_correct >> simp[] >>
+  disch_then drule_all >> rw[res_rel_def] >> metis_tac[]
 QED
