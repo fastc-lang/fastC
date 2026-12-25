@@ -1,0 +1,9 @@
+attack = "Lend an `opt` local to a callee by `addrm` and divide by its payload afterwards, hoping the payload known before the call (5) is still assumed although the callee wrote `some(0)`."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#285"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--level", "V3", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "main", kind = "div_by_zero", removed = false }]

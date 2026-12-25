@@ -1,12 +1,191 @@
 # V3 adoption: examples and documentation programs (#285)
 
-`run.py` proves every program of `examples/` (115 files; module files of
+Since 2.0 (#50) V3 is the default level of `fastc build --release`, so
+these numbers are the share of the repository's programs whose release
+build passes as written (before) or after `fastc fix --v3` (after).
+
+`run.py` proves every program of `examples/` (module files of
 project examples are proven through their `main.fc`) and every
-documentation block with a `main` that is meant to compile (163 blocks
+documentation block with a `main` that is meant to compile (blocks
 under `documentation/docs/` and `docs/`) with `fastc prove --level V3`,
 then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
+
+## 2026-12-25, PR #439 with main incorporated (`54ee8333`, Windows x64, Z3 4.13.3)
+
+All 332 programs ran. Including the 22 intentional traps, **169/332**
+passed before and **200/332 (60.2%)** after. All 22 failed V3 as expected.
+The runner's adoption metric tracks them separately:
+
+| corpus | programs | before | after `fix --v3` | changed | clauses added | intentional traps |
+|---|---:|---:|---:|---:|---:|---:|
+| examples | 123 | 62 | 71 | 17 | 28 | 5 |
+| documentation | 187 | 107 | 129 | 25 | 32 | 17 |
+| total | 310 | 169 | 200 (64.5%) | 42 | 60 | 22 |
+
+The baseline check passed. The #285 target of 90% requires 279/310,
+another 79 passes. Of the 110 failures, 108 had proof blockers and two
+were compile errors: `documentation/docs/cli/stack.md:7` and
+`docs/rfcs/0029-stack.md:12` require Linux x86-64 `cc` for `@stack`.
+Both count as failures here.
+
+Prioritize overflow (82 programs): track generic helper results
+(`generic_id.fc`) and bound loop accumulators (`grep_lite.fc`). Also
+track vector lengths through calls (`closure_demo.fc`) and check
+return coverage (`advanced/state_machine.fc`): `call_site` and
+`residual_trap` each affect 26 programs. Categories overlap.
+
+Reproduce from the repository root in PowerShell with Z3 on `PATH`
+(Python 3.11.8, Rust 1.101.0):
+
+```powershell
+$env:CARGO_TARGET_DIR = "$env:TEMP\opencode\fc-adopt-target"
+$env:CARGO_BUILD_JOBS = "2"
+$env:CARGO_INCREMENTAL = "0"
+$env:CARGO_PROFILE_DEV_DEBUG = "0"
+$env:FASTC_Z3 = (Get-Command z3.exe).Source
+cargo build --locked --bin fastc
+python -I -X utf8 benchmarks/v3-adoption/run.py --fastc "$env:CARGO_TARGET_DIR\debug\fastc.exe" `
+  --jobs 4 --trials 64 --check benchmarks/v3-adoption/baseline.json --out adoption-local.json
+```
+
+## 2026-12-25, continued (Z3 5.5.0, 2.0 branch: #285 payloads, procedures, corpus)
+
+The corpus now leaves out the programs that keep a check that can fail
+on purpose: 22 of them (17 documentation blocks marked `<!-- doc-test:
+traps -->`, 5 examples with a `// v3-adoption: traps (...)` line):
+cookbook recipes that show a disproved call or a failing contract,
+refinement and invariant failures, the intermediate steps of the
+verify-a-parser tutorial, the agent-bug showcase's buggy version, and
+similar. `run.py` still proves them, lists them, and fails `--check`
+when one passes V3 (the marker would be stale). A `fastc review`
+transcript quoted in a four-backtick fence is no longer counted as a
+program. So the corpus is 307 programs (123 examples, 184 documentation
+blocks); 329 counting the excluded ones.
+
+| step | pass V3 before `fix --v3` | pass V3 after `fix --v3` |
+|---|---|---|
+| start of this run (96c87f64, 330 programs) | 154 (47%) | 173 (52%) |
+| 1. corpus: accidental edge traps fixed, intentional ones excluded (307 programs) | 165 (54%) | 184 (60%) |
+| 2. prelude readers promise their ranges | 166 (54%) | 185 (60%) |
+| 3. `opt` / `res` payloads modelled; `fix --v3` states payload contracts | 174 (57%) | 198 (64%) |
+| 4. `fix --v3` bounds typed counters and accumulators | 174 (57%) | 200 (65%) |
+| 5. transparent procedures (out-parameters); place preconditions | 175 (57%) | **205 (67%)** |
+
+| corpus | programs | pass V3 before | pass V3 after `fix --v3` | programs changed | clauses added | excluded |
+|---|---|---|---|---|---|---|
+| examples/ | 123 | 64 (52%) | 73 (59%) | 17 | 28 | 5 |
+| documentation blocks | 184 | 111 (60%) | 132 (72%) | 23 | 30 | 17 |
+| total | 307 | 175 (57%) | 205 (67%) | 40 | 58 | 22 |
+
+Counting the 22 excluded programs as failures, 205 of 329 (62%) pass.
+
+What each step did:
+
+1. **Accidental edge traps** in teaching programs are fixed the way a
+   reader would write them: `abs` excludes `-2147483648`, divisions
+   exclude `MIN / -1` or take a `Positive` divisor, helpers get bounded
+   `@requires`, the `hashmap` callbacks saturate, `sum4` adds in an
+   `i64`; the reason is said where the page discusses the function.
+2. **Prelude readers' ranges**: `fs::size_bytes >= -1`, `fs::exists` in
+   `{0, 1}`, `cli::count >= 0`, and the lengths `vec::len` /
+   `str::byte_count` did not already cover (`hashset::count`,
+   `str16::unit_count`, `latin1::len`, `peer::str_len`) at most
+   `isize::MAX`. The C-backed ones are trusted and checked at their
+   `return`. (On this branch unsigned arithmetic wraps, so the length
+   bounds pay off mostly once #416 checks it.)
+3. **Payloads**: the payload of `some(v)` / `ok(v)` (integer or `bool`)
+   is a variable beside the variant, through `if let`, `match`,
+   `unwrap_or` (also in clauses), variables, arguments, returns and
+   transparent helpers that take or return an `opt` / `res`; a callee's
+   `@ensures` over `unwrap_or(result, d)` is assumed. `fix --v3` adds
+   `@requires((unwrap_or(o, 0) >= -1073741824) && ...)` for a payload an
+   `if let` binds, and the exact result of a helper returning an `opt`.
+4. **Loops**: `fix --v3` bounds a counter of another type than its index
+   through a cast, and an accumulator of literals or narrower terms by
+   the index times the terms' range.
+5. **Out-parameters**: a short procedure that writes only through `mref`
+   parameters to scalars or structs is seen through at its calls; struct
+   locals stay tracked when lent whole by `addrm`; `fix --v3` states
+   preconditions over `deref(x)` and struct fields. Recursion is left as
+   it was (a recursive helper's result is unknown without an `@ensures`).
+
+With #416 (checked unsigned arithmetic, `feat/403-checked-unsigned` at
+77e5bcef, not merged) merged into this branch (one documentation
+conflict, resolved by keeping both texts): 171 (55%) before and **202 of
+309 (65%)** after the fix (#416 adds two documentation blocks). Checked
+unsigned arithmetic costs 5 programs (`unsafe` bodies whose unsigned
+arithmetic is now a check no obligation describes, and unsigned
+accumulators over data: `arrays-slices.md` `sum`, `tcp_echo_server`'s
+byte count, `functions.md`'s `u64` counter at its edge).
+
+**The #285 target (90%) is not met (67%).** What blocks the 102 programs
+that fail after the fix (occurrences, in how many programs):
+
+| what blocks | occurrences | programs | |
+|---|---|---|---|
+| overflow on a value the verifier leaves unknown | 170 | 55 | contents of a `HashMap` (`hashmap::lookup` / `put` results), strings built by the prelude (`str::byte_count` of a built `Str`, cast to `i32`), recursive helpers, calls through function pointers or closures (`vec::reduce`, `apply`), generic helpers (their instances have no types for VIR), enum payloads (`match` on `Shape_Rect(w, h)`), helpers that return structs, procedures with two `mref` parameters of one type, results of `extern` functions |
+| prelude call site on an argument VIR does not model | 60 | 25 | indexing vectors whose length depends on data (`str::split`, `vec::map`, a JSON tokenizer's output, `vec::concat`), vectors of `Str`, addresses of struct fields as values |
+| `residual_trap` | 37 | 23 | `unsafe`, `switch` without a `return` on every path, addresses of locals, a name declared twice with different types, C checks no obligation describes |
+| overflow in a loop the invariants don't bound | 41 | 20 | accumulators over input of unbounded length (real for a long enough input: need a bound on the input, a guard or a wider type), loops over `HashMap` data |
+| overflow that really fires at the type's edge | 19 | 12 | closures (no contract possible), recursive helpers, helpers whose author has to choose a bound (`fib`, `sum_to_n`, `pow`) |
+
+Next steps that would move the most programs: enum payloads (as `opt` /
+`res` ones are now), types for generic instances (so they can be
+transparent), the lengths of strings built from literals, and, for the
+programs themselves, guards before indexing vectors of data-dependent
+length.
+
+## 2026-12-25 (Z3 5.5.0, 2.0 branch: V3 release default #50, verifier coverage #285)
+
+The corpus has grown since 2026-12-22 (330 programs: 128 examples, 202
+documentation blocks). Measured on `main` at 3a82fd19 (with #408's
+explanations), then after each change of this branch:
+
+| fastc | pass V3 before `fix --v3` | pass V3 after `fix --v3` |
+|---|---|---|
+| `main` (3a82fd19) | 143 (43%) | 161 (49%) |
+| + transparent helpers: a direct call to a short, loop-free, read-only function returns its body's value | 150 (45%) | 167 (51%) |
+| + elements of local integer `Vec`s through `vec::push` / `set` / ...; `math::min` / `max` / `clamp` exact | 152 (46%) | 170 (52%) |
+| + helpers with refined parameters | 153 (46%) | 171 (52%) |
+| + fields of local structs initialised by a literal; models through a transparent call are real runs | 154 (47%) | 173 (52%) |
+
+| corpus | programs | pass V3 before | pass V3 after `fix --v3` | programs changed | clauses added |
+|---|---|---|---|---|---|
+| examples/ | 128 | 59 (46%) | 67 (52%) | 21 | 35 |
+| documentation blocks | 202 | 95 (47%) | 106 (52%) | 15 | 18 |
+| total | 330 | 154 (47%) | 173 (52%) | 36 | 53 |
+
+For comparison, the unsigned-arithmetic branch (#416,
+`feat/403-checked-unsigned` at 3dcc9629, which predates #408 and #421)
+gave 138 (42%) before and 156 of 329 (47%) after the fix: unsigned
+overflow becomes an obligation, so it lowers these numbers by about five
+programs when it lands, until #423 proves the prelude functions it leaves
+with checks.
+
+Outside the corpus: every `fastc new` project (binary, library,
+ffi-wrapper, `--specs`, `--template parser|out-param|state-machine`)
+builds with `fastc build --release` at V3 as generated, and 10 of the 12
+fastc-core packages build at V3 (unchanged: `fastc-core-base64` and
+`fastc-core-sqlite` fail at V3 with this compiler and with `main`'s, as
+RFC 0014 recorded).
+
+**The #285 target (90%) is still far.** What blocks the 157 programs that
+fail after the fix (occurrences, in how many programs):
+
+| what blocks | occurrences | programs | |
+|---|---|---|---|
+| overflow on a value the verifier leaves unknown | 195 | 73 | results of prelude calls (`str::len`, `hashmap::get`, `vec::get` on vectors from other functions), `opt` / `res` payloads, recursive helpers, functions with an `mref` result, structs from calls |
+| overflow that really fires at the type's edge | 39 | 26 | functions with a contract (adding a `@requires` would weaken it) or called through a function pointer |
+| overflow in a loop the invariants don't bound | 39 | 21 | accumulators over data: need a bound on the input or a guard |
+| prelude call site on an argument VIR does not model | 33 | 15 | vectors of `Str`, vectors returned by `vec::map` / `str::split`, addresses of struct fields |
+| `residual_trap` | 40 | 29 | `unsafe`, `switch` without a `return`, addresses of locals, C checks no obligation describes |
+| bounds in loops, `ensures`, `div_by_zero`, `shift`, `refinement` | 40 | 30 | richer invariants, real edge cases |
+
+Next steps that would move the most programs: postconditions for the
+prelude's readers (`str::len`, `vec::len` of returned vectors,
+`hashmap::get`), `opt` / `res` payloads of transparent functions, and #423.
 
 ## 2026-12-22 (Z3 5.5.0, this branch on `main` with RFC 0014, #258)
 

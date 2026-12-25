@@ -483,6 +483,13 @@ impl Gen<'_> {
             Stmt::Assign { var, value } => {
                 let mut enc = Encoder::new();
                 let t = enc.encode(value)?;
+                // A value nothing after reads (#285: the result of a
+                // transparent call the goal doesn't depend on): only its
+                // trap facts matter, so a model never rests on what it
+                // read.
+                if !reads(&q, &var.name) {
+                    return Ok(guard(enc, &q));
+                }
                 guard(enc, &format!("(let (({} {})) {})", var.name, t, q))
             }
             Stmt::Assume(e) => {
@@ -514,10 +521,10 @@ impl Gen<'_> {
             }
             Stmt::Call {
                 site,
+                callee,
                 args,
                 elems,
                 dest,
-                ..
             } => {
                 let mut enc = Encoder::new();
                 let terms = args
@@ -582,7 +589,7 @@ impl Gen<'_> {
                     None => match dest {
                         Some(d) => {
                             let h = format!("h.{}", self.fresh.len());
-                            if reads(&q, &d.name) {
+                            if reads(&q, &d.name) && callee != super::FRESH_VEC_ELEMS {
                                 self.called.push(h.clone());
                             }
                             self.fresh.push(Decl {
@@ -1142,6 +1149,19 @@ fn ensures_query_in(
             ty: r.ty,
         });
     }
+    // The payload of an `opt` / `res` result (#285): a modelled body
+    // assigns it before every `return`, so its value on entry is never
+    // part of a model; unmodelled, it is as free as `result`.
+    if let Some(r) = &f.result_payload {
+        decls.push(Decl {
+            symbol: r.name.clone(),
+            source: f
+                .body
+                .is_err()
+                .then(|| super::source_label(&r.name, "result")),
+            ty: r.ty,
+        });
+    }
     let extra_exprs = extra;
     let also: Vec<&Expr> = extra.iter().collect();
     let extra: Vec<Stmt> = extra.iter().cloned().map(Stmt::Assume).collect();
@@ -1248,6 +1268,7 @@ fn ensures_query_in(
                 || f.result
                     .iter()
                     .chain(&f.result_elems)
+                    .chain(&f.result_payload)
                     .any(|r| mentions(goal, &r.name));
             Ok((
                 Query {

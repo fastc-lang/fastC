@@ -178,7 +178,7 @@ comments by substitution. Recheck the result. A second run must do nothing.
 | Remove `if let x = unwrap_checked(e)` | Use `if let some(x) = e` for `opt` and `if let ok(x) = e` for `res`. Preserve both blocks and evaluate once. Request a type if resolution fails. |
 | Deprecate `@panics(no_explicit)` but keep it valid through 2.x | Offer `@panics(never)` only after proving the stronger claim including all callees. Otherwise keep the explicit trap ban and report the remaining obligations. Never delete the annotation. |
 | Canonical formatting | Run the compact pass after semantic edits. Keep long declarations, parentheses, explicit casts, assignments and `-> void` legal. No other long form is removed. |
-| Release builds default to V3 | Run discharge and list failures by obligation ID. Offer reviewed project or function level changes such as `@verify(V2)` where permitted. Never silently add an exception or approve a spec diff. |
+| Release builds default to V3 | Run discharge and list failures by obligation ID. Offer reviewed project or function level changes such as `@verify(V2)` where permitted. Never silently add an exception or approve a spec diff. Implemented on the 2.0 branch ([#50](https://github.com/fastc-lang/fastC/issues/50)): `[verification] release` defaults to `"V3"`; a failing release build lists every unproven obligation by ID, then how many remain and the migration path (`fastc fix --v3`, which adds only proven clauses and never weakens a contract; or the explicit project opt-outs `release = "V2"` and `allow_runtime_checks = true`). There is no per-function downgrade yet (see the open decisions). |
 | Manifest collisions and missing pins | Rename conflicting import keys and their uses together. Show the exact graph and hashes for review via `fastc lock --migrate`. Never choose a new revision or trust local bytes automatically. |
 
 `untrusted` is a hard keyword (owner decision). Keep the current return types of `net::recv`,
@@ -232,7 +232,10 @@ a root policy. It cannot grant itself access.
 Keep the [threat model](../../THREAT_MODEL.md) explicit. V0 skips user
 contracts but keeps safety checks. V1 checks every clause at runtime.
 V2 stays the development default. V3 becomes the release default per
-[DIRECTION.md](../../DIRECTION.md) and [RFC 0014](0014-v3-no-runtime-traps.md).
+[DIRECTION.md](../../DIRECTION.md) and [RFC 0014](0014-v3-no-runtime-traps.md)
+(implemented on the 2.0 branch, #50; adoption on the repository's own
+programs is measured by `benchmarks/v3-adoption`, #285, and is still
+below the 90% target there).
 
 Elaborate equivalent spellings to the same typed operations. Generate the
 same VIR paths and obligations. Model integers at target width in SMT.

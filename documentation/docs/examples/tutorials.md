@@ -61,7 +61,10 @@ fn main() -> i32 {
 Functions with parameters and return values:
 
 ```fastc
-// Function with parameters
+// Function with parameters. `@requires` states what callers must pass:
+// here, numbers small enough that the sum fits an `i32`.
+@requires((a >= -1000000) && (a <= 1000000))
+@requires((b >= -1000000) && (b <= 1000000))
 fn add(a: i32, b: i32) -> i32 {
     return (a + b);
 }
@@ -72,6 +75,7 @@ fn greet() -> void {
 }
 
 // Multiple statements
+@requires((x >= -1000000) && (x <= 1000000))
 fn calculate(x: i32) -> i32 {
     let doubled: i32 = (x * 2);
     let result: i32 = (doubled + 10);
@@ -92,6 +96,9 @@ fn main() -> i32 {
 - Return type after `->`
 - Functions without a return value declare `-> void`
 - Call functions with `name(args)`
+- `@requires(...)` before a function is a precondition: every call is
+  checked against it, so the arithmetic inside can't overflow (see
+  [Contracts](../language/contracts.md))
 
 ## 04: Control Flow
 
@@ -148,11 +155,12 @@ fn main() -> i32 {
 Slices, fixed-size arrays and growable vectors:
 
 ```fastc
-// Fixed-size array parameter, passed by reference
-fn sum4(a: ref(arr(i32, 4))) -> i32 {
-    let total: i32 = 0;
+// Fixed-size array parameter, passed by reference. Four i32 values can
+// add up to more than an i32 holds, so the sum is an i64.
+fn sum4(a: ref(arr(i32, 4))) -> i64 {
+    let total: i64 = 0;
     for (let i: usize = cast(usize, 0); (i < cast(usize, 4)); i = (i + cast(usize, 1))) {
-        total = (total + at(deref(a), i));
+        total = (total + cast(i64, at(deref(a), i)));
     }
     return total;
 }
@@ -184,6 +192,8 @@ fn main() -> i32 {
   there are no array literals)
 - `slice(T)` for views; `bytes("...")` makes a `slice(u8)`
 - `at(container, index)` for bounds-checked element access
+- a sum of several `i32` values computed in an `i64`, so it can't
+  overflow (`fastc fix --v3` proves it with loop invariants)
 - `Vec[T]` with `vec::new`, `vec::push`, `vec::get` and `vec::len` for
   growable arrays
 

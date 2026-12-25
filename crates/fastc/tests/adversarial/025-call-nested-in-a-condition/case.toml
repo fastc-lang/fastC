@@ -6,4 +6,11 @@ refs = ["#169"]
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]
 exit = "fail"
-obligations = [{ function = "caller::call0->pos", clause = "call_site", status = "not-proven" }]
+# Since 2.0 (#285) `pos` is transparent: the outer call's argument is the
+# inner call's value, `y`, which is positive whenever the inner call
+# returned (its entry check passed), so the outer call site is proven. The
+# inner one, `pos(y)` with any `y`, still is not, and the build fails.
+obligations = [
+    { function = "caller::call0->pos", clause = "call_site", status = "proven" },
+    { function = "caller::call1->pos", clause = "call_site", status = "not-proven" },
+]

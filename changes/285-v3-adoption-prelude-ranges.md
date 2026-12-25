@@ -1,0 +1,3 @@
+### Added
+
+- **Standard-library readers promise the ranges of what they return** ([#285](https://github.com/fastc-lang/fastC/issues/285), unreleased, 2.0), so a caller's arithmetic on them can be proven: `fs::size_bytes` is at least -1, `fs::exists` is 0 or 1, `cli::count` is never negative, and `hashset::count`, `str16::unit_count`, `latin1::len` and `peer::str_len` are at most `isize::MAX`, like every length (`vec::len` and `str::byte_count` already were). The first three are what the C runtime returns; each `@ensures` is checked at the function's `return` (the proof lists it as an assumption). Contracts cookbook recipe 11 now proves `capped_size` without the defensive branch.

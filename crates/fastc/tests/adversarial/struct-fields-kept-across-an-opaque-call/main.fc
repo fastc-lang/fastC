@@ -1,0 +1,19 @@
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+// Not seen through (a loop): its writes are unknown to the caller.
+fn zap(p: mref(Point)) -> void {
+    let i: i32 = 0;
+    while (i < 3) {
+        p.x = 0;
+        i = i + 1;
+    }
+}
+
+fn main() -> i32 {
+    let p: Point = Point { x: 5, y: 2 };
+    zap(addrm(p));
+    return 100 / p.x;
+}

@@ -13,7 +13,7 @@ spec changes need approval:
     - [specs] weakened: "deny" -> "warn" (relaxed)
     - [specs] unimplemented: "deny" -> "warn" (relaxed)
     - [verification] default: "V2" -> "V3"
-    - [verification] release: "V2" -> "V1" (relaxed)
+    - [verification] release: "V3" -> "V1" (relaxed)
     - [verification] allow_unknown: false -> true (relaxed)
 A person reviews them (`fastc spec check` shows each change) and runs `fastc spec approve`. Coding agents must not approve spec changes. The gate's settings in fastc.toml ([specs], the [verification] levels, allow_unknown, solver and the ceiling of adaptive effort, [lints] misleading_contracts) are approved with the specs: changing them, relaxing in particular, needs approval too.
 specs without an implementation:

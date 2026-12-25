@@ -6,6 +6,22 @@ shift, bounds, calls into the standard library) is proven. This page is
 the loop for getting an existing program there, from the cheapest step
 to the most work.
 
+Since 2.0 (unreleased, [#50](https://github.com/fastc-lang/fastC/issues/50))
+V3 is what `fastc build --release` requires by default. A release build
+that does not reach it fails with the number of checks that remain and
+this page's loop as the way forward. Until a program gets there, opt out
+in `fastc.toml`, visibly:
+
+```toml
+[verification]
+release = "V2"                 # unproven checks stay in as runtime checks
+# or keep V3 for contracts and accept the kept safety checks, each listed
+# in the verdict and the assumptions ledger:
+# allow_runtime_checks = true
+```
+
+`fastc build --release --level V2` does the same for one build.
+
 ## 1. See what blocks it
 
 ```bash
@@ -33,9 +49,10 @@ It adds three kinds of clause:
 
 | Clause | Where | When |
 |---|---|---|
-| `@invariant(i <= n)`, `@invariant(i >= 0)`, `@invariant(count <= i)` | above a loop | the loop counts `i` up to `n`, and `count` only grows by one per step |
-| `@ensures(result == (value * 2))` | above a function whose result a check reads | its body is loop-free and calls nothing: the clause is its exact result, one implication per `return` |
-| `@requires(...)` | above a function **with no contract** | exactly the condition under which its body does not trap, over its parameters |
+| `@invariant(i <= n)`, `@invariant(i >= 0)`, `@invariant(count <= i)` | above a loop | the loop counts `i` up to `n`, and `count` only grows by one per step (`cast(usize, count) <= i` when `count` is an `i32` and `i` a `usize`, since 2.0) |
+| `@invariant(total <= (cast(i64, i) * 2147483647))` and its lower bound | above a loop | `total` only grows by a literal or by a value of a narrower type (`cast(i64, x)` for an `i32` `x`), so it is bounded by the steps taken times the term's range (since 2.0; useful when the loop's count is bounded) |
+| `@ensures(result == (value * 2))` | above a function whose result a check reads | its body is loop-free and calls nothing: the clause is its exact result, one implication per `return` (for an `opt` / `res`, since 2.0: `is_some(result) && (unwrap_or(result, 0) == v)` or `is_none(result)`) |
+| `@requires(...)` | above a function **with no contract** | exactly the condition under which its body does not trap, over its parameters (and, since 2.0, the payload of an `opt` / `res` parameter an `if let` binds, `unwrap_or(o, 0)`, and the places behind reference parameters, `deref(x) <= 2147483646`, each read where the body has not yet written it) |
 
 What it never does:
 
@@ -60,6 +77,59 @@ fn add(a: i32, b: i32) -> i32 {        @requires(((cast(i64, a) + cast(i64, b)) 
 The same suggestions are in `fastc verify`, the MCP `prove` tool
 (`suggestions`) and the `fix_v3` tool, and the language server offers
 each as a code action on the obligation it unblocks.
+
+## What the verifier knows without annotations
+
+Since 2.0 (unreleased, [#285](https://github.com/fastc-lang/fastC/issues/285))
+some values that used to be unknown to the verifier are modelled exactly,
+so the checks that read them need no clause at all:
+
+- **Results of small helpers.** A direct call to a *transparent*
+  function returns the value of its body: a short, loop-free,
+  non-recursive, non-generic function with no `@ensures` (a function with
+  a postcondition is known to its callers by it alone) that returns an
+  integer or `bool` (or an `opt` / `res` of one), only reads its
+  arguments (no `mref`, raw pointer, `own` or function pointer parameter;
+  an `opt`, a `res` or an enum of plain data is fine) and calls only
+  other such functions. `let x: i32 = smaller(3, 7); return x - 3;` is proven
+  without an `@ensures` on `smaller`. The helper's own checks are still
+  proven in the helper. A caller sees through helpers in its own source
+  file and the standard library's, not through another module file's,
+  so a proof never depends on whether per-module checking skipped that
+  file's bodies.
+- **The elements of a local `Vec`** of integers created with `vec::new`
+  or `vec::with_capacity` and changed only through the prelude's value
+  operations (`vec::push`, `vec::set`, `vec::pop`, `vec::clear`, ...):
+  `vec::get(addr(v), 1)` after three `vec::push` calls is the second
+  value pushed. A vector passed by `addrm` to anything else (a user
+  function, `vec::as_bytes`) is not tracked.
+- **Out-parameters of small procedures.** A direct call to a function
+  that returns nothing, has the same shape as a transparent helper and
+  writes only through `mref` parameters to an integer, a `bool` or a
+  struct of them (`deref(x) = deref(x) + 1`, `p.x = p.x + dx`) gives the
+  caller's variables what its body leaves there:
+  `increment(addrm(value)); return value - 11;` is proven. A procedure
+  with two `mref` parameters that may point to the same memory (two
+  `mref(i32)`) is not seen through, and a struct local passed whole by
+  `addrm` to anything else gets unknown fields.
+- **The payload of an `opt` / `res`** whose payload type is an integer
+  or `bool`: `some(v)` holds `v`, `if let some(x) = o`, `match` and
+  `unwrap_or(o, d)` read it under the variant that has it, it follows
+  variables and transparent helpers that take or return one, and a
+  clause can state it (`@ensures(unwrap_or(result, 0) < 8)`), so a
+  caller assumes what a callee's `@ensures` say of it. A parameter's
+  payload is any value, as a parameter is: `fastc fix --v3` adds the
+  exact precondition (`@requires((unwrap_or(o, 0) >= -1073741824) &&
+  (unwrap_or(o, 0) <= 1073741823))` for a `value * 2` under `if let
+  some(value) = o`), and the exact result of a helper that returns one
+  (`is_some(result) && (unwrap_or(result, 0) == (c - 48))`).
+- **`math::min`, `math::max` and `math::clamp`** on integers: exactly the
+  value their code computes.
+- **The fields of a local struct** of integers and `bool`s initialised by
+  a struct literal (without calls) and never lent by `addrm`: `let p:
+  Point = Point { x: 10, y: 20 }; return p.x - 10;` is proven, through
+  assignments to `p.x` and to `p` too, and `addr(p)` passes the fields to
+  a callee's `@requires` over `deref(q).x`.
 
 ## 3. Write what only you know
 

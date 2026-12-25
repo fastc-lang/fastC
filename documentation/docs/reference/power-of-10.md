@@ -386,6 +386,8 @@ Single dereferences, preferably through the safe `ref` / `mref` types,
 pass:
 
 ```fastc
+// A contract can read through a `ref`: this one keeps `* 2` in range.
+@requires((deref(data) >= -1073741824) && (deref(data) <= 1073741823))
 fn double(data: ref(i32)) -> i32 {
     return (deref(data) * 2);
 }

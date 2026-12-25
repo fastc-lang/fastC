@@ -33,7 +33,7 @@ pub struct Manifest {
     #[serde(default)]
     pub workspace: Option<WorkspaceConfig>,
     /// `[verification]` table: which verification level `fastc build`
-    /// runs at. Omitted, it is `default = "V2"`, `release = "V2"`,
+    /// runs at. Omitted, it is `default = "V2"`, `release = "V3"` (since 2.0),
     /// `allow_unknown = false`.
     #[serde(default)]
     pub verification: VerificationConfig,
@@ -149,7 +149,7 @@ impl CacheConfig {
 /// ```toml
 /// [verification]
 /// default = "V2"             # fastc build
-/// release = "V2"             # fastc build --release (opt in to "V3")
+/// release = "V3"             # fastc build --release (since 2.0; "V2" opts out)
 /// allow_unknown = false      # at V3, accept `unknown` obligations (check stays in)
 /// allow_runtime_checks = false # at V3, accept unproven safety checks (since 1.6)
 /// prove_rlimit = 10000000    # Z3 resource limit per query (deterministic)
@@ -210,13 +210,13 @@ fn default_dev_level() -> VerifyLevel {
     VerifyLevel::V2
 }
 
-/// V2 for now. Path-sensitive verification (#20) has landed, so
-/// loop-free bodies, branchy ones included, are modelled, and the release
-/// default can move to V3. That switch is a deliberate, separate change.
-/// Until loop invariants (#23), an `@ensures` on a function with a loop
-/// stays inconclusive and fails V3.
+/// V3 since 2.0 (#50, RFC 0031): a release build leaves no runtime trap
+/// and every contract proven (RFC 0014), or it fails and says how to get
+/// there (`fastc fix --v3`) or opt out (`release = "V2"`, or
+/// `allow_runtime_checks = true` to keep unproven safety checks at V3).
+/// `--level` still overrides it per build.
 fn default_release_level() -> VerifyLevel {
-    VerifyLevel::V2
+    VerifyLevel::V3
 }
 
 impl Default for VerificationConfig {
@@ -671,10 +671,15 @@ mod tests {
     fn verification_defaults_when_table_is_absent() {
         let m: Manifest = toml::from_str("[package]\nname = \"p\"\n").unwrap();
         assert_eq!(m.verification.default, VerifyLevel::V2);
-        assert_eq!(m.verification.release, VerifyLevel::V2);
+        assert_eq!(
+            m.verification.release,
+            VerifyLevel::V3,
+            "V3 by default since 2.0 (#50)"
+        );
         assert!(!m.verification.allow_unknown);
+        assert!(!m.verification.allow_runtime_checks);
         assert_eq!(m.verification.policy(false, None).level, VerifyLevel::V2);
-        assert_eq!(m.verification.policy(true, None).level, VerifyLevel::V2);
+        assert_eq!(m.verification.policy(true, None).level, VerifyLevel::V3);
     }
 
     #[test]
@@ -684,7 +689,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.verification.default, VerifyLevel::V1);
-        assert_eq!(m.verification.release, VerifyLevel::V2);
+        assert_eq!(m.verification.release, VerifyLevel::V3);
         assert!(m.verification.allow_unknown);
         let p = m.verification.policy(true, Some(VerifyLevel::V0));
         assert_eq!(p.level, VerifyLevel::V0, "--level overrides the manifest");

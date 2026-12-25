@@ -242,7 +242,9 @@ fn units_build_like_the_single_file_and_recompile_what_changed() {
         assert_eq!(after.0, split.0.map(|c| (c + 1) % 256), "{}", cc.name);
 
         // A release build compiles the single file, and drops the units.
-        let out = build(dir, &cc, &["--release"]);
+        // (At V2: this program is not proven at V3, the release default
+        // since 2.0, #50.)
+        let out = build(dir, &cc, &["--release", "--level", "V2"]);
         assert!(!units.exists(), "{out}");
         assert_eq!(run(&exe).1, after.1);
     }

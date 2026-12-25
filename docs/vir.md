@@ -324,6 +324,38 @@ This is exact, so nothing is assumed that the C does not guarantee; see
 RFC 0023 for why inlining rather than an uninterpreted function with the
 callee's `@ensures`.
 
+### Transparent functions (#285, since 2.0)
+
+A direct call in a function body to a *transparent* function
+(`spec_calls::transparent_shape`, built into `Ctx::transparent`) is
+followed by its result being the callee's body, inlined as above with
+the call's argument values (the call is still made, with its call-site
+obligations): a short, loop-free, safe, non-generic function with no
+`@ensures` and no `@implements`, not a test, stub or `main`, that returns
+an integer, a `bool`, or an `opt` / `res` of one, whose parameters are
+plain data (no `mref`, raw pointer, `own`, slice or function pointer; an
+enum, `opt` or `res` of plain data is fine), with no store through an
+index, a field or a pointer, and calling only other transparent
+functions, with no recursion. For one that returns an `opt` / `res`, the
+variant and the payload are inlined separately (the payload is the value
+of `result`'s payload variable at the first `return`,
+`vir::lower::body_expr_of`), each bound to the same arguments.
+
+A *transparent procedure* (`spec_calls::procedure_shape`) returns nothing
+and, otherwise of the same shape, stores only through its `mref`
+parameters to an integer, a `bool` or a struct (`deref(x) = e`, `p.f =
+e`), to places it tracks (#271; a store to anything else leaves the body
+uninlined, `Lowerer::store`). Its value is, for each place it writes, the
+value the place holds when it returns (`Inline::writes`). At a call the
+caller computes each into a temporary from the places' values before
+the call, then gives them to the places its arguments point to (a
+local lent by `addrm`, a tracked struct local's field, its own place),
+instead of the unknown value a lent place otherwise gets; a place the
+procedure leaves alone, or one it doesn't track, still gets one. Only from
+the caller's own source file or the prelude (`vir::same_unit`), and only
+in proofs (`Ctx::exact_calls`): the reference evaluator and the Pancake
+backend keep every call a call.
+
 ### Container lengths (#245, since 1.6)
 
 A parameter `v: ref(Vec[T])` or `v: ref(Deque[T])` is modelled by its
@@ -532,30 +564,53 @@ Only `bit_cast` adds a construct to the IR:
 ### `opt` and `res` (#137, since 1.3)
 
 An `opt(T)` / `res(T, E)` parameter, local or `result` is modelled by its
-**variant only**: a `bool` that is true for `some` / `ok` (counterexamples
-name `result`'s as `result is some/ok`). The payload is not modelled.
+**variant**: a `bool` that is true for `some` / `ok` (counterexamples
+name `result`'s as `result is some/ok`); and, since 2.0 (#285), when `T`
+is an integer, a `bool` or an enum with payloads (its tag), by the
+**payload of `some` / `ok`**: a variable of `T`'s type (`payload of
+result` in a counterexample). The payload's value matters only where the
+variant is true: nothing reads it otherwise. An `err`'s payload is not
+modelled.
 
 - `is_some(x)` / `is_ok(x)` read the variant; `is_none` / `is_err` negate
   it. Copying `x` (`let`, assignment, `return`, a call argument) copies
-  the variant; any other use of `x` (`x == y`, a field) is not modelled.
-- `some(v)` / `ok(v)` are `true`, `none(T)` / `err(e)` `false`. The
-  payload is evaluated for its calls and traps (lifted like any other
-  operand) and then dropped.
-- A call returning `opt` / `res` assigns a variant constrained only by the callee's `@ensures`, when those are assumed (see *Assumptions*).
+  the variant and the payload; any other use of `x` (`x == y`, a field)
+  is not modelled.
+- `some(v)` / `ok(v)` are `true` with payload `v` (an unknown value when
+  VIR can't state `v`, which is still evaluated for its calls and
+  traps), `none(T)` / `err(e)` `false`. A `let` of `none` gives the
+  payload a constant, an assignment of `none` / `err(e)` leaves it as it
+  was, and a `return` of either sets `result`'s to a constant (it is
+  assigned before every `return`, so an `@ensures` reads it there).
+- A call returning `opt` / `res` assigns a variant and a payload
+  constrained only by the callee's `@ensures`, when those are assumed
+  (see *Assumptions*), or, for a transparent callee (#285, see
+  *Transparent functions*), the values its body returns.
 - `if let some(x) = e` / `ok(x)` / `err(x)` branches on `e`'s variant (the
-  `err` pattern on its negation). The name each branch binds, including
-  an `else err(e)` / `else ok(v)` binding, is a fresh unconstrained value
-  of the payload type, modelled if that type is. A model that reads it is
-  inconclusive (`runtime`), like one that reads a call's result (#93).
-- `unwrap_or(e, d)` evaluates both operands and is a fresh unconstrained
-  value of its type; it is not modelled in a contract clause.
+  `err` pattern on its negation). The `some` / `ok` binding is a copy of
+  the payload; an `err(x)` binding and an `else err(e)` binding are fresh
+  unconstrained values of their type, modelled if that type is (a model
+  that reads one is inconclusive, `runtime`, like one that reads a
+  call's result, #93). `match` on an `opt` / `res` picks the arm by the
+  variant and binds the same way.
+- `unwrap_or(e, d)` evaluates both operands (in a body `d` is bound to a
+  temporary first, so its traps are unconditional) and is
+  `ite(variant, payload, d)`, in a body and in a contract clause; when
+  the payload is not modelled it is a fresh unconstrained value of its
+  type, and not modelled in a clause.
 - At a call, an `opt` / `res` argument's variant is bound to the callee's
-  parameter, so `@requires(is_some(o))` is a call-site obligation like any
-  other. When the caller's body is not modelled, a constructor argument
-  (`some(7)`) or a stable parameter still is.
+  parameter, and its payload to the callee's payload parameter (VIR
+  parameters after the declared ones and their places, in parameter
+  order), so `@requires(is_some(o))` and `@requires(unwrap_or(o, 0) <
+  10)` are call-site obligations like any other. When the caller's body
+  is not modelled, a constructor argument (`some(7)`) or a stable
+  parameter still is.
+- A local lent by `addrm` gets an unknown variant and payload after the
+  call.
 
-Dropping the payload only removes facts (no payload trap is assumed to
-have happened), so it can cost a proof but never yield a wrong one.
+A payload VIR does not model only removes facts (no payload trap is
+assumed to have happened), so it can cost a proof but never yield a
+wrong one.
 
 ### Enums with payloads and `match` (RFC 0011, since 1.6)
 

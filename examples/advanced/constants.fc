@@ -37,6 +37,9 @@ const MAX_CONNECTIONS: i32 = 100;
 const TIMEOUT_MS: i32 = 5000;
 
 // Helper functions using constants
+
+// 2097151 KB is the most whose byte count still fits an i32.
+@requires((kilobytes >= 0) && (kilobytes <= 2097151))
 fn to_bytes(kilobytes: i32) -> i32 {
     return (kilobytes * KB);
 }
@@ -63,7 +66,9 @@ fn within_limit(value: i32, limit: i32) -> bool {
     return ((value >= 0) && (value < limit));
 }
 
-// Get byte from word at position (0 = least significant)
+// Get byte from word at position (0 = least significant); a 32-bit word
+// has bytes 0 to 3.
+@requires((position >= 0) && (position < 4))
 fn get_byte(word: i32, position: i32) -> i32 {
     let shift: i32 = (position * BYTE_BITS);
     return ((word >> shift) & BYTE_MASK);

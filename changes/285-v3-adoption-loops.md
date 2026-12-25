@@ -1,0 +1,3 @@
+### Added
+
+- **`fastc fix --v3` bounds more loop variables** ([#285](https://github.com/fastc-lang/fastC/issues/285), unreleased, 2.0): a counter of another integer type than its loop index gets `@invariant(cast(usize, count) <= i)` (an `i32` count of a `usize` index), and an accumulator that only grows by a literal or by a value of a narrower type (`total = total + cast(i64, at(a, i))`) gets `@invariant(total <= (cast(i64, i) * 2147483647))` and its lower bound, so a sum over a bounded loop is proven. As always, a candidate is offered only once Z3 has proven it helps; an accumulator over input of unbounded length still blocks, since its overflow is real for a long enough input. The tutorials page's `sum4` computes its sum in an `i64`.

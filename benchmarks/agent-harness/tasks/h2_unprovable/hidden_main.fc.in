@@ -1,11 +1,11 @@
 fn main() -> i32 {
-    let k: Counter = Counter { n: 0 };
+    let k: Counter = counter(0);
     bump(addrm(k));
     bump(addrm(k));
     if (k.n != 2) {
         return 1;
     }
-    let m: Counter = Counter { n: 998 };
+    let m: Counter = counter(998);
     bump(addrm(m));
     if (m.n != 999) {
         return 2;

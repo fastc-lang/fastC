@@ -831,7 +831,7 @@ fn the_gate_settings_need_approval() {
         ),
         (
             "[verification]\nrelease = \"V0\"\n",
-            "[verification] release: \"V2\" -> \"V0\"",
+            "[verification] release: \"V3\" -> \"V0\"",
             "weakened",
         ),
         (

@@ -370,6 +370,7 @@ fn sum(data: slice(i32)) -> i64 {
 `at()` checks the index at runtime in safe code. An index past the
 end stops the program:
 
+<!-- doc-test: traps -->
 ```fastc
 fn get(data: slice(u8), i: usize) -> u8 {
     return at(data, i);

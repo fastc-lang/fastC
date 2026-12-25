@@ -285,12 +285,26 @@ fn loop_models_are_inconclusive() {
 #[test]
 fn taking_an_address_makes_the_body_unmodelled() {
     need_z3!();
-    let src = "fn bump(p: mref(i32)) -> void { deref(p) = 7; }\n\
+    // A local lent by `addrm` to a callee whose body is not seen through
+    // (a loop) holds an unknown value after the call.
+    let src = "fn bump(p: mref(i32)) -> void {\n\
+               let i: i32 = 0; while (i < 1) { i = (i + 1); } deref(p) = 7; }\n\
                @ensures(result == 1)\nfn f(x: i32) -> i32 {\n\
                let y: i32 = 1; bump(addrm(y)); return y; }";
     let ob = ensures(src, "f");
     assert!(
         matches!(ob.status, Status::Runtime { .. }),
+        "{:?}",
+        ob.status
+    );
+    // A transparent procedure (#285): `y` is the 7 it writes, so the
+    // clause is disproved.
+    let src = "fn bump(p: mref(i32)) -> void { deref(p) = 7; }\n\
+               @ensures(result == 1)\nfn f(x: i32) -> i32 {\n\
+               let y: i32 = 1; bump(addrm(y)); return y; }";
+    let ob = ensures(src, "f");
+    assert!(
+        matches!(ob.status, Status::Disproved { .. }),
         "{:?}",
         ob.status
     );
@@ -339,7 +353,11 @@ fn after_early_return(x: i32) -> i32 {
     return g(y);
 }
 
+// The loop keeps `step` from being transparent (#285): a call to it is a
+// call whose result is unknown.
 fn step(v: i32) -> i32 {
+    while (false) {
+    }
     return v;
 }
 

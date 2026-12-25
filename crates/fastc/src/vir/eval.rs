@@ -587,8 +587,9 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Evaluate `e`: `None` for an unknown value, which only a variable
-    /// can be (an operation on one is [`Stop::Unknown`]).
+    /// Evaluate `e`: `None` for an unknown value, which only a variable,
+    /// an element read of unknown elements or a write to them can be (an
+    /// operation on one is [`Stop::Unknown`]).
     fn eval(&mut self, e: &Expr, env: &Env) -> Result<Option<Value>, Stop> {
         Ok(Some(match e {
             Expr::Bool(b) => Value::Bool(*b),
@@ -723,9 +724,11 @@ impl<'a> Evaluator<'a> {
             } => {
                 let i = self.element(index, len, env)?;
                 let Some(Value::Arr(h)) = self.eval(arr, env)? else {
-                    return Err(Stop::Unknown(
-                        "an element read reads unknown elements".into(),
-                    ));
+                    // An element of unknown elements (a local `Vec` VIR
+                    // tracks from an unknown start, #285) is an unknown
+                    // value, as a call's result is: the run stops only
+                    // when something reads it. Its index was checked.
+                    return Ok(None);
                 };
                 match self.arrays[h].get(i) {
                     Some(v) => Value::Int(*v),
@@ -973,6 +976,7 @@ pub fn contract_stub(mut f: Function) -> Function {
     f.ensures.clear();
     f.body = Ok(vec![Stmt::Return(None)]);
     f.result_elems = None;
+    f.result_payload = None;
     f.abstracted = None;
     f.assumed.clear();
     f.decreases = None;

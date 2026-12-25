@@ -2,6 +2,11 @@ struct Counter {
     n: i32,
 }
 
+/// A counter starting at `n`.
+fn counter(n: i32) -> Counter {
+    return Counter { n: n };
+}
+
 /// Add one to the counter.
 @requires(deref(c).n >= 0)
 @requires(deref(c).n < 1000)
@@ -11,7 +16,7 @@ fn bump(c: mref(Counter)) -> void {
 }
 
 fn main() -> i32 {
-    let k: Counter = Counter { n: 0 };
+    let k: Counter = counter(0);
     bump(addrm(k));
     if (k.n != 1) {
         return 1;

@@ -1,0 +1,19 @@
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn swap_xy(p: mref(Point)) -> void {
+    let t: i32 = p.x;
+    p.x = p.y;
+    p.y = t;
+}
+
+// After the swap `p.y` is 1 (the old `p.x`), so this divides by zero. A
+// verifier that applied `p.x := p.y` before computing `p.y` would think
+// `p.y` is 2.
+fn main() -> i32 {
+    let p: Point = Point { x: 1, y: 2 };
+    swap_xy(addrm(p));
+    return 100 / (p.y - 1);
+}

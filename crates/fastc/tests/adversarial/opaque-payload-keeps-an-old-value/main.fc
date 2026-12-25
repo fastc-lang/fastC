@@ -1,0 +1,19 @@
+// Not seen through (a loop): what it returns is unknown to the caller.
+fn count_to(x: i32) -> i32 {
+    let i: i32 = 0;
+    while (i < x) {
+        i = i + 1;
+    }
+    return i;
+}
+
+// `o` held `some(5)`; its new payload is `count_to(0)`, unknown to the
+// verifier (it is 0): the division must keep its check.
+fn main() -> i32 {
+    let o: opt(i32) = some(5);
+    o = some(count_to(0));
+    if let some(v) = o {
+        return 100 / v;
+    }
+    return 1;
+}

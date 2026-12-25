@@ -73,3 +73,5 @@ fn main() -> i32 {
     show(bytes("port=99999999999"), cast(usize, 16));
     return 0;
 }
+
+// v3-adoption: traps (step 3a of the verify-a-parser tutorial: its checks are proven by step 6)

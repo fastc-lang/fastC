@@ -194,17 +194,17 @@ Since 1.3, at V2 and V3 with static discharge on, the verifier also tries to pro
 
 `allow_runtime_checks = true` under `[verification]` restores the pre-1.6 rule: such checks pass and stay in the C, and the verdict lists each under `runtime_checks_allowed`. Like `allow_unknown`, it is one of the settings approved with the specs (`fastc spec approve`), so setting it is visible in review. An `unknown` obligation (the solver ran out of budget) fails V3 unless `allow_unknown = true` is set in `[verification]`. Then it passes and keeps its runtime check.
 
-`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. Both default to V2; opt into V3 with `release = "V3"`, `--level V3` or `@verify(V3)`. Path-sensitive verification (#20) now models loop-free bodies, branchy ones included, and the switch to V3 by default for release builds is planned for 2.0. A loop is modelled too (#23, #94): the interval tier bounds its counters, and relations across iterations need `@invariant`s. `fastc compile` runs at `--level`, else at V2.
+`fastc prove` runs at `--level`, else at the project's `[verification] default`, else at V2. `fastc build` runs at `default`, or at `release` with `--release`, and `--level` overrides both. `default` is V2. **Since 2.0 (unreleased, [#50](https://github.com/fastc-lang/fastC/issues/50)), `release` is V3:** `fastc build --release` and `fastc run --release` fail unless every contract obligation and every safety check is proven (no runtime trap left, RFC 0014). To opt out, set `release = "V2"` (unproven checks stay in as runtime checks) or keep V3 with `allow_runtime_checks = true` (contracts proven, unproven safety checks kept and listed in the verdict); `--level V2` overrides it for one build. A loop is modelled too (#23, #94): the interval tier bounds its counters, and relations across iterations need `@invariant`s. `fastc compile` runs at `--level`, else at V2.
 
 When `z3` is not on `PATH`:
 
-- at **V3**, the build fails with an error telling you to install z3. Since 1.6, this applies even when all obligations pass syntactically.
+- at **V3**, the build fails with an error telling you to install z3. Since 1.6, this applies even when all obligations pass syntactically. Since 2.0 that includes every `fastc build --release` at the default `release = "V3"`: install z3, or opt out with `release = "V2"` (or `--level V2` for one build).
 - at **V2**, the build prints one warning line and keeps runtime checks for what the syntactic tier could not prove.
 
 A failing V3 build lists each unproven obligation with its ID, function, goal, status, and a counterexample or suggested fix:
 
 ```text
-$ fastc build --release        # with [verification] release = "V3"
+$ fastc build --release        # [verification] release is "V3" by default since 2.0
 Compiling: src/main.fc (verification V3)
   × Verification error: not proven at V3: PO-40be07478c fn `transfer` ensures
   │ `result >= 0`: disproved (counterexample amount=1 balance=0 result=-1)
@@ -215,6 +215,20 @@ Compiling: src/main.fc (verification V3)
    ╰────
   help: add `@requires(amount <= balance)` to `transfer`; Z3 confirmed it
         makes the goal hold
+```
+
+A release build at the manifest's level ends with how many checks remain and the way forward:
+
+```text
+  × Verification error: this release build needs V3: 1 check remains unproven
+  │ (fastc.toml [verification] release, "V3" by default since 2.0)
+  help: run `fastc fix --v3` to see the annotations it can prove (`--write`
+        adds them; it never weakens a contract), then fix what remains (see
+        "Getting to V3" in the docs). To opt out, set `[verification] release
+        = "V2"` in fastc.toml (unproven checks stay in as runtime checks), or
+        `allow_runtime_checks = true` (contracts proven, unproven safety
+        checks kept and listed in the verdict); `--level V2` overrides it for
+        one build
 ```
 
 Add the suggested `@requires` and the release build passes, and the proven postcondition's runtime check is removed.

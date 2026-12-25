@@ -261,6 +261,31 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "a local lent to a call by `addrm` keeps its value after the call",
     ),
     (
+        "lower-local-vec-elems-kept",
+        "vir-lower",
+        "a local `Vec`'s tracked elements are kept across a `vec::` call that reorders them",
+    ),
+    (
+        "lower-payload-kept-after-addrm",
+        "vir-lower",
+        "an `opt` / `res` local lent by `addrm` keeps its payload across the call",
+    ),
+    (
+        "lower-unwrap-or-ignores-variant",
+        "vir-lower",
+        "`unwrap_or(o, d)` is `o`'s payload whatever its variant",
+    ),
+    (
+        "lower-lent-struct-fields-kept",
+        "vir-lower",
+        "a struct local lent whole by `addrm` keeps its tracked fields across the call",
+    ),
+    (
+        "lower-procedure-writes-in-place",
+        "vir-lower",
+        "a transparent procedure's writes are given to the caller's places one after the other, so a later one reads an earlier one's value",
+    ),
+    (
         "lower-places-off",
         "vir-lower",
         "no place behind a reference parameter is modelled (completeness)",

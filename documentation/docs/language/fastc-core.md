@@ -1265,17 +1265,19 @@ at runtime. The verifier does not infer membership from these calls.
 
 <!-- doc-test: run-stdout -->
 ```fastc
+// The map calls these through a function pointer, so no @requires can
+// bound what they get: they saturate instead of overflowing.
 fn add_to(old_value: mref(i32), spare: Str, delta: i32) -> void {
     str::dispose(addrm(spare));
-    deref(old_value) = (deref(old_value) + delta);
+    deref(old_value) = math::add_sat_i32(deref(old_value), delta);
 }
 
 fn bump(value: mref(i32)) -> void {
-    deref(value) = (deref(value) + 1);
+    deref(value) = math::add_sat_i32(deref(value), 1);
 }
 
 fn sum(total: mref(i32), key: ref(Str), value: ref(i32)) -> void {
-    deref(total) = (deref(total) + deref(value));
+    deref(total) = math::add_sat_i32(deref(total), deref(value));
 }
 
 fn dispose_pair(key: Str, value: i32) -> void {

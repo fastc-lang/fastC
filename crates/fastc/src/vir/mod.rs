@@ -702,6 +702,10 @@ pub struct Function {
     pub tags: bool,
     /// The elements of a slice `result`, when modelled (RFC 0012).
     pub result_elems: Option<Var>,
+    /// The payload of an `opt` / `res` `result`, when modelled (#285, see
+    /// [`PAYLOAD_SUFFIX`]): assigned before every `return`, so an
+    /// `@ensures` reads it there (`unwrap_or(result, d)`).
+    pub result_payload: Option<Var>,
     /// The callees (mangled, sorted) whose calls keep every slice's
     /// elements because they never write memory ([`Ctx::pure_fns`], RFC
     /// 0012). A property of their bodies, not their signatures, so the
@@ -731,6 +735,8 @@ pub struct CalleeEnsures {
     pub result: Option<Var>,
     /// The elements of a slice `result` (RFC 0012).
     pub result_elems: Option<Var>,
+    /// The payload of an `opt` / `res` `result` (#285).
+    pub result_payload: Option<Var>,
     /// Clause index and clause.
     pub clauses: Vec<(usize, Expr)>,
 }
@@ -1045,6 +1051,23 @@ pub struct Ctx<'a> {
     /// Why each other function a specification may call is not inlined,
     /// by mangled name, for messages.
     pub inline_why: std::collections::HashMap<String, String>,
+    /// The transparent functions (#285, see
+    /// [`crate::spec_calls::transparent_shape`]), by mangled name, as
+    /// [`Inline`]s: a direct call to one in a function body returns the
+    /// value of its body, as a call to a specification function does.
+    /// Never inlined into a specification. Each with where its
+    /// declaration starts: a call uses it only from the same source file,
+    /// or when it is the prelude's ([`same_unit`]).
+    pub transparent: std::collections::HashMap<String, (Inline, usize)>,
+    /// The functions the prelude defines (monomorphized instances
+    /// included), by mangled name (`math__min_i32`): calls whose value
+    /// VIR may state from what the prelude's code computes (#285).
+    pub prelude_fns: std::collections::HashSet<String>,
+    /// Model the values of calls to transparent functions and to the
+    /// prelude's `math::min` / `max` / `clamp` (#285). Only for proofs:
+    /// VIR that is run or compiled (the reference evaluator, the Pancake
+    /// backend) keeps every call a call.
+    pub exact_calls: bool,
 }
 
 /// A function a specification calls, as the verifier inlines it (RFC
@@ -1060,7 +1083,52 @@ pub struct Inline {
     /// runs at V0 (which checks none).
     pub guard: Vec<Expr>,
     pub body: Expr,
+    /// For a function that returns an `opt` / `res` (#285, transparent
+    /// functions only), `body` is its variant, and this its payload when
+    /// VIR models it (see [`PAYLOAD_SUFFIX`]).
+    pub payload: Option<Expr>,
+    /// Does it return an `opt` / `res` (`body` is the variant)? Such a
+    /// function is only ever inlined at a call (#285), never into an
+    /// expression.
+    pub tagged: bool,
+    /// For a transparent procedure (#285: it returns nothing and writes
+    /// through `mref` parameters), the value each place behind a
+    /// reference parameter (#271) holds when it returns, by the place's
+    /// parameter variable; `body` is then `true` and means nothing. Only
+    /// ever applied at a call, to the caller's places the arguments point
+    /// to.
+    pub writes: Vec<(Var, Expr)>,
 }
+
+/// May a function starting at `caller` use the body of a transparent
+/// function starting at `callee` (#285)? When both are in the same source
+/// file, or the callee is the prelude's. Per-module checking (RFC 0015)
+/// elides the bodies of unchanged module files: within one file a caller
+/// is proven again exactly when the callee's body is there, and the
+/// prelude's bodies are always there, so a proof never depends on whether
+/// another file's bodies were elided.
+pub fn same_unit(caller: usize, callee: usize) -> bool {
+    use crate::diag::files::{MODULE_BASE, PRELUDE_BASE};
+    if callee >= PRELUDE_BASE {
+        return true;
+    }
+    if caller < MODULE_BASE || callee < MODULE_BASE {
+        return caller < MODULE_BASE && callee < MODULE_BASE;
+    }
+    match (
+        crate::diag::files::file_range(caller),
+        crate::diag::files::file_range(callee),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The callee of the `Stmt::Call` that gives a new local `Vec`'s tracked
+/// elements (#285) their unknown start. Unlike any other unknown value,
+/// a model may rely on it: none of those elements is read before it is
+/// written, so every value of them is one a run can have.
+pub const FRESH_VEC_ELEMS: &str = "<new vector's elements>";
 
 /// The types the prelude declares, as far as VIR needs them (#245).
 #[derive(Debug, Clone, Default)]
@@ -1097,6 +1165,9 @@ impl<'a> Ctx<'a> {
             param_types: Default::default(),
             inline: Default::default(),
             inline_why: Default::default(),
+            transparent: Default::default(),
+            prelude_fns: Default::default(),
+            exact_calls: false,
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
         ctx.alias_covered = collect_alias_covered(&file.items);
@@ -1127,6 +1198,7 @@ impl<'a> Ctx<'a> {
         );
         collect_enums(&file.items, &mut Vec::new(), &mut ctx.enums);
         collect_returns(&file.items, &mut Vec::new(), &ctx.enums, &mut ctx.returns);
+        collect_prelude_fns(&file.items, &mut Vec::new(), &mut ctx.prelude_fns);
         ctx.pure_fns = pure_functions(&file.items, &ctx.enums);
         let mut accessors = Default::default();
         collect_len_accessors(&file.items, &mut Vec::new(), &ctx, &mut accessors);
@@ -1554,6 +1626,31 @@ fn collect_enums(
 }
 
 /// The modelled return types of non-generic functions, by mangled name.
+/// The mangled names of the functions the prelude defines (#285).
+fn collect_prelude_fns(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashSet<String>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Fn(f) if f.span.start >= crate::diag::files::PRELUDE_BASE => {
+                let mut p = path.clone();
+                p.push(f.name.clone());
+                out.insert(p.join("__"));
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_prelude_fns(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_returns(
     items: &[crate::ast::Item],
     path: &mut Vec<String>,
@@ -1701,6 +1798,43 @@ pub const RESULT_SYMBOL: &str = "ret.result";
 /// names have no `.`, so it can't collide with another symbol.
 pub const VARIANT_SUFFIX: &str = ".variant";
 
+/// Suffix of the SMT symbol holding the payload of an `opt` / `res`
+/// parameter or `result` (#285): the value inside `some(v)` / `ok(v)`,
+/// when its type is an integer, a `bool` or an enum tag. Whatever it holds
+/// for `none` / `err` is never read: `unwrap_or` and `if let` read it only
+/// under the variant that has it.
+pub const PAYLOAD_SUFFIX: &str = ".payload";
+
+/// The VIR type of the payload of `some(v)` / `ok(v)` in a value of type
+/// `ty` (#285), when `ty` is an `opt` / `res` whose payload VIR models (an
+/// integer, a `bool`, an enum with payloads by its tag; not a float).
+pub fn payload_ty(
+    ty: &crate::ast::TypeExpr,
+    enums: Option<&std::collections::HashMap<String, crate::ast::EnumDecl>>,
+) -> Option<Ty> {
+    use crate::ast::TypeExpr;
+    let inner = match ty {
+        TypeExpr::Opt(t) | TypeExpr::Res(t, _) => t,
+        _ => return None,
+    };
+    Ty::of_in(inner, enums).filter(|t| matches!(t, Ty::Int(_) | Ty::Bool))
+}
+
+/// The parameters (by position) of a function with parameter types
+/// `params` whose payload VIR models ([`payload_ty`], #285), in order:
+/// each is a VIR parameter after the declared ones and their places
+/// (`lower::places_of`), which calls bind.
+pub fn payloads_of(
+    params: &[crate::ast::TypeExpr],
+    enums: Option<&std::collections::HashMap<String, crate::ast::EnumDecl>>,
+) -> Vec<(usize, Ty)> {
+    params
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| payload_ty(t, enums).map(|p| (i, p)))
+        .collect()
+}
+
 /// Suffix of the SMT symbol holding the length of a slice parameter or
 /// `result` (#155), a `usize`. Sanitized source names have no `/`, so it
 /// can't collide with another symbol (a parameter named `len` is `p.len`).
@@ -1743,6 +1877,8 @@ pub fn source_label(symbol: &str, source: &str) -> String {
     // variant of `o`.
     if symbol.ends_with(VARIANT_SUFFIX) && symbol.matches('.').count() >= 2 {
         format!("{} is some/ok", source)
+    } else if symbol.ends_with(PAYLOAD_SUFFIX) && symbol.matches('.').count() >= 2 {
+        format!("payload of {}", source)
     } else if symbol.ends_with(LEN_SUFFIX) {
         format!("{}.len", source)
     } else if symbol.ends_with(ELEMS_SUFFIX) {
