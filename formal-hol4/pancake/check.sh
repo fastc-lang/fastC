@@ -26,7 +26,8 @@ if grep -q "CHEAT" "${log}" "${here}"/.hol/logs/* 2>/dev/null; then
   exit 1
 fi
 cat > "${log}.sml" <<'SML'
-val theories = ["fc_udivmod", "fc_sdivmod", "vir_to_pan"];
+val theories = ["fc_udivmod", "fc_sdivmod", "vir_to_pan", "vir_to_pan_exp", "vir_qexec",
+                "vir_to_pan_stmt", "vir_to_pan_fun"];
 val _ = List.app (fn t => load (t ^ "Theory")) theories;
 fun tainted (_, th) =
   let val (oracles, axioms) = Tag.dest_tag (Thm.tag th)
