@@ -45,6 +45,7 @@ fn is_weekend(day: Day) -> bool {
         case Day_Wednesday: { return false; }
         case Day_Thursday: { return false; }
         case Day_Friday: { return false; }
+        default: { return false; }
     }
 }
 
@@ -54,6 +55,7 @@ fn next_light(current: TrafficLight) -> TrafficLight {
         case TrafficLight_Red: { return TrafficLight_Green; }
         case TrafficLight_Green: { return TrafficLight_Yellow; }
         case TrafficLight_Yellow: { return TrafficLight_Red; }
+        default: { return TrafficLight_Red; }
     }
 }
 
@@ -63,6 +65,7 @@ fn wait_time(light: TrafficLight) -> i32 {
         case TrafficLight_Red: { return 60; }
         case TrafficLight_Yellow: { return 5; }
         case TrafficLight_Green: { return 45; }
+        default: { return -1; }
     }
 }
 
@@ -73,6 +76,7 @@ fn is_success(status: HttpStatus) -> bool {
         case HttpStatus_Redirect: { return false; }
         case HttpStatus_ClientError: { return false; }
         case HttpStatus_ServerError: { return false; }
+        default: { return false; }
     }
 }
 
@@ -86,6 +90,7 @@ fn day_number(day: Day) -> i32 {
         case Day_Thursday: { return 4; }
         case Day_Friday: { return 5; }
         case Day_Saturday: { return 6; }
+        default: { return -1; }
     }
 }
 
@@ -102,9 +107,11 @@ fn main() -> i32 {
     let success: bool = is_success(status);
     let day_num: i32 = day_number(today);
 
-    discard(weekend);
-    discard(next);
-    discard(success);
-
+    if (weekend || (next != TrafficLight_Green) || !success) {
+        return 1;
+    }
+    if ((wait != 60) || (day_num != 3)) {
+        return 1;
+    }
     return (wait + day_num);
 }
