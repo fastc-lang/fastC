@@ -175,10 +175,16 @@ impl Outcome {
 pub struct FunctionResult {
     /// Display name (`f`, `m::f`).
     pub function: String,
+    /// The file the function is in (the input, or a module file it loads
+    /// in a project-wide run); mutant lines are in this file.
+    pub file: String,
     /// Its `@ensures`, as canonical source, with their obligation IDs.
     pub ensures: Vec<(String, String)>,
     /// Mutants generated, before `--max`.
     pub generated: usize,
+    /// It implements a spec (`@implements`): its `@ensures` are the
+    /// spec's, so a survivor is reported to the spec's owner.
+    pub spec_bound: bool,
     pub mutants: Vec<(Mutant, Outcome)>,
 }
 
@@ -240,6 +246,12 @@ pub struct MutateRequest {
     pub level: Option<VerifyLevel>,
     /// Directory of the proof caches; `None` uses the source's directory.
     pub cache_root: Option<PathBuf>,
+    /// Also mutate the functions of the module files the input loads
+    /// (`mod name;`): `fastc mutate` with no input file, project-wide
+    /// like `verify`, `fix` and `fmt` (since 1.6). Each mutant of a module
+    /// function is proven in the whole program, with the module file's
+    /// mutated text in place of the one on disk.
+    pub modules: bool,
 }
 
 impl Default for MutateRequest {
@@ -251,6 +263,7 @@ impl Default for MutateRequest {
             jobs: std::thread::available_parallelism().map_or(1, |n| n.get()),
             level: None,
             cache_root: None,
+            modules: false,
         }
     }
 }
@@ -310,6 +323,7 @@ impl MutateReport {
                     .collect();
                 serde_json::json!({
                     "function": f.function,
+                    "file": f.file,
                     "ensures": f.ensures.iter().map(|(id, g)| serde_json::json!({"id": id, "goal": g})).collect::<Vec<_>>(),
                     "generated": f.generated,
                     "killed": f.killed(),
@@ -370,12 +384,18 @@ impl MutateReport {
                 f.stillborn(),
                 score
             ));
+            let at = if f.file == self.file {
+                String::new()
+            } else {
+                format!("{} ", f.file)
+            };
             for (m, o) in &f.mutants {
                 if let Outcome::Survived(cs) = o {
                     out.push_str(&format!(
-                        "  SURVIVED {} {} (line {}): {}\n",
+                        "  SURVIVED {} {} ({}line {}): {}\n",
                         m.id,
                         m.operator.as_str(),
+                        at,
                         m.line,
                         m.description
                     ));
@@ -416,6 +436,16 @@ impl MutateReport {
                  Strengthen the @ensures (ask before changing a contract), or confirm the \
                  behaviour really is unspecified.\n",
             );
+            if self
+                .functions
+                .iter()
+                .any(|f| f.spec_bound && f.survived() > 0)
+            {
+                out.push_str(
+                    "For a function that implements a spec, the contract is the spec's: \
+                     propose the stronger clause to the spec's owner, never edit specs/.\n",
+                );
+            }
         }
         out
     }
@@ -457,6 +487,149 @@ fn functions(items: &[Item], path: &mut Vec<String>, out: &mut Vec<(String, Stri
     }
 }
 
+/// A function to mutate: its names, its declaration with spans in the
+/// text of the file it is in, and that file.
+struct Target {
+    display: String,
+    mangled: String,
+    decl: FnDecl,
+    /// Index into the files mutated (0: the input).
+    file: usize,
+}
+
+/// One file whose functions are mutated: its path (as the loader names
+/// it) and text.
+struct MutFile {
+    path: String,
+    text: String,
+}
+
+/// Every function to mutate: those of `source` and, with `modules`, of
+/// the module files it loads, each declared with spans in its own file.
+fn targets(
+    source: &str,
+    filename: &str,
+    modules: bool,
+) -> Result<(Vec<Target>, Vec<MutFile>), CompileError> {
+    let mut files = vec![MutFile {
+        path: filename.to_string(),
+        text: source.to_string(),
+    }];
+    let mut out = Vec::new();
+    if !modules {
+        let file = crate::parse(source, filename)?;
+        let mut all = Vec::new();
+        functions(&file.items, &mut Vec::new(), &mut all);
+        out.extend(all.into_iter().map(|(display, mangled, decl)| Target {
+            display,
+            mangled,
+            decl,
+            file: 0,
+        }));
+        return Ok((out, files));
+    }
+    // The merged program names each function; each module file, parsed
+    // on its own, gives the declaration with spans in that file. The two
+    // are matched by where the function starts.
+    let (merged, loaded) = crate::driver::parse_with_files(source, filename)?;
+    let mut all = Vec::new();
+    functions(&merged.items, &mut Vec::new(), &mut all);
+    let mut local: BTreeMap<usize, BTreeMap<usize, FnDecl>> = BTreeMap::new();
+    for (display, mangled, decl) in all {
+        let start = decl.span.start;
+        let Some(f) = loaded.locate(start) else {
+            out.push(Target {
+                display,
+                mangled,
+                decl,
+                file: 0,
+            });
+            continue;
+        };
+        // Module files only: never the prelude or a spec file.
+        if f.base >= crate::diag::files::PRELUDE_BASE || !f.path.ends_with(".fc") {
+            continue;
+        }
+        let idx = match files.iter().position(|m| m.path == f.path) {
+            Some(i) => i,
+            None => {
+                files.push(MutFile {
+                    path: f.path.clone(),
+                    text: f.text.clone(),
+                });
+                let mut decls = BTreeMap::new();
+                if let Ok(file) = crate::parse(&f.text, &f.path) {
+                    let mut own = Vec::new();
+                    functions(&file.items, &mut Vec::new(), &mut own);
+                    decls.extend(own.into_iter().map(|(_, _, d)| (d.span.start, d)));
+                }
+                local.insert(files.len() - 1, decls);
+                files.len() - 1
+            }
+        };
+        if let Some(decl) = local.get(&idx).and_then(|d| d.get(&(start - f.base))) {
+            out.push(Target {
+                display,
+                mangled,
+                decl: decl.clone(),
+                file: idx,
+            });
+        }
+    }
+    Ok((out, files))
+}
+
+/// Keep the targets `want` names (`f`, `m::f` or a mangled `m__f`); a
+/// bare name also finds the one function with that last segment
+/// (`parse_port` for `port::parse_port`). Naming nothing is an error with
+/// the closest names, not an empty run.
+fn select(all: &mut Vec<Target>, want: &str) -> Result<(), CompileError> {
+    let exact = |t: &Target| t.display == want || t.mangled == want;
+    if all.iter().any(exact) {
+        all.retain(exact);
+        return Ok(());
+    }
+    let tail = |t: &Target| !want.contains("::") && t.display.rsplit("::").next() == Some(want);
+    if all.iter().filter(|t| tail(t)).count() == 1 {
+        all.retain(tail);
+        return Ok(());
+    }
+    let mut names: Vec<&str> = all.iter().map(|t| t.display.as_str()).collect();
+    names.sort_by_key(|n| {
+        let last = n.rsplit("::").next().unwrap_or(n);
+        strsim::levenshtein(want, n).min(strsim::levenshtein(want, last))
+    });
+    let close: Vec<String> = names
+        .iter()
+        .filter(|n| {
+            let last = n.rsplit("::").next().unwrap_or(n);
+            strsim::levenshtein(want, n).min(strsim::levenshtein(want, last)) <= 3
+                || n.contains(want)
+        })
+        .take(3)
+        .map(|n| format!("`{n}`"))
+        .collect();
+    let hint = if close.is_empty() {
+        let mut every: Vec<String> = all.iter().map(|t| format!("`{}`", t.display)).collect();
+        every.sort();
+        if every.is_empty() {
+            "the input has no function that can be mutated (generic functions and tests \
+             are not)"
+                .to_string()
+        } else {
+            format!("the functions here: {}", every.join(", "))
+        }
+    } else {
+        format!("did you mean {}?", close.join(" or "))
+    };
+    Err(CompileError::resolve_with_hint(
+        format!("--function `{want}` matches no function to mutate"),
+        0..0,
+        "",
+        hint,
+    ))
+}
+
 /// Run mutation testing over `source`.
 pub fn mutate_source(
     source: &str,
@@ -475,13 +648,11 @@ pub fn mutate_source(
     crate::prove::budget_for(filename, req.budget).apply(&mut cfg);
     let policy = crate::prove::policy_for(filename, req.level);
 
-    let file = crate::parse(source, filename)?;
-    let mut all = Vec::new();
-    functions(&file.items, &mut Vec::new(), &mut all);
+    let (mut all, files) = targets(source, filename, req.modules)?;
     if let Some(want) = &req.function {
-        all.retain(|(display, mangled, _)| display == want || mangled == want);
+        select(&mut all, want)?;
     }
-    let targets: BTreeSet<String> = all.iter().map(|(_, m, _)| m.clone()).collect();
+    let targets: BTreeSet<String> = all.iter().map(|t| t.mangled.clone()).collect();
     let baseline =
         crate::prove_functions(source, filename, &cfg, &policy, &|n| targets.contains(n))?;
 
@@ -491,7 +662,15 @@ pub fn mutate_source(
         skipped: Vec::new(),
     };
     let mut work: Vec<(usize, Mutant)> = Vec::new();
-    for (display, mangled, f) in &all {
+    // The file each entry of `report.functions` is in.
+    let mut file_of: Vec<usize> = Vec::new();
+    for Target {
+        display,
+        mangled,
+        decl: f,
+        file,
+    } in &all
+    {
         let ensures: Vec<&ContractObligation> = baseline
             .obligations
             .iter()
@@ -547,20 +726,23 @@ pub fn mutate_source(
             });
             continue;
         }
-        let mut mutants = generate(source, display, f);
+        let mut mutants = generate(&files[*file].text, display, f);
         let generated = mutants.len();
         if let Some(max) = req.max {
             mutants.truncate(max);
         }
         let idx = report.functions.len();
         work.extend(mutants.into_iter().map(|m| (idx, m)));
+        file_of.push(*file);
         report.functions.push(FunctionResult {
             function: display.clone(),
+            file: files[*file].path.clone(),
             ensures: ensures
                 .iter()
                 .map(|o| (o.id.clone(), crate::fmt::expr_to_source(&o.expr)))
                 .collect(),
             generated,
+            spec_bound: baseline.spec_bound.contains(mangled),
             mutants: Vec::new(),
         });
     }
@@ -590,8 +772,19 @@ pub fn mutate_source(
 
     let outcomes = run_parallel(&work, req.jobs.max(1), |(idx, m)| {
         let mangled = &mangled_of[*idx];
-        let mutated = m.apply(source);
-        match crate::prove_functions(&mutated, filename, &cfg, &policy, &|n| n == mangled) {
+        let file = &files[file_of[*idx]];
+        let mutated = m.apply(&file.text);
+        let proved = if file_of[*idx] == 0 {
+            crate::prove_functions(&mutated, filename, &cfg, &policy, &|n| n == mangled)
+        } else {
+            // A module function: the whole program, with the mutated
+            // module text in place of the file on disk.
+            crate::deps::with_overlay(
+                std::collections::HashMap::from([(PathBuf::from(&file.path), mutated)]),
+                || crate::prove_functions(source, filename, &cfg, &policy, &|n| n == mangled),
+            )
+        };
+        match proved {
             Err(e) => Outcome::Stillborn(first_line(&e)),
             Ok(r) => judge(&r, mangled, &disproved_before, &proven_before),
         }
@@ -601,9 +794,25 @@ pub fn mutate_source(
     }
     if let Some(root) = cfg.cache_root.as_deref() {
         let ctx = record_context(filename, req.budget, req.level);
-        record(root, source, &ctx, &report);
+        record(root, &record_text(source, filename), &ctx, &report);
     }
     Ok(report)
+}
+
+/// What a recorded mutation result is keyed by besides its
+/// [`record_context`]: the text of `source` and of every module file it
+/// loads, so an edit to any of them makes the record stale.
+pub fn record_text(source: &str, filename: &str) -> String {
+    let mut text = source.to_string();
+    for f in crate::driver::source_files(source, filename).iter() {
+        if f.base < crate::diag::files::PRELUDE_BASE {
+            text.push('\0');
+            text.push_str(&f.path);
+            text.push('\0');
+            text.push_str(&f.text);
+        }
+    }
+    text
 }
 
 /// The last mutation result for one function, as `fastc review` shows it

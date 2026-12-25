@@ -683,11 +683,7 @@ struct Prep<'s> {
 
 impl Prep<'_> {
     fn error(&mut self, message: String, span: Span, hint: &str) {
-        let span = if span.end <= self.source.len() && span.start <= span.end {
-            span
-        } else {
-            0..0
-        };
+        let span = crate::diag::files::clamp_span(&span, self.source);
         self.errors.push(CompileError::type_error_with_hint(
             message,
             span,

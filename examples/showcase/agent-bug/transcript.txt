@@ -115,7 +115,7 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       "level": "V2",
       "runtime_check": true,
       "goal": "result >= offset",
-      "reason": "Z3 found a counterexample \u2014 runtime check retained (in payload_end). Given the declared @requires and every path through the function body, Z3 found inputs for which @ensures does not hold. Two ways to fix: (a) strengthen @requires to exclude the counterexample, or (b) weaken @ensures to match what the body actually computes. The runtime check stays in until then.",
+      "reason": "Z3 found a counterexample \u2014 runtime check retained (in payload_end). Given the declared @requires and every path through the function body, Z3 found inputs for which @ensures does not hold. Fix the body for those inputs, or exclude them with a @requires if the function should not accept them (an implementation of a spec can't add one). If the @ensures itself is wrong, changing it is a contract change: ask first. The runtime check stays in until then.",
       "suggestion": {
         "requires": "((offset + len) > buf_len) || ((offset + len) >= offset)"
       },
