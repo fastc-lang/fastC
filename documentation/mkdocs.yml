@@ -100,6 +100,7 @@ nav:
       - Mutate: cli/mutate.md
       - Review: cli/review.md
       - Plan: cli/plan.md
+      - Merge gate: cli/merge-gate.md
       - Spec: cli/spec.md
       - MCP server: cli/mcp.md
     - 'Supply chain':

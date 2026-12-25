@@ -1445,6 +1445,8 @@ fn fastc_new_with_parallel_agents_adds_the_guidance_once() {
         "FASTC_CACHE_READONLY=1",
         "never run `fastc spec approve`",
         "--label spec-change",
+        "fastc merge-gate --base <base branch> --order <id>",
+        "grite lock acquire order:<id>",
     ] {
         assert!(agents.contains(needle), "missing {needle:?}:\n{agents}");
     }

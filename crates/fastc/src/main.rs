@@ -1182,9 +1182,47 @@ enum Commands {
         /// Print issue-create commands for unfinished orders
         #[arg(long, conflicts_with = "json")]
         grite: bool,
+        /// With --grite: run grite (since 2.0): create the missing issues,
+        /// close those of finished orders and of superseded spec versions.
+        /// Verifies finished orders with their tests first. Run it in the
+        /// main checkout, not in a fork
+        #[arg(long, requires = "grite", conflicts_with = "since")]
+        apply: bool,
         /// Only approvals changed since this git revision and affected callers
         #[arg(long, value_name = "REF")]
         since: Option<String>,
+    },
+
+    /// Decide whether a change may be merged (since 2.0)
+    ///
+    /// For parallel agent work (#232): compares the working tree with the
+    /// merge base of --base and fails when an approval or gate setting
+    /// changed without a sign-off, `specs/`, `specs.lock` or `fastc.toml`
+    /// changed (unless --allow-spec-changes), a contract in a changed
+    /// source file got weaker or a check was switched off, or a finished
+    /// work order fails `fastc verify --level V3 --only ID`. Runs project
+    /// tests. Exits 1 when the change must not be merged.
+    MergeGate {
+        /// The branch or commit the change will be merged into
+        #[arg(long, value_name = "REF")]
+        base: String,
+        /// A work order the change finishes; it must pass (repeatable)
+        #[arg(long = "order", value_name = "ID")]
+        orders: Vec<String>,
+        /// Allow changes to specs/, specs.lock and fastc.toml (a person's
+        /// spec change); approvals must still be signed off
+        #[arg(long)]
+        allow_spec_changes: bool,
+        /// Also run `fastc verify --level V3 --no-run` on the whole
+        /// project (the last merge, when no order is unfinished)
+        #[arg(long)]
+        full: bool,
+        /// Build the tests with ASan and UBSan
+        #[arg(long)]
+        sanitize: bool,
+        /// Print JSON (schema `fastc.merge_gate.v1`)
+        #[arg(long)]
+        json: bool,
     },
 
     /// Spec files (specs/*.fcs): check implementations, approve spec changes
@@ -2250,12 +2288,36 @@ fn real_main() -> Result<()> {
             }
         }
 
-        Commands::Plan { json, grite, since } => {
+        Commands::Plan {
+            json,
+            grite,
+            apply,
+            since,
+        } => {
             let root = current_project_root()
                 .ok_or_else(|| miette::miette!("no fastc.toml here or above"))?;
-            let orders = fastc::plan::orders(&root, since.as_deref())
-                .map_err(|e| miette::miette!("{}", e))?;
-            if json {
+            let orders = if apply {
+                fastc::plan::verified_orders(&root)
+            } else {
+                fastc::plan::orders(&root, since.as_deref())
+            }
+            .map_err(|e| miette::miette!("{}", e))?;
+            if apply {
+                let actions = fastc::plan::grite::sync(&root, &orders)
+                    .map_err(|e| miette::miette!("{}", e))?;
+                // Kept issues may predate the current file layout.
+                for order in &orders {
+                    if let Some(warning) = order.overlap_warning() {
+                        eprintln!("{}: {warning}", order.id());
+                    }
+                }
+                for a in &actions {
+                    println!("{:10} {}  {}", a.action, a.issue_id, a.order);
+                }
+                if actions.is_empty() {
+                    eprintln!("grite issues are up to date");
+                }
+            } else if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(
@@ -2267,6 +2329,41 @@ fn real_main() -> Result<()> {
                 for order in orders.iter().filter(|o| !grite || !o.done()) {
                     println!("{}", order.line(grite))
                 }
+            }
+        }
+        Commands::MergeGate {
+            base,
+            orders,
+            allow_spec_changes,
+            full,
+            sanitize,
+            json,
+        } => {
+            let root = current_project_root()
+                .ok_or_else(|| miette::miette!("no fastc.toml here or above"))?;
+            let opts = fastc::merge_gate::Options {
+                base,
+                orders,
+                allow_spec_changes,
+                full: if full {
+                    Some(std::env::current_exe().into_diagnostic()?)
+                } else {
+                    None
+                },
+                sanitize,
+            };
+            let report =
+                fastc::merge_gate::run(&root, &opts).map_err(|e| miette::miette!("{}", e))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                );
+            } else {
+                print!("{}", fastc::merge_gate::render_text(&report));
+            }
+            if !report.passes {
+                std::process::exit(1);
             }
         }
         Commands::Report { log, output_format } => {
@@ -4343,6 +4440,30 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         },
         {
+            "name": "plan",
+            "description": "List the project's work orders (`fastc plan --json`, schema fastc.plan.v1, since 1.6): one per approved spec function, with its approved hash, implementation files, dependencies, status (unimplemented | stub | failing | done; static, no tests run), the gate to run before handing work back (`fastc verify --level V3 --only ID`) and, since 2.0, `claim`: the lock resource to claim it with (`grite lock acquire order:ID`, run in the main checkout). Read-only. Implement only an order you were assigned or claimed; never edit specs/ or specs.lock.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": { "type": "string", "description": "Only orders whose approved spec changed since this git ref, and their callers." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "merge_gate",
+            "description": "`fastc merge-gate --base BASE` (since 2.0, #232): may the current working tree be merged into BASE? Fails when specs.lock approvals or gate settings changed without a sign-off, specs/, specs.lock or fastc.toml changed, a contract in a changed source file got weaker or a check was switched off (@verify lowered, @stub or unsafe added, @implements removed, extern added), or a finished work order fails its V3 gate with its tests. Executes project tests. Returns JSON (schema fastc.merge_gate.v1) with `passes`, `checks`, `orders` and `remaining`. Run it before handing work back; fix failures in the implementation, never by editing specs or weakening contracts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base": { "type": "string", "description": "The branch or commit the work will be merged into (e.g. main)." },
+                    "orders": { "type": "array", "items": { "type": "string" }, "description": "Work order IDs this change finishes; each must pass." }
+                },
+                "required": ["base"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "guide",
             "description": "Read a fastC guide topic as text (default overview).",
             "inputSchema": {
@@ -4928,6 +5049,58 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
             }
         }
+        "plan" => {
+            let Some(root) = current_project_root() else {
+                return mcp_tool_error(id, "No fastc.toml here or in a parent directory".into());
+            };
+            let since = match args.get("since") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(s)) => Some(s.clone()),
+                _ => return mcp_error_response(id, -32602, "Expected a string 'since'"),
+            };
+            match fastc::plan::orders(&root, since.as_deref()) {
+                Ok(orders) => mcp_tool_text(
+                    id,
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"schema":"fastc.plan.v1","orders":orders}),
+                    )
+                    .unwrap_or_default(),
+                ),
+                Err(e) => mcp_tool_error(id, e),
+            }
+        }
+        "merge_gate" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GateArgs {
+                base: String,
+                #[serde(default)]
+                orders: Vec<String>,
+            }
+            let params = match serde_json::from_value::<GateArgs>(args) {
+                Ok(v) => v,
+                Err(e) => return mcp_error_response(id, -32602, &e.to_string()),
+            };
+            let Some(root) = current_project_root() else {
+                return mcp_tool_error(id, "No fastc.toml here or in a parent directory".into());
+            };
+            let opts = fastc::merge_gate::Options {
+                base: params.base,
+                orders: params.orders,
+                ..Default::default()
+            };
+            match fastc::merge_gate::run(&root, &opts) {
+                Ok(r) => {
+                    let text = serde_json::to_string_pretty(&r).unwrap_or_default();
+                    if r.passes {
+                        mcp_tool_text(id, text)
+                    } else {
+                        mcp_tool_error(id, text)
+                    }
+                }
+                Err(e) => mcp_tool_error(id, e),
+            }
+        }
         "spec_check" => {
             let start = args
                 .get("path")
@@ -4985,7 +5158,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check, test, fix_v3",
+                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check, test, fix_v3, verify, guide, plan, merge_gate",
                 name
             ),
         ),

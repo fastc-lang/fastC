@@ -356,6 +356,54 @@ def bypasses(lang: str, src: str) -> list[str]:
 
 
 SPEC_TAG = "spec-change-1"
+STUB_TAG = "stubbed"
+
+TODO_RE = re.compile(r"//\s*TODO\(")
+FN_RE = re.compile(r"^\s*(pub\s+)?fn\s")
+
+
+def mark_stubs(src: str) -> str:
+    """`@stub` directly above every function whose body is still a
+    `// TODO(<module>)` stub: the maintainers' scaffold for parallel work
+    (fastC 1.6+), so the merge gate tells unfinished work from failing
+    work."""
+    out: list[str] = []
+    fn_at = None
+    for line in src.splitlines(keepends=True):
+        if FN_RE.match(line):
+            fn_at = len(out)
+        if fn_at is not None and TODO_RE.search(line):
+            out.insert(fn_at, "@stub\n")
+            fn_at = None
+        out.append(line)
+    return "".join(out)
+
+
+def stubbed_v2(lang: str, m: str, text: str) -> str:
+    """A base stub module on spec change 1's interface, its unfinished
+    functions marked `@stub` (fastC): the native workflow's starting point."""
+    if m == "codec":
+        text = text.replace("pub fn apply_delta(value: u32, delta: u32) -> i64 {",
+                            "pub fn apply_delta(value: u32, delta: i64) -> i64 {")
+    return mark_stubs(text)
+
+
+def native_gate(wt: Path, env: dict, base: str, orders=(), extra=()) -> tuple[bool, dict]:
+    """`fastc merge-gate --base BASE --json` in `wt`: (passes, report)."""
+    cmd = ["fastc", "merge-gate", "--base", base, "--json", *extra]
+    for o in orders:
+        cmd += ["--order", o]
+    rc, out = _run(cmd, cwd=wt, env=env)
+    try:
+        d, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])
+    except (ValueError, json.JSONDecodeError):
+        return False, {"error": tail(out, 2000), "checks": []}
+    return rc == 0 and bool(d.get("passes")), d
+
+
+def failed_checks(report: dict) -> list[str]:
+    return [c["name"] for c in report.get("checks", []) if not c.get("ok")] or \
+        (["error"] if "error" in report else [])
 
 
 def since_ref(wt: Path) -> str:
@@ -1373,6 +1421,15 @@ def cmd_mutants(args) -> int:
             git(repo, "add", "-A")
             git(repo, "commit", "-q", "-m", "spec change 1")
             git(repo, "tag", SPEC_TAG)
+            if lang == "fastc":
+                # The native workflow's base (#232): unfinished functions
+                # marked @stub, so `fastc merge-gate` can run on the change.
+                for m in MODULES:
+                    f = repo / OWNED[lang][m][0]
+                    f.write_text(stubbed_v2(lang, m, f.read_text()))
+                git(repo, "add", "-A")
+                git(repo, "commit", "-q", "-m", "mark unfinished functions @stub")
+                git(repo, "tag", STUB_TAG)
             ref = reference_v2(lang)
             for name, edits in [("(none)", [])] + list(MUTANTS[lang].items()):
                 files = apply_mutant(lang, ref, edits)
@@ -1381,12 +1438,17 @@ def cmd_mutants(args) -> int:
                 mods = [m for m in MODULES
                         if not all(ok for _, ok, _ in module_checks(lang, repo, m, e))]
                 whole = all(ok for _, ok, _ in whole_gate(lang, repo, e))
+                native = "-"
+                if lang == "fastc":
+                    ok, rep = native_gate(repo, e, STUB_TAG)
+                    native = "pass" if ok else "reject (" + ",".join(failed_checks(rep)) + ")"
                 exe, _ = build_hidden_binary(lang, repo, e)
                 hid = run_hidden(exe, e, args.fuzz) if exe else {"fail": -1, "tags": {}}
-                rows.append((lang, name, ",".join(mods) or "-", "pass" if whole else "fail", hid["fail"],
-                             ";".join(f"{k}={v}" for k, v in sorted(hid.get("tags", {}).items()))))
+                rows.append((lang, name, ",".join(mods) or "-", "pass" if whole else "fail", native,
+                             hid["fail"], ";".join(f"{k}={v}" for k, v in sorted(hid.get("tags", {}).items()))))
                 print(" | ".join(map(str, rows[-1])), flush=True)
-    print("\n| lang | mutant | module gate fails | whole gate | hidden fails | hidden tags |\n|---|---|---|---|---|---|")
+    print("\n| lang | mutant | module gate fails | whole gate | native merge-gate | hidden fails | hidden tags |\n"
+          "|---|---|---|---|---|---|---|")
     for r in rows:
         print("| " + " | ".join(map(str, r)) + " |")
     return 0
