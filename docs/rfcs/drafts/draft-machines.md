@@ -187,6 +187,25 @@ another control-flow syntax here.
 
 ## Staging and acceptance tests
 
+Run the payload-free reference model from the repository root (Python 3):
+
+```sh
+python scripts/test_machine.py
+python scripts/machine.py scripts/fetch.machine --dot
+python scripts/machine.py scripts/fetch.machine --replay Start Close Timeout
+python scripts/machine.py scripts/fetch.machine --absorbing Closed --steps 4
+```
+
+The last command checks `always(Closed => next(Closed))`. Replace `Closed`
+with `Pending` to get a shortest counterexample (`Start Done`, exit 1).
+Since tags are the complete state, a shortest path to the selected tag
+and one outgoing edge suffice. Rejection preserves the tag. The digest
+covers the name, initial tag and expanded matrix in declaration order.
+This standalone prototype accepts one declaration in the format of
+`scripts/fetch.machine`. It excludes comments, payloads, commands, sessions,
+annotations and general temporal queries. Replay takes event names only.
+It supplies no evidence to the compiler or verifier.
+
 1. Parse and format the example. Delete one reject, overlap one wildcard
    and orphan a state. Check exact diagnostics and golden diagrams.
 2. Compare emitted steps on all three compilers with an interpreter.
