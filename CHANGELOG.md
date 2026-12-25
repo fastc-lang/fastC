@@ -7,7 +7,7 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
-## [1.6] - 2026-12-24
+## [1.6] - 2026-12-25
 
 The language grows the syntax a self-hosted compiler needs, unsigned arithmetic is checked like signed arithmetic, V3 now means no runtime trap is left, and every verdict says what it rests on.
 

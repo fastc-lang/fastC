@@ -12,7 +12,7 @@ and runtime messages shown below are checked against the compiler on
 !!! note "Releases"
     This page describes `main`; the current release is 1.5. A recipe
     or behaviour marked "since 1.x" needs that release, and one marked
-    "since 1.6 (unreleased)" needs a build from `main`.
+    "since 1.6" needs a build from `main`.
     Where 1.0 behaves
     differently, a recipe says "since 1.1" and what 1.0
     did. The short version: 1.0 proved only clauses over a function whose
@@ -201,7 +201,7 @@ itself: review what a contract says, not only whether it is proven.
 **Problem.** `@ensures(result >= x)` on `x + y` looks obviously true.
 
 **Pattern.** It holds on every run that returns, because the sum can't
-silently wrap: since 1.6 (unreleased, [RFC 0033](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0033-checked-unsigned.md))
+silently wrap: since 1.6 ([RFC 0033](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0033-checked-unsigned.md))
 unsigned `+ - *` trap on overflow like signed ones, so `4000000000 +
 500000000` on `u32` aborts instead of giving `205032704`. The overflow
 check is an obligation of its own, so proving the clause is not the end:

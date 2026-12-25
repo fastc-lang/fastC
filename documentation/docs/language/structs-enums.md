@@ -521,7 +521,7 @@ program that defines its own function `is` calls that.)
 
 ### Generic enums
 
-Since 1.6 (unreleased) an enum can take type parameters, like a generic
+Since 1.6 an enum can take type parameters, like a generic
 struct: `enum Maybe[T] { Nothing, Just(T) }`. Each instantiation the
 program uses (`Maybe[i32]`, `Maybe[Str]`) becomes its own tagged union in
 C, named after the enum and its type arguments (`Maybe_i32`, with the
