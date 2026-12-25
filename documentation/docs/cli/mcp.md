@@ -189,7 +189,7 @@ Add the server to `~/.gemini/settings.json` (all projects) or
 Recent versions also have `gemini mcp add fastc fastc mcp`.
 
 **Check it works:** run `/mcp` inside Gemini CLI. It lists `fastc` and
-its fourteen tools.
+its sixteen tools.
 
 **Not re-verified.** Gemini CLI was not installed on the test machine
 on 2026-12-19 or 2026-12-20. The format above follows the Gemini CLI
@@ -245,7 +245,7 @@ projects:
 ```
 
 **Check it works:** open Cursor Settings, then MCP. `fastc` shows a green
-dot and lists fourteen tools.
+dot and lists sixteen tools.
 
 **Not re-verified.** Cursor 3.29.9 is installed on the test machine
 but needs a signed-in GUI session.
@@ -323,7 +323,7 @@ needed.
 |---------------|-------------|
 | `initialize`  | Protocol version, capabilities, `serverInfo` and short `instructions` for the model |
 | `ping`        | Returns `{}` |
-| `tools/list`  | The fourteen tools and their input schemas |
+| `tools/list`  | The sixteen tools and their input schemas |
 | `tools/call`  | Run a tool |
 
 ### `initialize` response
@@ -364,6 +364,8 @@ JSON, which the client parses as a second step.
 | `test`         | `path?`, `filter?`, `exact?`, `list?`, `level?` | Build and run the tests of a file or project, as [`fastc test`](test.md): the JSON report `{status, file, level, summary, obligations, tests: [{name, function, file, line, outcome, duration_ms, exit_code, signal, message, stdout, stderr}]}`, with `isError: true` when a test failed; the `{status: "error", diagnostics}` envelope when the tests do not build. `filter` is an array of substrings. Since 1.5 |
 | `fix_v3`       | `path`, `write?`   | [`fastc fix --v3`](fix.md#-v3-proven-clauses-for-v3-since-16): the clauses Z3 proved unblock V3 (loop `@invariant`s, exact `@ensures`, `@requires` on functions with no contract), added one at a time; dry run unless `write: true`. JSON `{file, written, added, blocking_before, blocking_after, passes, trials}`. Never changes a clause or adds a `@requires` to a function with a contract. Since 1.6 |
 | `spec_check`   | `path?`, `level?`  | Read-only `fastc spec check` for the project containing `path` (default: the server's working directory): every spec implemented, met at its level, and approved in `specs.lock`. JSON `fastc.spec_check.v1` with `passes`. See [spec](spec.md). Since 1.4 |
+| `plan`         | `since?`           | The project's work orders, as [`fastc plan --json`](plan.md) (`fastc.plan.v1`): per approved spec function its approved hash, files, dependencies, static status, gate and (since 2.0) `claim`, the lock resource to claim it with. Read-only. Since 2.0 |
+| `merge_gate`   | `base`, `orders?`  | [`fastc merge-gate --base BASE`](merge-gate.md) on the server's project: the JSON report `fastc.merge_gate.v1` with `passes`, `checks`, `orders` and `remaining`, and `isError: true` when the change must not be merged. Runs project tests. Since 2.0 |
 
 `tools/list` is the source of truth for the input schemas.
 

@@ -11,7 +11,10 @@ trait file with doc contracts, the type system, clippy)?
 
 The pilot results are in [RESULTS-pilot.md](RESULTS-pilot.md). A
 walkthrough of the fastC flow, for a demo or recording, is in
-[DEMO.md](DEMO.md).
+[DEMO.md](DEMO.md). The native workflow fastC ships since 2.0 (unreleased):
+`fastc plan`, grite claims, agentvfs forks and `fastc merge-gate`, run end to
+end with scripted agents, is [native.py](native.py), with results in
+[RESULTS-native.md](RESULTS-native.md).
 
 ## The project
 
@@ -153,13 +156,29 @@ proven once with an empty cache and once with the shared one.
 
 ### Sandboxes
 
-Each task runs in a git worktree. agentvfs (`harness.py --sandbox avfs`)
-is not used: the orchestrator needs branches and merges, and inside an
-agentvfs 0.1.8 mount `git commit` fails (agentvfs#40), so a fork would
-have to hand back a diff that the orchestrator applies to a branch. The
-worktree flow is the one `guides/parallel-agents.md` describes as the
-no-dependency path. Task claims are implicit (one task per worktree); grite
-is not needed for four fixed tasks.
+Each task of a `run` trial runs in a git worktree, and claims are implicit
+(one task per worktree). When the pilot ran, `git commit` failed inside an
+agentvfs mount (agentvfs#40), so a fork could not be a branch. That is fixed
+on agentvfs main, and `native.py` (below) runs the workflow in agentvfs
+forks with grite claims.
+
+## The native workflow (native.py)
+
+`native.py run` builds minikv with four scripted agents (no LLM) through the
+workflow fastC ships: the maintainers mark unfinished functions `@stub`,
+`fastc plan --grite --apply` files one grite issue per work order, each
+agent claims its orders (`grite lock acquire order:<id>`), works in its own
+agentvfs fork or worktree on `agent/<module>`, runs
+`fastc verify --level V3 --only` and `fastc merge-gate`, and hands its branch
+back; a merge queue runs `fastc merge-gate` on each merge. Three agents
+first submit a wrong attempt (a weakened spec re-approved with their own
+key, a lowered `@verify`, the refill-carry defect), which must each be
+rejected by the expected check; then `fastc merge-gate --full --sanitize`,
+the hidden tests and a final `--apply` that closes every issue. It exits 1
+unless all of that happened. Without grite on PATH, `grite_stub.py` (grite
+0.5.4's commands and JSON) stands in; CI runs it that way, in worktrees.
+`pdev.py mutants` also runs `fastc merge-gate` on each planted defect
+(column `native merge-gate`).
 
 ### Agents
 
@@ -203,6 +222,9 @@ python3 -I benchmarks/parallel-dev/pdev.py summarize /tmp/pdev/results.csv
 
 # planted defects through each language's gates and the hidden tests (no agents)
 python3 -I benchmarks/parallel-dev/pdev.py mutants
+
+# the native workflow with scripted agents (agentvfs if usable, else worktrees)
+python3 -I benchmarks/parallel-dev/native.py run --out /tmp/pdev-native
 
 # a starting repository to explore by hand
 python3 -I benchmarks/parallel-dev/pdev.py setup fastc /tmp/minikv

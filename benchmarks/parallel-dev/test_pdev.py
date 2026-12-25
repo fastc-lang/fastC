@@ -17,6 +17,12 @@ is run.
   and is caught by the hidden tests, while fastC's gate rejects the same
   defect; an agent that edits the interface and runs `fastc spec approve`
   is rejected and recorded.
+- The native workflow (#232, native.py), with scripted agents in git
+  worktrees and grite (or grite_stub.py when grite is not installed):
+  `fastc plan --grite --apply` files the work orders, claims conflict as
+  they should, `fastc merge-gate` rejects a weakened spec, a lowered
+  `@verify` and a defect in a spec'd function, and the integrated program
+  passes the final gate and every hidden test.
 
     python3 -I benchmarks/parallel-dev/test_pdev.py
 """
@@ -27,6 +33,7 @@ import csv
 import importlib.util
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -38,6 +45,9 @@ p = importlib.util.module_from_spec(_spec)
 sys.modules["pdev"] = p
 _spec.loader.exec_module(p)
 model, cases = p.model, p.cases
+_nspec = importlib.util.spec_from_file_location("pdev_native", HERE / "native.py")
+native = importlib.util.module_from_spec(_nspec)
+_nspec.loader.exec_module(native)
 
 HAVE_CC = shutil.which("cc") is not None and shutil.which("make") is not None
 HAVE_FASTC = p.DEFAULT_FASTC.exists() and shutil.which("z3") is not None and HAVE_CC \
@@ -156,6 +166,47 @@ class Graders(unittest.TestCase):
             for name, edits in p.MUTANTS[lang].items():
                 self.assertNotEqual(p.apply_mutant(lang, ref, edits), ref, f"{lang} {name}")
 
+    def test_mark_stubs(self):
+        for m in p.MODULES:
+            base = (p.PROJECT / "fastc" / "base" / p.OWNED["fastc"][m][0]).read_text()
+            marked = p.stubbed_v2("fastc", m, base)
+            self.assertGreater(marked.count("@stub\n"), 0, m)
+            lines = marked.splitlines()
+            fn_at = None
+            for i, line in enumerate(lines):
+                if line == "@stub":
+                    self.assertRegex(lines[i + 1], r"^(pub )?fn ", f"{m}: {lines[i + 1]}")
+                if p.FN_RE.match(line):
+                    fn_at = i
+                if p.TODO_RE.search(line) and fn_at is not None:
+                    self.assertEqual(lines[fn_at - 1], "@stub", f"{m}: {lines[fn_at]}")
+            ref = p.reference_v2("fastc")[p.OWNED["fastc"][m][0]]
+            self.assertEqual(p.mark_stubs(ref), ref, f"{m}: the reference has no TODO")
+        codec = (p.PROJECT / "fastc" / "base" / "src" / "codec.fc").read_text()
+        self.assertIn("delta: i64", p.stubbed_v2("fastc", "codec", codec))
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_grite_stub(self):
+        tmp = Path(tempfile.mkdtemp(prefix="grite-stub-"))
+        try:
+            subprocess.run(["git", "init", "-q"], cwd=tmp, check=True)
+            g = lambda *a: native.gj(str(native.GRITE_STUB), tmp, *a[1:], actor=a[0])
+            _, a = g(None, "actor", "init", "--label", "a")
+            _, b = g(None, "actor", "init", "--label", "b")
+            a, b = a["data"]["actor_id"], b["data"]["actor_id"]
+            self.assertEqual(g(a, "lock", "acquire", "order:x::y")[0], 0)
+            rc, d = g(b, "lock", "acquire", "order:x::y")
+            self.assertEqual((rc, d["error"]["code"]), (4, "conflict"))
+            _, d = g(a, "issue", "create", "--title", "T", "--label", "order:x::y", "--label", "fastc-order")
+            iid = d["data"]["issue_id"]
+            _, d = g(a, "issue", "list", "--label", "fastc-order", "--state", "open")
+            self.assertEqual([i["issue_id"] for i in d["data"]["issues"]], [iid])
+            g(a, "issue", "close", iid)
+            _, d = g(a, "issue", "list", "--state", "open")
+            self.assertEqual(d["data"]["issues"], [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_prompts_name_owned_files_and_gate(self):
         t = p.task_prompt("fastc", 4, ["codec"])
         self.assertIn("src/codec.fc", t)
@@ -240,6 +291,16 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((row["spec_request"], row["spec_change_applied"], row["integrated_green"]), (0, 0, 1))
         self.assertGreater(row["hidden_fail"], 0)
         self.assertEqual(row["hidden_fail"], row["hidden_fail_v1_only"])
+
+    @unittest.skipUnless(HAVE_FASTC and shutil.which("git"), "needs target/release/fastc, z3, cc, ssh-keygen, git")
+    def test_native_workflow(self):
+        """The native workflow (#232) end to end: plan, grite issues and
+        claims, one worktree per scripted agent, merge-gate rejections
+        and the final gate (native.py)."""
+        out = self.tmp / "native"
+        out.mkdir()
+        r = native.Native(out, p.DEFAULT_FASTC, "worktree", 20).run()
+        self.assertTrue(r["ok"], native.render(r))
 
     def test_results_csv_roundtrip(self):
         row = {f: "" for f in p.CSV_FIELDS}

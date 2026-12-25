@@ -46,6 +46,7 @@ pub mod guarantees;
 pub mod guide;
 pub mod lexer;
 pub mod lower;
+pub mod merge_gate;
 pub mod module_graph;
 pub mod mono;
 pub mod mutate;
