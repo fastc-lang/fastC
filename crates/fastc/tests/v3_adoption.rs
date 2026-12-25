@@ -90,6 +90,29 @@ fn passes_v3(dir: &Path, file: &str) -> bool {
 }
 
 #[test]
+fn scalar_generic_instances_have_independent_proofs() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../examples/generic_id.fc");
+    write(tmp.path(), "generic.fc", source);
+    assert!(passes_v3(tmp.path(), "generic.fc"));
+
+    // Same two instantiations, but now the caller really can overflow.
+    let overflow = source.replace("id(7)", "id(2147483647)");
+    assert_ne!(source, overflow);
+    write(tmp.path(), "generic.fc", &overflow);
+    assert!(!passes_v3(tmp.path(), "generic.fc"));
+
+    // Reuse the cache and keep the original inputs, but break the contract.
+    let wrong = source.replace("result == x", "result != x");
+    assert_ne!(source, wrong);
+    write(tmp.path(), "generic.fc", &wrong);
+    assert!(!passes_v3(tmp.path(), "generic.fc"));
+}
+
+#[test]
 fn fix_v3_adds_proven_invariants_ensures_and_requires() {
     if !z3_available() {
         eprintln!("skipping: z3 not on PATH");

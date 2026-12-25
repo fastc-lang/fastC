@@ -10,7 +10,7 @@
 // `caps::init()`: this program cannot touch files, the network or other
 // processes, and its `caps.json` says so.
 //
-// Exit status: 0 if a line matched, 1 if none did, 2 on a usage error
+// Exit status: 0 if a line matched, 1 if none did, 2 on a usage or line number error
 // (as grep).
 
 fn print_match(n: i64, line: ref(Str)) -> void {
@@ -30,6 +30,12 @@ fn main() -> i32 {
     let reading: bool = true;
     while (reading) {
         if let line = unwrap_checked(io::read_line()) {
+            if (n == cast(i64, 9223372036854775807)) {
+                str::dispose(addrm(line));
+                str::dispose(addrm(pattern));
+                io::eprintln(cstr("grep_lite: line number exceeds i64"));
+                return 2;
+            }
             n = (n + cast(i64, 1));
             if (str::contains_str(addr(line), addr(pattern))) {
                 print_match(n, addr(line));
