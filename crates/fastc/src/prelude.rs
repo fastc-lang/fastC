@@ -2425,6 +2425,8 @@ mod fs {
     /// Return 1 if `path` exists and is reachable, 0 otherwise.
     /// Requires `CapFsRead`. Doesn't distinguish between "missing"
     /// and "permission denied"; use `stat` and `last_error` for that.
+    // Trusted: `fc_fs_exists` returns `1` or `0` and nothing else.
+    @ensures((result == 0) || (result == 1))
     pub fn exists(_c: ref(CapFsRead), path: raw(u8)) -> i32 {
         unsafe {
             return fc_fs_exists(path);
@@ -2435,6 +2437,9 @@ mod fs {
     /// the path doesn't stat or isn't a regular file (directory,
     /// socket, fifo, etc). Requires `CapFsRead`. Widened to i64
     /// so callers don't have to worry about platform off_t size.
+    // Trusted: `fc_fs_size_bytes` returns -1 or a regular file's
+    // `st_size`, which is never negative.
+    @ensures(result >= -1)
     pub fn size_bytes(_c: ref(CapFsRead), path: raw(u8)) -> i64 {
         unsafe {
             return fc_fs_size_bytes(path);
@@ -5479,6 +5484,9 @@ mod cli {
 
     /// Number of command-line arguments, including argv[0] (the
     /// program path). Always >= 1 for a normal invocation.
+    // Trusted: `argc`, never negative (C11 5.1.2.2.1); 0 before `main`
+    // records it.
+    @ensures(result >= 0)
     pub fn count() -> i32 {
         unsafe {
             return fc_args_count();
@@ -7211,6 +7219,9 @@ mod hashset {
     }
 
     /// Number of values in the set.
+    // Like every length: the set's slots were allocated, and no
+    // allocation is larger than `isize::MAX` bytes.
+    @ensures(result <= ((~cast(usize, 0)) >> cast(usize, 1)))
     pub fn count[T: Hash + Eq](s: ref(HashSet[T])) -> usize {
         return hashmap::count_map(addr((deref(s)).map));
     }
@@ -8928,6 +8939,8 @@ mod str16 {
     }
 
     /// The number of code units.
+    // A `Vec`'s length (see `vec::len`): at most `isize::MAX`.
+    @ensures(result <= ((~cast(usize, 0)) >> cast(usize, 1)))
     pub fn unit_count(s: ref(Str16)) -> usize {
         return (deref(s)).data.len;
     }
@@ -9059,6 +9072,8 @@ mod latin1 {
     }
 
     /// The number of characters (one byte each).
+    // A `Vec`'s length (see `vec::len`): at most `isize::MAX`.
+    @ensures(result <= ((~cast(usize, 0)) >> cast(usize, 1)))
     pub fn len(s: ref(Latin1)) -> usize {
         return (deref(s)).data.len;
     }
@@ -9164,6 +9179,8 @@ mod latin1 {
 mod peer {
     /// The length in bytes of an untrusted string: the size of the
     /// buffer the runtime filled, so it is trusted.
+    // A `Vec`'s length (see `vec::len`): at most `isize::MAX`.
+    @ensures(result <= ((~cast(usize, 0)) >> cast(usize, 1)))
     pub fn str_len(s: untrusted(ref(Str))) -> usize {
         return str::byte_count(s);
     }

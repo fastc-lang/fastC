@@ -643,27 +643,31 @@ fn main() -> i32 {
 ```text
 capped_size requires[0] runtime
 capped_size ensures[0] proven smt
-capped_size ensures[1] runtime
+capped_size ensures[1] proven interval
 main::call0->capped_size call_site[0] proven interval
 ```
 
 **What fastC does.** Since 1.1 the verifier models the
-body, branches and call included, but it assumes nothing about the
-value a call returns: `size_bytes` could return any `i64` as far as it
-knows. `result <= limit` holds on both paths and is proven.
-`result >= -1` is not: Z3 finds a value of `size_bytes(...)` that breaks
-it, a large negative number. That is not necessarily something
-`size_bytes` returns, so it is not a counterexample: the obligation is
-`runtime` (inconclusive), with that reason, and the check stays. (Until
-1.3 it was reported `disproved`, #147.) In 1.0 the body was
-not modelled at all and all three clauses were `runtime`. The call site
-in `main` is proven: `main` takes the address of a capability
-(`addr(caps.fs_read)`), a value the verifier does not model, so its body
-is still modelled (since 1.6; before, any `addr` left the body
-unmodelled and the call site `runtime`).
+body, branches and call included. Of the value a call returns it
+assumes only what the callee's `@ensures` promise: since 2.0,
+`fs::size_bytes` promises `result >= -1` (it returns -1 or a regular
+file's size, never negative; a promise the prelude trusts of the C
+library's `stat`, and checks at its `return`, so the proof lists it as
+an assumption). `result <= limit` holds on both paths and is proven, and
+so is `result >= -1`. In 1.0 the body was not modelled at all and all
+three clauses were `runtime`. The call site in `main` is proven: `main`
+takes the address of a capability (`addr(caps.fs_read)`), a value the
+verifier does not model, so its body is still modelled (since 1.6;
+before, any `addr` left the body unmodelled and the call site
+`runtime`).
 
-To get the proof, make the body establish the range itself instead of
-relying on what the callee happens to return:
+A callee that promises nothing about its result (no `@ensures`, as
+`size_bytes` had none before 2.0) could return any `i64` as far as the
+verifier knows: Z3 then finds a value that breaks `result >= -1`, a
+large negative number, which is not necessarily one the callee returns,
+so the obligation is `runtime` (inconclusive) rather than disproved
+(#147). To get the proof without relying on the callee, make the body
+establish the range itself:
 
 <!-- doc-test: verdicts -->
 ```fastc

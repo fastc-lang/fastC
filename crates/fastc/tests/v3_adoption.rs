@@ -685,3 +685,62 @@ fn local_struct_fields_are_tracked_soundly() {
     let (passes, _) = v3_blocking(&lent);
     assert!(!passes, "fields were kept across an addrm call");
 }
+
+/// #285: the prelude promises the ranges of the values its readers
+/// return (`fs::size_bytes >= -1`, `cli::count() >= 0`, the lengths of
+/// `Str16` / `Latin1` / `HashSet` at most `isize::MAX`), so arithmetic a
+/// caller does within them is proven; a check outside them still fails.
+#[test]
+fn prelude_readers_promise_their_ranges() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let prog = |body: &str| {
+        format!(
+            "use caps::init;\nuse unicode::Str16;\n\n\
+             fn main() -> i32 {{\n\
+             let caps: Caps = init();\n\
+             let n: i64 = fs::size_bytes(addr(caps.fs_read), cstr(\"/etc/hostname\"));\n\
+             let argc: i32 = cli::count();\n\
+             let s: Str16 = str16::make();\n\
+             let units: i64 = cast(i64, str16::unit_count(addr(s)));\n\
+             str16::dispose(addrm(s));\n\
+             {body}\n\
+             }}\n"
+        )
+    };
+    let (passes, blocking) = v3_blocking(&prog(
+        "let a: i64 = n - 9223372036854775807;\n\
+         let b: i32 = argc - 2147483647;\n\
+         let c: i64 = units - 9223372036854775807;\n\
+         if ((a > 0) || (b > 0) || (c > 0)) { return 1; }\n\
+         return 0;",
+    ));
+    assert!(passes, "{blocking:?}");
+    // `size_bytes` may return -1: subtracting MAX - 1 more overflows.
+    let (passes, blocking) = v3_blocking(&prog(
+        "let a: i64 = n - 9223372036854775807;\n\
+         let b: i64 = a - 2;\n\
+         if (b > 0) { return 1; }\n\
+         return 0;",
+    ));
+    assert!(!passes, "an overflow below size_bytes' range passed V3");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("overflow")),
+        "{blocking:?}"
+    );
+    // `argc` may be 0, and any length up to `isize::MAX`: adding one to it
+    // is fine, adding two to the `i64` length may overflow.
+    let (passes, blocking) = v3_blocking(&prog(
+        "let c: i64 = units + 1;\n\
+         let d: i64 = c + 1;\n\
+         if ((d > 0) && (argc < 0)) { return 1; }\n\
+         return 0;",
+    ));
+    assert!(!passes, "an overflow past isize::MAX passed V3");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("overflow")),
+        "{blocking:?}"
+    );
+}
