@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
 def run(cmd, cwd, env):
@@ -144,17 +145,19 @@ def suite(fastc, work, name, steps, daemon=False):
 
     def text_edit(module, old, new):
         def go():
-            path = os.path.join(src, module)
-            text = open(path).read()
+            # Preserve the fixture's exact line endings. A CRLF rewrite
+            # changes every following span and invalidates module records.
+            path = Path(src) / module
+            text = path.read_bytes()
             originals.setdefault(module, text)
-            if old not in text:
+            if old.encode() not in text:
                 sys.exit(f"equiv.py: {module} has no {old!r}")
-            open(path, "w").write(text.replace(old, new, 1))
+            path.write_bytes(text.replace(old.encode(), new.encode(), 1))
         return go
 
     def restore(module):
         def go():
-            open(os.path.join(src, module), "w").write(originals[module])
+            (Path(src) / module).write_bytes(originals[module])
         return go
 
     edits = [
