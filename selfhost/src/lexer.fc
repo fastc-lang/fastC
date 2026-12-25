@@ -79,7 +79,7 @@ pub fn starts_with_at(src: slice(u8), pos: usize, word: slice(u8)) -> bool {
 
 /// Are the bytes `start..end` of `src` exactly `word`?
 pub fn text_is(src: slice(u8), start: usize, end: usize, word: slice(u8)) -> bool {
-    return ((end - start) == word.len) && starts_with_at(src, start, word);
+    return (start <= end) && ((end - start) == word.len) && starts_with_at(src, start, word);
 }
 
 /// The keyword spelled by `src[start..end]`, or `T_IDENT`.
@@ -94,12 +94,16 @@ fn keyword(src: slice(u8), start: usize, end: usize) -> u8 {
 
 /// The longest annotation or punctuation token (kinds `first` to `last`)
 /// at `pos`, or a token of length 0.
+@requires(pos < src.len)
+@requires(last < 255)
 fn longest(src: slice(u8), pos: usize, first: u8, last: u8) -> Token {
     let best = Token { kind: T_EOF, start: pos, end: pos };
+    let width: usize = 0;
     for (let k: u8 = first; k <= last; k += 1) {
         let text = at(TOKEN_TEXT, cast(usize, k));
-        if (text.len > (best.end - pos)) && starts_with_at(src, pos, text) {
+        if (text.len > width) && (text.len <= (src.len - pos)) && starts_with_at(src, pos, text) {
             best = Token { kind: k, start: pos, end: pos + text.len };
+            width = text.len;
         }
     }
     return best;
@@ -129,8 +133,8 @@ fn radix_digit(c: u8, radix: u32) -> bool {
 
 /// A number at `pos` (a digit): the longest of a decimal integer, a
 /// `0x` / `0b` / `0o` integer and a float.
+@requires(pos < src.len)
 fn number(src: slice(u8), pos: usize) -> Token {
-    let int_end = digits(src, pos + 1);
     if byte(src, pos) == '0' {
         let p = byte(src, pos + 1);
         let radix: u32 = 0;
@@ -145,7 +149,7 @@ fn number(src: slice(u8), pos: usize) -> Token {
             radix = 8;
             kind = T_OCT;
         }
-        if (radix != 0) && radix_digit(byte(src, pos + 2), radix) {
+        if (radix != 0) && ((src.len - pos) >= 3) && radix_digit(byte(src, pos + 2), radix) {
             let j = pos + 3;
             while (j < src.len) && (radix_digit(at(src, j), radix) || (at(src, j) == '_')) {
                 j += 1;
@@ -153,22 +157,26 @@ fn number(src: slice(u8), pos: usize) -> Token {
             return Token { kind: kind, start: pos, end: j };
         }
     }
-    // A float: digits "." digits [exponent], or digits exponent.
+    return decimal(src, pos, digits(src, pos + 1));
+}
+
+/// Extend a decimal integer with a fraction or exponent, if present.
+fn decimal(src: slice(u8), pos: usize, int_end: usize) -> Token {
     let j = int_end;
     let is_float = false;
-    if (byte(src, j) == '.') && is_digit(byte(src, j + 1)) {
+    if (j < src.len) && ((src.len - j) >= 2) && (byte(src, j) == '.') && is_digit(byte(src, j + 1)) {
         j = digits(src, j + 2);
         is_float = true;
     }
     let e = byte(src, j);
-    if (e == 'e') || (e == 'E') {
+    if (j < src.len) && ((e == 'e') || (e == 'E')) {
         let k = j + 1;
         let sign = byte(src, k);
-        if (sign == '+') || (sign == '-') {
+        if (k < src.len) && ((sign == '+') || (sign == '-')) {
             k += 1;
         }
         if is_digit(byte(src, k)) {
-            while is_digit(byte(src, k)) {
+            while (k < src.len) && is_digit(byte(src, k)) {
                 k += 1;
             }
             j = k;
@@ -186,9 +194,9 @@ fn number(src: slice(u8), pos: usize) -> Token {
 @requires(pos < src.len)
 fn stray(src: slice(u8), pos: usize) -> Token {
     let n = utf8_len(at(src, pos));
-    let end = pos + n;
-    if end > src.len {
-        end = src.len;
+    let end = src.len;
+    if n <= (src.len - pos) {
+        end = pos + n;
     }
     return Token { kind: T_IDENT, start: pos, end: end };
 }
@@ -198,6 +206,7 @@ fn stray(src: slice(u8), pos: usize) -> Token {
 /// fails (a `\` before a line break or the end, no closing quote) the
 /// Rust lexer makes an identifier of what it matched so far, up to the
 /// `\` or the end of the input, and goes on from there.
+@requires(pos < src.len)
 fn string(src: slice(u8), pos: usize) -> Token {
     let j = pos + 1;
     let valid = true;
@@ -250,13 +259,16 @@ pub fn utf8_value(src: slice(u8), i: usize) -> u32 {
 
 /// The value of the hex digit `c`.
 pub fn hex_value(c: u8) -> u32 {
-    if is_digit(c) {
+    if (c >= '0') && (c <= '9') {
         return cast(u32, c - '0');
     }
     if (c >= 'a') && (c <= 'f') {
         return cast(u32, c - 'a') + 10;
     }
-    return cast(u32, c - 'A') + 10;
+    if (c >= 'A') && (c <= 'F') {
+        return cast(u32, c - 'A') + 10;
+    }
+    return 0;
 }
 
 /// The code point a character literal `src[start..end]` (quotes
@@ -273,7 +285,7 @@ pub fn char_value(src: slice(u8), start: usize, end: usize) -> opt(u32) {
     }
     let c = at(src, lo);
     if c != '\\' {
-        if (lo + utf8_len(c)) != hi {
+        if utf8_len(c) != (hi - lo) {
             return none(u32);
         }
         return some(utf8_value(src, lo));
@@ -281,7 +293,7 @@ pub fn char_value(src: slice(u8), start: usize, end: usize) -> opt(u32) {
     let e = byte(src, lo + 1);
     if e == 'u' {
         // `\u{` hex{1,6} `}`, and nothing after it.
-        if (byte(src, lo + 2) != '{') || (at(src, hi - 1) != '}') {
+        if ((hi - lo) < 5) || (byte(src, lo + 2) != '{') || (at(src, hi - 1) != '}') {
             return none(u32);
         }
         let d0 = lo + 3;
@@ -294,14 +306,14 @@ pub fn char_value(src: slice(u8), start: usize, end: usize) -> opt(u32) {
             if !is_hex(at(src, k)) {
                 return none(u32);
             }
-            v = (v * 16) + hex_value(at(src, k));
+            v = (v << 4) | hex_value(at(src, k));
         }
         if ((v >= 0xD800) && (v <= 0xDFFF)) || (v > 0x10FFFF) {
             return none(u32);
         }
         return some(v);
     }
-    if (lo + 2) != hi {
+    if (hi - lo) != 2 {
         return none(u32);
     }
     if e == 'n' {
@@ -330,12 +342,12 @@ pub fn char_value(src: slice(u8), start: usize, end: usize) -> opt(u32) {
 @requires(pos < src.len)
 fn char_lit(src: slice(u8), pos: usize) -> Token {
     let j = pos + 1;
-    let units: usize = 0;
+    let empty = true;
     @invariant(j > pos)
     while j < src.len {
         let c = at(src, j);
         if c == '\'' {
-            if units == 0 {
+            if empty {
                 // `''`: the Rust lexer reports it over both quotes.
                 return Token { kind: T_INVALID_CHAR, start: pos, end: j + 1 };
             }
@@ -355,7 +367,7 @@ fn char_lit(src: slice(u8), pos: usize) -> Token {
             j += 1;
         }
         j += 1;
-        units += 1;
+        empty = false;
     }
     return Token { kind: T_INVALID_CHAR, start: pos, end: src.len };
 }
@@ -376,7 +388,7 @@ fn comment(src: slice(u8), pos: usize) -> Token {
         }
         return Token { kind: T_LINE_COMMENT, start: pos, end: j };
     }
-    if next == '*' {
+    if (next == '*') && ((pos + 1) < src.len) {
         let j = pos + 2;
         while j < src.len {
             if (at(src, j) == '*') && ((j + 1) < src.len) && (at(src, j + 1) == '/') {

@@ -2165,6 +2165,7 @@ fn merge_dedup(p: mref(Parser), a: List, b: List) -> List {
 /// The flag annotations here (`@noalloc`, `@pure`, `@alloc(none)`, ...).
 fn parse_flags(p: mref(Parser)) -> bool {
     let any = false;
+    let wraps = false;
     while !at_end(p) {
         let k = cur(p);
         let code: usize = 0;
@@ -2182,8 +2183,15 @@ fn parse_flags(p: mref(Parser)) -> bool {
             code = ANN_VALIDATOR;
         } else if k == T_AT_EXPORT_CHECKED {
             code = ANN_EXPORT_CHECKED;
-        } else if (k == T_AT_ALLOC) && (peek(p, 1) == T_LPAREN) && (peek(p, 3) == T_RPAREN) {
-            if peek(p, 2) == T_NONE {
+        } else if (k == T_AT_ALLOC) || (k == T_AT_OVERFLOW) {
+            if (peek(p, 1) != T_LPAREN) || (peek(p, 3) != T_RPAREN) {
+                break;
+            }
+            if k == T_AT_OVERFLOW {
+                if peek_is(p, 2, bytes("wrap")) {
+                    code = ANN_OVERFLOW_WRAP;
+                }
+            } else if peek(p, 2) == T_NONE {
                 code = ANN_ALLOC_NONE;
             } else if peek_is(p, 2, bytes("bounded")) {
                 code = ANN_ALLOC_BOUNDED;
@@ -2198,6 +2206,12 @@ fn parse_flags(p: mref(Parser)) -> bool {
             break;
         }
         advance(p);
+        if code == ANN_OVERFLOW_WRAP {
+            if wraps {
+                continue;
+            }
+            wraps = true;
+        }
         push_pair(p, TAG_ANN, code);
         any = true;
     }
@@ -2434,8 +2448,8 @@ fn parse_attrs(p: mref(Parser)) -> Attrs {
             a.decreases = some(parse_decreases(p));
         }
         if p.pos == before {
-            // `@alloc` with anything but `none` / `bounded`.
-            if check(p, T_AT_ALLOC) {
+            // An unrecognized mode for `@alloc` or `@overflow`.
+            if check(p, T_AT_ALLOC) || check(p, T_AT_OVERFLOW) {
                 fail(p);
             }
             break;

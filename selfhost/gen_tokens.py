@@ -26,7 +26,7 @@ KEYWORDS = (
 ANNOTATIONS = (
     "@repr @stack @noalloc @nodiverg @validator @pure @stub @requires @ensures @mem @panics "
     "@purity @complexity @test @verify @implements @example @export_checked @assert @invariant "
-    "@alloc @decreases @terminates"
+    "@alloc @decreases @terminates @overflow"
 ).split()
 PUNCT = [
     ("PLUS", "+"), ("MINUS", "-"), ("STAR", "*"), ("SLASH", "/"), ("PERCENT", "%"),

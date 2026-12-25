@@ -1243,6 +1243,8 @@ fn annotation(p: ref(Parser), out: mref(Str), code: usize) {
         push(out, bytes("alloc(bounded)"));
     } else if code == ANN_VALIDATOR {
         push(out, bytes("validator"));
+    } else if code == ANN_OVERFLOW_WRAP {
+        push(out, bytes("overflow(wrap)"));
     } else if code == ANN_EXPORT_CHECKED {
         push(out, bytes("export_checked"));
     } else {

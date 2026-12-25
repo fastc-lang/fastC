@@ -340,6 +340,7 @@ pub const ANN_ALLOC_BOUNDED: usize = 7;
 pub const ANN_VALIDATOR: usize = 8;
 pub const ANN_EXPORT_CHECKED: usize = 9;
 pub const ANN_PRED: usize = 10;
+pub const ANN_OVERFLOW_WRAP: usize = 11;
 pub const ANN_STACK: usize = 16;
 
 /// `@purity(...)` levels (`FnDecl.purity`).
