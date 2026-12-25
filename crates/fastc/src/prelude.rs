@@ -5823,7 +5823,7 @@ mod cli {
         let i: i32 = 1;
         while (i < n) {
             let arg: raw(u8) = arg_at(i);
-            if (arg_matches(arg, name)) {
+            if (arg_matches(arg, name) || (find_eq_after_match(arg, name) >= 0)) {
                 return true;
             }
             i = (i + 1);
