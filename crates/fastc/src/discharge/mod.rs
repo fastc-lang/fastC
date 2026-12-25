@@ -86,6 +86,7 @@ pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 mod tests;
 
 pub use entry::plan_entry_checks;
+pub(crate) use entry::{direct_callees, review_callers_proven};
 pub use implication::{Implication, check_implication, run_implication};
 pub use lint::{LINTS, Lint};
 

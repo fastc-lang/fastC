@@ -261,6 +261,72 @@ fn main() -> i32 {
 "#;
 
 #[test]
+fn review_distinguishes_entry_checks_and_init_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+@requires(x >= 0)
+@requires(x <= 9)
+fn digit_value(x: i32) -> i32 { return x; }
+fn main() -> i32 {
+    let bundle: Caps = caps::init();
+    return digit_value(5);
+}
+"#;
+    let args = ["review", "r.fc", "--level", "V1", "--no-smt"];
+    write(dir.path(), "r.fc", src);
+    let (code, md, err) = fastc_in(dir.path(), &args);
+    assert_eq!(code, 0, "{err}");
+    assert!(md.contains("- Capabilities: `caps::init`"), "{md}");
+    assert!(md.contains("2 entry checks (callers proven)"), "{md}");
+    assert!(!md.contains("Spec strength: 0 proven, 2 runtime"), "{md}");
+
+    let (code, json, err) = fastc_in(dir.path(), &["review", "r.fc", "--level", "V2", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let strength = &v["functions"][0]["strength"];
+    assert_eq!(strength["runtime"], 2);
+    assert_eq!(strength["entry_checks_removed"], 2);
+    assert_eq!(strength["entry_checks_proven"], 0);
+    assert_eq!(
+        v["functions"][1]["capabilities"],
+        serde_json::json!(["caps::init"])
+    );
+
+    let mixed = src.replace(
+        "return digit_value(5);",
+        "return digit_value(5) + digit_value(10);",
+    );
+    let mixed = format!(
+        "use caps::init;\n{}",
+        mixed.replace("caps::init()", "init()")
+    );
+    write(dir.path(), "r.fc", &mixed);
+    let (_, md, _) = fastc_in(dir.path(), &args);
+    assert!(
+        md.contains("1 entry check (callers proven), 1 runtime"),
+        "{md}"
+    );
+    assert!(md.contains("- Capabilities: `caps::init`"), "{md}");
+
+    let indirect = format!("{src}\nfn ptr() -> fn(i32) -> i32 {{ return digit_value; }}\n");
+    write(dir.path(), "r.fc", &indirect);
+    let (code, md, err) = fastc_in(dir.path(), &args);
+    assert_eq!(code, 0, "{err}");
+    assert!(!md.contains("callers proven"), "{md}");
+
+    let unused = src
+        .replace("return digit_value(5);", "return 0;")
+        .replace("let bundle: Caps = caps::init();", "// caps::init()");
+    write(dir.path(), "r.fc", &unused);
+    let (_, md, _) = fastc_in(dir.path(), &args);
+    assert!(md.contains("Spec strength: 0 proven, 2 runtime"), "{md}");
+    assert!(
+        !md.contains("callers proven") && !md.contains("caps::init"),
+        "{md}"
+    );
+}
+
+#[test]
 fn review_lists_every_function_deterministically() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "r.fc", REVIEWED);

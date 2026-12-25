@@ -1248,6 +1248,27 @@ fn diff_compares_spec_files() {
 // ---- reporting --------------------------------------------------------------
 
 #[test]
+fn review_predicates_have_no_implementation_requirement() {
+    let p = project(&[
+        (
+            "specs/math.fcs",
+            "pred digit(x: i32) = (x >= 0) && (x <= 9);\n",
+        ),
+        ("src/main.fc", "fn main() -> i32 { return 0; }\n"),
+    ]);
+    let o = fastc(p.path(), &["review", "--no-smt"]);
+    let md = text(&o);
+    assert!(
+        md.contains("### `math::digit` (pred, specs/math.fcs)"),
+        "{md}"
+    );
+    assert!(!md.contains("Implemented by:"), "{md}");
+    let o = fastc(p.path(), &["review", "--json", "--no-smt"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["specs"][0]["kind"], "pred");
+}
+
+#[test]
 fn review_explain_and_list_report_bindings() {
     let p = approved_project();
     let o = fastc(p.path(), &["review", "--json", "--no-smt"]);
