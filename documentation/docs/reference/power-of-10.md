@@ -72,18 +72,30 @@ reported as `Power of 10 violation [P10-00N]`.
 - At the `critical` level, a call-graph pass rejects every function on a
   direct or indirect recursive cycle. The standard level allows recursion.
 
-This recursive factorial compiles at the standard level:
+This recursive factorial compiles at the standard level. Both versions
+return `0` outside `0..=12`: `13!` exceeds the range of `i32`. Before
+multiplying, check the partial result against `11!` (39916800).
 
 ```fastc
 fn factorial(n: i32) -> i32 {
+    if ((n < 0) || (n > 12)) {
+        return 0;
+    }
     if (n <= 1) {
         return 1;
     }
-    return (n * factorial((n - 1)));
+    let partial: i32 = factorial(n - 1);
+    if ((partial < 1) || (partial > 39916800)) {
+        return 0;
+    }
+    return (n * partial);
 }
 
 fn main() -> i32 {
-    return (factorial(3) - 6);
+    if ((factorial(3) == 6) && (factorial(12) == 479001600) && (factorial(13) == 0)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -99,15 +111,24 @@ The iterative version passes at every level:
 
 ```fastc
 fn factorial(n: i32) -> i32 {
+    if ((n < 0) || (n > 12)) {
+        return 0;
+    }
     let result: i32 = 1;
     for (let i: i32 = 2; (i <= n); i = (i + 1)) {
+        if ((i < 2) || (result < 1) || (result > 39916800)) {
+            return 0;
+        }
         result = (result * i);
     }
     return result;
 }
 
 fn main() -> i32 {
-    return (factorial(3) - 6);
+    if ((factorial(3) == 6) && (factorial(12) == 479001600) && (factorial(13) == 0)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
