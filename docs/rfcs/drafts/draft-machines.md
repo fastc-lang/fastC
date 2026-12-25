@@ -206,6 +206,14 @@ This standalone prototype accepts one declaration in the format of
 annotations and general temporal queries. Replay takes event names only.
 It supplies no evidence to the compiler or verifier.
 
+`python scripts/machine.py scripts/fetch.machine --response Pending Idle Closed --steps 2`
+checks `always(Pending => eventually(Idle || Closed))` without fairness.
+The first `Start` enters `Pending`; another `Start` is rejected, so repeating
+it can keep the machine pending forever. `loop` is the zero-based index of
+the first event to repeat. A bound of one only reaches the pending state
+and returns `no_witness_within_bound`. The search considers paths and
+cycles through tags outside the goal set after reaching the trigger.
+
 1. Parse and format the example. Delete one reject, overlap one wildcard
    and orphan a state. Check exact diagnostics and golden diagrams.
 2. Compare emitted steps on all three compilers with an interpreter.

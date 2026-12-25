@@ -50,6 +50,36 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(graph.count(" -> "), 13)
         self.assertIn('"Closed" -> "Closed" [label="Timeout (reject)"]', graph)
 
+    def test_pending_prefix_and_stuttering_cycle(self):
+        m = Machine(SOURCE)
+        goals = ["Idle", "Closed"]
+        self.assertEqual(m.check_response("Pending", goals, 1)["status"], "no_witness_within_bound")
+        witness = m.check_response("Pending", goals, 2)
+        self.assertEqual(witness["events"], ["Start", "Start"])
+        self.assertEqual(witness["loop"], 1)
+        self.assertFalse(witness["trace"][-1]["accepted"])
+        self.assertEqual(m.check_response("Idle", goals, 10)["status"], "no_witness_within_bound")
+
+    def test_cycle_beyond_trigger(self):
+        source = """machine Work {
+            states { A, B, C, Done } events { Tick, Stop } initial A;
+            on A + Tick => B; on B + Tick => C; on C + Tick => B;
+            on _ + Stop => Done; reject Done + Tick;
+        }"""
+        m = Machine(source)
+        result = m.check_response("A", ["Done"], 3)
+        self.assertEqual(result["events"], ["Tick"] * 3)
+        self.assertEqual(result["loop"], 1)
+        finished = Machine(source.replace("C + Tick => B", "C + Tick => Done"))
+        self.assertEqual(finished.check_response("A", ["Done"], 10)["status"],
+                         "no_witness_within_bound")
+        with self.assertRaises(ValueError):
+            m.check_response("A", ["Missing"], 3)
+
+    def test_closed_reopens(self):
+        broken = Machine(SOURCE.replace("reject Closed + _;", "on Closed + _ => Idle;"))
+        self.assertEqual(broken.check_absorbing("Closed", 2)["events"], ["Close", "Start"])
+
 
 if __name__ == "__main__":
     unittest.main()

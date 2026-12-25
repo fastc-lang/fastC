@@ -94,18 +94,27 @@ class Machine:
         canonical = json.dumps([self.name, self.initial, cells], separators=(",", ":"))
         self.digest = hashlib.sha256(canonical.encode()).hexdigest()
 
-    def paths(self):
+    def paths(self, start=None, forbidden=()):
         """Shortest predecessor tree, ties broken by event declaration order."""
-        queue = deque([self.initial])
-        parents = {self.initial: None}
+        start = start or self.initial
+        queue = deque([start])
+        parents = {start: None}
         while queue:
             state = queue.popleft()
             for event in self.events:
-                target = self.table[state, event]
-                if target is not None and target not in parents:
+                target = self.table[state, event] or state
+                if target not in forbidden and target not in parents:
                     parents[target] = state, event
                     queue.append(target)
         return parents
+
+    @staticmethod
+    def path(parents, cursor):
+        events = []
+        while parents[cursor] is not None:
+            cursor, event = parents[cursor]
+            events.append(event)
+        return events[::-1]
 
     def replay(self, events):
         state = self.initial
@@ -123,19 +132,43 @@ class Machine:
         """Check always(state => next(state)) for all deliveries within steps."""
         if state not in self.states or steps < 0:
             raise ValueError("expected a declared state and nonnegative bound")
-        parents = self.paths()
-        path = []
-        cursor = state
-        while cursor != self.initial:
-            cursor, event = parents[cursor]
-            path.append(event)
+        path = self.path(self.paths(), state)
         if len(path) < steps:
             for event in self.events:
                 if self.table[state, event] not in (None, state):
-                    events = path[::-1] + [event]
+                    events = path + [event]
                     return dict(status="counterexample", steps=steps, events=events,
                                 trace=self.replay(events))
         return dict(status="no_witness_within_bound", steps=steps)
+
+    def check_response(self, trigger, goals, steps):
+        """Find a reachable trigger followed by a goal-free prefix and cycle."""
+        if steps < 0 or not goals or not {trigger, *goals} <= set(self.states):
+            raise ValueError("expected declared trigger and goals and a nonnegative bound")
+        goals = set(goals)
+        best = None
+        if trigger not in goals:
+            prefix = self.path(self.paths(), trigger)
+            # After the trigger, every tag on the way to and around the
+            # loop must avoid the goals. A finite path alone proves nothing.
+            tails = self.paths(trigger, goals)
+            for entry in tails:
+                stem = prefix + self.path(tails, entry)
+                if len(stem) >= steps:
+                    continue
+                cycle = self.paths(entry, goals)
+                for state in cycle:
+                    for event in self.events:
+                        if (self.table[state, event] or state) != entry:
+                            continue
+                        events = stem + self.path(cycle, state) + [event]
+                        if len(events) <= steps and (best is None or len(events) < len(best[0])):
+                            best = events, len(stem)
+        if best is None:
+            return dict(status="no_witness_within_bound", steps=steps)
+        events, loop = best
+        return dict(status="counterexample", steps=steps, events=events,
+                    loop=loop, trace=self.replay(events))
 
     def dot(self):
         yield f"// {self.digest}"
@@ -157,10 +190,12 @@ def main():
     action.add_argument("--dot", action="store_true")
     action.add_argument("--replay", nargs="*")
     action.add_argument("--absorbing")
+    action.add_argument("--response", nargs="+", metavar="STATE",
+                        help="trigger followed by one or more alternative goal states")
     parser.add_argument("--steps", type=int)
     args = parser.parse_args()
-    if (args.steps is None) != (args.absorbing is None):
-        parser.error("--steps and --absorbing must be used together")
+    if (args.steps is None) != (args.absorbing is None and args.response is None):
+        parser.error("--steps requires --absorbing or --response and vice versa")
     try:
         machine = Machine(args.file.read_text(encoding="utf-8"))
         if args.dot:
@@ -171,6 +206,8 @@ def main():
             result["trace"] = machine.replay(args.replay)
         elif args.absorbing is not None:
             result.update(machine.check_absorbing(args.absorbing, args.steps))
+        elif args.response is not None:
+            result.update(machine.check_response(args.response[0], args.response[1:], args.steps))
         print(json.dumps(result))
         if result.get("status") == "counterexample":
             raise SystemExit(1)
