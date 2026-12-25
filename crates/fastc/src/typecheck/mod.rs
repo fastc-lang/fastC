@@ -447,6 +447,12 @@ impl<'a> TypeChecker<'a> {
                     self.reject_void_value(&field.ty, "struct field", &field.span);
                     self.reject_array_types(&field.ty, &field.span);
                 }
+                let name = if self.module_path.is_empty() {
+                    struct_decl.name.clone()
+                } else {
+                    format!("{}::{}", self.module_path.join("::"), struct_decl.name)
+                };
+                self.check_struct_cycle(struct_decl, &name);
                 self.current_generics = prev;
             }
             Item::Enum(enum_decl) => {

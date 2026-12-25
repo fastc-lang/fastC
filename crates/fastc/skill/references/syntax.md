@@ -297,7 +297,9 @@ fn main() -> i32 {
 - `is(e, Tok_Num)` is a `bool`, also in `@requires` / `@ensures`. Enums
   with data have no `==` and no `switch`.
 - Recursive data (trees, ASTs): keep nodes in a `Vec[Node]` and use `usize`
-  indices for children; `Add(Expr, Expr)` is rejected (no finite size).
+  indices for children; `Add(Expr, Expr)` is rejected (no finite size),
+  and so is a struct holding itself by value (`next: opt(List)`): link
+  by `usize` / `opt(usize)` index, or hold a `Vec[List]` / `ref(List)`.
 - Generic enums: `enum Maybe[T] { Nothing, Just(T), }`, used as `Maybe[i32]`.
   `Maybe_Just(5)` takes `T` from the expected type or from its value;
   `Maybe_Nothing` needs a typed context (`let m: Maybe[i32] = Maybe_Nothing;`).

@@ -206,6 +206,10 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture (RFC 0011)",
     ),
     (
+        "crates/fastc/tests/errors/struct_recursive_by_value.fc",
+        "error-golden fixture (#425)",
+    ),
+    (
         "crates/fastc/tests/errors/variant_payload_as_value.fc",
         "error-golden fixture (RFC 0011)",
     ),
@@ -1573,6 +1577,45 @@ fn idx(ends: slice(i32)) -> usize {
 }
 fn main() -> i32 {
     return 0;
+}
+"#,
+    ),
+    (
+        // Issue #425: a struct that refers to itself through an
+        // indirection has a finite size and is accepted: an arena index
+        // (`opt(usize)`), a `Vec`, a raw pointer, a reference, a slice, a
+        // generic instance holding a `Vec` of itself, and a struct holding
+        // a generic instance at another type. (By value it is an error.)
+        "recursive_structs.fc",
+        r#"
+struct Node { v: i32, next: opt(usize), }
+struct Tree { v: i32, kids: Vec[Tree], }
+struct Link { v: i32, next: raw(Link), up: opt(ref(Link)), }
+struct View { v: i32, rest: slice(View), }
+struct Gen[T] { v: T, kids: Vec[Gen[T]], }
+struct Wrap[T] { x: T, }
+struct Holder { w: Wrap[i32], more: Vec[Holder], }
+fn total(t: ref(Tree)) -> i32 {
+    return (deref(t).v + cast(i32, vec::len(addr(deref(t).kids))));
+}
+fn first(g: ref(Gen[i32])) -> i32 {
+    return deref(g).v;
+}
+fn inner(h: ref(Holder)) -> i32 {
+    return deref(h).w.x;
+}
+fn up(l: ref(Link)) -> i32 {
+    return deref(l).v;
+}
+fn rest(w: ref(View)) -> usize {
+    return deref(w).rest.len;
+}
+fn main() -> i32 {
+    let arena: Vec[Node] = vec::new(Node { v: 3, next: none(usize) });
+    vec::push(addrm(arena), Node { v: 4, next: some(cast(usize, 0)) });
+    let n: Node = vec::get(addr(arena), cast(usize, 1));
+    vec::release(addrm(arena));
+    return (n.v - 4);
 }
 "#,
     ),
