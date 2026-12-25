@@ -16,13 +16,19 @@ fastc bench [OPTIONS]
 | Option | Description |
 |--------|-------------|
 | `--budget <PATH>` | Path to the budget TOML (default: auto-discovered by walking up from the current directory) |
-| `--fail-on-regression` | Exit 1 if any budget is over its target. CI-friendly. |
+| `--fail-on-regression` | Exit 1 if an enforced budget exceeds its regression threshold or its measurement fails. |
 | `--only <NAME>` | Only run the named benchmark (matches a key under `[budgets.*]`) |
 | `-h, --help` | Print help |
 
 The JSON report path and markdown report path are not flags — they are
 declared inside `compile-time-budget.toml` under `[reporting]`. The
 human-readable markdown table always streams to stderr.
+
+If setup, a warmup or a measured run fails, `bench` discards partial
+samples and reports the error in `note`. The JSON row has empty `all_runs`
+and status `fail` (`warn` for `enforce = false`). Ignore `measured` when
+`all_runs` is empty. The PR comment shows the error and leaves the timing
+and delta blank. Peak RSS is skipped on non-Unix hosts.
 
 ## The Budget File
 
@@ -103,7 +109,7 @@ compiles and has nothing disproved. The generator is deterministic.
 | Budget | Mode | Target | What it measures |
 |--------|------|-------:|------------------|
 | `incremental_check_10k` | `check_incremental` | 50 ms | Edit one contract, then `fastc check` the whole fixture in a warm process |
-| `incremental_prove_10k` | `prove_incremental` | 100 ms (warn-only) | Edit one contract, then `fastc prove` the fixture with a warm SMT cache; skipped without `z3` |
+| `incremental_prove_10k` | `prove_incremental` | 100 ms (warn-only) | Edit one contract, then `fastc prove` the fixture with a warm SMT cache; warns without `z3` |
 | `peak_rss_10k` | `peak_rss` | 128 MB | Peak RSS of `fastc obligations --no-smt` on the fixture, read with `wait4`; Z3 never runs, so it is excluded |
 
 `incremental_prove_10k` is warn-only because it misses its target today
@@ -114,7 +120,7 @@ the edited ones reach Z3.
 | Budget | Mode | Target | What it measures |
 |--------|------|-------:|------------------|
 | `incremental_check_100k` | `check_incremental` | 100 ms (warn-only) | Edit one contract in `scale_100k`, then `fastc check` the whole project in a warm process |
-| `incremental_prove_100k` | `prove_incremental` | 3000 ms (warn-only) | Edit one contract in `scale_100k`, then `fastc prove` it with warm caches; skipped without `z3` |
+| `incremental_prove_100k` | `prove_incremental` | 3000 ms (warn-only) | Edit one contract in `scale_100k`, then `fastc prove` it with warm caches; warns without `z3` |
 | `peak_rss_100k` | `peak_rss` | 512 MB (warn-only) | Peak RSS of `fastc obligations --no-smt` on `scale_100k` |
 
 The 100K targets are 2.0's (#231, RFC 0015); `fastc check` at 100K needs

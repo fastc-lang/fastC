@@ -235,6 +235,18 @@ impl BenchReport {
         out.push_str("| Benchmark | Target | Measured | Δ | Status |\n");
         out.push_str("|-----------|-------:|---------:|--:|:------:|\n");
         for r in &self.results {
+            if r.all_runs.is_empty() {
+                let label = match r.status {
+                    BudgetStatus::Skip => "Skipped",
+                    BudgetStatus::Warn => "Error (warn-only)",
+                    _ => "Error",
+                };
+                out.push_str(&format!(
+                    "| {} | {}{} | — | — | {} |\n",
+                    r.name, r.target, r.unit, label
+                ));
+                continue;
+            }
             let delta_pct = if r.target == 0 {
                 0.0
             } else {
@@ -381,40 +393,52 @@ fn run_one(
         status: BudgetStatus::Skip,
         all_runs: vec![],
     };
-    let skip = |result: BenchResult, why: String| {
-        eprintln!("  {}: skipped ({})", name, why);
+    let error = |mut result: BenchResult, why: String| {
+        result.status = if entry.enforce {
+            BudgetStatus::Fail
+        } else {
+            BudgetStatus::Warn
+        };
+        eprintln!("  {}: measurement error ({})", name, why);
+        let mut note = format!("Measurement error: {why}");
+        if let Some(original) = result.note {
+            note.push_str(&format!("; {original}"));
+        }
+        result.note = Some(note);
         result
     };
     let (target, unit) = match entry.target() {
         Ok(t) => t,
-        Err(e) => return skip(result, e),
+        Err(e) => return error(result, e),
     };
     result.target = target;
     let inputs = match inputs {
         Ok(i) => i,
-        Err(e) => return skip(result, e),
+        Err(e) => return error(result, e),
     };
+    if cfg!(not(unix)) && entry.mode == BudgetMode::PeakRss {
+        result.note = Some("Skipped: peak_rss is only measured on Unix".into());
+        return result;
+    }
 
     // Warmup: ignore the measurement, just trigger any first-time costs
     // (and, for `prove_incremental`, fill the SMT cache).
     for _ in 0..measurement.warmup_runs {
-        let _ = run_one_mode(entry.mode, &inputs, entry.fixture.as_deref(), project_root);
+        if let Err(e) = run_one_mode(entry.mode, &inputs, entry.fixture.as_deref(), project_root) {
+            return error(result, format!("warmup: {e}"));
+        }
     }
 
     let mut runs: Vec<u64> = Vec::with_capacity(measurement.runs_per_benchmark as usize);
-    let mut last_err: Option<String> = None;
     for _ in 0..measurement.runs_per_benchmark {
         match run_one_mode(entry.mode, &inputs, entry.fixture.as_deref(), project_root) {
             Ok(v) => runs.push(v),
-            Err(e) => last_err = Some(e),
+            Err(e) => return error(result, e),
         }
     }
 
     if runs.is_empty() {
-        return skip(
-            result,
-            last_err.unwrap_or_else(|| "no runs completed".into()),
-        );
+        return error(result, "no runs completed".into());
     }
 
     let measured = aggregate(&runs, &measurement.report_metric);
