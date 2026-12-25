@@ -4,13 +4,51 @@ Since 2.0 (#50) V3 is the default level of `fastc build --release`, so
 these numbers are the share of the repository's programs whose release
 build passes as written (before) or after `fastc fix --v3` (after).
 
-`run.py` proves every program of `examples/` (128 programs; module files of
+`run.py` proves every program of `examples/` (module files of
 project examples are proven through their `main.fc`) and every
-documentation block with a `main` that is meant to compile (202 blocks
+documentation block with a `main` that is meant to compile (blocks
 under `documentation/docs/` and `docs/`) with `fastc prove --level V3`,
 then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
+
+## 2026-12-25, merged #439 (`54ee8333`, Windows x64, Z3 4.13.3)
+
+All 332 programs ran. Including the 22 intentional traps, **169/332**
+passed before and **200/332 (60.2%)** after. All 22 failed V3 as expected.
+The runner's adoption metric tracks them separately:
+
+| corpus | programs | before | after `fix --v3` | changed | clauses added | intentional traps |
+|---|---:|---:|---:|---:|---:|---:|
+| examples | 123 | 62 | 71 | 17 | 28 | 5 |
+| documentation | 187 | 107 | 129 | 25 | 32 | 17 |
+| total | 310 | 169 | 200 (64.5%) | 42 | 60 | 22 |
+
+The baseline check passed. The #285 target of 90% requires 279/310,
+another 79 passes. Of the 110 failures, 108 had proof blockers and two
+were compile errors: `documentation/docs/cli/stack.md:7` and
+`docs/rfcs/0029-stack.md:12` require Linux x86-64 `cc` for `@stack`.
+Both count as failures here.
+
+Prioritize overflow (82 programs): track generic helper results
+(`generic_id.fc`) and bound loop accumulators (`grep_lite.fc`). Also
+track vector lengths through calls (`closure_demo.fc`) and check
+return coverage (`advanced/state_machine.fc`): `call_site` and
+`residual_trap` each affect 26 programs. Categories overlap.
+
+Reproduce from the repository root in PowerShell with Z3 on `PATH`
+(Python 3.11.8, Rust 1.101.0):
+
+```powershell
+$env:CARGO_TARGET_DIR = "$env:TEMP\opencode\fc-adopt-target"
+$env:CARGO_BUILD_JOBS = "2"
+$env:CARGO_INCREMENTAL = "0"
+$env:CARGO_PROFILE_DEV_DEBUG = "0"
+$env:FASTC_Z3 = (Get-Command z3.exe).Source
+cargo build --locked --bin fastc
+python -I -X utf8 benchmarks/v3-adoption/run.py --fastc "$env:CARGO_TARGET_DIR\debug\fastc.exe" `
+  --jobs 4 --trials 64 --check benchmarks/v3-adoption/baseline.json --out adoption-local.json
+```
 
 ## 2026-12-25, continued (Z3 5.5.0, 2.0 branch: #285 payloads, procedures, corpus)
 
