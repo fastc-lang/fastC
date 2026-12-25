@@ -282,7 +282,7 @@ pub enum CStmt {
 pub struct Verbatim {
     /// The statements as the emitter writes them, one level indented.
     pub text: String,
-    /// The names prelude pruning follows ([`super::prune`]).
+    /// The names prelude pruning follows (`super::prune`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refs: Vec<String>,
     /// The identifiers the emitter keeps constants and buffers for.

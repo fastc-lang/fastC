@@ -18,7 +18,7 @@
 //!   program's files (each file's path and base offset), which is all the
 //!   decoding reads besides the record.
 //!
-//! The table is cleared whole when it holds more than [`LIMIT`] entries,
+//! The table is cleared whole when it holds more than `LIMIT` entries,
 //! which bounds memory after many edits.
 
 use std::any::Any;
