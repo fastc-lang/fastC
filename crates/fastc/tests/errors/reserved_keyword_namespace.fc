@@ -1,0 +1,5 @@
+// `frozen::` is reserved for 2.1 (RFC 0031), with the keyword.
+fn main() -> i32 {
+    let x: i32 = frozen::share(1);
+    return x;
+}

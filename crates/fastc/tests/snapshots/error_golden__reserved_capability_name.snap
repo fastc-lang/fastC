@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`CapThread` is reserved for a later release (threads): a program can't define a type with this name", span: 81..90, src: "// `CapThread` is reserved for the prelude of a later release (RFC 0031).\nstruct CapThread {\n    id: i32,\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("rename it, for example to `CapThread_2`, and its uses with it"), file: None }

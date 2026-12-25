@@ -694,7 +694,7 @@ fn doc_comments_on_fields_variants_methods_and_externs_are_kept() {
                enum Kind {\n    /// A word.\n    Word,\n    /// A number.\n    Number,\n}\n\n\
                trait Named {\n    /// The name.\n    fn name(self: ref(Self)) -> i32;\n}\n\n\
                impl Named for Token {\n    /// The kind is the name.\n    fn name(self: ref(Self)) -> i32 {\n        return cast(i32, deref(self).kind);\n    }\n}\n\n\
-               extern \"C\" {\n    /// The C library's `abs`.\n    fn abs(x: i32) -> i32;\n    /// A handle.\n    opaque Handle;\n}\n\n\
+               extern \"C\" {\n    /// The C library's `abs`.\n    fn abs(x: i32) -> i32;\n    /// A handle.\n    opaque LibHandle;\n}\n\n\
                fn main() -> i32 {\n    let t = Token { kind: 0, start: 0 };\n    return t.name();\n}\n";
     assert_eq!(fmt(src), src);
     let file = {

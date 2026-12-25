@@ -47,29 +47,64 @@ impl Fixit {
     }
 }
 
-/// Migrate pre-1.6 identifiers in one file. Let the parser distinguish
-/// calls like `untrusted(x)` from type constructors, even when nested.
-/// Only offer the edits together, once the entire file parses.
-pub fn rename_untrusted(source: &str, filename: &str) -> Vec<Fixit> {
+/// The keywords `fastc fix` renames identifiers away from, one file at a
+/// time: `untrusted` (a keyword since 1.6, RFC 0025) and the words 2.0
+/// reserves for 2.1 (RFC 0031).
+pub const RENAMED_KEYWORDS: &[&str] = &["untrusted", "capture", "dyn", "frozen", "view"];
+
+/// The keyword a token is, if `fastc fix` renames identifiers spelled
+/// like it.
+fn renamed_keyword(token: &crate::lexer::Token) -> Option<&'static str> {
+    use crate::lexer::Token;
+    match token {
+        Token::Untrusted => Some("untrusted"),
+        other => other.reserved_keyword().map(|(word, _)| word),
+    }
+}
+
+/// Migrate identifiers spelled like a keyword in one file: `untrusted`
+/// becomes `untrusted_2`, `view` becomes `view_2` (the first suffix no
+/// identifier in the file uses). The 2.1 words have no production, so
+/// every one is renamed; for `untrusted` the parser distinguishes calls
+/// like `untrusted(x)` from type constructors, even when nested. Only
+/// offer the edits together, once the entire file parses.
+pub fn rename_keywords(source: &str, filename: &str) -> Vec<Fixit> {
     use crate::diag::CompileError;
     use crate::lexer::{Lexer, Token, strip_comments};
     use crate::parser::Parser;
 
     let mut tokens = strip_comments(Lexer::tokenize(source));
-    if !tokens.iter().any(|t| t.node == Token::Untrusted) {
+    if !tokens.iter().any(|t| renamed_keyword(&t.node).is_some()) {
         return Vec::new();
     }
-    let mut suffix = 2;
-    let mut name = format!("untrusted_{suffix}");
-    while tokens
+    let taken: std::collections::HashSet<String> = tokens
         .iter()
-        .any(|t| matches!(&t.node, Token::Ident(id) if *id == name))
-    {
-        suffix += 1;
-        name = format!("untrusted_{suffix}");
-    }
-
+        .filter_map(|t| match &t.node {
+            Token::Ident(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let fresh = |word: &str| {
+        (2..)
+            .map(|suffix| format!("{word}_{suffix}"))
+            .find(|name| !taken.contains(name))
+            .unwrap_or_default()
+    };
+    let rename = |token: &mut crate::lexer::Spanned<Token>, word: &str, edits: &mut Vec<Fixit>| {
+        let name = fresh(word);
+        token.node = Token::Ident(name.clone());
+        edits.push(Fixit::new(
+            token.span.clone(),
+            &name,
+            format!("rename `{word}` to `{name}`"),
+        ));
+    };
     let mut edits = Vec::new();
+    for token in tokens.iter_mut() {
+        if let Some((word, _)) = token.node.reserved_keyword() {
+            rename(token, word, &mut edits);
+        }
+    }
     loop {
         let mut parser = Parser::new(&tokens, source, filename);
         let parsed = if filename.ends_with(".fcs") {
@@ -88,26 +123,22 @@ pub fn rename_untrusted(source: &str, filename: &str) -> Vec<Fixit> {
         else {
             return Vec::new();
         };
-        token.node = Token::Ident(name.clone());
-        edits.push(Fixit::new(
-            span,
-            &name,
-            format!("rename `untrusted` to `{name}`"),
-        ));
+        rename(token, "untrusted", &mut edits);
     }
 }
 
 /// The fixits `fastc fix` applies to `source`, and the source after them.
 ///
-/// A file with pre-1.6 `untrusted` identifiers gets only that migration
-/// (the rest of the file is checked again once it parses as 1.6). Otherwise
-/// the check runs again after each round of edits, because a parse stops at
-/// its first error: every round groups an operator, ends a statement or
-/// moves a call or annotation already in the file, and the rounds are
-/// bounded for a fix that does not converge.
+/// A file with identifiers spelled like a keyword (`untrusted` since 1.6,
+/// the 2.1 reservations since 2.0) gets only that migration (the rest of
+/// the file is checked again once it parses). Otherwise the check runs
+/// again after each round of edits, because a parse stops at its first
+/// error: every round groups an operator, ends a statement or moves a
+/// call or annotation already in the file, and the rounds are bounded for
+/// a fix that does not converge.
 pub fn collect(source: &str, filename: &str) -> (String, Vec<Fixit>) {
-    if source.contains("untrusted") {
-        let migration = rename_untrusted(source, filename);
+    if RENAMED_KEYWORDS.iter().any(|word| source.contains(word)) {
+        let migration = rename_keywords(source, filename);
         // Discard incidental suggestions from migration parse attempts.
         registry::clear();
         if !migration.is_empty() {

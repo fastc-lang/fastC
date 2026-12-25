@@ -228,7 +228,7 @@ impl Parser<'_> {
     fn parse_trait_decl(&mut self) -> Result<TraitDecl, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::Trait, "expected 'trait'")?;
-        let name = self.expect_ident()?;
+        let name = self.expect_type_binding()?;
         self.consume(&Token::LBrace, "expected '{' after trait name")?;
 
         let mut methods = Vec::new();
@@ -1027,7 +1027,7 @@ impl Parser<'_> {
         if !self.check(&Token::RBracket) {
             loop {
                 let start = self.current_span().start;
-                let name = self.expect_ident()?;
+                let name = self.expect_type_binding()?;
                 let mut bounds = Vec::new();
                 if self.check(&Token::Colon) {
                     self.advance();
@@ -1137,7 +1137,7 @@ impl Parser<'_> {
     fn parse_struct_decl(&mut self, repr: Option<Repr>) -> Result<StructDecl, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::Struct, "expected 'struct'")?;
-        let name = self.expect_ident()?;
+        let name = self.expect_type_binding()?;
         let generics = self.parse_optional_type_params()?;
         self.consume(&Token::LBrace, "expected '{'")?;
 
@@ -1183,7 +1183,7 @@ impl Parser<'_> {
     fn parse_enum_decl(&mut self, repr: Option<Repr>) -> Result<EnumDecl, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::Enum, "expected 'enum'")?;
-        let name = self.expect_ident()?;
+        let name = self.expect_type_binding()?;
         let generics = self.parse_optional_type_params()?;
         self.consume(&Token::LBrace, "expected '{'")?;
 
@@ -1246,7 +1246,7 @@ impl Parser<'_> {
     pub(super) fn parse_type_alias(&mut self) -> Result<TypeAliasDecl, CompileError> {
         let start = self.current_span().start;
         self.advance(); // `type`
-        let name = self.expect_ident()?;
+        let name = self.expect_type_binding()?;
         self.consume(&Token::Eq, "expected '=' in type alias")?;
         let ty = self.parse_type()?;
         let refinement = if matches!(self.current(), Token::Ident(w) if w == "where") {
@@ -1300,7 +1300,7 @@ impl Parser<'_> {
     fn parse_opaque_decl(&mut self) -> Result<OpaqueDecl, CompileError> {
         let start = self.current_span().start;
         self.consume(&Token::Opaque, "expected 'opaque'")?;
-        let name = self.expect_ident()?;
+        let name = self.expect_type_binding()?;
         self.consume(&Token::Semi, "expected ';'")?;
         let end = self.previous_span().end;
 

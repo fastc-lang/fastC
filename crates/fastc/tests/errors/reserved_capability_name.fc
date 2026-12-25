@@ -1,0 +1,8 @@
+// `CapThread` is reserved for the prelude of a later release (RFC 0031).
+struct CapThread {
+    id: i32,
+}
+
+fn main() -> i32 {
+    return 0;
+}

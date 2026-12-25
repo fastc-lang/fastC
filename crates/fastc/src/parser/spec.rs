@@ -32,6 +32,7 @@ const SPEC_ITEMS: &str = "a spec file holds `spec fn` declarations (contracts an
 impl Parser<'_> {
     /// Parse a spec file: `spec fn` declarations and type aliases.
     pub fn parse_spec_file(&mut self) -> Result<File, CompileError> {
+        self.reserved_for_later()?;
         let mut items = Vec::new();
         while !self.is_at_end() {
             let docs = self.collect_doc_comments();
