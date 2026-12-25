@@ -1,12 +1,66 @@
 from pathlib import Path
 import unittest
 
-from machine import Machine
+from machine import Machine, VirtualDriver
 
 SOURCE = Path(__file__).with_name("fetch.machine").read_text(encoding="utf-8")
 
 
 class MachineTests(unittest.TestCase):
+    def test_virtual_deadlines(self):
+        m = Machine(SOURCE)
+        d = VirtualDriver(m, 3)
+        stale = d.schedule(10, "Timeout")
+        d.schedule(5, "Start")
+        d.schedule(10, "Close")
+        d.schedule(10, "Timeout")
+        self.assertTrue(d.cancel(stale))
+        self.assertFalse(d.cancel(stale))
+        d.advance(4)
+        self.assertEqual(d.records, [])
+        d.advance(11)
+        self.assertEqual([r["tick"] for r in d.records], [5, 10, 10])
+        self.assertEqual([r["event"] for r in d.records], ["Start", "Close", "Timeout"])
+        self.assertFalse(d.records[-1]["accepted"])
+        log = d.snapshot()
+        self.assertEqual(VirtualDriver.replay(m, log).snapshot(), log)
+
+    def test_full_preserves_input(self):
+        d = VirtualDriver(Machine(SOURCE), 1)
+        d.schedule(1, "Start")
+        generation = d.schedule(2, "Done")
+        with self.assertRaisesRegex(ValueError, "Full"):
+            d.advance(3)
+        self.assertEqual(d.state, "Pending")
+        self.assertEqual(len(d.records), 1)
+        self.assertTrue(d.cancel(generation))
+
+    def test_clock_range(self):
+        d = VirtualDriver(Machine(SOURCE), 1)
+        d.advance(2**64 - 1)
+        for bad in [True, 1.5, -1, 0, 2**64]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                d.advance(bad)
+            with self.assertRaises(ValueError):
+                d.schedule(bad, "Done")
+
+    def test_trace_mismatch(self):
+        m = Machine(SOURCE)
+        d = VirtualDriver(m, 2)
+        d.advance(10)
+        d.deliver("Start")
+        d.deliver("Done")
+        for key, value in [("digest", "changed"), ("schema", True), ("count", 1),
+                           ("records", d.records[:-1]), ("initial", "Closed")]:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "header"):
+                VirtualDriver.replay(m, {**d.snapshot(), key: value})
+        for key, value in [("seq", 0), ("tick", 9), ("state", "Pending"),
+                           ("accepted", 1), ("event", "Missing")]:
+            log = d.snapshot()
+            log["records"][1][key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "record 1"):
+                VirtualDriver.replay(m, log)
+
     def test_invalid(self):
         for old, new, message in [
             ("reject Closed + _;", "", "missing pair"),

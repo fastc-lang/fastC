@@ -203,8 +203,24 @@ and one outgoing edge suffice. Rejection preserves the tag. The digest
 covers the name, initial tag and expanded matrix in declaration order.
 This standalone prototype accepts one declaration in the format of
 `scripts/fetch.machine`. It excludes comments, payloads, commands, sessions,
-annotations and general temporal queries. Replay takes event names only.
+annotations and general temporal queries. `--replay` takes event names only.
 It supplies no evidence to the compiler or verifier.
+
+Record three inputs in virtual time and check the saved trace:
+
+```sh
+python scripts/machine.py scripts/fetch.machine --timers 5:Start 10:Close 10:Timeout > fetch.json
+python scripts/machine.py scripts/fetch.machine --trace fetch.json
+```
+
+Ticks are absolute u64 nanoseconds. At tick 10, registration order delivers
+`Close` first, so `Timeout` is rejected. The Python `VirtualDriver` also
+supports cancellation by registration number and stepping to an intermediate
+tick. A full log leaves the next timer queued. The CLI reserves one record
+per timer. Schema 1 stores a single destination in the header. Replay
+checks the header, record count, sequence, time and each transition outcome
+without scheduling timers again. The trace records deliveries only; it
+cannot resume a pending timer queue or authenticate an edited log.
 
 `python scripts/machine.py scripts/fetch.machine --response Pending Idle Closed --steps 2`
 checks `always(Pending => eventually(Idle || Closed))` without fairness.
