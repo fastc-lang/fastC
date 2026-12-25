@@ -40,7 +40,7 @@ use crate::vir::{ArithOp, CheckGoal, Expr, Function, IntTy, Stmt};
 /// For each function of `fns` (mangled name), `Ok` when it is inside the
 /// proven translation, otherwise the first construct that is not, as a
 /// phrase. The covered set is the largest in which every function's own
-/// body is covered ([`covered`]) and every call goes to a function of the
+/// body is covered (`covered`) and every call goes to a function of the
 /// set, with as many modelled arguments as the callee has parameters and
 /// a destination only when the callee returns a value (a function may
 /// call itself, or functions that call it back): the HOL4 `code_rel`.
