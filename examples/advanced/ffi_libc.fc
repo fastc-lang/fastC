@@ -42,15 +42,27 @@ fn print_message(msg: raw(u8)) -> i32 {
     }
 }
 
-fn main() -> i32 {
-    let buffer: rawm(u8) = alloc_zeroed(cast(usize, 100));
-    let n: usize = cast(usize, 0);
-    unsafe {
-        // Copy a C string, including its terminating NUL, into the buffer
-        n = strlen(cstr("hello from libc"));
-        discard(memcpy(buffer, cstr("hello from libc"), (n + cast(usize, 1))));
+// Count the terminating NUL only when it fits in the destination.
+fn copy_size(n: usize, capacity: usize) -> usize {
+    if (n >= capacity) {
+        return cast(usize, 0);
     }
-    discard(print_message(cstr("hello from libc")));
+    return (n + cast(usize, 1));
+}
+
+fn main() -> i32 {
+    let capacity: usize = cast(usize, 100);
+    let buffer: rawm(u8) = alloc_zeroed(capacity);
+    let msg: raw(u8) = cstr("hello from libc");
+    unsafe {
+        let size: usize = copy_size(strlen(msg), capacity);
+        if (size == cast(usize, 0)) {
+            mem::free_bytes(buffer);
+            return 1;
+        }
+        discard(memcpy(buffer, msg, size));
+    }
+    discard(print_message(msg));
     unsafe {
         mem::free_bytes(buffer);
     }
