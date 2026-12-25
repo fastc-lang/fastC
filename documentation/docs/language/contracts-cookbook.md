@@ -79,7 +79,7 @@ with each obligation's ID, goal and counterexample.
 negative value are buggy, so the program should stop rather than
 continue with a nonsense value.
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 @requires(n >= 0)
 fn blocks_needed(n: i64) -> i64 {
@@ -204,7 +204,7 @@ itself: review what a contract says, not only whether it is proven.
 signed arithmetic traps on overflow, but unsigned arithmetic wraps
 (as in C), so `4000000000 + 500000000` on `u32` is `205032704`.
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 @ensures(result >= x)
 fn add_sizes(x: u32, y: u32) -> u32 {
@@ -245,12 +245,15 @@ not just checked.
 **Pattern.** Do the arithmetic in a signed type and state the
 non-negativity you need as preconditions. Signed overflow traps before
 the postcondition is reached, so modelling integers as unbounded is
-sound for signed types.
+sound for signed types. Upper bounds on the inputs keep the sum inside
+the type, so the overflow check is proven too.
 
 <!-- doc-test: verdicts -->
 ```fastc
 @requires(x >= 0)
 @requires(y >= 0)
+@requires(x <= 4000000000000000000)
+@requires(y <= 4000000000000000000)
 @ensures(result >= x)
 @ensures(result >= y)
 fn add_sizes(x: i64, y: i64) -> i64 {
@@ -268,16 +271,25 @@ fn main() -> i32 {
 ```text
 add_sizes requires[0] runtime
 add_sizes requires[1] runtime
+add_sizes requires[2] runtime
+add_sizes requires[3] runtime
 add_sizes ensures[0] proven smt
 add_sizes ensures[1] proven smt
 main::call0->add_sizes call_site[0] proven interval
 main::call1->add_sizes call_site[1] proven interval
+main::call2->add_sizes call_site[2] proven interval
+main::call3->add_sizes call_site[3] proven interval
 ```
 
 **What fastC does.** Both postconditions are proven and their checks
 removed. A proof is about partial correctness: if `x + y` overflowed
 `i64`, the overflow trap would fire first and the postcondition would
-never be reached with a wrong value.
+never be reached with a wrong value. The upper bounds rule that out:
+two values up to `4000000000000000000` add up to less than the largest
+`i64`, so the overflow check is proven and removed as well, and the
+function meets V3, which since 1.6 needs every safety check proven
+(without the bounds the postconditions are still proven, but the
+overflow check stays).
 
 The call sites are proven too. A local that is declared once, never
 reassigned and initialised without calls holds its initialiser at the
@@ -391,7 +403,7 @@ the four checks stayed (`runtime`).
 **Pattern.** Exclude it in the precondition, so the failure is reported
 as the caller's bug rather than as an arithmetic trap inside `abs`.
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 @requires(x > -2147483648)
 @ensures(result >= 0)
@@ -442,7 +454,7 @@ bounds-checked anyway; the contract moves the failure to the function
 boundary, documents it in the signature, and shows up in
 `fastc explain`.
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 @requires(deref(v).len > 0)
 fn first(v: ref(Vec[u8])) -> u8 {
@@ -490,7 +502,6 @@ proven, and its call `nth(addr(v), 3)` on a two-element vector is
 disproved: `fastc prove` reports the bug before the program runs (and
 the runtime check fails when it does). A call left to its entry check
 fails V3 (since 1.6), as does any call into the standard library whose precondition
-fails V3, as does any call into the standard library whose precondition
 is left to its entry check (RFC 0014); before, a call marked
 `"prelude_callee": true` did not block V3 unless it was disproved.
 Write the field (or `vec::len(v)` in the body), not a call in a clause
@@ -504,7 +515,7 @@ A slice's length is different (since 1.4): `s.len` is a read-only
 `@requires(i < s.len)`, and the index in the body is proven in bounds,
 so at V2 its check is gone:
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 @requires(i < s.len)
 fn byte_at(s: slice(u8), i: usize) -> u8 {
@@ -826,7 +837,7 @@ boolean operators, and a body that is a single `return <expr>;`.
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
 | `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3; otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3); index reads `at(a, i)` (any element value, since 1.3); `if let` (since 1.3; the bound payload is unconstrained) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
-<!-- doc-test: verdicts -->
+<!-- doc-test: verdicts traps -->
 ```fastc
 // Proven: linear, straight-line, signed.
 @requires(w >= 0)
@@ -928,7 +939,7 @@ clause itself, and every call traps. Since 1.1 each call
 site is disproved, so `fastc prove` reports every call; in 1.0 they were
 `runtime`.
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 @ensures(true)
 fn noop(x: i32) -> i32 {
@@ -1616,6 +1627,7 @@ fence changes the expectation:
 | `<!-- doc-test: file "src/util.fc" -->` | before a fence of any language: the fence is that file of the page's example project, not a test of its own |
 | `<!-- doc-test: spec "math" -->` | the same, for `specs/math.fcs` |
 | `<!-- doc-test: project -->` | compiled as `src/main.fc` of a project with a `fastc.toml` and the page's `file` / `spec` fences, so `mod util;` and `@implements` work |
+| `<!-- doc-test: traps -->` | the block deliberately keeps a check that can fail (a trap, a disproved call, a failing contract), so it is not expected to pass V3; the [V3 adoption benchmark](https://github.com/fastc-lang/fastC/blob/main/benchmarks/v3-adoption/RESULTS.md) leaves it out |
 
 Markers can be combined (`verdicts run-stderr`). Generated C, shell
 sessions, output and syntax sketches use another fence language (`c`,

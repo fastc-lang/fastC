@@ -731,6 +731,7 @@ The verifier models floats bit-precisely, with IEEE 754 semantics, so a
 float contract is proven or disproved like an integer one. `is_nan(x)`,
 `is_finite(x)`, `signbit(x)` and `bit_cast(T, x)` are usable in clauses.
 
+<!-- doc-test: traps -->
 ```fastc
 // Disproved: `-0.0 < 0.0` is false, so y = -0.0 gets through and
 // 1.0 / -0.0 is -inf.

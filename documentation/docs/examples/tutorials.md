@@ -61,7 +61,10 @@ fn main() -> i32 {
 Functions with parameters and return values:
 
 ```fastc
-// Function with parameters
+// Function with parameters. `@requires` states what callers must pass:
+// here, numbers small enough that the sum fits an `i32`.
+@requires((a >= -1000000) && (a <= 1000000))
+@requires((b >= -1000000) && (b <= 1000000))
 fn add(a: i32, b: i32) -> i32 {
     return (a + b);
 }
@@ -72,6 +75,7 @@ fn greet() -> void {
 }
 
 // Multiple statements
+@requires((x >= -1000000) && (x <= 1000000))
 fn calculate(x: i32) -> i32 {
     let doubled: i32 = (x * 2);
     let result: i32 = (doubled + 10);
@@ -92,6 +96,9 @@ fn main() -> i32 {
 - Return type after `->`
 - Functions without a return value declare `-> void`
 - Call functions with `name(args)`
+- `@requires(...)` before a function is a precondition: every call is
+  checked against it, so the arithmetic inside can't overflow (see
+  [Contracts](../language/contracts.md))
 
 ## 04: Control Flow
 

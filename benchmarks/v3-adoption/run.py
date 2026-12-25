@@ -9,6 +9,15 @@ meant to compile (not `expect-error`, `expect-cc-error`, `fragment` or
 copy gets `fastc fix --v3 --write` and is proven again. A program passes
 when the verdict passes (`verdict.passes`).
 
+Programs that deliberately keep a check that can fail (they demonstrate a
+trap, a disproved call, a failing contract, or are an intermediate step of
+a tutorial) are left out of the totals: a documentation block marked
+`<!-- doc-test: traps -->`, an example with a line
+`// v3-adoption: traps (<reason>)` (or listed in `TRAPS_PINNED` below when
+a transcript pins the file's text). They are still proven (before the fix
+only) and listed as excluded; `--check` fails if one of them passes V3
+(the marker is stale).
+
     python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc \
         [--jobs 8] [--trials 64] [--out results.json] [--check baseline.json]
 
@@ -30,6 +39,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SKIP_MARKERS = ("expect-error", "expect-cc-error", "fragment", "project")
+TRAPS_DOC = "traps"
+TRAPS_EXAMPLE = re.compile(r"^\s*//\s*v3-adoption:\s*traps\b", re.M)
+# Examples whose text a transcript pins (so they can't carry the comment).
+TRAPS_PINNED = {
+    "examples/showcase/agent-bug/before.fc":
+        "the showcase's buggy version: `fastc prove` disproving its @ensures is the point "
+        "(its text is pinned by expected.txt)",
+}
 
 
 def corpus(repo: Path) -> list[dict]:
@@ -47,22 +64,33 @@ def corpus(repo: Path) -> list[dict]:
             if (d / "fastc.toml").exists():
                 root = d
                 break
-        progs.append({"name": rel, "kind": "example", "path": p, "root": root})
+        traps = rel in TRAPS_PINNED or bool(TRAPS_EXAMPLE.search(p.read_text(encoding="utf-8")))
+        progs.append({"name": rel, "kind": "example", "path": p, "root": root, "traps": traps})
     for base in ("documentation/docs", "docs"):
         for p in sorted((repo / base).rglob("*.md")):
             lines = p.read_text(encoding="utf-8").split("\n")
             i = 0
             while i < len(lines):
+                outer = re.match(r"(````+)", lines[i].strip())
+                if outer:
+                    # A longer fence quotes text that may hold ```fastc
+                    # fences (e.g. a `fastc review` transcript): not programs.
+                    j = i + 1
+                    while j < len(lines) and lines[j].strip() != outer.group(1):
+                        j += 1
+                    i = j + 1
+                    continue
                 if lines[i].strip() == "```fastc":
                     j = i + 1
                     while j < len(lines) and lines[j].strip() != "```":
                         j += 1
                     marker = lines[i - 1] if i > 0 else ""
                     src = "\n".join(lines[i + 1:j]) + "\n"
-                    skip = "doc-test" in marker and any(m in marker for m in SKIP_MARKERS)
+                    words = marker.split() if "doc-test" in marker else []
+                    skip = any(m in marker for m in SKIP_MARKERS) if words else False
                     if not skip and re.search(r"\bfn main\s*\(", src):
                         progs.append({"name": f"{p.relative_to(repo).as_posix()}:{i + 1}",
-                                      "kind": "docs", "source": src})
+                                      "kind": "docs", "source": src, "traps": TRAPS_DOC in words})
                     i = j
                 i += 1
     return progs
@@ -105,6 +133,11 @@ def run_one(prog: dict, fastc: str, trials: int) -> dict:
             path.write_text(prog["source"])
         before = prove(fastc, path, path.parent, env)
         out = {"name": prog["name"], "kind": prog["kind"], "before": before}
+        if prog["traps"]:
+            out["traps"] = True
+            out["after"] = before
+            out["added"] = []
+            return out
         if before.get("passes") or "error" in before:
             out["after"] = before
             out["added"] = []
@@ -124,13 +157,14 @@ def run_one(prog: dict, fastc: str, trials: int) -> dict:
 def summary(results: list[dict]) -> dict:
     s = {}
     for kind in ("example", "docs"):
-        rs = [r for r in results if r["kind"] == kind]
+        rs = [r for r in results if r["kind"] == kind and not r.get("traps")]
         s[kind] = {
             "programs": len(rs),
             "pass_before": sum(1 for r in rs if r["before"].get("passes")),
             "pass_after": sum(1 for r in rs if r["after"].get("passes")),
             "fixed_with_clauses": sum(1 for r in rs if r["added"]),
             "clauses_added": sum(len(a["clauses"]) for r in rs for a in r["added"]),
+            "excluded_traps": sum(1 for r in results if r["kind"] == kind and r.get("traps")),
         }
     tot = {k: s["example"][k] + s["docs"][k] for k in s["example"]}
     s["total"] = tot
@@ -138,13 +172,14 @@ def summary(results: list[dict]) -> dict:
 
 
 def table(s: dict) -> str:
-    rows = ["| corpus | programs | pass V3 before | pass V3 after `fix --v3` | programs changed | clauses added |",
-            "|---|---|---|---|---|---|"]
+    rows = ["| corpus | programs | pass V3 before | pass V3 after `fix --v3` | programs changed | clauses added "
+            "| excluded (intentional traps) |",
+            "|---|---|---|---|---|---|---|"]
     for k, label in (("example", "examples/"), ("docs", "documentation blocks"), ("total", "total")):
         r = s[k]
         pct = lambda n: f"{n} ({100.0 * n / r['programs']:.0f}%)" if r["programs"] else "0"
         rows.append(f"| {label} | {r['programs']} | {pct(r['pass_before'])} | {pct(r['pass_after'])} | "
-                    f"{r['fixed_with_clauses']} | {r['clauses_added']} |")
+                    f"{r['fixed_with_clauses']} | {r['clauses_added']} | {r['excluded_traps']} |")
     return "\n".join(rows)
 
 
@@ -172,11 +207,18 @@ def main() -> int:
         results = list(ex.map(lambda p: run_one(p, a.fastc, a.trials), progs))
     s = summary(results)
     print(table(s))
+    excluded = sorted(r["name"] for r in results if r.get("traps"))
+    stale = sorted(r["name"] for r in results if r.get("traps") and r["before"].get("passes"))
     if a.out:
-        Path(a.out).write_text(json.dumps({"summary": s, "programs": results}, indent=1) + "\n")
+        Path(a.out).write_text(json.dumps({"summary": s, "excluded_traps": excluded, "programs": results},
+                                          indent=1) + "\n")
     if a.check:
         base = json.loads(Path(a.check).read_text())["summary"]
         failed = False
+        for name in stale:
+            print(f"{name}: marked as an intentional trap, but it passes V3; remove the marker",
+                  file=sys.stderr)
+            failed = True
         for k in ("example", "docs"):
             if s[k]["pass_after"] + a.tolerance < base[k]["pass_after"]:
                 print(f"{k}: {s[k]['pass_after']} pass V3 after the fix, the baseline has "

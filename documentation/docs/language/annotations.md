@@ -434,6 +434,7 @@ Without the mark, a spec with `@panics(never)` fails every build of the
 program while any implementation of it is unfinished, so no agent can
 build or test its own module until the others are merged.
 
+<!-- doc-test: traps -->
 ```fastc
 @ensures(result > x)
 @panics(never)

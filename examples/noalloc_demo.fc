@@ -10,7 +10,12 @@
 // `mem::alloc(cast(usize, 16))` — `fastc build` will reject the
 // program with a diagnostic naming the entry point and the
 // reached allocator function.
+//
+// The `@requires` bounds keep the arithmetic inside `i32`, so V3 proves
+// neither function can overflow.
 
+@requires((x >= -10000) && (x <= 10000))
+@requires((y >= -10000) && (y <= 10000))
 @noalloc
 @nodiverg
 fn safe_math(x: i32, y: i32) -> i32 {
@@ -19,6 +24,8 @@ fn safe_math(x: i32, y: i32) -> i32 {
     return (sum * diff);
 }
 
+@requires((a >= -10000) && (a <= 10000))
+@requires((b >= -10000) && (b <= 10000))
 @noalloc
 fn pythagoras_squared(a: i32, b: i32) -> i32 {
     return ((a * a) + (b * b));

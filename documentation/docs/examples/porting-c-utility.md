@@ -363,7 +363,7 @@ the next character and then counted it, testing for EOF only at the top
 of the next iteration, so EOF (`-1`) was counted as one more byte. This
 is the minimal form of that draft:
 
-<!-- doc-test: run-stderr -->
+<!-- doc-test: run-stderr traps -->
 ```fastc
 struct Counts {
     lines: i64,

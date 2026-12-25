@@ -20,9 +20,11 @@ A test is any of:
 
 **An ordinary test returns `void` and takes no parameters. It passes when it returns, and fails when it traps**: a failed `@assert`, a violated `@requires` / `@ensures` of a function it calls, a runtime safety check (overflow, bounds, division by zero, a failed unwrap), a crash or a non-zero exit. Check results with [`@assert`](../language/refinements.md#assert). A contract or `@assert` can't contain a function call, so bind the result first. For simple calls, `fastc fix` can insert the binding for you.
 
+`div`'s precondition excludes the two divisions that trap: by zero, and `-2147483648 / -1` (the quotient doesn't fit an `i32`).
+
 <!-- doc-test: tests -->
 ```fastc
-@requires(d != 0)
+@requires((d != 0) && ((n != -2147483648) || (d != -1)))
 fn div(n: i32, d: i32) -> i32 {
     return n / d;
 }

@@ -105,7 +105,7 @@ fn main() -> i32 {
 
 `is_ok` / `is_err` (and `is_some` / `is_none` for `opt`) are allowed in `@requires`, `@ensures`, `@assert` and `@invariant`. The verifier models which variant a value holds, so these clauses are proven or disproved like any other; whatever is not proven stays a runtime check.
 
-<!-- doc-test: verdicts -->
+<!-- doc-test: verdicts traps -->
 ```fastc
 enum E {
     Bad,

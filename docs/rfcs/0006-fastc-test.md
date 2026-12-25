@@ -9,7 +9,7 @@
 `fastc test` builds a program's tests into one executable and runs each test in its own process. A test is a function marked `@test`, a function inside a `test { }` block, or (new) a `test "name" { statements }` block. **A test returns `void`. It passes by returning, and fails by trapping:** a failed `@assert`, a violated contract, a runtime safety check, a crash or a non-zero exit. The runner has filters, a JSON report for agents, an MCP `test` tool, and fixed exit codes (0 passed, 1 a test failed, 2 the tests did not build).
 
 ```fastc
-@requires(d != 0)
+@requires((d != 0) && ((n != -2147483648) || (d != -1)))
 fn div(n: i32, d: i32) -> i32 {
     return n / d;
 }

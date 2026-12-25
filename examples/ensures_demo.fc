@@ -12,7 +12,12 @@
 // assert before returning. Calling `abs(-7)` succeeds and exits
 // with 7; if a bug ever broke the invariant the program would
 // trap at return time, not silently corrupt the call site.
+//
+// `-2147483648` has no positive `i32` counterpart (`0 - x` would
+// overflow), so `@requires` excludes it: the caller's bug is reported
+// at the call, and V3 proves the body can't trap.
 
+@requires(x > -2147483648)
 @ensures(result >= 0)
 fn abs(x: i32) -> i32 {
     if (x < 0) {
