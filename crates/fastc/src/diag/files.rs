@@ -151,6 +151,22 @@ pub fn file_range(offset: usize) -> Option<Span> {
     })
 }
 
+/// A span for a diagnostic built against `source` (the entry file's
+/// text): kept when it lies in `source`, or starts in a module file or
+/// the prelude (at or past [`MODULE_BASE`]), where
+/// [`crate::diag::CompileError::relocate`] maps it to its own file and
+/// line; anything else becomes `0..0` so the renderer never fails.
+pub fn clamp_span(span: &Span, source: &str) -> Span {
+    if span.start > span.end {
+        return 0..0;
+    }
+    if span.end <= source.len() || span.start >= MODULE_BASE {
+        span.clone()
+    } else {
+        0..0
+    }
+}
+
 /// Shift every token span of a file parsed at `base`.
 pub fn shift_tokens(tokens: &mut [crate::lexer::Spanned<crate::lexer::Token>], base: usize) {
     if base == 0 {

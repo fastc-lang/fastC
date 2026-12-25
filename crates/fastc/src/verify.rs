@@ -737,7 +737,7 @@ pub fn verdict_json(
             v["display_function"] = crate::prove::display_name(&o.function).into();
             if let Status::Runtime { reason } | Status::Unknown { reason, .. } = &o.status {
                 v["reason"] = reason.clone().into();
-                v["help"] = suggestion(o, true).into();
+                v["help"] = suggestion(o, true, is_spec_bound(report, o)).into();
             }
             if let Status::Unknown {
                 timed_out: true, ..
@@ -951,13 +951,34 @@ pub fn describe(ob: &ContractObligation) -> String {
     )
 }
 
-/// What to do about one unproven obligation.
-pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
+/// Whether the function an obligation is about implements a spec
+/// (`@implements`): its contract is the spec's, so help must not suggest
+/// changing it ([`suggestion`]).
+pub fn is_spec_bound(report: &DischargeReport, ob: &ContractObligation) -> bool {
+    report.spec_bound.contains(&owner(ob))
+}
+
+/// What to do about one unproven obligation. `spec_bound`: the function
+/// it is about implements a spec ([`is_spec_bound`]), so it can't add a
+/// `@requires` or change its contract; the help then suggests fixing the
+/// body or reporting to the spec's owner, never a weakening.
+pub fn suggestion(ob: &ContractObligation, z3_available: bool, spec_bound: bool) -> String {
+    let name = crate::prove::display_name(&owner(ob));
     if let Some(s) = &ob.suggestion {
+        if spec_bound {
+            return format!(
+                "the goal holds when `{}`, but `{}` implements a spec, so it can't add that \
+                 @requires: handle the other inputs in the body (a guard, a wider type, a \
+                 loop @invariant). If the spec misses that precondition, stop and report \
+                 this obligation and its counterexample to the spec's owner",
+                crate::fmt::expr_to_source(s),
+                name
+            );
+        }
         return format!(
             "add `@requires({})` to `{}`; Z3 confirmed it makes the goal hold",
             crate::fmt::expr_to_source(s),
-            crate::prove::display_name(&owner(ob))
+            name
         );
     }
     if !z3_available {
@@ -968,16 +989,23 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
     if let Some(s) = unmodelled_body_suggestion(ob) {
         return s;
     }
-    if let Some(s) = runtime_trap_suggestion(ob) {
+    if let Some(s) = runtime_trap_suggestion(ob, spec_bound) {
         return s;
     }
     match (&ob.status, ob.kind) {
+        (s, _) if s.is_unencoded_assumption() && spec_bound => format!(
+            "the query left out a @requires of `{}` the verifier can't encode, so Z3's model \
+             may break it. The clause is the spec's: report this obligation to the spec's \
+             owner, who can restate it over integer and bool parameters, `.len` or fields \
+             behind a `ref`",
+            name
+        ),
         (s, _) if s.is_unencoded_assumption() => format!(
             "the query left out a @requires of `{}` the verifier can't encode, so Z3's model \
              may break it: restate that clause over integer and bool parameters, `.len` or \
              fields behind a `ref`, so it is assumed and the goal can be decided (V3 needs \
-             a proof; `allow_unknown` does not accept this one)",
-            crate::prove::display_name(&owner(ob))
+             a proof)",
+            name
         ),
         (s, _) if s.is_disagreement() => "Z3 and cvc5 gave opposite answers on this query, \
              so one of them has a bug: nothing is proven from it. Please report it at \
@@ -994,11 +1022,19 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
              the machine is less busy, or raise --prove-timeout-ms (or `prove_timeout_ms` \
              under [verification] in fastc.toml)"
             .to_string(),
+        (Status::Unknown { .. }, _) if spec_bound => format!(
+            "Z3 spent its resource limit, escalated up to the ceiling (`prove_rlimit_max`, \
+             16x `prove_rlimit` by default): add the facts it needs as loop @invariant \
+             clauses, or compute in smaller steps (a helper with its own @ensures). `{}` \
+             implements a spec, so its contract is not yours to change: if it still does not \
+             prove, report this obligation",
+            name
+        ),
         (Status::Unknown { .. }, _) => "Z3 spent its resource limit, escalated up to the \
              ceiling (`prove_rlimit_max`, 16x `prove_rlimit` by default): split the clause \
-             into smaller ones, add the facts it needs as @invariant or @requires clauses, \
-             or set `allow_unknown = true` under [verification] to accept it with its \
-             runtime check"
+             into smaller ones, or add the facts it needs as @invariant clauses or a @requires \
+             of this function. Accepting it unproven (`allow_unknown`) is the project owner's \
+             decision, not a fix"
             .to_string(),
         (_, k) if k.is_termination() => "the @decreases measure is not proven: it must be \
              defined and non-negative where it is compared, and smaller at every back edge \
@@ -1006,14 +1042,27 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
              what it reads, or drop the @decreases (a measure has no runtime check, so V3 \
              needs the proof)"
             .to_string(),
+        (Status::Disproved { .. }, ObligationKind::CallSite) if spec_bound => format!(
+            "guard the call so the counterexample is excluded (`{}` implements a spec, so it \
+             can't add a @requires)",
+            name
+        ),
         (Status::Disproved { .. }, ObligationKind::CallSite) => format!(
             "strengthen `{}`'s @requires so the counterexample is excluded, or guard the call",
-            crate::prove::display_name(&owner(ob))
+            name
         ),
+        (Status::Disproved { .. }, ObligationKind::Refinement) if spec_bound => {
+            "guard the value before it flows into the refined type, or give its source a \
+             refined type"
+                .to_string()
+        }
         (Status::Disproved { .. }, ObligationKind::Refinement) => {
             "guard the value before it flows into the refined type, strengthen @requires, \
              or give its source a refined type"
                 .to_string()
+        }
+        (Status::Disproved { .. }, ObligationKind::Assert) if spec_bound => {
+            "fix the code before the @assert".to_string()
         }
         (Status::Disproved { .. }, ObligationKind::Assert) => {
             "strengthen @requires, or fix the code before the @assert".to_string()
@@ -1023,17 +1072,46 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool) -> String {
              weaken the invariant"
                 .to_string()
         }
-        (Status::Disproved { .. }, _) => "strengthen @requires to exclude the counterexample, \
-             or weaken @ensures to what the body computes"
+        (Status::Disproved { .. }, _) if spec_bound => format!(
+            "fix the body for the counterexample's inputs. `{}` implements a spec, so its \
+             contract is fixed: if no body can meet it, stop and report this obligation and \
+             its counterexample to the spec's owner",
+            name
+        ),
+        (Status::Disproved { .. }, _) => "fix the body for the counterexample's inputs, or \
+             exclude them with a @requires if the function should not accept them. If the \
+             contract itself is wrong, ask before changing it"
             .to_string(),
+        (Status::Runtime { reason }, _) if reason.contains("leaves unconstrained") => {
+            "the model relies on a value the verifier leaves unconstrained (a call's result, \
+             or the payload of an `opt` / `res`): give that function an @ensures stating what \
+             this goal needs (an implementation may add @ensures), or check the value before \
+             relying on it"
+                .to_string()
+        }
+        (Status::Runtime { reason }, k) if reason.contains("loop state") && !k.is_invariant() => {
+            "the proof goes through a loop, and the model is a loop state the @invariant \
+             clauses allow (it may not be reachable): add an @invariant that carries what this \
+             goal needs to the loop's exit (a bound on the counter, a fact about what was \
+             read so far), or settle the case before the loop with a guard"
+                .to_string()
+        }
         (_, k) if k.is_invariant() => "Z3 could not show the invariant is established and \
              preserved: strengthen it with facts about every variable the loop changes (a \
              model through a loop is only a state the invariants allow), or check that the \
              loop is otherwise modelled (see docs/vir.md)"
             .to_string(),
+        _ if spec_bound => format!(
+            "the clause or its function is outside what fastC can prove today (integer, \
+             boolean and float code; loops need @invariant clauses; see docs/vir.md): \
+             restructure the body so it is. `{}` implements a spec: if no honest change \
+             proves it, stop and report this obligation to the spec's owner",
+            name
+        ),
         _ => "the clause or its function is outside what fastC can prove today (integer, \
-              boolean and float code; loops need @invariant clauses; see docs/vir.md); \
-              simplify it, or lower this function's level"
+              boolean and float code; loops need @invariant clauses; see docs/vir.md): \
+              simplify it, or report the obligation ID (whether this function is checked at \
+              a lower level is the project owner's decision)"
             .to_string(),
     }
 }
@@ -1084,63 +1162,99 @@ fn restructure(why: &str) -> Option<&'static str> {
     })
 }
 
-/// The tail of every suggestion about a runtime trap at V3.
-const RUNTIME_TRAP_TAIL: &str = "V3 keeps no runtime trap (RFC 0014); to accept kept checks \
-     anyway, set `allow_runtime_checks = true` under [verification] in fastc.toml (an \
-     approved setting, listed in every verdict), or build this function at V2";
+/// The tail of every suggestion about a runtime trap at V3. Accepting
+/// kept checks (`allow_runtime_checks`) is named only as the project
+/// owner's decision, and not at all for a function that implements a
+/// spec, whose help points at the body and the spec's owner.
+fn runtime_trap_tail(spec_bound: bool) -> &'static str {
+    if spec_bound {
+        "V3 keeps no runtime trap (RFC 0014). This function implements a spec, so its \
+         @requires is the spec's and can't be extended: exclude the inputs in the body, and \
+         if no honest change does, stop and report this check's ID to the spec's owner"
+    } else {
+        "V3 keeps no runtime trap (RFC 0014). Whether to accept kept checks \
+         (`allow_runtime_checks`, an approved setting) is the project owner's decision, \
+         not a fix"
+    }
+}
 
 /// What to do about an unproven safety check or prelude call site, which
 /// are runtime traps rather than contract goals. `None` for anything else
-/// (and for a disproved prelude call, a plain contract violation).
-fn runtime_trap_suggestion(ob: &ContractObligation) -> Option<String> {
+/// (and for a disproved prelude call, a plain contract violation). With
+/// `spec_bound`, no `@requires` is suggested: the function can't add one.
+fn runtime_trap_suggestion(ob: &ContractObligation, spec_bound: bool) -> Option<String> {
     if matches!(ob.status, Status::Unknown { .. }) {
         return None;
     }
     let float_check = ob.detail.as_deref().is_some_and(|d| d.contains(" f"));
+    let pick = |own: &'static str, spec: &'static str| if spec_bound { spec } else { own };
     let what = match ob.kind {
         // A float division or conversion (RFC 0020).
-        ObligationKind::DivByZero if float_check => {
+        ObligationKind::DivByZero if float_check => pick(
             "the float division traps on a zero divisor (`0.0` or `-0.0`): add a @requires \
              that excludes it (`@requires(d != 0.0)`), guard the operation, or compute in \
-             `f64ieee` / `f32ieee`, whose division gives an infinity or a NaN instead (RFC 0020)"
-        }
-        ObligationKind::Overflow if float_check => {
+             `f64ieee` / `f32ieee`, whose division gives an infinity or a NaN instead (RFC 0020)",
+            "the float division traps on a zero divisor (`0.0` or `-0.0`): guard the \
+             operation, or compute in `f64ieee` / `f32ieee`, whose division gives an infinity \
+             or a NaN instead (RFC 0020)",
+        ),
+        ObligationKind::Overflow if float_check => pick(
             "the float may not fit the integer type once truncated toward zero (or may be a \
              NaN), which traps: bound it with @requires or a guard, e.g. `(x > -2147483649.0) \
-             && (x < 2147483648.0)` for `i32` (a NaN fails both)"
-        }
-        ObligationKind::DivByZero => {
+             && (x < 2147483648.0)` for `i32` (a NaN fails both)",
+            "the float may not fit the integer type once truncated toward zero (or may be a \
+             NaN), which traps: bound it with a guard, e.g. `if ((x > -2147483649.0) && \
+             (x < 2147483648.0))` for `i32` (a NaN fails both)",
+        ),
+        ObligationKind::DivByZero => pick(
             "the division traps on a zero divisor (and, signed, on MIN / -1): add a @requires \
-             that excludes it (`@requires(d != 0)`), or guard the operation"
-        }
-        ObligationKind::Overflow => {
-            "the signed arithmetic may overflow, which traps: bound the operands with \
-             @requires or a refined type, guard the operation, or compute in a wider type"
-        }
+             that excludes it (`@requires(d != 0)`), or guard the operation",
+            "the division traps on a zero divisor (and, signed, on MIN / -1): guard the \
+             operation (`if (d != 0)`)",
+        ),
+        ObligationKind::Overflow => pick(
+            "the signed arithmetic may overflow, which traps: guard the operation, compute in \
+             a wider type, or bound the operands with @requires or a refined type when callers \
+             must not pass such values",
+            "the signed arithmetic may overflow, which traps: guard the operation (compare \
+             against the room left, `if (b > (MAX - a))`, before computing `a + b`), or compute \
+             in a wider type",
+        ),
         // `at(s, lo..hi)` (RFC 0022).
-        ObligationKind::Bounds if matches!(ob.expr, crate::ast::Expr::SubSlice { .. }) => {
+        ObligationKind::Bounds if matches!(ob.expr, crate::ast::Expr::SubSlice { .. }) => pick(
             "the sub-slice may not lie inside the slice (`lo <= hi <= len`), which traps: \
              guard it (`if (hi <= s.len)`), add a @requires, or bound it with a loop \
-             @invariant"
-        }
-        ObligationKind::Bounds => {
+             @invariant",
+            "the sub-slice may not lie inside the slice (`lo <= hi <= len`), which traps: \
+             guard it (`if (hi <= s.len)`), or bound it with a loop @invariant",
+        ),
+        ObligationKind::Bounds => pick(
             "the index may be out of range, which traps: guard it (`if (i < s.len)`), add \
-             a @requires, or bound it with a loop @invariant"
-        }
-        ObligationKind::Shift => {
+             a @requires, or bound it with a loop @invariant",
+            "the index may be out of range, which traps: guard it (`if (i < s.len)`), or \
+             bound it with a loop @invariant",
+        ),
+        ObligationKind::Shift => pick(
             "the shift count may reach the bit width (or a signed `<<` may overflow), which \
-             traps: bound the count with @requires or a guard"
-        }
+             traps: bound the count with @requires or a guard",
+            "the shift count may reach the bit width (or a signed `<<` may overflow), which \
+             traps: bound the count with a guard",
+        ),
         ObligationKind::CallSite
             if ob.prelude_callee && !matches!(ob.status, Status::Disproved { .. }) =>
         {
-            "the library function checks this precondition on entry and traps when it \
-             fails: guard the call (`if (i < vec::len(v))`), add a @requires, or bound the \
-             argument with a loop @invariant"
+            pick(
+                "the library function checks this precondition on entry and traps when it \
+                 fails: guard the call (`if (i < vec::len(v))`), add a @requires, or bound the \
+                 argument with a loop @invariant",
+                "the library function checks this precondition on entry and traps when it \
+                 fails: guard the call (`if (i < vec::len(v))`), or bound the argument with a \
+                 loop @invariant",
+            )
         }
         _ => return None,
     };
-    Some(format!("{}. {}", what, RUNTIME_TRAP_TAIL))
+    Some(format!("{}. {}", what, runtime_trap_tail(spec_bound)))
 }
 
 /// Enforce `V3` on what lowering found (RFC 0014): one diagnostic per V3
@@ -1159,6 +1273,7 @@ pub fn residual_gate(
         failing
             .into_iter()
             .map(|r| {
+                let tail = runtime_trap_tail(report.spec_bound.contains(&r.function));
                 CompileError::verification(
                     format!("not proven at V3: {}", r.describe()),
                     clamp_span(&r.span, source),
@@ -1172,12 +1287,12 @@ pub fn residual_gate(
                         Some(fix) => format!(
                             "make the body one the verifier models: {}; then each check is \
                              proven, or remove what traps. {}",
-                            fix, RUNTIME_TRAP_TAIL
+                            fix, tail
                         ),
                         None => format!(
                             "make the body one the verifier models, so each check is proven, \
                              or remove what traps. {}",
-                            RUNTIME_TRAP_TAIL
+                            tail
                         ),
                     },
                 )
@@ -1205,8 +1320,8 @@ pub fn gate(
             "V3 needs the Z3 SMT solver, and `z3` is not on PATH",
             clamp_span(&failing[0].span, source),
             source,
-            "install z3 (`brew install z3`, `apt install z3`, or `pip install z3-solver`), \
-             or build at V2 with `--level V2`",
+            "install z3 (`brew install z3`, `apt install z3`, or `pip install z3-solver`): \
+             V3 can't pass without it",
         ));
     }
     for ob in &failing {
@@ -1219,20 +1334,18 @@ pub fn gate(
             format!("{}: {}", what, describe(ob)),
             clamp_span(&ob.span, source),
             source,
-            suggestion(ob, z3_available),
+            suggestion(ob, z3_available, is_spec_bound(report, ob)),
         ));
     }
     Err(CompileError::multiple(errors))
 }
 
-/// Spans of clauses loaded from other modules may point past the end of
-/// this file's source; drop those rather than let the renderer fail.
-fn clamp_span(span: &Span, source: &str) -> Span {
-    if span.end <= source.len() && span.start <= span.end {
-        span.clone()
-    } else {
-        0..0
-    }
+/// A span for a diagnostic on `source` (the entry file): kept when it
+/// lies in it or in a module file or the prelude ([`crate::diag::files`]),
+/// which [`CompileError::relocate`] maps to that file and line; else
+/// dropped rather than let the renderer fail.
+pub(crate) fn clamp_span(span: &Span, source: &str) -> Span {
+    crate::diag::files::clamp_span(span, source)
 }
 
 #[cfg(test)]
@@ -1280,6 +1393,98 @@ mod tests {
         Status::Runtime {
             reason: "unsupported".to_string(),
         }
+    }
+
+    /// Help never offers a shortcut the generated AGENTS.md forbids, and
+    /// for a function implementing a spec only body changes or a report
+    /// to the spec's owner (the 1.6 agent-workflow transcript).
+    #[test]
+    fn help_suggests_no_forbidden_shortcut() {
+        let forbidden = [
+            "lower this function's level",
+            "build this function at V2",
+            "set `allow_runtime_checks = true`",
+            "weaken @ensures",
+            "set `allow_unknown = true`",
+        ];
+        let model = || Status::Runtime {
+            reason: "it may fire on some path that reaches it (for example a=1)".into(),
+        };
+        let mut cases = vec![
+            ob("port__f", ObligationKind::Overflow, model()),
+            ob("port__f", ObligationKind::DivByZero, model()),
+            ob("port__f", ObligationKind::Bounds, model()),
+            ob("port__f", ObligationKind::Shift, model()),
+            ob("port__f", ObligationKind::Ensures, runtime()),
+            ob("port__f", ObligationKind::Ensures, unknown()),
+            ob(
+                "port__f",
+                ObligationKind::Ensures,
+                Status::Disproved {
+                    model: Default::default(),
+                    reason: String::new(),
+                },
+            ),
+            ob(
+                "port__f",
+                ObligationKind::Ensures,
+                Status::Runtime {
+                    reason: "the model is a loop state the invariants allow".into(),
+                },
+            ),
+        ];
+        let mut prelude = ob(
+            "port::f::call0->vec::get",
+            ObligationKind::CallSite,
+            model(),
+        );
+        prelude.prelude_callee = true;
+        cases.push(prelude);
+        for o in &cases {
+            for spec_bound in [false, true] {
+                let help = suggestion(o, true, spec_bound);
+                for f in forbidden {
+                    assert!(!help.contains(f), "{:?} {f:?}: {help}", o.kind);
+                }
+                if spec_bound {
+                    assert!(!help.contains("add a @requires"), "{:?}: {help}", o.kind);
+                    assert!(!help.contains("with @requires"), "{:?}: {help}", o.kind);
+                    assert!(
+                        !help.contains("allow_runtime_checks"),
+                        "{:?}: {help}",
+                        o.kind
+                    );
+                }
+            }
+        }
+        // A spec-bound overflow: fix the body, or report to the spec's owner.
+        let help = suggestion(&cases[0], true, true);
+        assert!(help.contains("guard the operation"), "{help}");
+        assert!(help.contains("spec's owner"), "{help}");
+        // Elsewhere `allow_runtime_checks` is only the owner's decision.
+        let help = suggestion(&cases[0], true, false);
+        assert!(help.contains("project owner's decision"), "{help}");
+        // A Z3-confirmed @requires is not offered to a spec implementation.
+        let mut with = ob("port__f", ObligationKind::Ensures, runtime());
+        with.suggestion = Some(Expr::BoolLit {
+            value: true,
+            span: 0..0,
+        });
+        assert!(suggestion(&with, true, false).starts_with("add `@requires(true)`"));
+        let help = suggestion(&with, true, true);
+        assert!(help.contains("can't add that @requires"), "{help}");
+        // Which functions are spec-bound comes from the report; a call
+        // site is its caller's.
+        let report = DischargeReport {
+            spec_bound: ["port__f".to_string()].into_iter().collect(),
+            ..Default::default()
+        };
+        assert!(is_spec_bound(&report, &cases[0]));
+        assert!(is_spec_bound(&report, &cases[cases.len() - 1]));
+        assert!(!is_spec_bound(
+            &report,
+            &ob("main", ObligationKind::Overflow, model())
+        ));
     }
 
     #[test]
