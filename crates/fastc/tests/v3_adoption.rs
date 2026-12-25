@@ -90,6 +90,34 @@ fn passes_v3(dir: &Path, file: &str) -> bool {
 }
 
 #[test]
+fn switch_return_coverage_requires_a_default_and_no_escape() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../examples/switch_example.fc");
+    write(tmp.path(), "switch.fc", source);
+    assert!(passes_v3(tmp.path(), "switch.fc"));
+    for replacement in ["break;", "if (x == 2) { break; } return 20;"] {
+        let broken = source.replace("return 20;", replacement);
+        assert_ne!(broken, source);
+        write(tmp.path(), "switch.fc", &broken);
+        assert!(!passes_v3(tmp.path(), "switch.fc"));
+    }
+    let missing = source.replace("default: { return 0; }", "");
+    assert_ne!(missing, source);
+    write(tmp.path(), "switch.fc", &missing);
+    assert!(!passes_v3(tmp.path(), "switch.fc"));
+    let nested = include_str!("../../../examples/advanced/state_machine.fc");
+    write(tmp.path(), "switch.fc", nested);
+    assert!(passes_v3(tmp.path(), "switch.fc"));
+    let broken = nested.replacen("return LightState_Green;", "break;", 1);
+    assert_ne!(nested, broken);
+    write(tmp.path(), "switch.fc", &broken);
+    assert!(!passes_v3(tmp.path(), "switch.fc"));
+}
+
+#[test]
 fn scalar_generic_instances_have_independent_proofs() {
     if !z3_available() {
         return;
