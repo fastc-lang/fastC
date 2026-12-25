@@ -24,6 +24,9 @@ Inductive wt_expr (W : Z) (Γ : tenv) : expr -> ty -> Prop :=
   | wt_arith : forall op a b t, wf_ity t ->
       wt_expr W Γ a (TInt t) -> wt_expr W Γ b (TInt t) ->
       wt_expr W Γ (EArith op a b t) (TInt t)
+  | wt_wrap : forall op a b t, wf_ity t ->
+      wt_expr W Γ a (TInt t) -> wt_expr W Γ b (TInt t) ->
+      wt_expr W Γ (EWrap op a b t) (TInt t)
   | wt_cmp : forall op a b τ,
       wt_expr W Γ a τ -> wt_expr W Γ b τ -> wt_expr W Γ (ECmp op a b) TBool
   | wt_and : forall a b,
@@ -84,6 +87,11 @@ Proof.
     destruct IHHwt2 as [->|[w [-> Hw]]]; [left; reflexivity|].
     destruct (has_type_int W w t Hw) as [y [-> Hy]].
     apply lift_typed. intros z Hz. eapply arith_in_range; eassumption.
+  - destruct IHHwt1 as [->|[v [-> Hv]]]; [left; reflexivity|].
+    destruct (has_type_int W v t Hv) as [x [-> Hx]].
+    destruct IHHwt2 as [->|[w [-> Hw]]]; [left; reflexivity|].
+    destruct (has_type_int W w t Hw) as [y [-> Hy]].
+    apply lift_typed. intros z Hz. eapply wrapping_in_range; eassumption.
   - destruct IHHwt1 as [->|[v [-> Hv]]]; [left; reflexivity|].
     destruct IHHwt2 as [->|[w [-> Hw]]]; [left; reflexivity|].
     destruct (compare_values_typed W op τ v w Hv Hw) as [r ->].

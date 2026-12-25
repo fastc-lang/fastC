@@ -188,7 +188,8 @@ fn signed_overflow_on_a_path_is_assumed_away_only_on_that_path() {
 #[test]
 fn unsigned_arithmetic_wraps_on_branchy_paths() {
     need_z3!();
-    let src = "@ensures(result >= x)\nfn f(x: u32, y: u32) -> u32 {\n\
+    // Wrapping (RFC 0033): `@overflow(wrap)`.
+    let src = "@overflow(wrap)\n@ensures(result >= x)\nfn f(x: u32, y: u32) -> u32 {\n\
                if (y > cast(u32, 0)) { return (x + y); } return x; }";
     let ob = ensures(src, "f");
     let m = model(&ob);

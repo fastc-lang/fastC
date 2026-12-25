@@ -83,13 +83,16 @@ pub const FALLS_OFF_END: &str = "fc_trap (the body can reach its end without a r
 /// C allocation functions: they return null on failure rather than trap,
 /// or (the prelude's `fc_alloc_array` / `fc_resize_array`, since 1.5)
 /// trap when the allocation fails or its size overflows. Either way a
-/// call is listed as the assumption "allocation", not as a trap.
+/// call is listed as the assumption "allocation", not as a trap. So is
+/// `fc_capacity_overflow` (since 1.6): a container asked for more
+/// elements than any allocation could hold.
 pub const ALLOC_CALLS: &[&str] = &[
     "fc_alloc",
     "fc_malloc",
     "fc_realloc",
     "fc_alloc_array",
     "fc_resize_array",
+    "fc_capacity_overflow",
     "fc_try_alloc_array",
     "fc_try_resize_array",
     "malloc",
@@ -449,18 +452,21 @@ pub fn library_traps(all: &BTreeMap<String, CFacts>) -> BTreeMap<String, String>
                 continue;
             }
             // A verified user function reached from library code traps
-            // only through its entry checks; so does a prelude function
-            // proven when fastC is built, whose calls meet their callees'
-            // entry checks.
-            let verified = (f.user && f.never) || f.proven_by_build;
-            if verified {
+            // only through its entry checks.
+            if f.user && f.never {
                 continue;
             }
             for c in &f.calls {
                 let Some((cm, cf)) = by_c.get(c.as_str()) else {
                     continue;
                 };
-                let why = if cf.entry_checks {
+                // A prelude function proven when fastC is built meets the
+                // entry checks of the prelude functions it calls (proven);
+                // not those of a user function a specialisation of it
+                // reaches (a user `Ord` impl `vec::binary_search` calls),
+                // and a callee that traps elsewhere still traps.
+                let met = f.proven_by_build && !cf.user;
+                let why = if cf.entry_checks && !met {
                     Some(format!(
                         "it calls `{}`, which checks its arguments on entry",
                         display(cm)
@@ -638,7 +644,10 @@ pub fn analyze(
         .collect();
     let by_c_facts: BTreeMap<&str, &CFacts> = by_c.iter().map(|(k, (_, f))| (*k, *f)).collect();
     let mut out = Vec::new();
-    for (name, f) in facts.iter().filter(|(_, f)| f.user && f.never) {
+    // A run that proved the prelude's `@verify(V3)` functions
+    // (`DischargeConfig::prove_prelude`) checks their claims too.
+    let claimed = |f: &CFacts| f.user || (report.prelude_proved && f.proven_by_build);
+    for (name, f) in facts.iter().filter(|(_, f)| claimed(f) && f.never) {
         // A `@stub` (#268): the claim waits for the implementation.
         if report.stubs.contains_key(name) {
             out.push(FnPanics {
@@ -721,7 +730,7 @@ pub fn analyze(
                 .and_then(|m| m.get(&(name.clone(), (*cm).clone())))
                 .cloned()
                 .unwrap_or_else(|| f.span.clone());
-            if cf.user {
+            if claimed(cf) {
                 if !cf.never && !crate::fault::active("panics-callee-not-never-ok") {
                     blocking.push(TrapSite {
                         kind: "callee",

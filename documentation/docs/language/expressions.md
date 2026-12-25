@@ -140,11 +140,52 @@ same checks, and so are `-= *= /= %= &= |= ^= <<= >>=`. It is a statement.
 **What is checked at runtime** (and can be proven away, see
 [Safety](../reference/safety.md)):
 
-- signed `+ - *` and negation trap on overflow;
+- `+ - *` and negation trap on overflow, signed and, since 1.6
+  (unreleased, RFC 0033), unsigned: an unsigned result above the type's
+  maximum or below 0 traps (`cast(u8, 250) + cast(u8, 10)`,
+  `cast(usize, 0) - cast(usize, 1)`, `-x` for any `x` but 0), at the
+  type's own width (`usize` at the target's);
 - `/` and `%` trap on a zero divisor, and on signed `MIN / -1` (since 1.3);
 - a shift by a negative count or by at least the type's width traps, and
-  so does a signed `<<` that overflows (since 1.3);
-- unsigned arithmetic wraps, at its type's width (`u8` wraps at 256).
+  so does a signed `<<` that overflows (since 1.3); an unsigned `<<` drops
+  the bits shifted out.
+
+Arithmetic that is meant to wrap modulo 2^N (a hash, a checksum, a
+random-number generator) says so: `math::add_wrap_u32(a, b)`, and
+`sub_wrap` / `mul_wrap`, for every integer type, or `@overflow(wrap)` on a
+function, which makes its unsigned `+ - *` and `-x` wrap (signed
+arithmetic still traps):
+
+<!-- doc-test: run-stdout -->
+```fastc
+use io::print_int;
+use io::put_char;
+
+/// FNV-1a over the bytes of `s`: multiplication modulo 2^32 is the point.
+@overflow(wrap)
+fn fnv1a(s: slice(u8)) -> u32 {
+    let h: u32 = cast(u32, 2166136261);
+    let i: usize = cast(usize, 0);
+    while (i < s.len) {
+        h = ((h ^ cast(u32, at(s, i))) * cast(u32, 16777619));
+        i = (i + cast(usize, 1));
+    }
+    return h;
+}
+
+fn main() -> i32 {
+    print_int(cast(i32, (fnv1a(bytes("fastc")) % cast(u32, 1000))));
+    put_char(10);
+    print_int(cast(i32, math::sub_wrap_u8(cast(u8, 3), cast(u8, 5))));
+    put_char(10);
+    return 0;
+}
+```
+
+```text
+708
+254
+```
 
 A trap aborts the program with a message on stderr:
 
@@ -181,7 +222,7 @@ fn main() -> i32 {
     let mask: u32 = (cast(u32, hex) & cast(u32, 0x0F));
     let shifted: u32 = (mask << cast(u32, 4));
     let small: u8 = cast(u8, 250);
-    let wrapped: u8 = (small + cast(u8, 10));
+    let wrapped: u8 = math::add_wrap_u8(small, cast(u8, 10));
     let both: bool = ((hex > 0) && !(bin == 0));
     show(cast(i32, shifted));
     show(~bin);
@@ -229,9 +270,9 @@ Since 1.6 (RFC 0024). Three things that are easy to get wrong
 by hand:
 
 - `mul_hi(a, b)`: the high half of the exact double-width product of two
-  unsigned integers of one type (`u8` to `u64`). `a * b` (which wraps)
-  is the low half, so the two give the full product: a 128-bit product of
-  two `u64` values without a 128-bit type.
+  unsigned integers of one type (`u8` to `u64`). `math::mul_wrap_u64(a,
+  b)` (`a * b` wrapped) is the low half, so the two give the full
+  product: a 128-bit product of two `u64` values without a 128-bit type.
 - `bit_cast(T, x)`: the bits of the integer `x` read as the integer type
   `T` of the same width (`i32` and `u32`, ...), in two's complement.
   `cast(i32, x)` of a `u32` above `i32`'s maximum is
@@ -244,6 +285,10 @@ by hand:
   unsigned ones: the exact result when it fits, else the nearest bound.
   Their `@ensures` state the result exactly, so a caller's proofs can use
   them.
+- `math::add_wrap_<T>(a, b)`, `math::sub_wrap_<T>(a, b)` and
+  `math::mul_wrap_<T>(a, b)` for every integer type, `usize` included
+  (since 1.6, RFC 0033): the result modulo 2^N (two's complement for the
+  signed ones). Their `@ensures` state it exactly too.
 
 All of them never trap, and `mul_hi` and `bit_cast` can be used in
 contracts; the verifier models them exactly.
@@ -261,7 +306,7 @@ fn show(n: i32) -> void {
 fn main() -> i32 {
     let a: u64 = 18446744073709551615;
     let hi: u64 = mul_hi(a, 3);           // 2: (2^64 - 1) * 3 = 2 * 2^64 + (2^64 - 3)
-    let lo: u64 = a * 3;                  // 2^64 - 3, wrapped
+    let lo: u64 = math::mul_wrap_u64(a, 3); // 2^64 - 3, wrapped
     let s: i32 = bit_cast(i32, 4294967295);
     let total: u32 = math::add_sat_u32(4000000000, 4000000000);
     show(cast(i32, hi));

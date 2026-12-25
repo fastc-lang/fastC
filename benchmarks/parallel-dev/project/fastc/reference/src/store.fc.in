@@ -15,7 +15,8 @@ pub struct Store {
 
 @implements(store::fnv_step)
 pub fn fnv_step(h: u32, b: u8) -> u32 {
-    return (h ^ cast(u32, b)) * 16777619;
+    // FNV-1a multiplies modulo 2^32 (Rust: `wrapping_mul`).
+    return math::mul_wrap_u32(h ^ cast(u32, b), 16777619);
 }
 
 /// The 32-bit FNV-1a hash of `key`.

@@ -1178,6 +1178,15 @@ fn runtime_trap_tail(spec_bound: bool) -> &'static str {
     }
 }
 
+/// An overflow check of an unsigned operation (`type u32`, `type usize`):
+/// RFC 0033.
+fn unsigned_check(ob: &ContractObligation) -> bool {
+    ob.detail
+        .as_deref()
+        .and_then(|d| d.strip_prefix("type "))
+        .is_some_and(|t| t.starts_with('u') && !t.contains(' '))
+}
+
 /// What to do about an unproven safety check or prelude call site, which
 /// are runtime traps rather than contract goals. `None` for anything else
 /// (and for a disproved prelude call, a plain contract violation). With
@@ -1211,6 +1220,18 @@ fn runtime_trap_suggestion(ob: &ContractObligation, spec_bound: bool) -> Option<
              that excludes it (`@requires(d != 0)`), or guard the operation",
             "the division traps on a zero divisor (and, signed, on MIN / -1): guard the \
              operation (`if (d != 0)`)",
+        ),
+        // Unsigned `+ - *` and `-x` are checked since 1.6 (RFC 0033).
+        ObligationKind::Overflow if unsigned_check(ob) => pick(
+            "the unsigned arithmetic may overflow (or, `-`, go below zero), which traps \
+             (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >= b)`), prove a \
+             bound with @requires or a refined type, or compute in a wider type; if wrapping \
+             is intended (a hash, a checksum), say so with `math::add_wrap_u32(a, b)` (and \
+             `sub_wrap` / `mul_wrap`, for each unsigned type) or mark the function \
+             `@overflow(wrap)`",
+            "the unsigned arithmetic may overflow (or, `-`, go below zero), which traps \
+             (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >= b)`), or \
+             compute in a wider type",
         ),
         ObligationKind::Overflow => pick(
             "the signed arithmetic may overflow, which traps: guard the operation, compute in \
@@ -1433,6 +1454,14 @@ mod tests {
                 },
             ),
         ];
+        let mut unsigned = ob("port__f", ObligationKind::Overflow, model());
+        unsigned.detail = Some("type u32".into());
+        for spec_bound in [false, true] {
+            let help = suggestion(&unsigned, true, spec_bound);
+            assert!(help.contains("unsigned arithmetic"), "{help}");
+            assert_eq!(help.contains("@overflow(wrap)"), !spec_bound, "{help}");
+        }
+        cases.push(unsigned);
         let mut prelude = ob(
             "port::f::call0->vec::get",
             ObligationKind::CallSite,

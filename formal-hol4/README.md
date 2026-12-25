@@ -15,7 +15,7 @@ test stays too.
 
 | HOL4 | Rocq | What it holds |
 |---|---|---|
-| `virIntsScript.sml` | `Ints.v` | The integer model: `iN`, `uN` and `usize` at a target width `w` (32 or 64); wrap, trap and range; `+ - * / %`, bitwise operators, shifts, negation and `~`. Theorems: the model is closed (every result of an operation on in-range values is in range, at both widths of `usize`), and `wrap` is the identity on values in range. Also the unit tests of `crates/fastc/src/vir/eval.rs`, by evaluation. |
+| `virIntsScript.sml` | `Ints.v` | The integer model: `iN`, `uN` and `usize` at a target width `w` (32 or 64); wrap, trap and range; `+ - * / %` (checked), wrapping `+ - *` (`wrapping`, RFC 0033), bitwise operators, shifts, negation and `~`. Theorems: the model is closed (every result of an operation on in-range values is in range, at both widths of `usize`), and `wrap` is the identity on values in range. Also the unit tests of `crates/fastc/src/vir/eval.rs`, by evaluation. |
 | `virSyntaxScript.sml` | `Syntax.v` | VIR's syntax: one constructor per variant of `crates/fastc/src/vir/mod.rs`. |
 | `virSemanticsScript.sml` | `Semantics.v` | Expression evaluation (a function) and the big-step semantics of statements, blocks, loops and calls (one mutually inductive relation, `exec`), with `run` for a whole run. |
 | `virTypeSafetyScript.sml` | `TypeSafety.v` | A well-typed expression traps or gives a value of its type, at both widths of `usize`. |
@@ -28,7 +28,7 @@ test stays too.
 
 | Rocq | HOL4 | Statement |
 |---|---|---|
-| `wrap_in_range`, `wrap_id`, `fit_in_range`, `arith_in_range`, `neg_in_range`, `bitnot_in_range`, `shiftr_in_range`, `bit_in_range` | the same names, `virIntsTheory` | The integer model is closed, at `w = 32` and `w = 64` |
+| `wrap_in_range`, `wrap_id`, `fit_in_range`, `arith_in_range`, `wrapping_in_range`, `neg_in_range`, `bitnot_in_range`, `shiftr_in_range`, `bit_in_range` | the same names, `virIntsTheory` | The integer model is closed, at `w = 32` and `w = 64` |
 | `eval_type_safe`, `cond_type_safe` | the same names, `virTypeSafetyTheory` | Type safety of expressions |
 | `xeval_sound` | `xeval_sound`, `virExecSoundTheory` | The evaluator is sound for expressions |
 | `sound_all` | `sound_all` (with `stmt_step`, `block_step`, `loop_step`, `call_step`), `virExecSoundTheory` | ... for statements, blocks, loops and calls, for any gas |
@@ -96,7 +96,7 @@ need the whole of HOL4 and part of CakeML, so they build separately
 |---|---|
 | `pancake/fc_udivmodScript.sml` | The unsigned division routine the backend emits for `/` and `%`. `udivmod_parses`: the text `pancake/fc_udivmod.pnk`, which `crates/fastc/src/pancake/routines.rs` emits (a unit test checks they are the same), is parsed by the `pancake` compiler's parser into the function `fc_udivmod` with body `udivmod_body`. `udivmod_body_correct`: for every 64-bit `n` and nonzero `d`, that body returns `<n // d, word_mod n d>`, using exactly 64 ticks of the clock and changing nothing but the locals. On the way: `udivmod_step_correct` (one iteration keeps the invariant, on words), `udivmod_loop_eval` (what one iteration does in Pancake's semantics), `udivmod_while_correct` (the loop, by induction on the iterations left). |
 | `pancake/fc_sdivmodScript.sml` | The signed routine `fc_sdivmod`, which divides the magnitudes with `fc_udivmod`. `udivmod_deccall`: a `DecCall` of `fc_udivmod` (installed in the code table) takes one tick for the call and 64 for the body, then runs the continuation with `<n // d, word_mod n d>` bound. `sdivmod_parses`: the parser reads `pancake/fc_sdivmod.pnk` (which `routines.rs` emits) as the function with body `sdivmod_body`. `sdivmod_body_correct`: for every `a` and nonzero `b`, that body returns `<word_quot a b, word_rem a b>`, HOL4's signed truncating division and remainder, in 65 ticks. |
-| `pancake/vir_to_panScript.sml` | The translation from VIR to Pancake, started (M2b). `compile_pure` transcribes what `src/pancake/mod.rs` emits for an expression that needs no statement before it: booleans, integer literals and variables, comparisons, `&&`, `\|\|`, `!`, unsigned `+ - *` on atoms, and the casts that keep or mask the bits. `compile_pure_correct`: for a well-typed expression (with well-formed integer types, `ints_ok`), and Pancake locals holding the VIR environment's values as canonical 64-bit words (`locals_rel`, `enc`), the VIR expression evaluates to a value of its type, and the Pancake expression to that value's word. |
+| `pancake/vir_to_panScript.sml` | The translation from VIR to Pancake, started (M2b). `compile_pure` transcribes what `src/pancake/mod.rs` emits for an expression that needs no statement before it: booleans, integer literals and variables, comparisons, `&&`, `\|\|`, `!`, wrapping unsigned `+ - *` on atoms (`EWrap`, an `@overflow(wrap)` function's arithmetic: the masked word operation), and the casts that keep or mask the bits. A checked `+ - *` (signed, and unsigned since 1.6, RFC 0033) has an overflow test and a trap before it, so it is not a pure expression. `compile_pure_correct`: for a well-typed expression (with well-formed integer types, `ints_ok`), and Pancake locals holding the VIR environment's values as canonical 64-bit words (`locals_rel`, `enc`), the VIR expression evaluates to a value of its type, and the Pancake expression to that value's word. |
 
 `pancake/check.sh` refuses a `cheat` as `check.sh` does, and checks the
 tags of every theorem. Tags are inherited, so that also covers every
@@ -105,7 +105,8 @@ CakeML theorem the proofs use.
 What is not yet proven: the routines through the backend's own `Call` (an
 assignment of the returned pair; M2b proves the translation's calls),
 `fc_smul64` (it traps through the FFI), and the translation from VIR to
-Pancake beyond pure expressions. That `compile_pure` matches the Rust
+Pancake beyond pure expressions (checked `+ - *` among them, which trap
+through the FFI too). That `compile_pure` matches the Rust
 lowering is by transcription until M2c checks it. RFC 0013's
 tracking table lists every M2 obligation.
 

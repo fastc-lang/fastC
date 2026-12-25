@@ -1,8 +1,8 @@
 # An agent wrote a packet parser. It compiles, its test passes, and it overflows the heap.
 
-This is a one-minute fastC demo. An AI agent writes a small, realistic function with a bug that ships in C every year. The compiler finds the exact input that triggers it, proposes a repair that Z3 has checked, and only accepts the build once the fix is proven.
+This is a one-minute fastC demo. An AI agent writes a small, realistic function with a bug that ships in C every year. The compiler finds the exact input that triggers it, and only accepts the build once the fix is proven.
 
-> **Status:** this uses the verification features that shipped in [fastC 1.1](https://github.com/fastc-lang/fastC/releases/tag/v1.1): `fastc prove`, bit-precise counterexamples, verified repair suggestions, and verification levels V0 to V3. fastC 1.0 has contracts as runtime checks and capability-typed I/O, but not `fastc prove`.
+> **Status:** this uses the verification features that shipped in [fastC 1.1](https://github.com/fastc-lang/fastC/releases/tag/v1.1) (`fastc prove`, bit-precise counterexamples, verification levels V0 to V3) and, since 1.6 (unreleased), checked unsigned arithmetic ([RFC 0033](../../../docs/rfcs/0033-checked-unsigned.md)): `offset + len` on `u32` traps instead of wrapping, so the bug is an overflow check V3 can't prove, with the input that fires it. Before 1.6 the sum wrapped, as in C, and `fastc prove` disproved the `@ensures` with the same input instead. fastC 1.0 has contracts as runtime checks and capability-typed I/O, but not `fastc prove`.
 
 Every output below is pasted verbatim from [`transcript.txt`](transcript.txt), written by [`reproduce.sh`](reproduce.sh) (the only substitution: the checkout path is shown as `<repo>`). The run used Z3 5.5.0, gcc 13.3 and x86_64 Linux, with an empty proof cache.
 
@@ -58,17 +58,29 @@ PASS: before.fc happy-path test (payload_end(16, 4, 8) == 12, payload_end(16, 12
 ## 2. `fastc prove` finds the bug
 
 ```text
-$ fastc prove before.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
-PO-08fd54d0c5  payload_end                  ensures   result >= offset                 DISPROVED: buf_len=1 len=4294967295 offset=1 result=0  (suggest @requires(((offset + len) > buf_len) || ((offset + len) >= offset)))
-PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
-4 obligations: 1 proven (0 syntactic, 0 interval, 1 smt), 2 runtime, 0 unknown, 1 disproved
+$ fastc prove before.fc --function payload_end --level V3
+PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)  [V3]
+PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)  [V3]
+PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)  [V3]
+PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)  [V3]
+4 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 2 runtime, 0 unknown, 0 disproved
+1 safety checks (overflow, division, bounds, shifts): 0 removed as proven, 1 kept
+What this run guarantees (V3, verification fails):
+  - Contracts: 2 of 2 goals proven; a proven @ensures holds on every return, so callers may rely on it.
+  - @requires proven at every call site: 2 (no caller passes bad input; `fastc build` keeps the entry check, as it emits a C header).
+  - Removed from the C as proven (can't fire): 2 contract.
+  - Runtime checks left: 1 safety; each aborts the program if it fails.
+  - Assumptions: none listed; the trusted base still applies.
+  - Never covered: termination, allocation failure, stack depth, FFI and unsafe code, the trusted base, whether the contract says what you meant.
+  See https://docs.fastc-lang.com/language/what-proofs-guarantee/
+error: 1 obligation(s) not proven at V3:
+  PO-e384ec5f07 fn `payload_end` overflow `offset + len`: runtime (it may fire on some path that reaches it (for example buf_len=1 len=4294967295 offset=1), so it stays in)
+    help: the unsigned arithmetic may overflow (or, `-`, go below zero), which traps (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >= b)`), prove a bound with @requires or a refined type, or compute in a wider type; if wrapping is intended (a hash, a checksum), say so with `math::add_wrap_u32(a, b)` (and `sub_wrap` / `mul_wrap`, for each unsigned type) or mark the function `@overflow(wrap)`. V3 keeps no runtime trap (RFC 0014). Whether to accept kept checks (`allow_runtime_checks`, an approved setting) is the project owner's decision, not a fix
 [exit status 1]
-# prove wall time: 315 ms
+# prove wall time: 1346 ms
 ```
 
-Here is the counterexample: `buf_len=1 len=4294967295 offset=1 result=0`. The header claims a payload of `0xFFFFFFFF` bytes. In `u32`, `1 + 4294967295` wraps to `0`. That passes the `end > buf_len` check, so the function returns an end that is *before* the start. The whole `fastc prove` run, including the search for a repair, took about a third of a second of wall time (one run on a loaded 24-core machine; the counterexample's inputs are minimised, which costs one extra solver query).
+Here is the counterexample: `buf_len=1 len=4294967295 offset=1`. The header claims a payload of `0xFFFFFFFF` bytes, and `1 + 4294967295` doesn't fit a `u32`. In C the sum wraps to `0`, which passes the `end > buf_len` check, so the function would return an end that is *before* the start. fastC's `+` traps instead (since 1.6, unsigned arithmetic is checked like signed arithmetic), so the `@ensures` hold on every run that returns, and both are proven. What V3 refuses is the check itself: it may fire, and V3 keeps no runtime trap. The help line lists the ways out; wrapping is not what this function means, so the fix is a guard.
 
 ## 3. The same input against C
 
@@ -102,19 +114,7 @@ READ of size 4294967295 at 0x502000000011 thread T0
 
 ## 4. The repair
 
-The prover already suggested a fix. It is a `@requires` built from the weakest precondition, which Z3 has confirmed makes the postcondition hold. Here it is applied as-is:
-
-```text
-$ fastc prove suggested.fc --function payload_end
-PO-341458c5e4  payload_end                  requires  buf_len <= 65535                 proven at every call site (entry check removed)
-PO-167c6c7e44  payload_end                  requires  offset <= buf_len                proven at every call site (entry check removed)
-PO-b45365f6fc  payload_end                  requires  ((offset + len) > buf_len) || ((offset + len) >= offset) proven at every call site (entry check removed)
-PO-08fd54d0c5  payload_end                  ensures   result >= offset                 proven (smt)
-PO-9b260baab2  payload_end                  ensures   result <= buf_len                proven (smt)
-5 obligations: 2 proven (0 syntactic, 0 interval, 2 smt), 3 runtime, 0 unknown, 0 disproved
-```
-
-The suggestion is verified, but here it is the wrong fix: it pushes the check onto every caller, and callers get `len` straight from the wire. Fixing the body is better. Compare `len` against the room that is left, which cannot wrap because `offset <= buf_len` ([`after.fc`](after.fc)):
+The overflow check names the operation, `offset + len`, and the input that overflows it. A `@requires` that bounds `len` would push the check onto every caller, and callers get `len` straight from the wire. Fixing the body is better. Compare `len` against the room that is left, which cannot go below zero because `offset <= buf_len` ([`after.fc`](after.fc)):
 
 ```text
 $ diff before.fc after.fc
@@ -143,26 +143,33 @@ PO-9b260baab2  payload_end                  ensures   result <= buf_len         
 # prove wall time: 147 ms
 ```
 
-At level V3, every obligation must be proven or the build fails. The buggy version is refused, with the counterexample and the fix in the error:
+At level V3, every obligation and every safety check must be proven, or the build fails. The buggy version is refused, with the counterexample and the ways out in the error:
 
 ```text
 $ cp before.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc
 No dependencies to fetch.
-Compiling: /tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc (verification V3)
+Compiling: /tmp/tmp.k1LcsYsYQk/demo/frame/src/main.fc (verification V3)
 Error: fastc::verify
 
-  × Verification error: not proven at V3: PO-08fd54d0c5 fn `payload_end`
-  │ ensures `result >= offset`: disproved (counterexample buf_len=1
-  │ len=4294967295 offset=1 result=0)
-    ╭─[/tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc:10:10]
-  9 │ @requires(offset <= buf_len)
- 10 │ @ensures(result >= offset)
-    ·          ────────┬───────
-    ·                  ╰── here
- 11 │ @ensures(result <= buf_len)
+  × Verification error: not proven at V3: PO-e384ec5f07 fn `payload_end`
+  │ overflow `offset + len`: runtime (it may fire on some path that reaches it
+  │ (for example buf_len=1 len=4294967295 offset=1), so it stays in)
+    ╭─[/tmp/tmp.k1LcsYsYQk/demo/frame/src/main.fc:13:20]
+ 12 │ fn payload_end(buf_len: u32, offset: u32, len: u32) -> u32 {
+ 13 │     let end: u32 = offset + len;
+    ·                    ──────┬─────
+    ·                          ╰── here
+ 14 │     if (end > buf_len) {
     ╰────
-  help: add `@requires(((offset + len) > buf_len) || ((offset + len) >=
-        offset))` to `payload_end`; Z3 confirmed it makes the goal hold
+  help: the unsigned arithmetic may overflow (or, `-`, go below zero), which
+        traps (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >=
+        b)`), prove a bound with @requires or a refined type, or compute in a
+        wider type; if wrapping is intended (a hash, a checksum), say so with
+        `math::add_wrap_u32(a, b)` (and `sub_wrap` / `mul_wrap`, for each
+        unsigned type) or mark the function `@overflow(wrap)`. V3 keeps no
+        runtime trap (RFC 0014). Whether to accept kept checks
+        (`allow_runtime_checks`, an approved setting) is the project owner's
+        decision, not a fix
 [exit status 1]
 ```
 
@@ -171,19 +178,23 @@ The fixed version builds, and its tests pass:
 ```text
 $ cp after.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc && ./build/main && echo "V3 build OK, tests pass"
 No dependencies to fetch.
-Compiling: /tmp/tmp.eaDnGEXf89/demo/frame/src/main.fc (verification V3)
+Compiling: /tmp/tmp.k1LcsYsYQk/demo/frame/src/main.fc (verification V3)
   Contracts: 6 proven, 2 runtime, 0 unknown, 0 disproved
   Wrote: build/main.c
+  Wrote: build/main.units (2 units)
   Wrote: build/main.h
 FastC compilation complete.
-Compiling C code with cc...
-  cc build/main.c -o build/main -g -O0 -ffp-contract=off -lm
+Compiling C code with cc: 2 of 2 unit(s)...
+  cc -c -g -O0 -ffp-contract=off build/main.units/fc_data.c
+  cc -c -g -O0 -ffp-contract=off build/main.units/u_main.c
+  Linking 2 object(s)
+  cc [2 objects] -o build/main -g -ffp-contract=off -lm
   Wrote: build/main
 C compilation complete.
 V3 build OK, tests pass
 ```
 
-Because the postconditions are proven, their runtime checks are removed from the generated C. The two `@requires` entry checks stay, because they guard against callers, and callers here see untrusted input. (`fastc prove` above reports them as proven at every call site, since the file's only caller is its own test in `main`; since 1.3 `fastc compile` then drops them. `fastc build` emits a C header, so any C code could call `payload_end`, and it keeps both checks.)
+Because the postconditions and the two arithmetic checks are proven, their runtime checks are removed from the generated C. The two `@requires` entry checks stay, because they guard against callers, and callers here see untrusted input. (`fastc prove` above reports them as proven at every call site, since the file's only caller is its own test in `main`; since 1.3 `fastc compile` then drops them. `fastc build` emits a C header, so any C code could call `payload_end`, and it keeps both checks.)
 
 ```text
 $ fastc compile after.fc -o after_v1.c --level V1 && body after_v1.c > v1.txt && body frame/build/main.c > v3.txt && grep -c fc_contract_fail v1.txt v3.txt
@@ -192,9 +203,16 @@ v3.txt:2
 $ diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)' v1.txt v3.txt
 --- after.fc at V1 (all checks)
 +++ after.fc at V3 (proven)
-@@ -7,20 +7,8 @@
+@@ -5,30 +5,10 @@
+     if (!(offset <= buf_len)) {
+         fc_contract_fail("PO-167c6c7e44: @requires(offset <= buf_len) in payload_end");
      }
-     if (len > ((buf_len - offset))) {
+-    uint32_t __tmp1172;
+-    if (__builtin_sub_overflow(buf_len, offset, (&__tmp1172))) {
+-        fc_trap();
+-    }
+-    if (len > (__tmp1172)) {
++    if (len > ((buf_len - offset))) {
          uint32_t __ensures_result = offset;
 -        if (!(__ensures_result >= offset)) {
 -            fc_contract_fail("PO-08fd54d0c5: @ensures(result >= offset) in payload_end");
@@ -204,13 +222,18 @@ $ diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)
 -        }
          return __ensures_result;
      }
-     uint32_t __ensures_result = (offset + len);
+-    uint32_t __tmp1173;
+-    if (__builtin_add_overflow(offset, len, (&__tmp1173))) {
+-        fc_trap();
+-    }
+-    uint32_t __ensures_result = __tmp1173;
 -    if (!(__ensures_result >= offset)) {
 -        fc_contract_fail("PO-08fd54d0c5: @ensures(result >= offset) in payload_end");
 -    }
 -    if (!(__ensures_result <= buf_len)) {
 -        fc_contract_fail("PO-9b260baab2: @ensures(result <= buf_len) in payload_end");
 -    }
++    uint32_t __ensures_result = (offset + len);
      return __ensures_result;
  }
 [exit status 1]
@@ -218,17 +241,17 @@ $ diff -u --label 'after.fc at V1 (all checks)' --label 'after.fc at V3 (proven)
 
 ## 6. The same loop, driven by an agent over MCP
 
-An agent calls the `prove` tool on `fastc mcp` and receives the same report as JSON. It gets stable obligation IDs, the counterexample, and the verified suggestion:
+An agent calls the `prove` tool on `fastc mcp` with `level: "V3"` and receives the same report as JSON. It gets stable obligation IDs, and the overflow check that blocks V3 under `verdict.blocking` (the text output above carries the input that fires it):
 
 ```text
 $ cat prove_request.jsonl
-{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prove","arguments":{"path":"before.fc","function":"payload_end","unresolved":true}}}
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"prove","arguments":{"path":"before.fc","function":"payload_end","unresolved":true,"level":"V3"}}}
 $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(sys.stdin); print(json.dumps(json.loads(r["result"]["content"][0]["text"]), indent=2))'
 {
   "proven": 0,
   "runtime": 2,
   "unknown": 0,
-  "disproved": 1,
+  "disproved": 0,
   "tiers": {
     "syntactic": 0,
     "interval": 0,
@@ -236,7 +259,7 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
   },
   "safety_checks": {
     "removed": 0,
-    "kept": 0
+    "kept": 1
   },
   "obligations": [
     {
@@ -245,7 +268,7 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       "clause": "requires",
       "index": 0,
       "status": "runtime",
-      "level": "V2",
+      "level": "V3",
       "runtime_check": false,
       "proven_at_call_sites": true,
       "goal": "buf_len <= 65535",
@@ -257,34 +280,107 @@ $ fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(
       "clause": "requires",
       "index": 1,
       "status": "runtime",
-      "level": "V2",
+      "level": "V3",
       "runtime_check": false,
       "proven_at_call_sites": true,
       "goal": "offset <= buf_len",
       "reason": "precondition: proven at every call site, and the function is only called directly, so its entry check is removed"
-    },
-    {
-      "id": "PO-08fd54d0c5",
-      "function": "payload_end",
-      "clause": "ensures",
-      "index": 0,
-      "status": "disproved",
-      "level": "V2",
-      "runtime_check": true,
-      "goal": "result >= offset",
-      "reason": "Z3 found a counterexample \u2014 runtime check retained (in payload_end). Given the declared @requires and every path through the function body, Z3 found inputs for which @ensures does not hold. Fix the body for those inputs, or exclude them with a @requires if the function should not accept them (an implementation of a spec can't add one). If the @ensures itself is wrong, changing it is a contract change: ask first. The runtime check stays in until then.",
-      "suggestion": {
-        "requires": "((offset + len) > buf_len) || ((offset + len) >= offset)"
-      },
-      "counterexample": {
-        "buf_len": 1,
-        "len": 4294967295,
-        "offset": 1,
-        "result": 0
-      }
     }
   ],
-  "checks": []
+  "checks": [
+    {
+      "id": "PO-e384ec5f07",
+      "function": "payload_end",
+      "kind": "overflow",
+      "status": "runtime",
+      "check_removed": false,
+      "level": "V3",
+      "goal": "offset + len"
+    }
+  ],
+  "verdict": {
+    "allow_runtime_checks": false,
+    "allow_unknown": false,
+    "assumptions": [],
+    "blocking": [
+      {
+        "clause": "overflow",
+        "function": "payload_end",
+        "goal": "offset + len",
+        "id": "PO-e384ec5f07",
+        "status": "runtime"
+      }
+    ],
+    "level": "V3",
+    "level_source": "argument",
+    "passes": false,
+    "rule": "At V3 every obligation other than a `requires` clause must be `proven` (a `requires` keeps its entry check), and so must every safety check (overflow, division, shift, bounds) and every call into the prelude: no runtime trap may remain in V3 code. `runtime` and `disproved` block, so does `unknown` unless allow_unknown is true, and so does a V3 function whose generated C still traps (`residual_trap`). allow_runtime_checks accepts unproven safety checks, prelude calls and residual traps, and lists them under runtime_checks_allowed. Below V3 only functions marked @verify(V3) are held to that.",
+    "trusted": [
+      {
+        "component": "compiler",
+        "detail": "the fastC compiler: parsing, checking, verification-condition generation, lowering and C emission are not verified"
+      },
+      {
+        "component": "prelude",
+        "detail": "the built-in prelude: its own contracts are checked at runtime, never proven"
+      },
+      {
+        "component": "runtime",
+        "detail": "runtime/fastc_runtime.h: hand-written C (I/O, traps, allocation)"
+      },
+      {
+        "component": "c_compiler",
+        "detail": "the C compiler and libc that build the generated C"
+      }
+    ]
+  },
+  "guarantees": {
+    "assumptions": 0,
+    "checks_removed": {
+      "contract": 0,
+      "entry": 2,
+      "safety": 0,
+      "total": 2
+    },
+    "contracts": {
+      "proven": 0,
+      "total": 0,
+      "unchecked": 0
+    },
+    "doc": "https://docs.fastc-lang.com/language/what-proofs-guarantee/",
+    "examples": {
+      "entailed": 0,
+      "not_entailed": 0
+    },
+    "level": "V3",
+    "level_reached": null,
+    "meets_v3": false,
+    "not_covered": [
+      "termination",
+      "allocation failure",
+      "stack depth",
+      "FFI and unsafe code",
+      "the trusted base (compiler, prelude, runtime, C compiler, solver)",
+      "whether the contract says what you meant"
+    ],
+    "panics_never": {
+      "not_proven": 0,
+      "proven": 0
+    },
+    "passes": false,
+    "requires": {
+      "proven_at_call_sites": 2,
+      "total": 2
+    },
+    "runtime_checks_allowed": 0,
+    "runtime_checks_kept": {
+      "contract": 0,
+      "entry": 0,
+      "safety": 1,
+      "total": 1
+    },
+    "schema": "fastc.guarantees.v1"
+  }
 }
 ```
 

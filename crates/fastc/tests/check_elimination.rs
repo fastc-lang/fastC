@@ -1109,7 +1109,7 @@ fn generated_programs_compile() {
 /// `cast` to a type that holds it) needs no zero check, and no `MIN / -1`
 /// check unless the constant is -1. Decided in lowering, so it holds at V0
 /// and in the prelude, which is never discharged (`str::push_u64` divides
-/// by `cast(u64, 10)` and has no trap in its C).
+/// by `cast(u64, 10)` and has no division check in its C).
 #[test]
 fn constant_divisors_need_no_runtime_check() {
     let src = r#"
@@ -1128,13 +1128,22 @@ fn main() -> i32 {
 }
 "#;
     let (c, _) = compile_at(src, VerifyLevel::V0);
-    for f in ["by_ten", "rem_neg", "by_lit", "str__push_u64"] {
+    for f in ["by_ten", "rem_neg", "by_lit"] {
         assert!(
             !body(&c, f).contains("fc_trap"),
             "{f} kept a check:\n{}",
             body(&c, f)
         );
     }
+    // Its digit and index arithmetic is checked since 1.6 (RFC 0033): every
+    // trap left is an overflow check, none a division's.
+    let push = body(&c, "str__push_u64");
+    assert_eq!(
+        push.matches("fc_trap").count(),
+        push.matches("__builtin_").count(),
+        "str__push_u64 kept a division check:\n{}",
+        push
+    );
     for f in ["by_minus_one", "by_var", "wraps_to_zero", "too_wide"] {
         assert!(
             body(&c, f).contains("fc_trap"),

@@ -175,10 +175,11 @@ fn main() -> i32 {
 #[test]
 fn counted_loop_rule_refuses_what_could_run_forever() {
     let cases = [
-        // `<=` on a u8 bounded by 255 never becomes false.
+        // `<=` on a u8 bounded by 255 never becomes false (when the step
+        // wraps: `@overflow(wrap)`, RFC 0033; checked, it traps at 255).
         (
             "le_wraps",
-            "fn le_wraps(n: u8) -> u8 {\n    let i: u8 = 0;\n    while (i <= n) {\n        i = i + 1;\n    }\n    return i;\n}\n",
+            "@overflow(wrap)\nfn le_wraps(n: u8) -> u8 {\n    let i: u8 = 0;\n    while (i <= n) {\n        i = i + 1;\n    }\n    return i;\n}\n",
         ),
         // A `continue` skips the step.
         (
@@ -188,7 +189,7 @@ fn counted_loop_rule_refuses_what_could_run_forever() {
         // Two steps on one path jump past the bound and wrap.
         (
             "twice",
-            "fn twice(n: u8) -> u8 {\n    let i: u8 = 0;\n    while (i < n) {\n        if (i == cast(u8, 254)) {\n            i = i + 1;\n        }\n        i = i + 1;\n    }\n    return i;\n}\n",
+            "@overflow(wrap)\nfn twice(n: u8) -> u8 {\n    let i: u8 = 0;\n    while (i < n) {\n        if (i == cast(u8, 254)) {\n            i = i + 1;\n        }\n        i = i + 1;\n    }\n    return i;\n}\n",
         ),
         // The bound grows with the counter.
         (
