@@ -49,9 +49,10 @@ It adds three kinds of clause:
 
 | Clause | Where | When |
 |---|---|---|
-| `@invariant(i <= n)`, `@invariant(i >= 0)`, `@invariant(count <= i)` | above a loop | the loop counts `i` up to `n`, and `count` only grows by one per step |
-| `@ensures(result == (value * 2))` | above a function whose result a check reads | its body is loop-free and calls nothing: the clause is its exact result, one implication per `return` |
-| `@requires(...)` | above a function **with no contract** | exactly the condition under which its body does not trap, over its parameters |
+| `@invariant(i <= n)`, `@invariant(i >= 0)`, `@invariant(count <= i)` | above a loop | the loop counts `i` up to `n`, and `count` only grows by one per step (`cast(usize, count) <= i` when `count` is an `i32` and `i` a `usize`, since 2.0) |
+| `@invariant(total <= (cast(i64, i) * 2147483647))` and its lower bound | above a loop | `total` only grows by a literal or by a value of a narrower type (`cast(i64, x)` for an `i32` `x`), so it is bounded by the steps taken times the term's range (since 2.0; useful when the loop's count is bounded) |
+| `@ensures(result == (value * 2))` | above a function whose result a check reads | its body is loop-free and calls nothing: the clause is its exact result, one implication per `return` (for an `opt` / `res`, since 2.0: `is_some(result) && (unwrap_or(result, 0) == v)` or `is_none(result)`) |
+| `@requires(...)` | above a function **with no contract** | exactly the condition under which its body does not trap, over its parameters (and, since 2.0, the payload of an `opt` / `res` parameter an `if let` binds: `unwrap_or(o, 0)`) |
 
 What it never does:
 

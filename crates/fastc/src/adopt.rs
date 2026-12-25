@@ -6,16 +6,20 @@
 //! from the source:
 //!
 //! - **`@invariant`** for the loop around it: bounds of the loop index
-//!   (`i <= n` for a `for` / `while` over `i < n`, `i >= start`) and
+//!   (`i <= n` for a `for` / `while` over `i < n`, `i >= start`),
 //!   counters bounded by it (`count <= i` for a `count` that only grows by
-//!   one);
+//!   one, through a cast when their types differ), and accumulators of
+//!   literals or narrower values bounded by the index times the terms'
+//!   range (#285);
 //! - **`@ensures`** for a function whose result the check reads: the exact
 //!   result of a loop-free, call-free body (`result == (value * 2)`, one
-//!   implication per return path);
+//!   implication per return path; for an `opt` / `res`, its variant and
+//!   `unwrap_or(result, 0)`);
 //! - **`@requires`** for a function with no contract at all: exactly the
 //!   condition under which the check does not fire, over the parameters
 //!   (`(cast(i64, a) + cast(i64, b)) <= 2147483647 && ...`, or the callee's
-//!   precondition with the arguments substituted). Its body would trap on
+//!   precondition with the arguments substituted; a payload an `if let`
+//!   binds is `unwrap_or(o, 0)`). Its body would trap on
 //!   exactly the inputs the clause rejects, so no input that used to run
 //!   now fails; callers are held to it at their call sites.
 //!
@@ -753,6 +757,122 @@ fn init_before(f: &FnDecl, l: &Stmt, name: &str) -> Option<i128> {
     found
 }
 
+/// The declared type of the parameter or local `name` of `f` (the first
+/// one, if the name is declared more than once), when written.
+fn local_ty(f: &FnDecl, name: &str) -> Option<crate::ast::TypeExpr> {
+    if let Some(p) = f.params.iter().find(|p| p.name == name) {
+        return Some(p.ty.clone());
+    }
+    let mut found = None;
+    crate::vir::lower::for_each_stmt_in_block(&f.body, &mut |s| {
+        if found.is_some() {
+            return;
+        }
+        match s {
+            Stmt::Let { name: n, ty, .. } if n == name => found = Some(ty.clone()),
+            Stmt::For {
+                init: Some(ForInit::Let { name: n, ty, .. }),
+                ..
+            } if n == name => found = Some(ty.clone()),
+            _ => {}
+        }
+    });
+    found.filter(|t| !matches!(t, crate::ast::TypeExpr::Infer))
+}
+
+/// `i32`, `usize`, ... for an integer type.
+fn int_name(ty: &crate::ast::TypeExpr) -> Option<&'static str> {
+    use crate::ast::PrimitiveType as P;
+    let crate::ast::TypeExpr::Primitive(p) = ty else {
+        return None;
+    };
+    Some(match p {
+        P::I8 => "i8",
+        P::I16 => "i16",
+        P::I32 => "i32",
+        P::I64 => "i64",
+        P::U8 => "u8",
+        P::U16 => "u16",
+        P::U32 => "u32",
+        P::U64 => "u64",
+        P::Usize => "usize",
+        _ => return None,
+    })
+}
+
+/// The range of the term `t` of `acc = acc + t` (#285): a literal, or a
+/// value of an integer type narrower than `acc`'s cast to it (`cast(i64,
+/// x)` for an `i32` `x`, which the declared type of a local or the element
+/// type of `at(s, i)` / `vec::get(v, i)` says).
+fn accumulated(st: &Stmt, acc: &str, f: &FnDecl) -> Option<(i128, i128)> {
+    let Stmt::Assign { lhs, rhs, .. } = st else {
+        return None;
+    };
+    if ident(lhs) != Some(acc) {
+        return None;
+    }
+    let Expr::Binary {
+        op: BinOp::Add,
+        lhs: a,
+        rhs: t,
+        ..
+    } = strip(rhs)
+    else {
+        return None;
+    };
+    if ident(a) != Some(acc) {
+        return None;
+    }
+    if let Some(c) = int_lit(t) {
+        return Some((c, c));
+    }
+    let Expr::Cast { ty, expr, .. } = strip(t) else {
+        return None;
+    };
+    let to = signed_range(int_name(ty)?)?;
+    let from = match strip(expr) {
+        Expr::Ident { name, .. } => {
+            local_ty(f, name).and_then(|t| int_name(&t).map(str::to_string))
+        }
+        // An element of a slice or vector parameter or local.
+        Expr::At { base, .. } => elem_ty(f, base),
+        Expr::Call { callee, args, .. }
+            if callee_name(callee).is_some_and(|c| c == "vec::get" || c == "get") =>
+        {
+            elem_ty(f, args.first()?)
+        }
+        _ => None,
+    }?;
+    let range = signed_range(&from).or(match from.as_str() {
+        "u8" => Some((0, u8::MAX as i128)),
+        "u16" => Some((0, u16::MAX as i128)),
+        "u32" => Some((0, u32::MAX as i128)),
+        _ => None,
+    })?;
+    (range.0 >= to.0 && range.1 <= to.1 && range != to).then_some(range)
+}
+
+/// The element type name of the slice or `Vec` `base` (a parameter or
+/// local, through `deref` / `addr`).
+fn elem_ty(f: &FnDecl, base: &Expr) -> Option<String> {
+    let name = base_name(base)?;
+    let mut t = local_ty(f, &name)?;
+    loop {
+        t = match t {
+            crate::ast::TypeExpr::Ref(i) | crate::ast::TypeExpr::Mref(i) => *i,
+            crate::ast::TypeExpr::Slice(e) | crate::ast::TypeExpr::Arr(e, _) => {
+                return int_name(&e).map(str::to_string);
+            }
+            other => {
+                return int_name(&crate::ast::container_elem(&crate::ast::TypeExpr::Ref(
+                    Box::new(other),
+                ))?)
+                .map(str::to_string);
+            }
+        }
+    }
+}
+
 /// Invariant candidates for loop `l` of `f`: the index's bounds, and
 /// counters that grow by one bounded by the index. Each on its own, then
 /// all of them together.
@@ -818,11 +938,20 @@ fn loop_candidates(source: &str, owner: &str, l: &Stmt, f: &FnDecl) -> Vec<Sugge
             clauses.push(format!("{} >= {}", i, a));
         }
         // Counters: assigned only by `c = c + 1` in the body, starting at
-        // 0, bounded by how far the index went.
+        // 0, bounded by how far the index went. A counter of another
+        // integer type than the index is compared through a cast (#285):
+        // `c >= 0` and `cast(usize, c) <= i` for an `i32` count of a
+        // `usize` index.
         let mut names: Vec<&str> = steps.iter().map(|(n, _)| n.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        for c in names {
+        let ty_i = local_ty(f, i);
+        let went = match start(i) {
+            Some(0) => Some(i.to_string()),
+            Some(a) => Some(format!("({} - {})", i, a)),
+            None => None,
+        };
+        for c in names.iter().copied() {
             if c == i {
                 continue;
             }
@@ -833,10 +962,73 @@ fn loop_candidates(source: &str, owner: &str, l: &Stmt, f: &FnDecl) -> Vec<Sugge
             if !all_inc || start(c) != Some(0) {
                 continue;
             }
-            match start(i) {
-                Some(0) => clauses.push(format!("{} <= {}", c, i)),
-                Some(a) => clauses.push(format!("{} <= ({} - {})", c, i, a)),
-                None => {}
+            let Some(went) = &went else { continue };
+            match (&ty_i, local_ty(f, c)) {
+                (Some(ti), Some(tc)) if *ti != tc => {
+                    let (Some(si), Some(sc)) = (int_name(ti), int_name(&tc)) else {
+                        continue;
+                    };
+                    if signed_range(sc).is_some() {
+                        clauses.push(format!("{} >= 0", c));
+                        clauses.push(format!("cast({}, {}) <= {}", si, c, went));
+                    } else if start(i).is_some_and(|a| a >= 0) {
+                        clauses.push(format!("{} <= cast({}, {})", c, sc, went));
+                    }
+                }
+                _ => clauses.push(format!("{} <= {}", c, went)),
+            }
+        }
+        // Accumulators (#285): assigned only by `acc = acc + t` with `t` a
+        // literal or a value of a narrower integer type (`cast(i64,
+        // at(s, i))`), starting at a literal: bounded by the index times
+        // the term's range. Z3 checks the clause like any other.
+        for acc in names {
+            if acc == i {
+                continue;
+            }
+            let Some(s0) = start(acc) else { continue };
+            let terms: Option<Vec<(i128, i128)>> = steps
+                .iter()
+                .filter(|(n, _)| n == acc)
+                .map(|(_, st)| accumulated(st, acc, f))
+                .collect();
+            let Some(terms) = terms.filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            if terms.iter().all(|&(lo, hi)| lo == 1 && hi == 1) {
+                continue; // a counter, above
+            }
+            let lo = terms.iter().map(|t| t.0).min().unwrap_or(0).min(0);
+            let hi = terms.iter().map(|t| t.1).max().unwrap_or(0).max(0);
+            let (Some(went), Some(ta)) = (&went, local_ty(f, acc)) else {
+                continue;
+            };
+            let (Some(sa), Some(ti)) = (int_name(&ta), ty_i.as_ref().and_then(int_name)) else {
+                continue;
+            };
+            if signed_range(sa).is_none() {
+                continue;
+            }
+            // The index's distance as the accumulator's type.
+            let k = if sa == ti {
+                went.clone()
+            } else {
+                format!("cast({}, {})", sa, went)
+            };
+            let bound = |c: i128| {
+                if s0 == 0 {
+                    format!("({} * {})", k, lit(c))
+                } else {
+                    format!("({} + ({} * {}))", lit(s0), k, lit(c))
+                }
+            };
+            if hi > 0 {
+                clauses.push(format!("{} <= {}", acc, bound(hi)));
+            }
+            if lo < 0 {
+                clauses.push(format!("{} >= {}", acc, bound(lo)));
+            } else {
+                clauses.push(format!("{} >= {}", acc, lit(s0)));
             }
         }
     }

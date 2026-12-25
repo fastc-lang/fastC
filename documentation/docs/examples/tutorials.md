@@ -155,11 +155,12 @@ fn main() -> i32 {
 Slices, fixed-size arrays and growable vectors:
 
 ```fastc
-// Fixed-size array parameter, passed by reference
-fn sum4(a: ref(arr(i32, 4))) -> i32 {
-    let total: i32 = 0;
+// Fixed-size array parameter, passed by reference. Four i32 values can
+// add up to more than an i32 holds, so the sum is an i64.
+fn sum4(a: ref(arr(i32, 4))) -> i64 {
+    let total: i64 = 0;
     for (let i: usize = cast(usize, 0); (i < cast(usize, 4)); i = (i + cast(usize, 1))) {
-        total = (total + at(deref(a), i));
+        total = (total + cast(i64, at(deref(a), i)));
     }
     return total;
 }
@@ -191,6 +192,8 @@ fn main() -> i32 {
   there are no array literals)
 - `slice(T)` for views; `bytes("...")` makes a `slice(u8)`
 - `at(container, index)` for bounds-checked element access
+- a sum of several `i32` values computed in an `i64`, so it can't
+  overflow (`fastc fix --v3` proves it with loop invariants)
 - `Vec[T]` with `vec::new`, `vec::push`, `vec::get` and `vec::len` for
   growable arrays
 

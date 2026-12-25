@@ -963,3 +963,74 @@ fn fix_v3_states_payload_contracts() {
     );
     assert!(passes_v3(tmp.path(), "p.fc"));
 }
+
+/// #285: `fastc fix --v3` bounds a counter of another integer type than
+/// its loop index through a cast, and an accumulator of narrower terms by
+/// the index times the terms' range; an accumulator whose count has no
+/// bound still blocks (its overflow is real for a long enough input).
+#[test]
+fn fix_v3_bounds_typed_counters_and_accumulators() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "l.fc",
+        "fn sum4(a: ref(arr(i32, 4))) -> i64 {\n\
+             let total: i64 = 0;\n\
+             for (let i: usize = cast(usize, 0); i < cast(usize, 4); i = i + cast(usize, 1)) {\n\
+                 total = total + cast(i64, at(deref(a), i));\n\
+             }\n\
+             return total;\n\
+         }\n\n\
+         fn bytes_sum(s: slice(u8)) -> i32 {\n\
+             let total: i32 = 0;\n\
+             let i: usize = cast(usize, 0);\n\
+             while (i < s.len) {\n\
+                 total = total + cast(i32, at(s, i));\n\
+                 i = i + cast(usize, 1);\n\
+             }\n\
+             return total;\n\
+         }\n\n\
+         fn main() -> i32 {\n\
+             let s: slice(u8) = bytes(\"a b c\");\n\
+             let spaces: i32 = 0;\n\
+             let i: usize = 0;\n\
+             while (i < s.len) {\n\
+                 if (at(s, i) == cast(u8, 32)) {\n\
+                     spaces = spaces + 1;\n\
+                 }\n\
+                 i = i + cast(usize, 1);\n\
+             }\n\
+             let t: i32 = bytes_sum(s);\n\
+             discard(t);\n\
+             return spaces - 2;\n\
+         }\n",
+    );
+    let v = fix(tmp.path(), "l.fc", &["--write"]);
+    let clauses: Vec<String> = v["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|a| a["clauses"].as_array().unwrap().clone())
+        .map(|c| c.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        clauses.contains(&"cast(usize, spaces) <= i".to_string()),
+        "{clauses:?}"
+    );
+    assert!(
+        clauses.contains(&"total <= (cast(i64, i) * 2147483647)".to_string()),
+        "{clauses:?}"
+    );
+    // `bytes_sum` may add up more than 2^31 / 255 bytes: still blocked.
+    let (passes, blocking) =
+        v3_blocking(&std::fs::read_to_string(tmp.path().join("l.fc")).unwrap());
+    assert!(!passes, "an unbounded accumulator passed V3");
+    assert!(
+        blocking.iter().all(|b| b.contains("total + cast(i32")),
+        "{blocking:?}"
+    );
+}
