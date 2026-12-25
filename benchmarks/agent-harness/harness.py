@@ -91,7 +91,7 @@ DEFAULT_FASTC = REPO / "target" / "release" / "fastc"
 # against the server, so a renamed tool fails CI.
 MCP_TOOLS = [
     "check", "prove", "mutate", "review", "explain", "context", "diff", "caps_summary", "stdlib",
-    "spec_check", "test", "fix_v3", "verify", "guide",
+    "spec_check", "test", "fix_v3", "verify", "guide", "plan", "merge_gate",
 ]
 
 # Claude Code: tools allowed without a prompt. Anything else is denied in
