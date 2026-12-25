@@ -266,7 +266,10 @@ fn main() -> i32 {
     let w: i32 = 0;
     let h: i32 = 0;
     get_dimensions(addrm(w), addrm(h));
-    return (w + h) - 1400;
+    if ((w == 800) && (h == 600)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -297,7 +300,10 @@ fn main() -> i32 {
     let x: i32 = 1;
     let y: i32 = 2;
     swap(addrm(x), addrm(y));
-    return (x - 2) + (y - 1);
+    if ((x == 2) && (y == 1)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
