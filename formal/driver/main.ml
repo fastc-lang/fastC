@@ -150,6 +150,7 @@ let rec expr = function
   | List [ Atom "not"; a ] -> V.ENot (expr a)
   | List [ Atom "neg"; a; t ] -> V.ENeg (expr a, ity t)
   | List [ Atom "arith"; op; a; b; t ] -> V.EArith (arith_op op, expr a, expr b, ity t)
+  | List [ Atom "wrap"; op; a; b; t ] -> V.EWrap (arith_op op, expr a, expr b, ity t)
   | List [ Atom "cmp"; op; a; b ] -> V.ECmp (cmp_op op, expr a, expr b)
   | List [ Atom "and"; a; b ] -> V.EAnd (expr a, expr b)
   | List [ Atom "or"; a; b ] -> V.EOr (expr a, expr b)

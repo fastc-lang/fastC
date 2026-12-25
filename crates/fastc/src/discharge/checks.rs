@@ -153,6 +153,7 @@ fn collect<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Site, &'a CheckGoal)>) {
                 collect(else_, out);
             }
             Stmt::Loop(l) => {
+                collect(&l.cond_checks, out);
                 collect(&l.body, out);
                 collect(&l.step, out);
             }

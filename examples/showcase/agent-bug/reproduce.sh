@@ -15,9 +15,10 @@
 # The script exits non-zero if any command's exit code or output differs
 # from expected.txt. Z3 picks the counterexample, and another Z3 version
 # may pick different numbers, so the numbers are checked by meaning rather
-# than by value: they must satisfy the @requires, make `offset + len` wrap
-# past 2^32, and make the result land below `offset`. The same numbers are
-# then fed to the C version.
+# than by value: they must satisfy the @requires and make `offset + len`
+# overflow 2^32 (since fastC 1.6, RFC 0033, that traps instead of wrapping,
+# so V3 reports the overflow check). The same numbers are then fed to the
+# C version, where the sum wraps and the result lands below `offset`.
 #
 # Needs: z3, cc, python3. FASTC overrides the compiler binary (default:
 # target/release/fastc, built if missing).
@@ -123,39 +124,34 @@ section "2. A normal test passes"
 run 0 './test.sh before.fc'
 
 section "3. fastc prove finds the bug"
-run 1 'fastc prove before.fc --function payload_end'
+run 1 'fastc prove before.fc --function payload_end --level V3'
 log "# prove wall time: ${LAST_MS} ms"
-CEX="$(printf '%s\n' "$LAST" | sed -nE 's/.*DISPROVED: (buf_len=[0-9]+ len=[0-9]+ offset=[0-9]+ result=[0-9]+).*/\1/p')"
+CEX="$(printf '%s\n' "$LAST" | sed -nE 's/.*for example (buf_len=[0-9]+ len=[0-9]+ offset=[0-9]+).*/\1/p' | head -1)"
 [ -n "$CEX" ] || die "no counterexample in the prove output"
 B="$(printf '%s' "$CEX" | sed -E 's/.*buf_len=([0-9]+).*/\1/')"
 L="$(printf '%s' "$CEX" | sed -E 's/.* len=([0-9]+).*/\1/')"
 O="$(printf '%s' "$CEX" | sed -E 's/.*offset=([0-9]+).*/\1/')"
-R="$(printf '%s' "$CEX" | sed -E 's/.*result=([0-9]+).*/\1/')"
-# The counterexample must be the wraparound, not just any numbers.
-if ! python3 - "$B" "$L" "$O" "$R" <<'EOF'; then
+# The counterexample must be the overflow, not just any numbers.
+if ! python3 - "$B" "$L" "$O" <<'PYEOF'; then
 import sys
-b, l, o, r = map(int, sys.argv[1:])
+b, l, o = map(int, sys.argv[1:])
 ok = (b <= 65535 and o <= b            # satisfies both @requires
-      and o + l >= 2**32                # offset + len wraps
-      and r == (o + l) % 2**32 and r <= b
-      and r < o)                        # result lands below offset
+      and o + l >= 2**32)               # offset + len overflows a u32
 sys.exit(0 if ok else 1)
-EOF
-    echo "!! counterexample $CEX is not the u32 wraparound" >&2
+PYEOF
+    echo "!! counterexample $CEX is not the u32 overflow" >&2
     FAILED=1
 fi
+R=$(((O + L) % 4294967296))              # what C computes as offset + len
 N=$(((R - O + 4294967296) % 4294967296)) # what C computes as end - offset
 
 section "4. What an agent gets from the MCP prove tool"
 run 0 'cat prove_request.jsonl'
 run 0 "fastc mcp < prove_request.jsonl | python3 -c 'import json, sys; r = json.load(sys.stdin); print(json.dumps(json.loads(r[\"result\"][\"content\"][0][\"text\"]), indent=2))'"
-SUGGESTION="$(printf '%s\n' "$LAST" | sed -nE 's/^ *"requires": "(.*)"$/\1/p')"
-[ -n "$SUGGESTION" ] || die "no suggestion in the MCP response"
-
-section "4b. The suggested @requires really is verified"
-run 0 "sed 's/^@ensures(result >= offset)/@requires($SUGGESTION)\\
-&/' before.fc > suggested.fc && grep -n '^@' suggested.fc"
-run 0 'fastc prove suggested.fc --function payload_end'
+case "$LAST" in
+*'"goal": "offset + len"'*) ;;
+*) echo "!! the MCP response does not list the overflow check of offset + len" >&2; FAILED=1 ;;
+esac
 
 section "5. Fix the body instead, and prove it"
 run 1 'diff before.fc after.fc'
@@ -202,13 +198,14 @@ normalize() {
     sed -E \
         -e "s#$WORK#<work>#g" \
         -e "s#$REPO#<repo>#g" \
-        -e "s/buf_len=$B len=$L offset=$O result=$R/buf_len=B len=L offset=O result=R/g" \
+        -e "s/buf_len=$B len=$L offset=$O/buf_len=B len=L offset=O/g" \
         -e "s/\"(buf_len|len|offset|result)\": [0-9]+/\"\\1\": N/g" \
         -e "s#\./(bug|bug_asan) $B $O $L#./\\1 B O L#" \
         -e "s/payload_end\\($B, $O, $L\\) = $R, copying $N bytes/payload_end(B, O, L) = R, copying N bytes/" \
         -e "s/READ of size $N /READ of size N /" \
         -e "s/ $B-byte region/ B-byte region/" \
         -e 's/0x[0-9a-f]+/0xADDR/g' \
+        -e 's/__tmp[0-9]+/__tmpN/g' \
         -e 's/==[0-9]+==/==PID==/g' \
         -e 's/^# prove wall time: [0-9]+ ms$/# prove wall time: N ms/' \
         -e 's/^\[exit status [0-9]+ \(SIG[A-Z0-9]+\)\]$/[killed by a signal]/'

@@ -198,7 +198,7 @@ fn main() -> i32 {
     if at(BYTES, i) != 32 {
         return 2;
     }
-    if at(WORDS, j) != (cast(u32, 262143) * 2654435761) {
+    if at(WORDS, j) != math::mul_wrap_u32(cast(u32, 262143), 2654435761) {
         return 3;
     }
     return 0;

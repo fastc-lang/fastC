@@ -61,6 +61,10 @@ file            ::= { item | test_block }
 
 test_block      ::= "test" "{" { test_fn } "}"
                   | "test" STRING_LIT block                 (* since 1.5 *)
+                  | "test" STRING_LIT "(" test_domain { "," test_domain } ")" block
+                                                            (* since 1.6 *)
+
+test_domain     ::= IDENT "in" INT_LIT ".." INT_LIT         (* signed decimal bounds *)
 
 test_fn         ::= { DOC_COMMENT } { fn_annotation } [ "pub" ] [ "unsafe" ] fn_decl
 ```
@@ -70,6 +74,13 @@ top level start a test block, so `test` is still usable as a name. Each
 function in a `test { }` block is a test, as if it carried `@test`. A
 `test "name" { }` block is a test named by the string, whose body is the
 block. A test returns `void`; see [fastc test](../cli/test.md).
+
+Since 1.6 a named test may take a *domain*: `test "remainder"(x in -2..2,
+d in 1..4) { ... }` binds one to sixteen distinct `i32` names over
+half-open ranges. The ordinary runner skips these blocks; `fastc test
+--exhaustive` calls the body once per tuple, and the product of the range
+sizes is capped at 65,536 ([RFC
+0027](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0027-assurance.md)).
 
 ## Items
 
@@ -141,6 +152,7 @@ fn_annotation   ::= "@requires" "(" expr ")"
                   | "@terminates"                        (* since 1.6, RFC 0018 *)
                   | "@validator"                         (* since 1.6, RFC 0025 *)
                   | "@export_checked"                     (* since 1.6, RFC 0024 *)
+                  | "@overflow" "(" "wrap" ")"           (* since 1.6, RFC 0033 *)
                   | "@nodiverg"
                   | "@pure"
                   | "@stub"                              (* since 1.6 *)
@@ -198,7 +210,9 @@ variant with a payload is built by calling it, `E_V(a, b)` (since 1.6,
 [RFC 0011](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0011-sum-types-match.md)).
 An enum can't contain itself by value, and only an enum without
 payloads takes `@repr`. See
-[Enums with data](../language/structs-enums.md#enums-with-data).
+[Enums with data](../language/structs-enums.md#enums-with-data). A struct
+can't contain itself by value either ([Recursive
+structs](../language/structs-enums.md#recursive-structs)).
 
 Since 1.6 an enum may have type parameters (`enum Maybe[T] { Nothing,
 Just(T) }`), monomorphized per instantiation like a generic struct. Static
@@ -209,6 +223,16 @@ with the enum's own parameters unchanged; an enum in an `extern` block is
 not generic. Variants keep their spelling (`Maybe_Just(x)`), and take
 their type arguments from the expected type or from their values. See
 [Generic enums](../language/structs-enums.md#generic-enums).
+
+Since 1.6 a constant of slice type can be initialized from a data file:
+`const WIDTHS: slice(u8) = embed("widths");`, where `fastc.toml` declares
+`[embed] widths = "data/widths.bin"`. `embed("name")` is accepted only as
+the whole initializer of such a constant. The element type is a
+fixed-width integer or a struct of them; the file is decoded at compile
+time, its length is known to the verifier, and its SHA-256 is recorded in
+`fastc.lock` ([RFC
+0026](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0026-embedded-tables.md),
+[Embedded data](../language/embedded-data.md)).
 
 ### Traits and impls
 
@@ -618,7 +642,7 @@ Compound assignment tokens (since 1.6): `+= -= *= /= %= &= |= ^= <<= >>=`.
 ```text
 @requires @ensures @verify @implements @example @assert @invariant
 @noalloc @nodiverg @pure @stub @test @mem @panics @purity @complexity @repr
-@alloc @stack @decreases @terminates @validator @export_checked
+@alloc @stack @decreases @terminates @validator @export_checked @overflow
 ```
 
 ## See Also

@@ -61,6 +61,17 @@ Fixpoint xeval (W : Z) (E : xenv) (e : expr) : xres :=
       | XTrap => XTrap
       | _ => XUnknown
       end
+  | EWrap op a b t =>
+      match xeval W E a with
+      | XOk (Some (VInt x)) =>
+          match xeval W E b with
+          | XOk (Some (VInt y)) => xlift (wrapping W op x y t)
+          | XTrap => XTrap
+          | _ => XUnknown
+          end
+      | XTrap => XTrap
+      | _ => XUnknown
+      end
   | ECmp op a b =>
       match xeval W E a with
       | XOk va =>

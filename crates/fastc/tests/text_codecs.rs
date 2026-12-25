@@ -34,97 +34,96 @@ fn z3() -> bool {
     ok
 }
 
-/// The top-level `mod NAME { ... }` blocks of the prelude that declare a
-/// `@verify(V3)` function, as `(NAME, source)`.
-fn proven_modules() -> Vec<(String, String)> {
-    let src = fastc::prelude::PRELUDE_SRC;
-    let mut out = Vec::new();
-    let mut rest = src;
-    let mut offset = 0;
-    while let Some(i) = rest.find("\nmod ") {
-        let start = offset + i + 1;
-        let name: String = src[start + 4..]
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        // The module ends at the first line that is just `}`.
-        let end = src[start..]
-            .find("\n}\n")
-            .map(|e| start + e + 3)
-            .expect("a module ends");
-        let body = &src[start..end];
-        if body.contains("@verify(V3)") {
-            out.push((name, body.to_string()));
-        }
-        offset = end - 1;
-        rest = &src[offset..];
-    }
-    out
+/// A program that reaches every `@verify(V3)` prelude function: the
+/// codecs (not generic, so always compiled) and the containers and
+/// string builders (RFC 0033), generic ones at a numeric element type and
+/// at a struct one. Their bodies don't depend on the element type but
+/// through `sizeof`, a copy, and the `Eq` / `Ord` impl a search calls,
+/// which the claim judges separately (the impl is the user's).
+const PROOF_PROGRAM: &str = r#"
+struct Pair {
+    a: i32,
+    b: u8,
 }
-
-/// The proven modules as one user program, each module renamed
-/// `NAME_proof` (and every reference to it), so they don't clash with the
-/// prelude's own.
-fn proof_program() -> (String, Vec<String>) {
-    let modules = proven_modules();
-    let names: Vec<String> = modules.iter().map(|(n, _)| n.clone()).collect();
-    let mut program = String::new();
-    for (_, body) in &modules {
-        // Type alias names are global: rename the code point type too.
-        let mut b = body.replace("CodePoint", "CodePointProof");
-        for n in &names {
-            b = b.replace(&format!("mod {n} {{"), &format!("mod {n}_proof {{"));
-            b = b.replace(&format!("{n}::"), &format!("{n}_proof::"));
-        }
-        program.push_str(&b);
-        program.push('\n');
-    }
-    program.push_str("fn main() -> i32 {\n    return 0;\n}\n");
-    (program, names)
+fn ints() -> void {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 3);
+    vec::reserve(addrm(v), cast(usize, 8));
+    discard(vec::try_push(addrm(v), 4));
+    discard(vec::try_reserve(addrm(v), cast(usize, 8)));
+    vec::dedup(addrm(v));
+    let x: i32 = 3;
+    discard(vec::binary_search(addr(v), addr(x)));
+    vec::release(addrm(v));
+    let d: Deque[i32] = deque::new(0);
+    deque::push_back(addrm(d), 1);
+    deque::push_front(addrm(d), 2);
+    discard(deque::pop_back(addrm(d)));
+    discard(deque::pop_front(addrm(d)));
+    discard(deque::back(addr(d)));
+    deque::release(addrm(d));
 }
+fn pairs() -> void {
+    let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
+    vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+    vec::reserve(addrm(v), cast(usize, 8));
+    discard(vec::try_push(addrm(v), Pair { a: 1, b: cast(u8, 2) }));
+    discard(vec::try_reserve(addrm(v), cast(usize, 8)));
+    vec::release(addrm(v));
+    let d: Deque[Pair] = deque::new(Pair { a: 0, b: cast(u8, 0) });
+    deque::push_back(addrm(d), Pair { a: 1, b: cast(u8, 2) });
+    deque::push_front(addrm(d), Pair { a: 1, b: cast(u8, 2) });
+    discard(deque::pop_back(addrm(d)));
+    discard(deque::pop_front(addrm(d)));
+    discard(deque::back(addr(d)));
+    deque::release(addrm(d));
+}
+fn text() -> void {
+    let s: Str = str::make();
+    let t: Str = str::from_i64(cast(i64, -42));
+    str::push_u64(addrm(s), cast(u64, 7));
+    str::push_i64(addrm(s), cast(i64, -7));
+    str::push_hex_u64(addrm(s), cast(u64, 255), cast(usize, 4));
+    str::push_str(addrm(s), addr(t));
+    str::push_padded(addrm(s), addr(t), cast(usize, 8), cast(u8, 32), true);
+    str::dispose(addrm(s));
+    str::dispose(addrm(t));
+}
+fn main() -> i32 {
+    ints();
+    pairs();
+    text();
+    return 0;
+}
+"#;
 
-#[test]
-fn prelude_codecs_are_proven_at_v3() {
-    if !z3() {
-        return;
-    }
-    let (program, names) = proof_program();
-    assert!(
-        names.contains(&"utf8".to_string()) && names.contains(&"utf16".to_string()),
-        "{:?}",
-        names
-    );
+/// The `@verify(V3)` prelude functions in `report.proven_by_build` (every
+/// specialisation of a generic one included), proven in place
+/// (`DischargeConfig::prove_prelude`): each safety check, contract clause
+/// but `@requires` and call site, and `@panics(never)`. Returns the
+/// failures and the proven names.
+fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
     let config = DischargeConfig {
         enable: true,
+        prove_prelude: true,
         ..DischargeConfig::default()
     };
     let (_, _, report) = fastc::compile_with_policy(
-        &program,
+        program,
         "proof.fc",
         P10Config::relaxed(),
         &config,
         &VerifyPolicy::at(VerifyLevel::V2),
     )
     .unwrap_or_else(|e| panic!("{:?}", e));
-
-    // The functions lowering trusts: every `@verify(V3)` prelude function.
-    let trusted: BTreeSet<String> =
-        fastc::prelude::proven_by_build_names(&fastc::prelude::prelude_items())
-            .into_iter()
-            .map(|n| {
-                let (m, f) = n.split_once("__").expect("in a module");
-                format!("{m}_proof__{f}")
-            })
-            .collect();
-    assert!(trusted.len() >= 15, "{:?}", trusted);
-
+    assert!(report.prelude_proved);
+    let trusted = report.proven_by_build.clone();
     let mut failures = Vec::new();
     for f in &trusted {
         if let Some(why) = report.unmodelled.get(f) {
             failures.push(format!("{f}: body not modelled: {why}"));
         }
-        let checks: Vec<_> = report.checks.iter().filter(|o| &o.function == f).collect();
-        for o in &checks {
+        for o in report.checks.iter().filter(|o| &o.function == f) {
             if !matches!(o.status, Status::Proven { .. }) {
                 failures.push(format!(
                     "{f}: {} check `{}` not proven: {:?}",
@@ -134,12 +133,11 @@ fn prelude_codecs_are_proven_at_v3() {
                 ));
             }
         }
-        let owned: Vec<_> = report
+        for o in report
             .obligations
             .iter()
             .filter(|o| &fastc::verify::owner(o) == f && o.kind != ObligationKind::Requires)
-            .collect();
-        for o in &owned {
+        {
             if !matches!(o.status, Status::Proven { .. }) {
                 failures.push(format!(
                     "{f}: {} `{}` not proven: {:?}",
@@ -150,25 +148,75 @@ fn prelude_codecs_are_proven_at_v3() {
             }
         }
     }
-    // Every `@panics(never)` among them is proven too.
-    for p in &report.panics {
-        if trusted.contains(&p.function) && !p.proven {
-            failures.push(format!(
-                "{}: @panics(never) not proven: {:?}",
-                p.function, p
-            ));
+    // Every one is `@panics(never)`, and the claim is proven.
+    for f in &trusted {
+        match report.panics.iter().find(|p| &p.function == f) {
+            None => failures.push(format!("{f}: not @panics(never)")),
+            Some(p) if !p.proven => failures.push(format!(
+                "{f}: @panics(never) not proven: {}",
+                p.blocking
+                    .iter()
+                    .map(|b| format!("{} `{}`: {}", b.kind, b.goal, b.detail))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )),
+            Some(_) => {}
         }
     }
-    let never_count = report
-        .panics
+    (failures, trusted)
+}
+
+/// Every prelude function marked `@verify(V3)` is proven at V3 from the
+/// prelude's own source, in place, so lowering may compile it without its
+/// checks (`prelude::is_proven_by_build`): the codecs (RFC 0021),
+/// `math::*_wrap_*`, and since RFC 0033 the containers and string
+/// builders `fastc-core.md` documents as trap-free. The program reaches
+/// every one of them (a generic one at two element types), and the test
+/// checks that it does, so a new `@verify(V3)` prelude function can't
+/// go unproven.
+#[test]
+fn prelude_proven_by_build_functions_are_proven_at_v3() {
+    if !z3() {
+        return;
+    }
+    let (failures, trusted) = prove_prelude(PROOF_PROGRAM);
+    // Each declared `@verify(V3)` function was proven: itself, or (a
+    // generic one) at least one specialisation.
+    let items = fastc::prelude::prelude_items();
+    let declared = fastc::prelude::proven_by_build_names(&items);
+    let generic = fastc::prelude::generic_fn_names(&items);
+    let missing: Vec<&String> = declared
         .iter()
-        .filter(|p| trusted.contains(&p.function))
-        .count();
-    assert_eq!(
-        never_count,
-        trusted.len(),
-        "every proven-by-build function is @panics(never)"
+        .filter(|d| {
+            if generic.contains(*d) {
+                !trusted.iter().any(|t| t.starts_with(&format!("{d}_")))
+            } else {
+                !trusted.contains(*d)
+            }
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "not reached by the proof program: {missing:?}"
     );
+    for f in [
+        "utf8__decode_at",
+        "math__add_wrap_u32",
+        "vec__push_i32",
+        "vec__push_Pair",
+        "vec__reserve_i32",
+        "vec__dedup_i32",
+        "vec__binary_search_i32",
+        "vec__try_push_Pair",
+        "vec__try_reserve_i32",
+        "deque__push_back_Pair",
+        "deque__pop_front_i32",
+        "str__push_u64",
+        "str__push_str",
+        "str__push_padded",
+    ] {
+        assert!(trusted.contains(f), "{f} not among {trusted:?}");
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

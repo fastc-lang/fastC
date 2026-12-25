@@ -342,6 +342,38 @@ fn main() -> i32 {
     }
 }
 
+/// #393: `json::find_int` skips a string value whose text equals the
+/// requested key instead of returning the fallback when no `:` follows.
+#[test]
+fn json_find_int_skips_matching_string_values() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn main() -> i32 {
+    io::print_i64(json::find_int(cli::flag_value(cstr("j")), cli::flag_value(cstr("k")), cast(i64, 99)));
+    io::println(cstr(""));
+    return 0;
+}
+"#;
+    let bins = build("json_val_match", src, dir.path());
+    let cases: &[(&str, &str, &str)] = &[
+        (r#"{"a": "b", "b": 5}"#, "b", "5"),
+        (r#"{"type": "id", "id": 42}"#, "id", "42"),
+        (r#"{"a": "b"}"#, "b", "99"),
+    ];
+    for bin in &bins {
+        for (j, k, want) in cases {
+            let args = [format!("--j={j}"), format!("--k={k}")];
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, out) = run(bin, &args);
+            assert_eq!(code, 0, "{} {args:?}", bin.display());
+            assert_eq!(out.trim(), *want, "{} {args:?}", bin.display());
+        }
+    }
+}
+
 /// #158: `io::read_i64` and `io::read_int` parse stdin without
 /// `scanf("%lld")` (undefined out of range): a value outside the type is
 /// consumed whole and reads as 0, and the next read starts after it.

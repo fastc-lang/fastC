@@ -113,6 +113,32 @@ impl FnTypes {
             .join(";")
     }
 
+    /// This table with each type parameter replaced by its argument: the
+    /// types of a specialisation of a generic function, whose body is
+    /// the generic one's with the same spans (since 1.6, for the
+    /// prelude's proven generic functions, RFC 0033). A node the
+    /// specialisation rewrote (a method call made a call) is of another
+    /// kind, so it finds no entry and reads as unknown.
+    pub(crate) fn specialise(
+        &self,
+        subst: &std::collections::HashMap<String, TypeExpr>,
+    ) -> FnTypes {
+        FnTypes {
+            map: self
+                .map
+                .iter()
+                .map(|(k, t)| {
+                    (
+                        k.clone(),
+                        t.as_ref().map(|t| crate::typecheck::substitute(t, subst)),
+                    )
+                })
+                .collect(),
+            data_enums: self.data_enums.clone(),
+            rawm_types: self.rawm_types.clone(),
+        }
+    }
+
     /// Number of recorded (including poisoned) entries.
     pub fn len(&self) -> usize {
         self.map.len()
@@ -135,6 +161,21 @@ impl TypeTable {
     /// Types for one function, by its mangled name.
     pub fn function(&self, mangled: &str) -> Option<&FnTypes> {
         self.fns.get(mangled)
+    }
+
+    /// Give the specialisation `mangled` the types of the generic
+    /// function `generic` it copies, with `subst` applied
+    /// ([`FnTypes::specialise`]). Nothing when `generic` has no table.
+    pub(crate) fn specialise(
+        &mut self,
+        mangled: &str,
+        generic: &str,
+        subst: &std::collections::HashMap<String, TypeExpr>,
+    ) {
+        if let Some(t) = self.fns.get(generic) {
+            let t = t.specialise(subst);
+            self.fns.insert(mangled.to_string(), t);
+        }
     }
 
     pub(crate) fn function_mut(&mut self, mangled: &str) -> &mut FnTypes {

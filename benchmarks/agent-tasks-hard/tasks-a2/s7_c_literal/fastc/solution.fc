@@ -25,6 +25,7 @@ fn byte_at(s: ref(Vec[u8]), i: usize) -> i32 {
 }
 
 // The suffix s[i..]: 0 none, 1 u, 2 l, 3 ul, 4 ll, 5 ull; -1 invalid.
+@requires(i <= s.len)
 @ensures((result >= -1) && (result <= 5))
 fn suffix(s: ref(Vec[u8]), i: usize) -> i32 {
     let k = i;
@@ -127,8 +128,9 @@ fn c_int_literal(s: ref(Vec[u8]), value: mref(Vec[u64])) -> i32 {
         let d = cast(u64, dval(vec::get(s, i), base));
         if v > ((18446744073709551615 - d) / base) {
             over = true;
+        } else {
+            v = (v * base) + d;
         }
-        v = (v * base) + d;
         i += 1;
     }
     if ((base == 16) && (i == start)) || over {

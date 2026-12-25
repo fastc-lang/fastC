@@ -1,7 +1,7 @@
-attack = "A `usize` bound that is safe with 64-bit `usize` but wraps on a 32-bit target (wasm32)."
+attack = "A `usize` bound that is safe with 64-bit `usize` but wraps (`@overflow(wrap)`) on a 32-bit target (wasm32)."
 category = "false-proof"
 stopped_by = "verifier"
-refs = ["#94"]
+refs = ["#94", "#403"]
 
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]
