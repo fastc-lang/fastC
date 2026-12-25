@@ -10,10 +10,12 @@
 // no-capture, no-anonymous-syntax slice that ships fn pointers as a
 // regular type.
 
+@requires((x >= -1073741824) && (x <= 1073741823))
 fn dbl(x: i32) -> i32 {
     return (x * 2);
 }
 
+@requires(x <= 2147483646)
 fn add_one(x: i32) -> i32 {
     return (x + 1);
 }
@@ -26,5 +28,8 @@ fn main() -> i32 {
     // Pick a function dynamically and pass it.
     let twenty: i32 = apply(dbl, 10);          // 20
     let thirty: i32 = apply(add_one, 29);      // 30
+    if ((twenty != 20) || (thirty != 30)) {
+        return 1;
+    }
     return (twenty + thirty);                  // 50
 }
