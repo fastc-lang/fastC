@@ -2191,6 +2191,7 @@ fn flag_name(name: &str) -> Option<&'static str> {
         "stub" => Some("stub"),
         "validator" => Some("validator"),
         "export_checked" => Some("export_checked"),
+        "overflow(wrap)" => Some("overflow(wrap)"),
         _ => None,
     }
 }

@@ -297,7 +297,9 @@ fn main() -> i32 {
 - `is(e, Tok_Num)` is a `bool`, also in `@requires` / `@ensures`. Enums
   with data have no `==` and no `switch`.
 - Recursive data (trees, ASTs): keep nodes in a `Vec[Node]` and use `usize`
-  indices for children; `Add(Expr, Expr)` is rejected (no finite size).
+  indices for children; `Add(Expr, Expr)` is rejected (no finite size),
+  and so is a struct holding itself by value (`next: opt(List)`): link
+  by `usize` / `opt(usize)` index, or hold a `Vec[List]` / `ref(List)`.
 - Generic enums: `enum Maybe[T] { Nothing, Just(T), }`, used as `Maybe[i32]`.
   `Maybe_Just(5)` takes `T` from the expected type or from its value;
   `Maybe_Nothing` needs a typed context (`let m: Maybe[i32] = Maybe_Nothing;`).
@@ -462,7 +464,7 @@ fn main() -> i32 {
   `@requires` stays checked on entry at every level, even where your own
   call sites prove it. Needs at least one `@requires`; not on generics.
 - `mul_hi(a, b)`: high half of the full product of two unsigned values of
-  one type (`a * b` is the low half). `bit_cast(i32, x)` / `bit_cast(u32,
+  one type (`math::mul_wrap_u64(a, b)` is the low half). `bit_cast(i32, x)` / `bit_cast(u32,
   y)`: same bits, other signedness, same width. Both work in contracts.
 - `math::add_sat_u32(a, b)`, `math::sub_sat_i64(a, b)`,
   `math::mul_sat_u8(a, b)`, ...: clamp instead of trapping; their
@@ -549,9 +551,12 @@ names such as `len`. Text: `str::push_str`, `str::push_i64`,
 `str::push_u64`, `str::push_hex_u64`; parse with `str::parse_i64` /
 `str::parse_u64` (they return `res(T, ParseIntError)`); no format strings.
 Collections: `Vec[T]`, `HashMap[K, V]`, `HashSet[T]`, `Deque[T]`;
-`vec::from_slice(bytes("ab"))` copies a slice into a `Vec`. Unsigned
-arithmetic wraps, signed traps: `math::checked_add_u64`, `checked_mul_u64`,
-`checked_add_i64`, `checked_mul_i64` return an `opt`. Files and
+`vec::from_slice(bytes("ab"))` copies a slice into a `Vec`. Integer
+`+ - *` trap on overflow, unsigned too since 1.6 (`len - 1` on 0 traps):
+guard them, or `math::checked_add_u64`, `checked_mul_u64`,
+`checked_add_i64`, `checked_mul_i64` return an `opt`. Meant to wrap (a
+hash)? `math::add_wrap_u32(a, b)` (`sub_wrap` / `mul_wrap`, every type)
+or `@overflow(wrap)` above the function. Files and
 processes: prefer `fs::read_bytes_res`, `fs::read_to_str_res`,
 `fs::stat_res`, `proc::run_res`: the error comes back in the `res`. Free
 an owner once, after its last use: `vec::release(addrm(v))`,

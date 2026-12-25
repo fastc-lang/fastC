@@ -1169,6 +1169,7 @@ fn is_declaration_annotation(t: &Token) -> bool {
             | Token::AtTerminates
             | Token::AtValidator
             | Token::AtExportChecked
+            | Token::AtOverflow
             | Token::AtPure
             | Token::AtStub
             | Token::AtTest

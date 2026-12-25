@@ -1,3 +1,4 @@
+@overflow(wrap)
 @verify(V3)
 @requires(n <= cast(usize, 4294967295))
 @ensures(result > n)

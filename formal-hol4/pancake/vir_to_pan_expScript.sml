@@ -19,8 +19,8 @@
   expression evaluates to the value's word; if VIR traps, the statements
   stop at the call of fc_trap.
 
-  Not covered yet: unsigned + - * with operands that need statements
-  (they wrap before RFC 0033 and are checked after it), 64-bit signed *
+  Not covered yet: checked unsigned + - * (RFC 0033), wrapping unsigned
+  + - * outside compile_pure, 64-bit signed *
   (fc_smul64), / and % (the proven division routines through Call),
   shifts, bitwise operators, signed narrowing casts, unsigned negation.
 *)
@@ -475,7 +475,7 @@ Theorem arith_checked:
   arith 64 op a b t =
     if in_range 64 t (int_op op a b) then IOk (int_op op a b) else ITrap
 Proof
-  rw[arith_def, fit_def, int_op_def] >> gvs[]
+  rw[arith_def, checked_def, int_op_def] >> gvs[]
 QED
 
 Theorem ovf_test_correct:

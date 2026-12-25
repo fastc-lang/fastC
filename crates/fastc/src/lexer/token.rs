@@ -293,6 +293,9 @@ pub enum Token {
     AtDecreases,
     #[token("@terminates")]
     AtTerminates,
+    /// `@overflow(wrap)` (RFC 0033): unsigned arithmetic wraps.
+    #[token("@overflow")]
+    AtOverflow,
 
     // Operators
     #[token("+")]
@@ -684,6 +687,7 @@ impl fmt::Display for Token {
             Token::AtAlloc => write!(f, "@alloc"),
             Token::AtDecreases => write!(f, "@decreases"),
             Token::AtTerminates => write!(f, "@terminates"),
+            Token::AtOverflow => write!(f, "@overflow"),
             Token::Plus => write!(f, "+"),
             Token::Minus => write!(f, "-"),
             Token::Star => write!(f, "*"),

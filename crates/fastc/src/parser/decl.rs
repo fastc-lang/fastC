@@ -501,6 +501,16 @@ impl Parser<'_> {
                          only pre-sized containers, outside loops, and never grows them",
                     ));
                 }
+                if self.check(&Token::AtOverflow) {
+                    return Err(CompileError::parse_with_hint(
+                        "expected `@overflow(wrap)`",
+                        self.current_span(),
+                        self.source,
+                        "`@overflow(wrap)` makes unsigned `+ - *` in this function wrap modulo \
+                         2^N instead of trapping (RFC 0033); checked arithmetic is the default \
+                         and has no annotation",
+                    ));
+                }
                 break;
             }
             if let Some(d) = more_decreases {
@@ -775,6 +785,20 @@ impl Parser<'_> {
                 Token::AtValidator => {
                     self.advance();
                     out.push("validator".to_string());
+                }
+                // `@overflow(wrap)` (RFC 0033): unsigned `+ - *` wrap.
+                // `wrap` is the only mode; checked is the default.
+                Token::AtOverflow
+                    if matches!(self.peek_at(1), Token::LParen)
+                        && matches!(self.peek_at(2), Token::Ident(w) if w == "wrap")
+                        && matches!(self.peek_at(3), Token::RParen) =>
+                {
+                    for _ in 0..4 {
+                        self.advance();
+                    }
+                    if !out.iter().any(|a| a == crate::ast::OVERFLOW_WRAP) {
+                        out.push(crate::ast::OVERFLOW_WRAP.to_string());
+                    }
                 }
                 // RFC 0024: keep every `@requires` entry check.
                 Token::AtExportChecked => {
@@ -1641,6 +1665,7 @@ fn is_impl_method_start(tok: &crate::lexer::Token) -> bool {
             | Token::AtDecreases
             | Token::AtValidator
             | Token::AtExportChecked
+            | Token::AtOverflow
             | Token::AtMem
             | Token::AtPanics
             | Token::AtPurity

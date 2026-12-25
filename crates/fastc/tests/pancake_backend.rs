@@ -102,6 +102,21 @@ fn unreachable_functions_outside_the_fragment_are_ignored() {
 }
 
 #[test]
+fn proven_marker_distinguishes_checked_and_wrapping_unsigned_add() {
+    let src = "fn add_checked(a: u32, b: u32) -> u32 { return a + b; }\n\
+               @overflow(wrap)\n\
+               fn add_wrap(a: u32, b: u32) -> u32 { return a + b; }\n\
+               fn main() -> i32 {\n\
+                   let x: u32 = add_checked(cast(u32, 1), cast(u32, 2));\n\
+                   return cast(i32, cast(u8, add_wrap(x, x)));\n\
+               }\n";
+    let out = support::lower_pancake(src, "unsigned.fc").unwrap();
+    assert!(out.functions.iter().any(|f| f == "add_checked"));
+    assert!(!out.proven.iter().any(|f| f == "add_checked"));
+    assert!(out.proven.iter().any(|f| f == "add_wrap"));
+}
+
+#[test]
 fn division_uses_the_pancake_routines_only_when_needed() {
     let plain = support::lower_pancake("fn main() -> i32 { return 1 + 2; }\n", "a.fc").unwrap();
     assert!(!plain.pancake.contains("fc_udivmod"));
@@ -327,6 +342,20 @@ fn ops_program(t: T) -> (String, Vec<Case>) {
             "fn {f}(a: {n}, b: {n}) -> {n} {{\n    return a {op} b;\n}}"
         );
         ops.push((f, 2, n.clone()));
+    }
+    // Wrapping unsigned `+ - *` (`@overflow(wrap)`, RFC 0033): the pure
+    // masked word operation that `compile_pure` translates and
+    // formal-hol4/pancake proves (EWrap); without the annotation the same
+    // operations trap on overflow (above).
+    if !t.signed {
+        for (name, op) in [("wadd", "+"), ("wsub", "-"), ("wmul", "*")] {
+            let f = format!("{name}_{n}");
+            let _ = writeln!(
+                fns,
+                "@overflow(wrap)\nfn {f}(a: {n}, b: {n}) -> {n} {{\n    return a {op} b;\n}}"
+            );
+            ops.push((f, 2, n.clone()));
+        }
     }
     for (name, op) in [
         ("eq", "=="),

@@ -1457,11 +1457,29 @@ prelude function's generated C has no trap at all
 qualify: `str::push_i64`, `push_u64`, `push_hex_u64`, `push_str`,
 `push_padded`, `from_i64`; `deque::new`, `push_back`, `push_front`,
 `pop_back`, `pop_front`, `front`, `back`; `vec::truncate`, `reserve`,
-`dedup`, `binary_search`. The ones with an index `@requires`
-(`vec::insert_at`, `remove_at`, `copy_range`, `deque::get`), the parsers
-(their `@ensures` stays a runtime check) and `hashset` (its `hashmap`
-divides by the capacity) can trap, so a `@panics(never)` caller is
-rejected with `callee ... may trap`.
+`dedup`, `binary_search`. So do `vec::push` and `str::push_byte`, and
+the 1.6 `vec::try_push` and `try_reserve`. The ones with an index
+`@requires` (`vec::insert_at`, `remove_at`, `copy_range`, `deque::get`),
+the parsers (their `@ensures` stays a runtime check) and `hashset` (its
+`hashmap` divides by the capacity) can trap, so a `@panics(never)`
+caller is rejected with `callee ... may trap`.
+
+Since 1.6 unsigned arithmetic is checked (RFC 0033), and the index and
+length arithmetic of those functions would keep overflow checks: the
+prelude is never proven in a user's build. Instead they are proven when
+fastC is built: each is `@verify(V3)` and `@panics(never)`, fastC's test
+suite proves every safety check in them from the prelude's own source
+(a generic one at two element types), and their generated C has no
+check left. Their arithmetic is proven for whatever their fields hold;
+the ring-buffer index of a `Deque` is computed modulo its power-of-two
+capacity in wrapping arithmetic, which is exact there.
+
+A `Vec` or `Deque` holds at most `isize::MAX` elements (`SIZE_MAX / 2`,
+Rust's limit too). Growing past it (`vec::push`, `vec::reserve` of more
+than that in all, a `Deque`'s growth) is an allocation failure, like an
+allocation the system refuses: the program stops, and `@panics(never)`
+lists it under its `allocation` assumption, not as a trap. The `try_`
+functions return `err(AllocError_CapacityOverflow)` instead.
 
 ### More `Vec` operations
 

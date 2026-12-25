@@ -119,6 +119,17 @@ Fixpoint eval (W : Z) (σ : env) (e : expr) : eres :=
       | ETrap => ETrap
       | _ => EStuck
       end
+  | EWrap op a b t =>
+      match eval W σ a with
+      | EOk (VInt x) =>
+          match eval W σ b with
+          | EOk (VInt y) => lift (wrapping W op x y t)
+          | ETrap => ETrap
+          | _ => EStuck
+          end
+      | ETrap => ETrap
+      | _ => EStuck
+      end
   | ECmp op a b =>
       match eval W σ a with
       | EOk va =>
