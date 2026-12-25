@@ -1137,11 +1137,22 @@ impl BuildContext {
                 .map(|(c, h, r)| (c, h, r, None))
             }
         });
-        let (c_code, header, report, units) =
-            compiled.map_err(|error| BuildError::CompileErrorIn {
+        // #50: a release build at the manifest's level (V3 by default
+        // since 2.0) that fails V3 says how to get there or opt out.
+        let release_v3 = release
+            && self.level_override.is_none()
+            && policy.level == crate::verify::VerifyLevel::V3;
+        let (c_code, header, report, units) = compiled.map_err(|error| {
+            let error = if release_v3 {
+                release_v3_migration(error, &source)
+            } else {
+                error
+            };
+            BuildError::CompileErrorIn {
                 file: filename.clone(),
                 error: Box::new(error),
-            })?;
+            }
+        })?;
         if !report.obligations.is_empty() {
             eprintln!(
                 "  Contracts: {} proven, {} runtime, {} unknown, {} disproved",
@@ -2005,6 +2016,75 @@ pub fn executable_path(c_file: &Path, output_ext: &str) -> PathBuf {
     };
     c_file.parent().unwrap_or(Path::new(".")).join(name)
 }
+
+/// What a release build that fails V3 (`[verification] release`, V3 by
+/// default since 2.0, #50) reports after its unproven obligations: how
+/// many remain, and the migration path (`fastc fix --v3`, or an explicit
+/// opt-out). `error` unchanged when it is not a V3 failure.
+pub fn release_v3_migration(error: CompileError, source: &str) -> CompileError {
+    fn unproven(e: &CompileError) -> usize {
+        match e {
+            CompileError::Multiple { errors } => errors.iter().map(unproven).sum(),
+            CompileError::Verification { message, .. }
+                if message.starts_with("not proven at V3")
+                    || message.starts_with("the solvers disagree") =>
+            {
+                1
+            }
+            _ => 0,
+        }
+    }
+    fn no_solver(e: &CompileError) -> bool {
+        match e {
+            CompileError::Multiple { errors } => errors.iter().any(no_solver),
+            CompileError::Verification { message, .. } => {
+                message.starts_with("V3 needs the Z3 SMT solver")
+            }
+            _ => false,
+        }
+    }
+    let n = unproven(&error);
+    let summary = if no_solver(&error) {
+        CompileError::verification(
+            "this release build needs V3 (fastc.toml [verification] release, \"V3\" by \
+             default since 2.0), and V3 needs an SMT solver",
+            0..0,
+            source,
+            "install z3 (`brew install z3`, `apt install z3`, or `pip install z3-solver`); \
+             or opt out: set `[verification] release = \"V2\"` in fastc.toml (checks stay in \
+             as runtime checks), or build once with `--level V2`",
+        )
+    } else if n > 0 {
+        CompileError::verification(
+            format!(
+                "this release build needs V3: {} check{} remain{} unproven \
+                 (fastc.toml [verification] release, \"V3\" by default since 2.0)",
+                n,
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "s" } else { "" }
+            ),
+            0..0,
+            source,
+            RELEASE_V3_HINT,
+        )
+    } else {
+        return error;
+    };
+    let mut errors = match error {
+        CompileError::Multiple { errors } => errors,
+        other => vec![other],
+    };
+    errors.push(summary);
+    CompileError::multiple(errors)
+}
+
+/// The migration path a failed V3 release build ends with (#50).
+pub const RELEASE_V3_HINT: &str = "run `fastc fix --v3` to see the annotations it can prove \
+     (`--write` adds them; it never weakens a contract), then fix what remains (see \
+     \"Getting to V3\" in the docs). To opt out, set `[verification] release = \"V2\"` in \
+     fastc.toml (unproven checks stay in as runtime checks), or `allow_runtime_checks = \
+     true` (contracts proven, unproven safety checks kept and listed in the verdict); \
+     `--level V2` overrides it for one build";
 
 /// Write `text` to `path` unless it already holds it, so an unchanged
 /// build touches nothing.

@@ -6,6 +6,22 @@ shift, bounds, calls into the standard library) is proven. This page is
 the loop for getting an existing program there, from the cheapest step
 to the most work.
 
+Since 2.0 (unreleased, [#50](https://github.com/fastc-lang/fastC/issues/50))
+V3 is what `fastc build --release` requires by default. A release build
+that does not reach it fails with the number of checks that remain and
+this page's loop as the way forward. Until a program gets there, opt out
+in `fastc.toml`, visibly:
+
+```toml
+[verification]
+release = "V2"                 # unproven checks stay in as runtime checks
+# or keep V3 for contracts and accept the kept safety checks, each listed
+# in the verdict and the assumptions ledger:
+# allow_runtime_checks = true
+```
+
+`fastc build --release --level V2` does the same for one build.
+
 ## 1. See what blocks it
 
 ```bash
@@ -60,6 +76,38 @@ fn add(a: i32, b: i32) -> i32 {        @requires(((cast(i64, a) + cast(i64, b)) 
 The same suggestions are in `fastc verify`, the MCP `prove` tool
 (`suggestions`) and the `fix_v3` tool, and the language server offers
 each as a code action on the obligation it unblocks.
+
+## What the verifier knows without annotations
+
+Since 2.0 (unreleased, [#285](https://github.com/fastc-lang/fastC/issues/285))
+some values that used to be unknown to the verifier are modelled exactly,
+so the checks that read them need no clause at all:
+
+- **Results of small helpers.** A direct call to a *transparent*
+  function returns the value of its body: a short, loop-free,
+  non-recursive, non-generic function with no `@ensures` (a function with
+  a postcondition is known to its callers by it alone) that returns an
+  integer or `bool`, only reads its arguments (no `mref`, raw pointer,
+  `own` or function pointer parameter) and calls only other such
+  functions. `let x: i32 = smaller(3, 7); return x - 3;` is proven
+  without an `@ensures` on `smaller`. The helper's own checks are still
+  proven in the helper. A caller sees through helpers in its own source
+  file and the standard library's, not through another module file's,
+  so a proof never depends on whether per-module checking skipped that
+  file's bodies.
+- **The elements of a local `Vec`** of integers created with `vec::new`
+  or `vec::with_capacity` and changed only through the prelude's value
+  operations (`vec::push`, `vec::set`, `vec::pop`, `vec::clear`, ...):
+  `vec::get(addr(v), 1)` after three `vec::push` calls is the second
+  value pushed. A vector passed by `addrm` to anything else (a user
+  function, `vec::as_bytes`) is not tracked.
+- **`math::min`, `math::max` and `math::clamp`** on integers: exactly the
+  value their code computes.
+- **The fields of a local struct** of integers and `bool`s initialised by
+  a struct literal (without calls) and never lent by `addrm`: `let p:
+  Point = Point { x: 10, y: 20 }; return p.x - 10;` is proven, through
+  assignments to `p.x` and to `p` too, and `addr(p)` passes the fields to
+  a callee's `@requires` over `deref(q).x`.
 
 ## 3. Write what only you know
 
