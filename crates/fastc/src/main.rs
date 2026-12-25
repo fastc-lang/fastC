@@ -425,6 +425,23 @@ enum Commands {
         fail_on_violation: bool,
     },
 
+    /// Print the token stream or the syntax tree of a file in the stable
+    /// format the self-hosted front end is tested against (#233, RFC
+    /// 0034; see `fastc::syntax_dump`). Internal: the format may change.
+    #[command(hide = true)]
+    DumpSyntax {
+        /// Source file (`-` for stdin)
+        input: String,
+
+        /// Dump the token stream instead of the syntax tree
+        #[arg(long)]
+        tokens: bool,
+
+        /// Leave the `@start:end` spans out of the syntax tree
+        #[arg(long)]
+        no_spans: bool,
+    },
+
     /// Format FastC source files
     ///
     /// Formats each file in place, or with `--check` lists the files that
@@ -2045,6 +2062,26 @@ fn real_main() -> Result<()> {
 
             if fail_on_violation && any_non_compliant {
                 std::process::exit(1);
+            }
+        }
+
+        Commands::DumpSyntax {
+            input,
+            tokens,
+            no_spans,
+        } => {
+            let source = if input == "-" {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                    .into_diagnostic()?;
+                text
+            } else {
+                std::fs::read_to_string(&input).into_diagnostic()?
+            };
+            if tokens {
+                print!("{}", fastc::syntax_dump::dump_tokens(&source));
+            } else {
+                print!("{}", fastc::syntax_dump::dump_ast(&source, !no_spans));
             }
         }
 
