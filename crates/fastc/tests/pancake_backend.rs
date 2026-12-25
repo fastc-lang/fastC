@@ -11,6 +11,11 @@
 //!   is predicted by the VIR reference evaluator (#187); the others run in
 //!   one batch per type, and a sample of the trapping ones one by one.
 //!
+//! - The functions inside the translation proven in HOL4 (#234 M2b,
+//!   `formal-hol4/pancake/vir_to_pan_stmtScript.sml`) are marked, and
+//!   random programs inside it run the same through both backends, traps
+//!   included (`FASTC_PROVEN_PROGRAMS` programs, default 8).
+//!
 //! The generated programs of `soundness_differential.rs` are compared too
 //! (`pancake_backend_agrees_on_generated_programs` there).
 //!
@@ -92,6 +97,21 @@ fn unreachable_functions_outside_the_fragment_are_ignored() {
     let out = support::lower_pancake(src, "unused.fc").unwrap();
     assert_eq!(out.functions, vec!["main".to_string()]);
     assert!(out.pancake.contains("fun 1 f_main()"));
+}
+
+#[test]
+fn proven_marker_distinguishes_checked_and_wrapping_unsigned_add() {
+    let src = "fn add_checked(a: u32, b: u32) -> u32 { return a + b; }\n\
+               @overflow(wrap)\n\
+               fn add_wrap(a: u32, b: u32) -> u32 { return a + b; }\n\
+               fn main() -> i32 {\n\
+                   let x: u32 = add_checked(cast(u32, 1), cast(u32, 2));\n\
+                   return cast(i32, cast(u8, add_wrap(x, x)));\n\
+               }\n";
+    let out = support::lower_pancake(src, "unsigned.fc").unwrap();
+    assert!(out.functions.iter().any(|f| f == "add_checked"));
+    assert!(!out.proven.iter().any(|f| f == "add_checked"));
+    assert!(out.proven.iter().any(|f| f == "add_wrap"));
 }
 
 #[test]
@@ -551,9 +571,311 @@ fn sixteen_bit_routines_round_trip() {
         pancake: src,
         ffi_c: fastc::pancake::routines::ffi_c(&[]),
         functions: Vec::new(),
+        proven: Vec::new(),
     };
     let tmp = tempfile::tempdir().unwrap();
     let bin = support::link_pancake(&out, tmp.path(), "mem");
     let r = support::run(&bin, "", Duration::from_secs(10));
     assert_eq!(r.code, Some(0), "{r:?}");
+}
+
+// ---------------------------------------------------------------------
+// The proven translation (#234, M2b)
+// ---------------------------------------------------------------------
+
+/// The backend marks the functions whose bodies are inside the
+/// translation proven in HOL4 (`formal-hol4/pancake`,
+/// `compile_stmt_correct`), and names the first construct of the others.
+#[test]
+fn the_proven_translation_is_marked() {
+    let src = "fn plain(a: i32, b: i32) -> i32 {\n    let x: i32 = a + b;\n    if (x > 3) {\n        return x - 1;\n    }\n    return -x;\n}\n\
+               fn looping(n: i64) -> i64 {\n    let i: i64 = cast(i64, 0);\n    let s: i64 = cast(i64, 0);\n    while (i < n) {\n        i = i + cast(i64, 1);\n        if (i == cast(i64, 3)) {\n            continue;\n        }\n        s = s + i;\n        if (s > cast(i64, 100)) {\n            break;\n        }\n    }\n    return s;\n}\n\
+               fn caller(a: i32) -> i32 {\n    return plain(a, 1) + 1;\n}\n\
+               fn div(a: i32, b: i32) -> i32 {\n    return a / b;\n}\n\
+               fn main() -> i32 {\n    io::print_int(plain(1, 2) + caller(3) + div(4, 2));\n    io::print_i64(looping(cast(i64, 5)));\n    return 0;\n}\n";
+    let out = support::lower_pancake(src, "proven.fc").unwrap();
+    for f in ["plain", "looping"] {
+        assert!(
+            out.proven.iter().any(|p| p == f),
+            "{f} should be in the proven translation:\n{}",
+            out.pancake
+        );
+    }
+    for f in ["caller", "div", "main"] {
+        assert!(
+            !out.proven.iter().any(|p| p == f),
+            "{f} should not be in the proven translation"
+        );
+    }
+    assert!(
+        out.pancake
+            .contains("Proven translation (formal-hol4/pancake): no, a call")
+    );
+    assert!(
+        out.pancake
+            .contains("Proven translation (formal-hol4/pancake): no, signed / or %")
+    );
+}
+
+/// A small deterministic generator (xorshift64*).
+struct Gen(u64);
+
+impl Gen {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+    }
+}
+
+/// A random function over `t` (`i32` or `i64`) whose body stays inside
+/// the proven translation: locals, assignments, checked `+ - *` (`*` at
+/// 32 bits) and negation, comparisons, `&&`, `||`, `!`, `if`, counted
+/// `while` loops with `break` and `continue`, and `return`.
+fn proven_fn(g: &mut Gen, name: &str, t: T) -> String {
+    let n = t.name();
+    let lit = |v: i128| -> String {
+        if t.bits == 32 {
+            format!("({v})")
+        } else {
+            format!("cast({n}, {v})")
+        }
+    };
+    fn expr(g: &mut Gen, t: T, vars: &[&str], lit: &dyn Fn(i128) -> String, d: u32) -> String {
+        let k = if d == 0 { 2 } else { 7 };
+        match g.below(k) {
+            0 => vars[g.below(vars.len() as u64) as usize].to_string(),
+            1 => lit(g.below(9) as i128 - 4),
+            2 => format!(
+                "({} + {})",
+                expr(g, t, vars, lit, d - 1),
+                expr(g, t, vars, lit, d - 1)
+            ),
+            3 => format!(
+                "({} - {})",
+                expr(g, t, vars, lit, d - 1),
+                expr(g, t, vars, lit, d - 1)
+            ),
+            4 if t.bits == 32 => format!(
+                "({} * {})",
+                expr(g, t, vars, lit, d - 1),
+                expr(g, t, vars, lit, d - 1)
+            ),
+            5 => format!("(-{})", expr(g, t, vars, lit, d - 1)),
+            _ => vars[g.below(vars.len() as u64) as usize].to_string(),
+        }
+    }
+    fn cond(g: &mut Gen, t: T, vars: &[&str], lit: &dyn Fn(i128) -> String, d: u32) -> String {
+        let ops = ["<", "<=", ">", ">=", "==", "!="];
+        match if d == 0 { 0 } else { g.below(4) } {
+            1 => format!(
+                "({} && {})",
+                cond(g, t, vars, lit, d - 1),
+                cond(g, t, vars, lit, d - 1)
+            ),
+            2 => format!(
+                "({} || {})",
+                cond(g, t, vars, lit, d - 1),
+                cond(g, t, vars, lit, d - 1)
+            ),
+            3 => format!("(!{})", cond(g, t, vars, lit, d - 1)),
+            _ => format!(
+                "({} {} {})",
+                expr(g, t, vars, lit, 2),
+                ops[g.below(6) as usize],
+                expr(g, t, vars, lit, 2)
+            ),
+        }
+    }
+    let vars = ["a", "b", "x", "y"];
+    let assignable = ["x", "y"];
+    let mut body = format!("    let x: {n} = a;\n    let y: {n} = b;\n");
+    let counters = ["i0", "i1"];
+    for c in counters {
+        let _ = writeln!(body, "    let {c}: i32 = 0;");
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn block(
+        g: &mut Gen,
+        t: T,
+        vars: &[&str],
+        assignable: &[&str],
+        lit: &dyn Fn(i128) -> String,
+        depth: usize,
+        in_loop: bool,
+        ind: &str,
+        out: &mut String,
+    ) {
+        for _ in 0..1 + g.below(3) {
+            // Below two levels, only assignments and jumps: the program
+            // stays small.
+            let pick = if depth < 2 {
+                g.below(6)
+            } else {
+                [0, 3][g.below(2) as usize]
+            };
+            match pick {
+                0 | 1 => {
+                    let v = assignable[g.below(assignable.len() as u64) as usize];
+                    let _ = writeln!(out, "{ind}{v} = {};", expr(g, t, vars, lit, 2));
+                }
+                2 => {
+                    let _ = writeln!(out, "{ind}if {} {{", cond(g, t, vars, lit, 2));
+                    let inner = format!("{ind}    ");
+                    block(g, t, vars, assignable, lit, depth + 1, in_loop, &inner, out);
+                    let _ = writeln!(out, "{ind}}} else {{");
+                    block(g, t, vars, assignable, lit, depth + 1, in_loop, &inner, out);
+                    let _ = writeln!(out, "{ind}}}");
+                }
+                3 if in_loop => {
+                    let jump = if g.below(2) == 0 { "break" } else { "continue" };
+                    let _ = writeln!(
+                        out,
+                        "{ind}if {} {{\n{ind}    {jump};\n{ind}}}",
+                        cond(g, t, vars, lit, 1)
+                    );
+                }
+                3 => {
+                    let _ = writeln!(
+                        out,
+                        "{ind}if {} {{\n{ind}    return {};\n{ind}}}",
+                        cond(g, t, vars, lit, 1),
+                        expr(g, t, vars, lit, 2)
+                    );
+                }
+                _ => {
+                    let c = ["i0", "i1"][depth.min(1)];
+                    let _ = writeln!(
+                        out,
+                        "{ind}{c} = 0;\n{ind}while ({c} < {}) {{\n{ind}    {c} = {c} + 1;",
+                        1 + g.below(4)
+                    );
+                    let inner = format!("{ind}    ");
+                    block(g, t, vars, assignable, lit, depth + 1, true, &inner, out);
+                    let _ = writeln!(out, "{ind}}}");
+                }
+            }
+        }
+    }
+    block(g, t, &vars, &assignable, &lit, 0, false, "    ", &mut body);
+    let _ = writeln!(body, "    return {};", expr(g, t, &vars, &lit, 2));
+    format!("fn {name}(a: {n}, b: {n}) -> {n} {{\n{body}}}\n")
+}
+
+/// Random programs inside the proven translation run the same with the C
+/// and the Pancake backends, traps included, and the backend marks every
+/// one of their functions as proven. `FASTC_PROVEN_PROGRAMS` sets the
+/// number of programs (default 8). Which inputs trap is predicted by the
+/// VIR reference evaluator; the others run in one batch, the trapping
+/// ones one by one (up to 12 per function).
+#[test]
+fn the_proven_fragment_runs_the_same_with_both_backends() {
+    if support::pancake("the_proven_fragment_runs_the_same_with_both_backends").is_none() {
+        return;
+    }
+    // The front end recurses on nested statements; a debug build needs
+    // more than a test thread's default stack.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(proven_fragment_differential)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn proven_fragment_differential() {
+    let programs: u64 = std::env::var("FASTC_PROVEN_PROGRAMS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8);
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut batch_total, mut trap_total) = (0usize, 0usize);
+    for p in 0..programs {
+        let mut g = Gen(0x9e37_79b9_7f4a_7c15 ^ (p + 1).wrapping_mul(0x1000_0001));
+        let types = [T::new(32, true), T::new(64, true)];
+        let mut fns = String::new();
+        let mut names = Vec::new();
+        for (j, t) in types.iter().cycle().take(6).enumerate() {
+            let f = format!("pv{j}");
+            fns.push_str(&proven_fn(&mut g, &f, *t));
+            names.push((f, *t));
+        }
+        let mut consts = String::new();
+        let mut cases: Vec<(String, T, i128, i128)> = Vec::new();
+        let mut bodies = Vec::new();
+        for (f, t) in &names {
+            let vals = t.values();
+            for _ in 0..24 {
+                let a = vals[g.below(vals.len() as u64) as usize];
+                let b = vals[g.below(vals.len() as u64) as usize];
+                let k = cases.len();
+                let n = t.name();
+                let _ = writeln!(
+                    consts,
+                    "const PA{k}: {n} = {};\nconst PB{k}: {n} = {};",
+                    support::const_init(a, t.min()),
+                    support::const_init(b, t.min())
+                );
+                bodies.push(format!(
+                    "        let r{k}: {n} = {f}(PA{k}, PB{k});\n        pk_show_{n}(r{k});\n"
+                ));
+                cases.push((f.clone(), *t, a, b));
+            }
+        }
+        let src = format!("{consts}\n{fns}\n{}", support::dispatch_main(&bodies));
+        let out = support::lower_pancake(&src, "proven.fc")
+            .unwrap_or_else(|e| panic!("program {p}: refused: {e:?}\n{src}"));
+        for (f, _) in &names {
+            assert!(
+                out.proven.iter().any(|q| q == f),
+                "program {p}: {f} is not marked proven:\n{}",
+                out.pancake
+            );
+        }
+        let dir = tmp.path().join(format!("p{p}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = support::build_c(&src, "proven.fc", &dir, "prog");
+        let pk = support::link_pancake(&out, &dir, "prog");
+        let vir = fastc::vir_program(&src, "proven.fc", VerifyLevel::V2).unwrap();
+        let mut ev = Evaluator::new(&vir);
+        let mut batch = Vec::new();
+        let mut traps: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (k, (f, _, a, b)) in cases.iter().enumerate() {
+            match ev.run(f, &[Value::Int(*a), Value::Int(*b)]) {
+                Outcome::Returned(_) if !ev.unsure() => batch.push(k),
+                _ => traps.entry(f.clone()).or_default().push(k),
+            }
+        }
+        let mut stdin = String::new();
+        for k in &batch {
+            let _ = writeln!(stdin, "{k}");
+        }
+        stdin.push_str("-1\n");
+        let ra = support::run(&c, &stdin, Duration::from_secs(60));
+        let rb = support::run(&pk, &stdin, Duration::from_secs(60));
+        assert_eq!(ra.code, Some(0), "program {p}: the C build: {ra:?}\n{src}");
+        assert_eq!(ra, rb, "program {p}: the batch runs differ\n{src}");
+        batch_total += batch.len();
+        for ks in traps.values() {
+            for k in ks.iter().take(12) {
+                let (f, _, a, b) = &cases[*k];
+                let input = format!("{k}\n-1\n");
+                let ra = support::run(&c, &input, Duration::from_secs(20));
+                let rb = support::run(&pk, &input, Duration::from_secs(20));
+                assert_eq!(
+                    ra, rb,
+                    "program {p}: {f}({a}, {b}): C and Pancake differ\n{src}"
+                );
+                if ra.trapped() {
+                    trap_total += 1;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "proven fragment: {programs} programs, {batch_total} returning cases and \
+         {trap_total} traps compared"
+    );
+    assert!(batch_total > 0 && trap_total > 0);
 }
