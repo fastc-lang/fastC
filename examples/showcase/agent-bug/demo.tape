@@ -1,4 +1,4 @@
-# fastC showcase: an agent-written frame parser with a u32 wraparound bug.
+# fastC showcase: an agent-written frame parser with a u32 overflow bug.
 #
 # Render from the repository root (needs vhs, z3 and cc on PATH, and
 # `cargo build --release -p fastc`):
@@ -7,7 +7,7 @@
 #
 # Writes examples/showcase/agent-bug/demo.gif. About 60 seconds:
 #   1. the function and its contracts; the happy-path test passes
-#   2. fastc prove: DISPROVED, with the wraparound input
+#   2. fastc prove at V3: the overflow check of offset + len, with the input
 #   3. the same input crashes the C version
 #   4. the fix; fastc prove: proven; V3 build passes
 
@@ -44,7 +44,7 @@ Enter
 Sleep 3s
 
 # ==== 2. The prover disagrees ====
-Type "fastc prove before.fc --function payload_end"
+Type "fastc prove before.fc --function payload_end --level V3"
 Enter
 Sleep 7s
 

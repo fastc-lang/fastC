@@ -269,11 +269,13 @@ _Static_assert(sizeof(fc_win_startup_info) == (sizeof(void*) == 8 ? 104 : 68), "
 #define FC_UNIT_INTERNAL
 #endif
 
-/* Signed overflow checks. The generated C calls GCC/Clang's
+/* Overflow checks. The generated C calls GCC/Clang's
  * `__builtin_{add,sub,mul}_overflow(a, b, &r)` with `a`, `b` and `r` of
- * one signed type. MSVC has no such builtins (clang-cl does), so there
+ * one integer type: signed, and since 1.6 unsigned too (RFC 0033), where
+ * the check fails when the exact result is below 0 or above the maximum.
+ * MSVC has no such builtins (clang-cl does), nor does TinyCC, so there
  * they are portable functions picked by the result's type. */
-#if defined(_MSC_VER) && !defined(__clang__)
+#if (defined(_MSC_VER) && !defined(__clang__)) || defined(__TINYC__)
 #define FC_OVF_DEFINE_NARROW(T, name, lo, hi)                                    \
     static inline bool fc_add_ovf_##name(T a, T b, T* r) {                      \
         int64_t v = (int64_t)a + (int64_t)b;                                    \
@@ -310,9 +312,47 @@ static inline bool fc_mul_ovf_i64(int64_t a, int64_t b, int64_t* r) {
      * than |b|, so dividing it back can't give `a`. */
     return *r / b != a;
 }
+/* Unsigned (RFC 0033): `a - b` overflows when `b > a`; `a + b` when the
+ * wrapped sum is below `a`; `a * b` when dividing the wrapped product
+ * back by a nonzero `a` doesn't give `b`. Narrow types compute in
+ * `uint32_t` / `uint64_t`, where the exact result fits. */
+#define FC_OVF_DEFINE_UNARROW(T, name, W, hi)                                    \
+    static inline bool fc_add_ovf_##name(T a, T b, T* r) {                      \
+        W v = (W)a + (W)b;                                                      \
+        *r = (T)v;                                                              \
+        return v > (hi);                                                        \
+    }                                                                           \
+    static inline bool fc_sub_ovf_##name(T a, T b, T* r) {                      \
+        *r = (T)((W)a - (W)b);                                                  \
+        return b > a;                                                           \
+    }                                                                           \
+    static inline bool fc_mul_ovf_##name(T a, T b, T* r) {                      \
+        uint64_t v = (uint64_t)a * (uint64_t)b;                                 \
+        *r = (T)v;                                                              \
+        return v > (hi);                                                        \
+    }
+FC_OVF_DEFINE_UNARROW(uint8_t, u8, uint32_t, UINT8_MAX)
+FC_OVF_DEFINE_UNARROW(uint16_t, u16, uint32_t, UINT16_MAX)
+FC_OVF_DEFINE_UNARROW(uint32_t, u32, uint64_t, UINT32_MAX)
+static inline bool fc_add_ovf_u64(uint64_t a, uint64_t b, uint64_t* r) {
+    *r = a + b;
+    return *r < a;
+}
+static inline bool fc_sub_ovf_u64(uint64_t a, uint64_t b, uint64_t* r) {
+    *r = a - b;
+    return b > a;
+}
+static inline bool fc_mul_ovf_u64(uint64_t a, uint64_t b, uint64_t* r) {
+    *r = a * b;
+    return a != 0 && *r / a != b;
+}
+/* `size_t` is `uint32_t` or `uint64_t` on every target fastC supports,
+ * so it is one of the unsigned cases. */
 #define FC_OVF_PICK(op, r)                                                      \
     _Generic(*(r), int8_t: fc_##op##_ovf_i8, int16_t: fc_##op##_ovf_i16,       \
-             int32_t: fc_##op##_ovf_i32, int64_t: fc_##op##_ovf_i64)
+             int32_t: fc_##op##_ovf_i32, int64_t: fc_##op##_ovf_i64,           \
+             uint8_t: fc_##op##_ovf_u8, uint16_t: fc_##op##_ovf_u16,           \
+             uint32_t: fc_##op##_ovf_u32, uint64_t: fc_##op##_ovf_u64)
 #define __builtin_add_overflow(a, b, r) FC_OVF_PICK(add, r)((a), (b), (r))
 #define __builtin_sub_overflow(a, b, r) FC_OVF_PICK(sub, r)((a), (b), (r))
 #define __builtin_mul_overflow(a, b, r) FC_OVF_PICK(mul, r)((a), (b), (r))
@@ -2337,6 +2377,15 @@ static inline uint8_t* fc_alloc_array(size_t n, size_t size) {
         fc_trap();
     }
     return p;
+}
+
+/* A container was asked to hold more than `PTRDIFF_MAX` elements
+ * (`SIZE_MAX / 2`, Rust's capacity limit too; since 1.6, RFC 0033):
+ * `vec::push` or `vec::reserve` past that length, a `Deque` growing past
+ * it. No allocator grants that many bytes, so this is an allocation
+ * failure, like `fc_alloc_array`'s, and it traps the same way. */
+static inline void fc_capacity_overflow(void) {
+    fc_trap();
 }
 
 /* A C string a safe prelude function is about to read (since 1.5): a

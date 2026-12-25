@@ -168,6 +168,8 @@ fun expr (List [Atom "bool", b]) = syn "EBool" [bool_atom b]
   | expr (List [Atom "neg", a, t]) = syn "ENeg" [expr a, ity t]
   | expr (List [Atom "arith", oper, a, b, t]) =
       syn "EArith" [arith_op oper, expr a, expr b, ity t]
+  | expr (List [Atom "wrap", oper, a, b, t]) =
+      syn "EWrap" [arith_op oper, expr a, expr b, ity t]
   | expr (List [Atom "cmp", oper, a, b]) = syn "ECmp" [cmp_op oper, expr a, expr b]
   | expr (List [Atom "and", a, b]) = syn "EAnd" [expr a, expr b]
   | expr (List [Atom "or", a, b]) = syn "EOr" [expr a, expr b]

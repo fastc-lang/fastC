@@ -32,6 +32,9 @@ Inductive wt_expr:
 [~arith:]
   wf_ity t /\ wt_expr w G a (TInt t) /\ wt_expr w G b (TInt t) ==>
   wt_expr w G (EArith op a b t) (TInt t)
+[~wrap:]
+  wf_ity t /\ wt_expr w G a (TInt t) /\ wt_expr w G b (TInt t) ==>
+  wt_expr w G (EWrap op a b t) (TInt t)
 [~cmp:]
   wt_expr w G a ty /\ wt_expr w G b ty ==> wt_expr w G (ECmp cop a b) TBool
 [~and:]
@@ -96,7 +99,7 @@ Proof
   TRY (rw[] >> simp[has_type_def] >> NO_TAC) >>
   TRY (qmatch_goalsub_abbrev_tac `lift rr` >> Cases_on `rr` >>
        gvs[lift_def, markerTheory.Abbrev_def] >>
-       metis_tac[arith_in_range, neg_in_range, bit_in_range]) >>
+       metis_tac[arith_in_range, wrapping_in_range, neg_in_range, bit_in_range]) >>
   TRY (simp[wrap_in_range, bitnot_in_range] >> NO_TAC) >>
   TRY (`?r. compare_values cop v' v = SOME r` by metis_tac[compare_values_typed] >>
        simp[] >> NO_TAC) >>
