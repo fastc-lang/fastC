@@ -30,7 +30,7 @@ mod jobs {
     }
 
     pub fn run(n: i32) -> Outcome[i32] {
-        if (n < 0) {
+        if ((n < 0) || (n > 1073741823)) {
             return Outcome_Failed(n);
         }
         return Outcome_Done(n * 2);
@@ -91,17 +91,26 @@ fn main() -> i32 {
     let total: i32 = 0;
     let a: Maybe[i64] = Maybe_Just(5);
     let b: Maybe[i64] = Maybe_Nothing;
-    total = total + cast(i32, or_else(a, cast(i64, 0)) + or_else(b, cast(i64, 1)));
+    if (or_else(a, cast(i64, 0)) == cast(i64, 5)) {
+        total = total + 5;
+    }
+    if (or_else(b, cast(i64, 1)) == cast(i64, 1)) {
+        total = total + 1;
+    }
     if (is(positive(-3), Maybe_Just)) {
         total = total + 1;
     }
-    total = (total + side(Either_Left(10))) + side(Either_Right(true));
+    if ((side(Either_Left(10)) == 10) && (side(Either_Right(true)) == 1)) {
+        total = total + 11;
+    }
     // An owning payload: `Maybe[Str]` owns its string, and matching the
     // value moves it out, so it is released exactly once.
     let name: Maybe[Str] = Maybe_Just(str::from_bytes(bytes("fastc")));
     match name {
         Maybe_Just(s) => {
-            total = total + cast(i32, str::byte_count(addr(s)));
+            if (str::byte_count(addr(s)) == cast(usize, 5)) {
+                total = total + 5;
+            }
             str::dispose(addrm(s));
         }
         Maybe_Nothing => {}
@@ -109,22 +118,26 @@ fn main() -> i32 {
     let kids: Vec[Tree[i32]] = vec::new(Tree_Leaf(0));
     vec::push(addrm(kids), Tree_Leaf(7));
     let tree: Tree[i32] = Tree_Branch(kids);
-    total = total + leaves(addr(tree));
+    let branch: bool = leaves(addr(tree)) == 0;
     match tree {
         Tree_Branch(v) => {
-            total = total + cast(i32, vec::len(addr(v)));
+            if (branch && (vec::len(addr(v)) == cast(usize, 1))) {
+                total = total + 1;
+            }
             vec::release(addrm(v));
         }
         Tree_Leaf(_) => {}
     }
     match jobs::run(4) {
         Outcome_Done(n) => {
-            total = total + n;
+            if (n == 8) {
+                total = total + 8;
+            }
         }
         Outcome_Failed(_) => {}
     }
-    if (is(jobs::run(-1), Outcome_Failed)) {
-        total = total + 1;
+    if ((total == 32) && is(jobs::run(-1), Outcome_Failed) && is(jobs::run(1073741824), Outcome_Failed)) {
+        return 33;
     }
-    return total;
+    return 1;
 }
