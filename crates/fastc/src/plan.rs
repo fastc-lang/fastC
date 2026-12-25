@@ -19,6 +19,7 @@ pub struct Order {
     source: String,
     dependencies: BTreeSet<String>,
     files: BTreeSet<String>,
+    shared_files: BTreeMap<String, Vec<String>>,
     implementations: Vec<String>,
     estimated_clauses: usize,
     gate: String,
@@ -50,7 +51,6 @@ fn sh_quote(s: &str) -> String {
 impl Order {
     /// Render a human summary or a quoted issue creation command.
     pub fn line(&self, grite: bool) -> String {
-        let details = self.details();
         if grite {
             let mut cmd = String::from("grite issue create");
             for label in self.labels() {
@@ -63,7 +63,7 @@ impl Order {
                 sh_quote(&self.body())
             )
         } else {
-            format!("{}  {details}", self.id)
+            format!("{}  {}", self.id, self.details())
         }
     }
 
@@ -96,8 +96,25 @@ impl Order {
         )
     }
 
+    /// Advisory only: claiming an order does not lock its files.
+    pub fn overlap_warning(&self) -> Option<String> {
+        if self.shared_files.is_empty() {
+            return None;
+        }
+        let overlaps = self
+            .shared_files
+            .iter()
+            .map(|(file, peers)| format!("{file} with {}", peers.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        Some(format!(
+            "Shared files: {overlaps}. Claim these orders together in one fork, \
+             run them in sequence, or split the module into one file per order."
+        ))
+    }
+
     fn details(&self) -> String {
-        format!(
+        let mut details = format!(
             "{} | {} | files {} | dependencies {} | {} clauses | {}",
             self.status,
             self.approved_hash,
@@ -113,7 +130,12 @@ impl Order {
             },
             self.estimated_clauses,
             self.gate
-        )
+        );
+        if let Some(warning) = self.overlap_warning() {
+            details.push_str(" | ");
+            details.push_str(&warning);
+        }
+        details
     }
 
     /// Whether the requested checks passed.
@@ -307,14 +329,40 @@ impl Project<'_> {
 
 /// Generate a static plan without executing any project code.
 pub fn orders(root: &Path, since: Option<&str>) -> Result<Vec<Order>, String> {
-    Ok(collect(root, since, None, false)?.0)
+    Ok(annotate_overlaps(collect(root, since, None, false)?.0))
+}
+
+// Index only the unfinished orders in this plan, including suggested paths
+// for missing bodies. Keep scheduling advice separate from verification.
+fn annotate_overlaps(mut orders: Vec<Order>) -> Vec<Order> {
+    let mut owners = BTreeMap::<String, Vec<String>>::new();
+    for order in orders.iter().filter(|o| !o.done()) {
+        for file in &order.files {
+            owners
+                .entry(file.clone())
+                .or_default()
+                .push(order.id.clone());
+        }
+    }
+    for order in orders.iter_mut().filter(|o| !o.done()) {
+        for file in &order.files {
+            let ids = &owners[file];
+            if ids.len() > 1 {
+                order.shared_files.insert(
+                    file.clone(),
+                    ids.iter().filter(|id| **id != order.id).cloned().collect(),
+                );
+            }
+        }
+    }
+    orders
 }
 
 /// Every order, with each finished implementation verified as its
 /// order's gate would (`fastc verify --level V3 --only ID`, tests
-/// included). For the merge gate (#232); executes project tests.
+/// included). For grite sync (#232); executes project tests.
 pub fn verified_orders(root: &Path) -> Result<Vec<Order>, String> {
-    Ok(collect(root, None, None, true)?.0)
+    Ok(annotate_overlaps(collect(root, None, None, true)?.0))
 }
 
 /// [`verified_orders`], and every function that is a `@stub` or calls
@@ -458,6 +506,7 @@ fn collect(
             source: approved.source.clone(),
             dependencies: BTreeSet::new(),
             files: BTreeSet::new(),
+            shared_files: BTreeMap::new(),
             implementations: vec![],
             estimated_clauses: expanded.requires.len()
                 + expanded.ensures.len()

@@ -69,8 +69,16 @@ fastc prove --output-format json > /dev/null
 
 ## 2. Give each agent an order and a copy
 
-Assign orders whose dependencies are done, grouping orders that share a file
-(two spec functions in one module) or form a dependency cycle. The agent, or
+Assign orders whose dependencies are done, grouping dependency cycles.
+Check the full `fastc plan` for **Shared files** warnings (unreleased).
+Before creating agentvfs forks, group orders linked by `shared_files`
+in `fastc plan --json`, including chains: if A shares a file with B and
+B shares another with C, give all three to one agent in one fork. Claim
+each order and run each gate. Alternatively, merge one order at a time
+and refresh the base between forks, or split the module into one file
+per order and wire up the imports before forking.
+
+The agent, or
 the orchestrator for it, claims them from the main checkout, as its own
 grite actor:
 

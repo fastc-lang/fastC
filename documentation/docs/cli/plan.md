@@ -23,6 +23,7 @@ The frame example has one order. Its two implementations in `src/frame.fc` and `
 | `implementations` | Qualified functions with matching `@implements` reachable through the entry module graph |
 | `dependencies` | Other spec IDs reached through named function references, including helpers and selected tests. A cycle may need a joint assignment. |
 | `files` | Implementation files. For a missing body, suggested module file and entry point for wiring it in. |
+| `shared_files` | Unreleased: paths shared with other unfinished orders, each mapped to the sorted IDs of those peers. `{}` for a finished order or no overlap. |
 | `estimated_clauses` | Number of expanded preconditions, postconditions, examples and `@panics(never)` claims per implementation. Body safety checks and solver cost are unknown in advance. |
 | `gate` | Command to run from the project |
 | `claim` | Since 2.0: the lock resource to claim the order with, `order:<id>` (`grite lock acquire order:<id>`) |
@@ -35,6 +36,20 @@ Planning never executes project tests or the application. **Run the gate before 
 `--grite` prints shell commands to create [grite](https://github.com/tokenshore/grite) issues for unfinished orders. Each issue is labelled `fastc`, `fastc-order`, `order:<id>` and `spec:<hash>` (the first 12 hex digits of the approved hash), and its body names the claim, the gate and the merge gate.
 
 `--grite --apply` (since 2.0) runs grite instead: it keeps one open issue per unfinished order, creates the missing ones, closes the issues of finished orders, and closes (with a comment) issues for a superseded spec version or a spec function that is no longer approved. It prints one line per issue: `created`, `kept`, `closed` or `superseded`, the issue ID and the order. Finished means the order passes its gate with its tests, so `--apply` runs project tests. It can't be combined with `--since`. Run it in the main checkout: grite keeps its state in the repository's git refs, and an agentvfs fork holds a copy of `.git`. fastC runs grite only for `--apply`; `FASTC_GRITE` names the executable (default `grite` on `PATH`). See [Parallel agents](../guides/parallel-agents.md) and [merge-gate](merge-gate.md).
+
+## Planning parallel edits (unreleased)
+
+If `port::read` and `port::write` both target `src/port.fc`, the text plan
+flags both orders even if neither calls the other. In JSON and MCP,
+`port::read` has `"shared_files": {"src/port.fc": ["port::write"]}`.
+Suggested files count too. `--since` compares only the returned orders;
+check the full plan before assigning forks alongside work already in progress.
+
+New grite issues include the warning. `--grite --apply` reports current
+overlaps on stderr even when it keeps an existing issue body. Its results
+can differ from the static plan if tests fail. Claims lock individual
+orders, so [coordinate shared edits](../guides/parallel-agents.md) before
+starting parallel work.
 
 ## Scope of verification
 

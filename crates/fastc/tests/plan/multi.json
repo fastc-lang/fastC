@@ -13,6 +13,12 @@
       "implementations": [
         "broken"
       ],
+      "shared_files": {
+        "src/main.fc": [
+          "api::later",
+          "api::missing"
+        ]
+      },
       "source": "spec fn broken() -> i32;\n",
       "spec_file": "specs/api.fcs",
       "status": "failing"
@@ -30,6 +36,12 @@
       "implementations": [
         "later"
       ],
+      "shared_files": {
+        "src/main.fc": [
+          "api::broken",
+          "api::missing"
+        ]
+      },
       "source": "spec fn later() -> i32;\n",
       "spec_file": "specs/api.fcs",
       "status": "stub"
@@ -46,6 +58,12 @@
       "gate": "fastc verify --level V3 --only api::missing",
       "id": "api::missing",
       "implementations": [],
+      "shared_files": {
+        "src/main.fc": [
+          "api::broken",
+          "api::later"
+        ]
+      },
       "source": "spec fn missing() -> i32;\n",
       "spec_file": "specs/api.fcs",
       "status": "unimplemented"
@@ -65,6 +83,7 @@
       "implementations": [
         "wrap"
       ],
+      "shared_files": {},
       "source": "spec fn wrapper(x: i32) -> i32;\n",
       "spec_file": "specs/api.fcs",
       "status": "done"
@@ -82,6 +101,7 @@
       "implementations": [
         "base::echo"
       ],
+      "shared_files": {},
       "source": "@ensures(result == x)\nspec fn identity(x: i32) -> i32;\n",
       "spec_file": "specs/base.fcs",
       "status": "done"
