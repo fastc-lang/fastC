@@ -26,7 +26,9 @@ its fixture and the builds run with `FASTC_DAEMON=1`; their CPU time is
 the daemon's (and its children's, the C compiler and Z3) plus the
 client's, their peak RSS the daemon's resident size after the build. Wall and CPU time (user + sys of fastc and its children: Z3, the C
 compiler) and peak RSS come from `wait4`; the minimum over the rounds is
-reported, with every run in the JSON on stdout.
+reported for times and the maximum for peak RSS, with every run in the
+JSON on stdout. On Windows only wall time is measured: CPU, RSS and
+load are null. Daemon measurements require Linux /proc.
 
 `check` and `prove` run on `scale_<size>`; the builds on
 `scale_<size>_nospec` (the spec gate refuses specs no person approved).
@@ -42,16 +44,35 @@ import time
 
 
 
+def load():
+    return os.getloadavg() if hasattr(os, "getloadavg") else None
+
+
+def cc_version():
+    for name in (["clang-cl", "clang", "gcc"] if os.name == "nt" else ["cc"]):
+        if shutil.which(name):
+            version = subprocess.run([name, "--version"], capture_output=True, text=True)
+            if version.stdout.strip():
+                return version.stdout.splitlines()[0]
+    return None
+
+
 def run(cmd, cwd, env):
     """Run cmd; return (exit code, wall s, CPU s, peak RSS MB, output)."""
     start = time.perf_counter()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)
-    text = p.stdout.read().decode(errors="replace")
+    if not hasattr(os, "wait4"):
+        output, _ = p.communicate()
+        return p.returncode, time.perf_counter() - start, None, None, output.decode(errors="replace")
+    with p.stdout:
+        text = p.stdout.read().decode(errors="replace")
     _, status, usage = os.wait4(p.pid, 0)
+    p.returncode = os.waitstatus_to_exitcode(status)
     elapsed = time.perf_counter() - start
-    return (os.waitstatus_to_exitcode(status), elapsed,
-            usage.ru_utime + usage.ru_stime, usage.ru_maxrss / 1024.0, text)
+    scale = 1024.0 ** 2 if sys.platform == "darwin" else 1024.0
+    return (p.returncode, elapsed,
+            usage.ru_utime + usage.ru_stime, usage.ru_maxrss / scale, text)
 
 COMMANDS = {
     "check": (False, ["check", "src/main.fc"]),
@@ -69,6 +90,10 @@ class Side:
         self.work = os.path.join(work, label)
         self.gen = gen
         self.env = dict(env, XDG_CACHE_HOME=os.path.join(self.work, "xdg-cache"))
+        # Never pick up a shared proof cache or daemon from the caller.
+        self.env.pop("FASTC_CACHE_DIR", None)
+        self.env.pop("FASTC_DAEMON", None)
+        self.env.pop("FASTC_INCREMENTAL", None)
         self.daemon = label.endswith("+daemon")
         self.proc = None
 
@@ -128,9 +153,10 @@ class Side:
 
 
 def report(path):
-    """Markdown tables (wall, CPU, peak RSS: minimum over the runs) of a
+    """Markdown tables (minimum wall and CPU, maximum peak RSS) of a
     JSON document this script printed."""
-    doc = json.load(open(path))
+    with open(path, encoding="utf-8-sig") as stream:
+        doc = json.load(stream)
     for size, res in doc["sizes"].items():
         if size.endswith("_load_after"):
             continue
@@ -144,12 +170,14 @@ def report(path):
             cells = []
             for l in labels:
                 r = res[l].get(k)
-                if not r or r.get("failed"):
+                if not r or "failed" in r:
                     cells += ["failed", ""]
                 else:
-                    cells += [f"{r['min_s']:.2f} s", f"{r['min_cpu_s']:.2f} s"]
-            rss = " / ".join(f"{res[l][k]['max_rss_mb']:.0f}" for l in labels if k in res[l])
-            print(f"| `{k}` | " + " | ".join(cells) + f" | {rss} MB |")
+                    cpu = r["min_cpu_s"]
+                    cells += [f"{r['min_s']:.2f} s", "n/a" if cpu is None else f"{cpu:.2f} s"]
+            peaks = [res[l].get(k, {}).get("max_rss_mb") for l in labels]
+            rss = " / ".join("n/a" if m is None else f"{m:.0f} MB" for m in peaks)
+            print(f"| `{k}` | " + " | ".join(cells) + f" | {rss} |")
 
 
 def main():
@@ -174,8 +202,14 @@ def main():
              for i, f in enumerate(args.fastc)]
     gen = os.path.abspath(args.generator or pairs[-1][1])
     sides = [Side(label, exe, work, gen, os.environ) for label, exe in pairs]
+    if any(s.daemon for s in sides) and not sys.platform.startswith("linux"):
+        ap.error("+daemon requires Linux /proc")
+    if min(args.runs, args.cold_runs) < 1:
+        ap.error("run counts must be positive")
     commands = args.commands.split(",")
     edits = args.edits.split(",")
+    if not sys.platform.startswith("linux") and any(c.startswith("build_") for c in commands):
+        ap.error("build cache isolation requires Linux; use --commands check,prove")
     for c in commands:
         if c not in COMMANDS:
             sys.exit(f"unknown command {c!r}; known: {', '.join(COMMANDS)}")
@@ -184,18 +218,19 @@ def main():
             sys.exit(f"unknown edit {e!r}; known: {', '.join(EDITS)}")
     out = {
         "machine": platform.processor() or platform.machine(),
+        "platform": platform.platform(),
         "cpus": os.cpu_count(),
         "z3": subprocess.run(["z3", "--version"], capture_output=True,
                              text=True).stdout.strip(),
-        "cc": subprocess.run(["cc", "--version"], capture_output=True,
-                             text=True).stdout.splitlines()[0],
+        "cc": cc_version(),
         "compilers": {s.label: subprocess.run([s.exe, "--version"], capture_output=True,
                                               text=True).stdout.strip() for s in sides},
         "runs": args.runs,
-        "load_before": os.getloadavg(),
+        "load_before": load(),
         "sizes": {},
     }
     n = 100
+    failed = False
     for size in args.sizes.split(","):
         res = {s.label: {} for s in sides}
         for cmd_name in commands:
@@ -229,28 +264,32 @@ def main():
                         r = res[s.label].setdefault(f"{cmd_name}/{edit}",
                                                     {"s": [], "cpu_s": [], "rss_mb": []})
                         if code != 0:
+                            failed = True
                             r["failed"] = text[-2000:]
                             print(f"FAILED ({code}): {' '.join(cmd)}\n{text[-2000:]}",
                                   file=sys.stderr)
                         r["s"].append(round(t, 3))
-                        r["cpu_s"].append(round(c, 3))
-                        r["rss_mb"].append(round(m, 1))
+                        r["cpu_s"].append(None if c is None else round(c, 3))
+                        r["rss_mb"].append(None if m is None else round(m, 1))
                         if edit not in ("cold", "noop"):
                             s.edit(name, "reset")
-                        print(f"{size} {cmd_name}/{edit} {s.label}: {t:.2f} s wall, "
-                              f"{c:.2f} s CPU, {m:.0f} MB", file=sys.stderr)
+                        usage = "" if c is None else f", {c:.2f} s CPU, {m:.0f} MB"
+                        print(f"{size} {cmd_name}/{edit} {s.label}: {t:.2f} s wall{usage}",
+                              file=sys.stderr)
             for s in sides:
                 s.stop(roots[s.label])
                 shutil.rmtree(roots[s.label], ignore_errors=True)
         for s in sides:
             for r in res[s.label].values():
                 r["min_s"] = min(r["s"])
-                r["min_cpu_s"] = min(r["cpu_s"])
-                r["max_rss_mb"] = max(r["rss_mb"])
+                r["min_cpu_s"] = min((x for x in r["cpu_s"] if x is not None), default=None)
+                r["max_rss_mb"] = max((x for x in r["rss_mb"] if x is not None), default=None)
         out["sizes"][size] = res
-        out["sizes"][size + "_load_after"] = os.getloadavg()
-    out["load_after"] = os.getloadavg()
+        out["sizes"][size + "_load_after"] = load()
+    out["load_after"] = load()
     print(json.dumps(out, indent=1))
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

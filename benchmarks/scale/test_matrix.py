@@ -1,0 +1,80 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import equiv
+import matrix
+
+
+class Measurements(unittest.TestCase):
+    def test_equivalence_needs_a_working_baseline(self):
+        with tempfile.TemporaryDirectory() as parent:
+            sentinel = Path(parent) / "keep"
+            sentinel.write_text("existing file")
+            args = ["equiv", "--fastc", "unused", "--work", parent, "--steps", "check"]
+            with patch.object(sys, "argv", args), patch.object(equiv.subprocess, "run"), \
+                    patch.object(equiv, "run", return_value="exit 1\nmissing compiler"):
+                with self.assertRaisesRegex(SystemExit, "cold check failed"):
+                    equiv.main()
+            self.assertEqual(list(Path(parent).iterdir()), [sentinel])
+
+    def test_equivalence_rejects_empty_suite(self):
+        args = ["equiv", "--fastc", "unused", "--work", "unused", "--steps", "typo"]
+        with patch.object(sys, "argv", args), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                equiv.main()
+            self.assertEqual(error.exception.code, 2)
+
+    def test_run(self):
+        code, wall, cpu, rss, output = matrix.run(
+            [sys.executable, "-c", "print('done'); raise SystemExit(7)"], None, None)
+        self.assertEqual(code, 7)
+        self.assertEqual(output.strip(), "done")
+        self.assertGreater(wall, 0)
+        if hasattr(matrix.os, "wait4"):
+            self.assertGreaterEqual(cpu, 0)
+            self.assertGreater(rss, 0)
+        else:
+            self.assertIsNone(cpu)
+            self.assertIsNone(rss)
+
+    def test_side_ignores_shared_settings(self):
+        env = {"FASTC_CACHE_DIR": "shared", "FASTC_DAEMON": "1"}
+        side = matrix.Side("dev", "fastc", "work", "fastc", env)
+        self.assertNotIn("FASTC_CACHE_DIR", side.env)
+        self.assertNotIn("FASTC_DAEMON", side.env)
+        self.assertEqual(env["FASTC_CACHE_DIR"], "shared")
+
+    def test_failed_sample_is_never_a_timing(self):
+        with tempfile.TemporaryDirectory() as work:
+            args = ["matrix", "--fastc", "dev=fastc", "--work", work, "--commands",
+                    "check", "--edits", "cold", "--sizes", "10k"]
+            for code in (0, 1):
+                with self.subTest(code=code), patch.object(sys, "argv", args), \
+                        patch.object(matrix.Side, "fixture", return_value=str(Path(work) / "fixture")), \
+                        patch.object(matrix.subprocess, "run", return_value=type("Version", (), {"stdout": "v"})), \
+                        patch.object(matrix, "run", return_value=(code, 1.25, None, None, "")), \
+                        contextlib.redirect_stdout(io.StringIO()) as output, \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    if code:
+                        with self.assertRaises(SystemExit) as error:
+                            matrix.main()
+                        self.assertEqual(error.exception.code, 1)
+                    else:
+                        matrix.main()
+                    path = Path(work) / "result.json"
+                    path.write_text(output.getvalue(), encoding="utf-8-sig")
+                    row = json.loads(output.getvalue())["sizes"]["10k"]["dev"]["check/cold"]
+                    self.assertIsNone(row["min_cpu_s"])
+                    with contextlib.redirect_stdout(io.StringIO()) as table:
+                        matrix.report(path)
+                    self.assertIn("failed" if code else "1.25 s | n/a", table.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

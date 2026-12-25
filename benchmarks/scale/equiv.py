@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
 def run(cmd, cwd, env):
@@ -97,9 +98,19 @@ def main():
     args = ap.parse_args()
     fastc = os.path.abspath(args.fastc)
     steps = set(args.steps.split(","))
-    work = os.path.abspath(args.work)
-    shutil.rmtree(work, ignore_errors=True)
-    os.makedirs(work)
+    unknown = steps - {"check", "prove", "build", "build_v3"}
+    if unknown:
+        ap.error(f"unknown steps: {sorted(unknown)}")
+    if args.daemon and not steps & {"build", "build_v3"}:
+        ap.error("--daemon requires a build step")
+    parent = os.path.abspath(args.work)
+    os.makedirs(parent, exist_ok=True)
+    # Only delete fixtures we created, never the caller's work directory.
+    with tempfile.TemporaryDirectory(dir=parent, prefix="equiv-") as work:
+        run_suites(fastc, work, steps, args)
+
+
+def run_suites(fastc, work, steps, args):
     # `fastc build` refuses specs no person approved, so it builds the
     # fixture without them.
     if steps & {"check", "prove"}:
@@ -114,6 +125,7 @@ def suite(fastc, work, name, steps, daemon=False):
     base_env = dict(os.environ)
     base_env.pop("FASTC_CACHE_DIR", None)
     base_env.pop("FASTC_INCREMENTAL", None)
+    base_env.pop("FASTC_DAEMON", None)
     inc_env = dict(base_env, XDG_CACHE_HOME=os.path.join(work, "xdg-inc-" + name))
     subprocess.run([fastc, "bench", "--write-fixture", name, "--fixture-dir", work],
                    check=True, stdout=subprocess.DEVNULL, env=inc_env)
@@ -133,17 +145,19 @@ def suite(fastc, work, name, steps, daemon=False):
 
     def text_edit(module, old, new):
         def go():
-            path = os.path.join(src, module)
-            text = open(path).read()
+            # Preserve the fixture's exact line endings. A CRLF rewrite
+            # changes every following span and invalidates module records.
+            path = Path(src) / module
+            text = path.read_bytes()
             originals.setdefault(module, text)
-            if old not in text:
+            if old.encode() not in text:
                 sys.exit(f"equiv.py: {module} has no {old!r}")
-            open(path, "w").write(text.replace(old, new, 1))
+            path.write_bytes(text.replace(old.encode(), new.encode(), 1))
         return go
 
     def restore(module):
         def go():
-            open(os.path.join(src, module), "w").write(originals[module])
+            (Path(src) / module).write_bytes(originals[module])
         return go
 
     edits = [
@@ -199,6 +213,12 @@ def suite(fastc, work, name, steps, daemon=False):
         if edit:
             edit()
         inc = run_all(inc_env, timed=True)
+        # Identical failures (e.g. no C compiler on either path) do not
+        # establish equivalence. The initial, unedited fixture must work.
+        if label == "cold":
+            for key, result in inc.items():
+                if not result.startswith("exit 0\n"):
+                    sys.exit(f"equiv.py: cold {key} failed:\n{result[:1500]}")
         # A failing check writes no timing report.
         ok = "check" in steps and inc["check"].startswith("exit 0")
         hits = json.load(open(timing))["salsa_cache_hits"] if ok else None
