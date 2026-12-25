@@ -340,6 +340,18 @@ impl Emitter {
         // its floats rely on (RFC 0020), after the includes.
         if uses_floats(&self.output[after_includes..]) {
             self.output.insert_str(after_includes, FC_IEEE_CHECKS);
+            // The definitions recorded for the units moved with the text
+            // after the insertion (a split build of a program with
+            // floats cut every unit at the wrong offsets).
+            if let Some(ranges) = self.def_ranges.as_mut() {
+                let n = FC_IEEE_CHECKS.len();
+                for (range, internal) in ranges.iter_mut() {
+                    *range = range.start + n..range.end + n;
+                    if let Some(at) = internal {
+                        *at += n;
+                    }
+                }
+            }
         }
         self.output.clone()
     }
@@ -529,23 +541,38 @@ impl Emitter {
         // itself, so a pointer-typed const reads `const uint8_t* const`.
         // A struct value (a slice constant) is a brace initializer: a
         // compound literal is not a constant expression in ISO C (GCC's
-        // `-Wpedantic` and MSVC reject it).
-        let value = match &c.value {
-            CExpr::Compound { fields, .. } if !fields.is_empty() => format!(
-                "{{ {} }}",
-                fields
-                    .iter()
-                    .map(|(name, val)| format!(".{} = {}", name, self.expr_to_string(val)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            other => self.expr_to_string(other),
-        };
+        // `-Wpedantic` and MSVC reject it), also as an element of a
+        // constant table (`arr(slice(u8), N)`, #233).
+        let value = self.const_initializer(&c.value);
         self.line(&format!(
             "static {} = {};",
             self.declare(&c.ty, &format!("const {}", c.name)),
             value
         ));
+    }
+
+    /// The initializer of a `static` object: brace initializers for
+    /// struct values and array elements, at any depth.
+    fn const_initializer(&self, value: &CExpr) -> String {
+        match value {
+            CExpr::Compound { fields, .. } if !fields.is_empty() => format!(
+                "{{ {} }}",
+                fields
+                    .iter()
+                    .map(|(name, val)| format!(".{} = {}", name, self.const_initializer(val)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            CExpr::InitList(items) => format!(
+                "{{{}}}",
+                items
+                    .iter()
+                    .map(|item| self.const_initializer(item))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            other => self.expr_to_string(other),
+        }
     }
 
     fn emit_fn_proto(&mut self, proto: &crate::lower::CFnProto) {
