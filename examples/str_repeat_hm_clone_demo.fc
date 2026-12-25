@@ -73,6 +73,9 @@ fn main() -> i32 {
     // shows the literal result. Each correct observation contributes
     // a distinct power of two so any single regression shifts the
     // total in a detectable way.
+    if ((n_three != 6) || (n_zero != 0)) {
+        return 1;
+    }
     let total: i32 = (n_three + n_zero);   // 6
     if (b0 == 97) { total = (total + 1); }
     if (b3 == 98) { total = (total + 1); }     // same weight: byte checks
