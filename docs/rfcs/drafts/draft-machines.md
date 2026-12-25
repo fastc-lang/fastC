@@ -222,6 +222,21 @@ checks the header, record count, sequence, time and each transition outcome
 without scheduling timers again. The trace records deliveries only; it
 cannot resume a pending timer queue or authenticate an edited log.
 
+`python scripts/machine.py scripts/fetch.machine --emit-fastc` emits two
+enums, `machine_initial()` and `machine_step(addrm(state), input)` for one
+machine. `none(MachineEvent)` means accepted. On rejection, `some(input)`
+returns the event and the state stays unchanged. The output includes the
+digest and uses ordinary fastC syntax. It has no live driver or `main`.
+
+`python scripts/check_machine.py scripts/fetch.machine --cc gcc` adds a test
+driver. For each cell it reaches the source state via a shortest path,
+dispatches the event and checks the state and returned event against
+the interpreter at every step. Use `--cc cl` or `--cc clang-cl` in a
+Windows developer shell. This small-table prototype emits one switch
+function and one test per pair; large matrices can exceed compiler
+limits on function size. These comparisons cover the declared matrix
+and do not prove arbitrary generated programs correct.
+
 `python scripts/machine.py scripts/fetch.machine --response Pending Idle Closed --steps 2`
 checks `always(Pending => eventually(Idle || Closed))` without fairness.
 The first `Start` enters `Pending`; another `Start` is rejected, so repeating
