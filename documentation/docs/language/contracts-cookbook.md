@@ -829,7 +829,7 @@ boolean operators, and a body that is a single `return <expr>;`.
 |---|---|
 | parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64`, `usize` (at both of its widths, since 1.3) and `bool`; which variant an `opt` / `res` holds (`is_some`, `is_ok`, since 1.3) | `isize`, floats, pointers, structs, slices, the payload of an `opt` / `res`; field access (`deref(v).len`, `p.x`) |
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type (except of a literal that fits) |
-| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow (and, since 1.3, signed `MIN / -1`) traps, unsigned wraps at its type's width, `u8`/`u16` included (since 1.3, #149), `usize` wraps at its width on each target (both are checked) | bit operations and shifts |
+| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow (and, since 1.3, signed `MIN / -1`) traps, and since 1.6 so does unsigned overflow (RFC 0033); in an `@overflow(wrap)` function unsigned arithmetic wraps at its type's width (before 1.6 it always did), `u8`/`u16` included (since 1.3, #149), and `usize` is modelled at its width on each target (both are checked) | bit operations and shifts |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
 | `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3; otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3); index reads `at(a, i)` (any element value, since 1.3); `if let` (since 1.3; the bound payload is unconstrained) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
@@ -1202,7 +1202,8 @@ Everything in this list shipped in 1.1:
   and **suggested repairs** ([#15](https://github.com/fastc-lang/fastC/issues/15))
   for disproved clauses (recipes 4 and 6).
 - **Bit-precise integers** ([#13](https://github.com/fastc-lang/fastC/issues/13)):
-  unsigned arithmetic wraps as in C and is provable (recipe 4).
+  unsigned arithmetic wraps as in C and is provable (recipe 4). Since 1.6
+  it traps on overflow instead, unless the function is `@overflow(wrap)`.
 - **Path-sensitive verification** ([#20](https://github.com/fastc-lang/fastC/issues/20)):
   branching bodies (recipes 7, 8 and 11) and guarded call sites
   (recipe 10), and an interval tier that needs no solver
