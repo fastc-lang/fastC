@@ -139,7 +139,7 @@ wrong ensures[0] disproved
 
 `fastc prove` reports the second with a counterexample (`result is some/ok=false` and an `x` above 9) and suggests `@requires(x <= 9)`.
 
-Only the variant is modelled, not the payload: `@ensures(unwrap_or(result, 0) >= 0)` stays a runtime check. Calls are not inlined: after `return other();`, the variant is whatever `other`'s own `@ensures` promise (since 1.3 a caller assumes them), and unknown if it has none.
+Since 2.0 the payload is modelled too when it is an integer or `bool` ([#285](https://github.com/fastc-lang/fastC/issues/285)): `@ensures(unwrap_or(result, 0) >= 0)` is proven from the body, and a caller assumes it. After `return other();`, the result is whatever `other`'s own `@ensures` promise (since 1.3 a caller assumes them); without one it is unknown, unless `other` is a short helper the verifier sees through (no loop, no `@ensures`, only reads its arguments; see [Getting to V3](../guides/getting-to-v3.md)), whose value is its body's.
 
 ## Results in the prelude
 

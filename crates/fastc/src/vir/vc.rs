@@ -1120,6 +1120,19 @@ fn ensures_query_in(
             ty: r.ty,
         });
     }
+    // The payload of an `opt` / `res` result (#285): a modelled body
+    // assigns it before every `return`, so its value on entry is never
+    // part of a model; unmodelled, it is as free as `result`.
+    if let Some(r) = &f.result_payload {
+        decls.push(Decl {
+            symbol: r.name.clone(),
+            source: f
+                .body
+                .is_err()
+                .then(|| super::source_label(&r.name, "result")),
+            ty: r.ty,
+        });
+    }
     let extra_exprs = extra;
     let also: Vec<&Expr> = extra.iter().collect();
     let extra: Vec<Stmt> = extra.iter().cloned().map(Stmt::Assume).collect();
@@ -1226,6 +1239,7 @@ fn ensures_query_in(
                 || f.result
                     .iter()
                     .chain(&f.result_elems)
+                    .chain(&f.result_payload)
                     .any(|r| mentions(goal, &r.name));
             Ok((
                 Query {

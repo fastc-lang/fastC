@@ -92,9 +92,11 @@ enum Binding {
     Val(Var),
     /// A variable of a type VIR does not model (pointer, struct, ...).
     Opaque,
-    /// An `opt` / `res` variable (#137), modelled by its variant only: a
-    /// `bool` that is true for `some` / `ok`. Its payload is not modelled.
-    Tag(Var),
+    /// An `opt` / `res` variable (#137), modelled by its variant: a `bool`
+    /// that is true for `some` / `ok`; and (#285) by the payload of `some`
+    /// / `ok` when VIR models its type ([`super::payload_ty`]), whose value
+    /// matters only when the variant is true.
+    Tag(Var, Option<Var>),
     /// A slice variable (#155), modelled by its length, a `usize`, and
     /// (since 1.6, RFC 0012) by its elements when they are integers.
     Slice(Var, Option<Var>),
@@ -591,10 +593,16 @@ fn param_binding(
             name: var_name,
             ty: t,
         }),
-        None if is_tagged(ty) => Binding::Tag(Var {
-            name: format!("{}{}", var_name, super::VARIANT_SUFFIX),
-            ty: Ty::Bool,
-        }),
+        None if is_tagged(ty) => Binding::Tag(
+            Var {
+                name: format!("{}{}", var_name, super::VARIANT_SUFFIX),
+                ty: Ty::Bool,
+            },
+            super::payload_ty(ty, enums).map(|t| Var {
+                name: format!("{}{}", var_name, super::PAYLOAD_SUFFIX),
+                ty: t,
+            }),
+        ),
         None if is_slice(ty) => Binding::Slice(
             Var {
                 name: format!("{}{}", var_name, super::LEN_SUFFIX),
@@ -657,6 +665,13 @@ pub struct Lowerer<'a> {
     pure_callees: std::collections::BTreeSet<String>,
     /// Is `result` an `opt` / `res`, modelled by its variant (#137)?
     result_tagged: bool,
+    /// The payload of an `opt` / `res` `result` (#285): assigned before
+    /// every `return`.
+    result_payload: Option<Var>,
+    /// The payload of the `opt` / `res` the last lifted call returned
+    /// (#285), when VIR models it: what its callee's body or `@ensures`
+    /// say of it, else unknown.
+    call_payload: Option<Var>,
     /// Is `result` a slice, modelled by its length (#155)?
     result_slice: bool,
     /// Set when lowering models an enum tag (see [`super::Function::tags`]).
@@ -1084,6 +1099,9 @@ pub fn inline_def(
     if (0..f.params.len()).any(|i| ctx.param_refinement(name, i).is_some()) {
         return Err("it has a parameter of a refined type".into());
     }
+    if is_tagged(&f.return_type) {
+        return Err("it returns an opt / res".into());
+    }
     inline_def_within(f, name, types, ctx, guarded, MAX_INLINE_SIZE)
 }
 
@@ -1104,13 +1122,21 @@ pub fn inline_def_within(
     guarded: bool,
     max_size: usize,
 ) -> Result<super::Inline, String> {
+    // An `opt` / `res` (#285): its variant, and its payload when VIR
+    // models it.
+    let tagged = is_tagged(&f.return_type);
     if f.return_type != TypeExpr::Primitive(ast::PrimitiveType::Bool)
         && !matches!(Ty::of(&f.return_type), Some(Ty::Int(_)))
+        && !tagged
     {
         return Err("it returns a type VIR does not model".into());
     }
     let (func, body) = lower_function_with(f, name, types, Some(ctx), true);
     let body = body.ok_or("it has no body")??;
+    let payload = match (&func.result_payload, &func.body) {
+        (Some(rp), Ok(stmts)) => Some(body_expr_of(stmts, true, &mut 0, Some(rp))?),
+        _ => None,
+    };
     let guard = if guarded && !crate::fault::active("inline-unguarded") {
         func.requires
             .into_iter()
@@ -1125,10 +1151,15 @@ pub fn inline_def_within(
     if body.ty() != func.result.as_ref().map_or(Ty::Bool, |r| r.ty) {
         return Err("its result type is not modelled".into());
     }
+    if payload.as_ref().is_some_and(|p| super::size(p) > max_size) {
+        return Err("its body is too large to inline".into());
+    }
     Ok(super::Inline {
         params: func.params,
         guard,
         body,
+        payload,
+        tagged,
     })
 }
 
@@ -1143,7 +1174,7 @@ fn def_reads(def: &super::Inline, name: &str) -> bool {
         }
     };
     super::walk(&def.body, &mut look);
-    for g in &def.guard {
+    for g in def.guard.iter().chain(&def.payload) {
         super::walk(g, &mut look);
     }
     found
@@ -1155,10 +1186,25 @@ fn def_reads(def: &super::Inline, name: &str) -> bool {
 /// refinements, stated by the guard) and safety checks (whose traps the
 /// operations carry) are dropped; anything else is refused.
 fn body_expr(stmts: &[Stmt], entry: bool, fresh: &mut usize) -> Result<Expr, String> {
+    body_expr_of(stmts, entry, fresh, None)
+}
+
+/// [`body_expr`]; with `proj`, the value the variable `proj` holds at the
+/// first `return` instead of the returned value (#285: the payload of an
+/// `opt` / `res` result, which lowering assigns before every `return`).
+fn body_expr_of(
+    stmts: &[Stmt],
+    entry: bool,
+    fresh: &mut usize,
+    proj: Option<&Var>,
+) -> Result<Expr, String> {
+    let body_expr =
+        |stmts: &[Stmt], entry: bool, fresh: &mut usize| body_expr_of(stmts, entry, fresh, proj);
     let Some((first, rest)) = stmts.split_first() else {
         return Err("it can fall off the end".into());
     };
     Ok(match first {
+        Stmt::Return(Some(_)) if proj.is_some() => Expr::Var(proj.expect("checked").clone()),
         Stmt::Return(Some(e)) => e.clone(),
         Stmt::Return(None) => return Err("it returns no value".into()),
         Stmt::Assume(_) if entry => return body_expr(rest, true, fresh),
@@ -1243,6 +1289,7 @@ fn lower_function_with(
         pure_callees: Vec::new(),
         len_note: None,
         tags: false,
+        result_payload: None,
         decreases: f.decreases.as_ref().map(|d| super::Measure {
             span: d.span.clone(),
             kind: super::MeasureKind::Explicit(
@@ -1321,8 +1368,8 @@ fn lower_function_with(
             !f.is_unsafe,
             ctx.map(|c| &c.enums),
         ) {
-            b @ (Binding::Tag(_) | Binding::Slice(..) | Binding::View(..)) => {
-                let (Binding::Tag(var) | Binding::Slice(var, _) | Binding::View(var, _)) = &b
+            b @ (Binding::Tag(..) | Binding::Slice(..) | Binding::View(..)) => {
+                let (Binding::Tag(var, _) | Binding::Slice(var, _) | Binding::View(var, _)) = &b
                 else {
                     unreachable!()
                 };
@@ -1447,7 +1494,9 @@ fn lower_function_with(
     // The places behind reference parameters (#271): VIR parameters after
     // the declared ones, in [`places_of`] order, which calls bind.
     let param_types: Vec<TypeExpr> = f.params.iter().map(|p| p.ty.clone()).collect();
-    for (k, pl) in places_of(&param_types, ctx).into_iter().enumerate() {
+    let places = places_of(&param_types, ctx);
+    let n_places = places.len();
+    for (k, pl) in places.into_iter().enumerate() {
         let pname = &f.params[pl.param].name;
         let var = Var {
             name: super::place_symbol(pname, pl.field.as_deref()),
@@ -1463,6 +1512,24 @@ fn lower_function_with(
         });
         lw.places.insert((pname.clone(), pl.field), var);
     }
+    // The payloads of `opt` / `res` parameters (#285): VIR parameters after
+    // the places, in [`super::payloads_of`] order, which calls bind.
+    for (j, (i, _)) in super::payloads_of(&param_types, ctx.map(|c| &c.enums))
+        .into_iter()
+        .enumerate()
+    {
+        let Some(Binding::Tag(_, Some(var))) = lw.scopes[0].get(&f.params[i].name).cloned() else {
+            continue;
+        };
+        if !symbols.insert(var.name.clone()) {
+            return (unmodelled("two parameters share an SMT name"), None);
+        }
+        params.push(super::Param {
+            source: f.params[i].name.clone(),
+            index: f.params.len() + n_places + j,
+            var,
+        });
+    }
 
     // An `opt` / `res` result is modelled by its variant (#137), a slice
     // by its length (#155).
@@ -1473,8 +1540,9 @@ fn lower_function_with(
         ctx.map(|c| &c.enums),
     ) {
         Binding::Val(v) => Some(v),
-        Binding::Tag(v) => {
+        Binding::Tag(v, payload) => {
             lw.result_tagged = true;
+            lw.result_payload = payload;
             Some(v)
         }
         Binding::Slice(v, elems) => {
@@ -1594,6 +1662,7 @@ fn lower_function_with(
             .any(|t| lw.is_enum(t))
             || lw.tags.get(),
         result_elems: lw.result_elems.clone(),
+        result_payload: lw.result_payload.clone(),
         pure_callees: std::mem::take(&mut lw.pure_callees).into_iter().collect(),
         len_note: f
             .params
@@ -2355,6 +2424,8 @@ impl<'a> Lowerer<'a> {
             assumed: Vec::new(),
             pure_callees: Default::default(),
             result_tagged: false,
+            result_payload: None,
+            call_payload: None,
             result_slice: false,
             result_elems: None,
             call_elems: None,
@@ -2775,7 +2846,9 @@ impl<'a> Lowerer<'a> {
         self.scopes.push(HashMap::new());
         if let Some(r) = result {
             let b = match r {
-                Some(v) if self.result_tagged => Binding::Tag(v.clone()),
+                Some(v) if self.result_tagged => {
+                    Binding::Tag(v.clone(), self.result_payload.clone())
+                }
                 Some(v) if self.result_slice => {
                     Binding::Slice(v.clone(), self.result_elems.clone())
                 }
@@ -3028,13 +3101,20 @@ impl<'a> Lowerer<'a> {
             AStmt::Let { name, ty, init, .. } => {
                 if is_tagged(ty) {
                     let var = self.fresh(name, Ty::Bool);
-                    match self.tag_value(init, out) {
-                        Ok(value) => {
+                    match self.tagged_value(init, out) {
+                        Ok((value, payload)) => {
                             out.push(Stmt::Assign {
                                 var: var.clone(),
                                 value,
                             });
-                            self.bind(name, Binding::Tag(var));
+                            // Its payload (#285), when VIR models its type.
+                            let pvar = self
+                                .payload_ty_of(ty)
+                                .map(|t| self.fresh(&format!("{}.payload", name), t));
+                            if let Some(pv) = &pvar {
+                                self.assign_payload(pv, payload, init.span().start, out);
+                            }
+                            self.bind(name, Binding::Tag(var, pvar));
                         }
                         Err(_) => {
                             self.effect(init, out)?;
@@ -3139,16 +3219,29 @@ impl<'a> Lowerer<'a> {
                         }
                         Ok(())
                     }
-                    Some(Binding::Tag(var)) => {
-                        let value = match self.tag_value(rhs, out) {
+                    Some(Binding::Tag(var, pvar)) => {
+                        let at = rhs.span().start;
+                        let (value, payload) = match self.tagged_value(rhs, out) {
                             Ok(v) => v,
                             Err(_) => {
-                                // Evaluate it, and forget the variant.
+                                // Evaluate it, and forget the variant (and
+                                // the payload).
                                 self.effect(rhs, out)?;
-                                Expr::Var(self.havoc(Ty::Bool, rhs.span().start, out))
+                                (Expr::Var(self.havoc(Ty::Bool, at, out)), None)
                             }
                         };
                         out.push(Stmt::Assign { var, value });
+                        // `none` / `err(e)` leave the payload as it was:
+                        // nothing reads it under that variant.
+                        let absent = matches!(
+                            strip_parens(rhs),
+                            ast::Expr::None { .. } | ast::Expr::Err { .. }
+                        );
+                        if let Some(pv) = &pvar
+                            && !absent
+                        {
+                            self.assign_payload(pv, payload, at, out);
+                        }
                         Ok(())
                     }
                     Some(Binding::Slice(var, elems)) => {
@@ -3235,7 +3328,15 @@ impl<'a> Lowerer<'a> {
             AStmt::Return { value: Some(v), .. } => {
                 if let Some(result) = self.result.clone() {
                     let e = match strip_parens(v) {
-                        _ if self.result_tagged => self.tag_value(v, out)?,
+                        _ if self.result_tagged => {
+                            let (t, payload) = self.tagged_value(v, out)?;
+                            // The payload (#285), read by an `@ensures` at
+                            // the `return`.
+                            if let Some(rp) = self.result_payload.clone() {
+                                self.assign_payload(&rp, payload, v.span().start, out);
+                            }
+                            t
+                        }
                         _ if self.result_slice => {
                             let len = self.slice_value(v, out)?;
                             // The returned slice's elements (RFC 0012).
@@ -3405,7 +3506,8 @@ impl<'a> Lowerer<'a> {
                 ..
             } => {
                 // The scrutinee's variant picks the branch (#137); the
-                // payload each branch binds is an unknown value.
+                // payload of `some` / `ok` is the scrutinee's (#285) when
+                // VIR models it, any other binder an unknown value.
                 let scrutinee = self
                     .types
                     .get(expr)
@@ -3421,7 +3523,7 @@ impl<'a> Lowerer<'a> {
                     TypeExpr::Res(ok, err) => ((**ok).clone(), Some((**err).clone())),
                     _ => return Err("the `if let` scrutinee is not an opt or res".into()),
                 };
-                let t = self.tag_value(expr, out)?;
+                let (t, payload) = self.tagged_value(expr, out)?;
                 let cond = if tag.is_positive() {
                     t
                 } else {
@@ -3430,7 +3532,8 @@ impl<'a> Lowerer<'a> {
                 let at = expr.span().start;
                 let mut then_ = Vec::new();
                 self.scopes.push(HashMap::new());
-                self.bind_unknown(name, &then_ty, at, &mut then_);
+                let payload = payload.filter(|_| tag.is_positive());
+                self.bind_payload(name, &then_ty, payload, at, &mut then_);
                 let r = self.block(then_block, &mut then_);
                 self.scopes.pop();
                 r?;
@@ -3482,6 +3585,24 @@ impl<'a> Lowerer<'a> {
             .ok_or("the `match` scrutinee has no recorded type")?;
         self.tags.set(true);
         let at = scrutinee.span().start;
+        // An `opt` / `res` (#137, #285): the arm runs by its variant, and
+        // `some(x)` / `ok(x)` binds its payload, as `if let` does.
+        if is_tagged(&scr_ty) {
+            let mut stmts = Vec::new();
+            if let Ok((t, payload)) = self.tagged_value(scrutinee, &mut stmts) {
+                out.extend(stmts);
+                let conds: Vec<Expr> = arms
+                    .iter()
+                    .map(|arm| match &arm.pattern.kind {
+                        ast::PatternKind::Tag { tag, .. } if tag.is_positive() => t.clone(),
+                        ast::PatternKind::Tag { .. } => Expr::Not(Box::new(t.clone())),
+                        ast::PatternKind::Wildcard => Expr::Bool(true),
+                        ast::PatternKind::Variant { .. } => Expr::Bool(false),
+                    })
+                    .collect();
+                return self.lower_arms(arms, &scr_ty, conds, exhaustive, at, payload, out);
+            }
+        }
         // The arm runs by the scrutinee's tag when VIR models it (an enum
         // with payloads, read by value); otherwise by an unknown choice.
         let decl = self.ctx.and_then(|c| {
@@ -3517,7 +3638,7 @@ impl<'a> Lowerer<'a> {
                 let conds: Vec<Expr> = (0..arms.len())
                     .map(|i| super::tag_is(Expr::Var(choice.clone()), i, n))
                     .collect();
-                return self.lower_arms(arms, &scr_ty, conds, exhaustive, at, out);
+                return self.lower_arms(arms, &scr_ty, conds, exhaustive, at, None, out);
             }
         };
         // Arm conditions over the tag; `_` (and the last arm of an
@@ -3533,12 +3654,13 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         let _ = n;
-        self.lower_arms(arms, &scr_ty, conds, exhaustive, at, out)
+        self.lower_arms(arms, &scr_ty, conds, exhaustive, at, None, out)
     }
 
     /// The arms of a `match`, arm `i` taken when `conds[i]` holds and no
     /// earlier one did; when `exhaustive`, the last arm also when none
-    /// does.
+    /// does. `payload`: what a `some(x)` / `ok(x)` arm binds (#285).
+    #[allow(clippy::too_many_arguments)]
     fn lower_arms(
         &mut self,
         arms: &[ast::MatchArm],
@@ -3546,6 +3668,7 @@ impl<'a> Lowerer<'a> {
         conds: Vec<Expr>,
         exhaustive: bool,
         at: usize,
+        payload: Option<Expr>,
         out: &mut Vec<Stmt>,
     ) -> Result<(), String> {
         let mut lowered: Vec<Vec<Stmt>> = Vec::with_capacity(arms.len());
@@ -3555,10 +3678,15 @@ impl<'a> Lowerer<'a> {
             let binders = self
                 .ctx
                 .and_then(|c| crate::typecheck::binder_types(&c.enums, scr_ty, &arm.pattern.kind));
+            let positive = matches!(
+                &arm.pattern.kind,
+                ast::PatternKind::Tag { tag, .. } if tag.is_positive()
+            );
             match binders {
                 Some(bs) => {
                     for (n, t) in bs {
-                        self.bind_unknown(&n, &t, at, &mut body);
+                        let p = payload.clone().filter(|_| positive);
+                        self.bind_payload(&n, &t, p, at, &mut body);
                     }
                 }
                 None => {
@@ -3851,7 +3979,11 @@ impl<'a> Lowerer<'a> {
     fn bind_unknown(&mut self, name: &str, ty: &TypeExpr, at: usize, out: &mut Vec<Stmt>) {
         let b = match self.ty_of(ty) {
             Some(t) => Binding::Val(self.havoc(t, at, out)),
-            None if is_tagged(ty) => Binding::Tag(self.havoc(Ty::Bool, at, out)),
+            None if is_tagged(ty) => {
+                let t = self.havoc(Ty::Bool, at, out);
+                let p = self.payload_ty_of(ty).map(|pt| self.havoc(pt, at, out));
+                Binding::Tag(t, p)
+            }
             None if is_slice(ty) => {
                 Binding::Slice(self.havoc(Ty::Int(IntTy::USIZE), at, out), None)
             }
@@ -3860,11 +3992,41 @@ impl<'a> Lowerer<'a> {
         self.bind(name, b);
     }
 
+    /// Bind `name`, of type `ty`, to `payload` (#285): a copy of it, so
+    /// an assignment to `name` leaves the `opt` / `res` it came from alone;
+    /// an unknown value when it is not known.
+    fn bind_payload(
+        &mut self,
+        name: &str,
+        ty: &TypeExpr,
+        payload: Option<Expr>,
+        at: usize,
+        out: &mut Vec<Stmt>,
+    ) {
+        match (payload, self.ty_of(ty)) {
+            (Some(p), Some(t)) if p.ty() == t => {
+                let v = self.fresh(name, t);
+                out.push(Stmt::Assign {
+                    var: v.clone(),
+                    value: p,
+                });
+                self.bind(name, Binding::Val(v));
+            }
+            _ => self.bind_unknown(name, ty, at, out),
+        }
+    }
+
     /// The variant of an `opt` / `res` value as a `bool` (true for `some`
-    /// / `ok`), lifting any calls into `out` first (#137).
-    fn tag_value(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) -> Result<Expr, String> {
+    /// / `ok`), lifting any calls into `out` first (#137), and (#285) the
+    /// payload of `some(v)` / `ok(v)` when VIR models its type (see
+    /// [`Self::tagged`]).
+    fn tagged_value(
+        &mut self,
+        e: &ast::Expr,
+        out: &mut Vec<Stmt>,
+    ) -> Result<(Expr, Option<Expr>), String> {
         let saved = self.lifted.replace(Vec::new());
-        let r = self.tag(e);
+        let r = self.tagged(e);
         let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
         if r.is_ok() {
             out.extend(lifted);
@@ -3872,35 +4034,128 @@ impl<'a> Lowerer<'a> {
         r
     }
 
-    /// [`Self::tag_value`] inside an expression: calls go to
-    /// `self.lifted`. Only the variant is modelled: a constructor's
-    /// payload is evaluated (for its calls and traps) and then forgotten.
+    /// The variant of an `opt` / `res` value inside an expression: calls
+    /// go to `self.lifted`.
     fn tag(&mut self, e: &ast::Expr) -> Result<Expr, String> {
+        self.tagged(e).map(|(t, _)| t)
+    }
+
+    /// The VIR type of the payload of `some(v)` / `ok(v)` in a value of
+    /// type `ty` (#285), when VIR models it.
+    fn payload_ty_of(&self, ty: &TypeExpr) -> Option<Ty> {
+        super::payload_ty(ty, self.ctx.map(|c| &c.enums))
+    }
+
+    /// `var := payload`, the payload of an `opt` / `res` (#285); an
+    /// unknown value when it is not known.
+    fn assign_payload(&mut self, var: &Var, payload: Option<Expr>, at: usize, out: &mut Vec<Stmt>) {
+        match payload {
+            Some(value) if value.ty() == var.ty => out.push(Stmt::Assign {
+                var: var.clone(),
+                value,
+            }),
+            _ if crate::fault::active("lower-unknown-payload-kept") => {}
+            _ => out.push(Stmt::Call {
+                site: at..at,
+                callee: "<unknown value>".to_string(),
+                args: Vec::new(),
+                elems: Vec::new(),
+                dest: Some(var.clone()),
+            }),
+        }
+    }
+
+    /// The variant of an `opt` / `res` value as a `bool` (true for `some` /
+    /// `ok`), and its payload (#285): for `some(v)` / `ok(v)` the value of
+    /// `v` when VIR models it (else an unknown value), for `none` /
+    /// `err(e)` a constant (never read: `unwrap_or` and `if let` read a
+    /// payload only under the variant that has one), for a variable its
+    /// payload, for a call what its callee says of it. `None` when VIR
+    /// doesn't model the payload's type. Calls go to `self.lifted`.
+    fn tagged(&mut self, e: &ast::Expr) -> Result<(Expr, Option<Expr>), String> {
         use ast::Expr as E;
+        let pty = self.types.get(e).and_then(|t| self.payload_ty_of(t));
+        let constant = |t: Ty| match t {
+            Ty::Bool => Expr::Bool(false),
+            Ty::Int(i) => Expr::Int(0, i),
+            // `payload_ty` models only integers and `bool`s.
+            _ => Expr::Bool(false),
+        };
         match e {
-            E::Paren { inner, .. } => self.tag(inner),
+            E::Paren { inner, .. } => self.tagged(inner),
             E::Ident { name, .. } => match self.lookup(name) {
-                Some(Binding::Tag(v)) => Ok(Expr::Var(v.clone())),
+                Some(Binding::Tag(v, p)) => Ok((Expr::Var(v.clone()), p.clone().map(Expr::Var))),
                 _ => Err(format!("`{}` is not a modelled opt / res variable", name)),
             },
             E::Some { value, .. } | E::Ok { value, .. } => {
-                self.payload(value)?;
-                Ok(Expr::Bool(true))
+                let payload = match pty {
+                    Some(t) => Some(self.payload_value(value, t)?),
+                    None => {
+                        self.payload(value)?;
+                        None
+                    }
+                };
+                Ok((Expr::Bool(true), payload))
             }
             E::Err { value, .. } => {
                 self.payload(value)?;
-                Ok(Expr::Bool(false))
+                Ok((Expr::Bool(false), pty.map(constant)))
             }
-            E::None { .. } => Ok(Expr::Bool(false)),
+            E::None { .. } => Ok((Expr::Bool(false), pty.map(constant))),
             call @ E::Call { .. } => {
+                self.call_payload = None;
                 let v = self.call(call, None)?;
+                let payload = self.call_payload.take();
                 let v = v.ok_or("call result has no modelled type")?;
                 if v.ty != Ty::Bool {
                     return Err("call result is not an opt / res".into());
                 }
-                Ok(Expr::Var(v))
+                Ok((Expr::Var(v), payload.map(Expr::Var)))
             }
             _ => Err("this opt / res expression is not modelled".into()),
+        }
+    }
+
+    /// `e` lowered as by [`Self::expr`], or `None` with nothing lifted when
+    /// it can't be.
+    fn try_expr(&mut self, e: &ast::Expr) -> Option<Expr> {
+        if self.lifted.is_none() {
+            return self.expr(e).ok();
+        }
+        let saved = self.lifted.replace(Vec::new());
+        let r = self.expr(e);
+        let mine = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+        let v = r.ok()?;
+        self.lifted.as_mut().expect("lifting").extend(mine);
+        Some(v)
+    }
+
+    /// The payload `v` of `some(v)` / `ok(v)`, of VIR type `t` (#285): its
+    /// value, with its checks and calls lifted; when VIR can't state it, it
+    /// is evaluated for its effects and the payload is an unknown value.
+    fn payload_value(&mut self, value: &ast::Expr, t: Ty) -> Result<Expr, String> {
+        if self.lifted.is_none() {
+            // A clause: no calls, nothing to evaluate for its effects.
+            return match self.expr(value) {
+                Ok(v) if v.ty() == t => Ok(v),
+                _ => Err("a payload in a contract clause VIR does not model".into()),
+            };
+        }
+        let saved = self.lifted.replace(Vec::new());
+        let r = self.expr(value);
+        let mine = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
+        match r {
+            Ok(v) if v.ty() == t => {
+                self.lifted.as_mut().expect("lifting").extend(mine);
+                Ok(v)
+            }
+            _ => {
+                self.payload(value)?;
+                let mut stmts = Vec::new();
+                let v = self.havoc(t, value.span().start, &mut stmts);
+                self.lifted.as_mut().expect("lifting").extend(stmts);
+                Ok(Expr::Var(v))
+            }
         }
     }
 
@@ -3963,7 +4218,7 @@ impl<'a> Lowerer<'a> {
                 .and_then(|c| c.inline.get(&key))
                 .or_else(|| self.transparent_def(&key))
             {
-                let value = self.inline_call(&name, &key, def, args)?;
+                let (value, payload) = self.inline_call_parts(&name, &key, def, args)?;
                 let var = match dest {
                     Some(d) if d.ty == value.ty() => d,
                     Some(_) => return Err("call result type does not match its destination".into()),
@@ -3973,6 +4228,15 @@ impl<'a> Lowerer<'a> {
                     var: var.clone(),
                     value,
                 });
+                // The payload of an `opt` / `res` it returns (#285).
+                if let Some(p) = payload {
+                    let pv = self.fresh("inl.payload", p.ty());
+                    self.lifted.as_mut().expect("lifting").push(Stmt::Assign {
+                        var: pv.clone(),
+                        value: p,
+                    });
+                    self.call_payload = Some(pv);
+                }
                 return Ok(Some(var));
             }
         }
@@ -4027,15 +4291,18 @@ impl<'a> Lowerer<'a> {
             return Ok(Some(d));
         }
         let mut vargs = Vec::with_capacity(args.len());
+        // The payload of each `opt` / `res` argument VIR models (#285), by
+        // position: bound to the callee's payload parameters.
+        let mut arg_payloads: Vec<Option<Expr>> = vec![None; args.len()];
         // Locals passed by `addrm(x)` (#271): the callee may write them.
         let mut written: Vec<Binding> = Vec::new();
-        for a in args {
+        for (ai, a) in args.iter().enumerate() {
             // `addr(x)` / `addrm(x)` of a local VIR models, which the scan
             // allowed only directly as an argument of a call that can't
             // return the address: the callee reads (and, through `addrm`,
             // may write) `x`; nothing else can.
             if let Some((name, mutable)) = address_of_local(a)
-                && let Some(b @ (Binding::Val(_) | Binding::Tag(_) | Binding::Slice(..))) =
+                && let Some(b @ (Binding::Val(_) | Binding::Tag(..) | Binding::Slice(..))) =
                     self.lookup(name).cloned()
                 && !self.types.get(e).is_some_and(holds_reference)
             {
@@ -4047,8 +4314,15 @@ impl<'a> Lowerer<'a> {
             }
             let lowered = match self.types.get(a) {
                 Some(t) if self.ty_of(t).is_some() => self.expr(a).ok(),
-                // An `opt` / `res` argument: its variant (#137).
-                Some(t) if is_tagged(t) => self.tag(a).ok(),
+                // An `opt` / `res` argument: its variant (#137), and its
+                // payload (#285).
+                Some(t) if is_tagged(t) => match self.tagged(a) {
+                    Ok((v, p)) => {
+                        arg_payloads[ai] = p;
+                        Some(v)
+                    }
+                    Err(_) => None,
+                },
                 // A slice argument: its length (#155).
                 Some(t) if is_slice(t) => self.slice_len(a).ok(),
                 // A container parameter passed on: its length (#245).
@@ -4123,6 +4397,13 @@ impl<'a> Lowerer<'a> {
             (None, Some(t)) => Some(self.fresh("call", t)),
             (None, None) => None,
         };
+        // The payload of an `opt` / `res` it returns (#285): what its body
+        // or its `@ensures` say of it, else unknown.
+        let pdest = self
+            .types
+            .get(e)
+            .and_then(|t| self.payload_ty_of(t))
+            .map(|t| self.fresh("call.payload", t));
         let refined_params = refined_sig.filter(|sig| sig.params.iter().any(Option::is_some));
         if refined_params.is_some() || ensures.is_some() {
             // Arguments are evaluated left to right into temporaries.
@@ -4177,19 +4458,46 @@ impl<'a> Lowerer<'a> {
                     .and_then(|a| self.place_arg(a, pl.field.as_deref(), pl.ty));
                 vargs.push(v);
             }
+            // The payloads of its `opt` / `res` parameters (#285), after
+            // the places; captured like the other arguments when an
+            // assumed `@ensures` or a refinement reads them.
+            let capture = refined_params.is_some() || ensures.is_some();
+            for (i, _) in super::payloads_of(ptys, self.ctx.map(|c| &c.enums)) {
+                let v = match arg_payloads.get(i).cloned().flatten() {
+                    Some(v) if capture => {
+                        let tmp = self.fresh("arg.payload", v.ty());
+                        self.lifted.as_mut().expect("lifting").push(Stmt::Assign {
+                            var: tmp.clone(),
+                            value: v,
+                        });
+                        Some(Expr::Var(tmp))
+                    }
+                    other => other,
+                };
+                vargs.push(v);
+            }
         }
         // A transparent function (#285) returns the value of its body:
         // exactly a function of the arguments, so a model through it is a
         // real run, as for the prelude's readers. (After the places: its
         // body may read the pointee of a reference parameter.)
+        let mut payload_read = None;
         if reads.is_none()
             && direct
             && !self.ctx.is_some_and(|c| c.inline.contains_key(&key))
             && let (Some(d), Some(def)) = (&dest, self.transparent_def(&key))
         {
             reads = self
-                .instantiate_with(&key, def, &vargs, &elem_args)
+                .instantiate_with(&key, def, &def.body, &vargs, &elem_args)
                 .filter(|v| v.ty() == d.ty);
+            // And the payload of the `opt` / `res` it returns (#285).
+            if reads.is_some()
+                && let (Some(pd), Some(pe)) = (&pdest, &def.payload)
+            {
+                payload_read = self
+                    .instantiate_with(&key, def, pe, &vargs, &elem_args)
+                    .filter(|v| v.ty() == pd.ty);
+            }
         }
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
             site: span.clone(),
@@ -4205,6 +4513,11 @@ impl<'a> Lowerer<'a> {
                 var: d.clone(),
                 value,
             });
+        }
+        if let Some(pd) = &pdest {
+            let mut stmts = Vec::new();
+            self.assign_payload(pd, payload_read, span.start, &mut stmts);
+            self.lifted.as_mut().expect("lifting").extend(stmts);
         }
         // The callee may have written through any slice it can reach (RFC
         // 0012): unless it never writes memory, every slice's elements are
@@ -4267,7 +4580,14 @@ impl<'a> Lowerer<'a> {
         if !crate::fault::active("lower-lent-locals-kept") {
             for b in written {
                 let vars = match b {
-                    Binding::Val(v) | Binding::Tag(v) => vec![v],
+                    Binding::Val(v) => vec![v],
+                    // Its variant and its payload (#285).
+                    Binding::Tag(v, p)
+                        if !crate::fault::active("lower-payload-kept-after-addrm") =>
+                    {
+                        std::iter::once(v).chain(p).collect()
+                    }
+                    Binding::Tag(v, _) => vec![v],
                     Binding::Slice(len, elems) => std::iter::once(len).chain(elems).collect(),
                     _ => Vec::new(),
                 };
@@ -4355,6 +4675,7 @@ impl<'a> Lowerer<'a> {
                     &elem_args,
                     dest.as_ref(),
                     self.call_elems.as_ref(),
+                    pdest.as_ref(),
                 ) {
                     self.lifted
                         .as_mut()
@@ -4369,7 +4690,7 @@ impl<'a> Lowerer<'a> {
         // inlines. (A transparent function's value is its result above.)
         if direct
             && let (Some(d), Some(def)) = (&dest, self.ctx.and_then(|c| c.inline.get(&key)))
-            && let Some(v) = self.instantiate_with(&key, def, &vargs, &elem_args)
+            && let Some(v) = self.instantiate_with(&key, def, &def.body, &vargs, &elem_args)
             && v.ty() == d.ty
         {
             self.lifted
@@ -4388,6 +4709,7 @@ impl<'a> Lowerer<'a> {
             self.havoc_lens(span.start, &mut out);
             self.lifted.as_mut().expect("lifting").extend(out);
         }
+        self.call_payload = pdest;
         Ok(dest)
     }
 
@@ -4689,7 +5011,8 @@ impl<'a> Lowerer<'a> {
     /// argument is evaluated in order (`let`), the callee's `@requires`
     /// checked (`guard`), then its body. Every variable of the copy is
     /// renamed apart, and an argument VIR does not model must be one that
-    /// can't trap.
+    /// can't trap. Not for a function that returns an `opt` / `res`, whose
+    /// value is not one expression ([`Self::inline_call_parts`]).
     fn inline_call(
         &mut self,
         name: &str,
@@ -4697,14 +5020,53 @@ impl<'a> Lowerer<'a> {
         def: &super::Inline,
         args: &[ast::Expr],
     ) -> Result<Expr, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        // `q.` marks the copy's variables as bound (see `vc::quants_for`).
-        let prefix = format!("q.in{}.", id);
+        if def.tagged {
+            return Err(format!(
+                "`{}` returns an opt / res, which is modelled only as a call's value",
+                name
+            ));
+        }
+        self.inline_call_parts(name, key, def, args).map(|(v, _)| v)
+    }
+
+    /// [`Self::inline_call`], and for a function that returns an `opt` /
+    /// `res` (#285) its payload as a second expression, bound to the same
+    /// arguments. An `opt` / `res` argument binds the callee's variant
+    /// parameter and its payload parameter (after the declared ones and
+    /// their places, [`super::payloads_of`]).
+    fn inline_call_parts(
+        &mut self,
+        name: &str,
+        key: &str,
+        def: &super::Inline,
+        args: &[ast::Expr],
+    ) -> Result<(Expr, Option<Expr>), String> {
+        let n = args.len();
+        let ptys = self.ctx.and_then(|c| c.param_types.get(key));
+        let payload_pos: Vec<usize> = ptys
+            .map(|p| {
+                super::payloads_of(p, self.ctx.map(|c| &c.enums))
+                    .into_iter()
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let n_places = ptys.map_or(0, |p| places_of(p, self.ctx).len());
+        // The VIR parameter index of the payload of argument `i`, when the
+        // callee has one.
+        let payload_index = |i: usize| {
+            payload_pos
+                .iter()
+                .position(|&k| k == i)
+                .map(|j| n + n_places + j)
+                .filter(|idx| def.params.iter().any(|p| p.index == *idx))
+        };
         let mut binds: Vec<(Var, Expr)> = Vec::new();
+        let mut payload_binds: Vec<(Var, Expr)> = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let params: Vec<&super::Param> = def.params.iter().filter(|p| p.index == i).collect();
-            if params.is_empty() {
+            let pidx = payload_index(i);
+            if params.is_empty() && pidx.is_none() {
                 if !opaque_arg(a) {
                     return Err(format!(
                         "an argument of `{}` that VIR does not model could trap",
@@ -4713,12 +5075,27 @@ impl<'a> Lowerer<'a> {
                 }
                 continue;
             }
+            // An `opt` / `res` argument: its variant, and its payload.
+            let tagged = match self.types.get(a) {
+                Some(t) if is_tagged(t) => Some(self.tagged(a)?),
+                _ => None,
+            };
+            if let Some(idx) = pidx {
+                let p = def.params.iter().find(|p| p.index == idx).expect("checked");
+                let v = tagged
+                    .as_ref()
+                    .and_then(|(_, pl)| pl.clone())
+                    .filter(|v| v.ty() == p.var.ty)
+                    .ok_or_else(|| format!("the payload of an argument of `{}`", name))?;
+                payload_binds.push((p.var.clone(), v));
+            }
             for p in params {
-                let v = match p.var.ty {
-                    Ty::Elems(_) => self
+                let v = match (p.var.ty, &tagged) {
+                    (Ty::Elems(_), _) => self
                         .tracked_elems(a)
                         .map(|(_, e)| Expr::Var(e))
                         .ok_or_else(|| format!("the elements of an argument of `{}`", name))?,
+                    (_, Some((t, _))) => t.clone(),
                     _ => self.arg_value(a)?,
                 };
                 if v.ty() != p.var.ty {
@@ -4727,7 +5104,20 @@ impl<'a> Lowerer<'a> {
                 binds.push((p.var.clone(), v));
             }
         }
-        Ok(self.instantiate(key, def, &prefix, binds))
+        // Payloads after the declared parameters, as their indexes are.
+        binds.extend(payload_binds);
+        let id = self.next_id;
+        self.next_id += 1;
+        // `q.` marks the copy's variables as bound (see `vc::quants_for`).
+        let prefix = format!("q.in{}.", id);
+        let body = self.instantiate(key, def, &def.body, &prefix, binds.clone());
+        let payload = def.payload.as_ref().map(|pe| {
+            let id = self.next_id;
+            self.next_id += 1;
+            let prefix = format!("q.in{}.", id);
+            self.instantiate(key, def, pe, &prefix, binds)
+        });
+        Ok((body, payload))
     }
 
     /// `def` (named `key`) bound to the values `args` / `elems` a lifted
@@ -4737,6 +5127,7 @@ impl<'a> Lowerer<'a> {
         &mut self,
         key: &str,
         def: &super::Inline,
+        value: &Expr,
         args: &[Option<Expr>],
         elems: &[Option<Expr>],
     ) -> Option<Expr> {
@@ -4753,7 +5144,7 @@ impl<'a> Lowerer<'a> {
         let id = self.next_id;
         self.next_id += 1;
         let prefix = format!("q.in{}.", id);
-        Some(self.instantiate(key, def, &prefix, binds))
+        Some(self.instantiate(key, def, value, &prefix, binds))
     }
 
     /// `def` with its variables renamed by `prefix` and its parameters
@@ -4762,11 +5153,12 @@ impl<'a> Lowerer<'a> {
         &mut self,
         key: &str,
         def: &super::Inline,
+        value: &Expr,
         prefix: &str,
         binds: Vec<(Var, Expr)>,
     ) -> Expr {
         let fresh = |e: &Expr| super::rename_vars(e, prefix);
-        let mut body = fresh(&def.body);
+        let mut body = fresh(value);
         for g in def.guard.iter().rev() {
             body = Expr::Guard {
                 cond: Box::new(fresh(g)),
@@ -4875,12 +5267,22 @@ impl<'a> Lowerer<'a> {
             E::Ident { name, .. } => match self.lookup(name) {
                 Some(Binding::Val(v)) => Some(v.ty),
                 Some(
-                    Binding::Opaque | Binding::Tag(_) | Binding::Slice(..) | Binding::View(..),
+                    Binding::Opaque | Binding::Tag(..) | Binding::Slice(..) | Binding::View(..),
                 ) => None,
                 // Lowering to C types a constant by its declaration.
                 None => self.ctx?.consts.get(name).map(Expr::ty),
             },
             E::Cast { ty, .. } => Ty::of(ty),
+            // `unwrap_or(o, d)` of a local or parameter `o` (#285):
+            // lowering types it by `o`'s declared payload type, which its
+            // payload variable has.
+            E::UnwrapOr { value, .. } => match strip_parens(value) {
+                E::Ident { name, .. } => match self.lookup(name) {
+                    Some(Binding::Tag(_, Some(p))) => Some(p.ty),
+                    _ => None,
+                },
+                _ => None,
+            },
             // A slice's length: lowering types it `size_t` (#155).
             E::Field { field, .. } if field == "len" => self
                 .types
@@ -4932,7 +5334,7 @@ impl<'a> Lowerer<'a> {
                 Some(Binding::Opaque) => {
                     return Err(format!("`{}` has a type VIR does not model", name));
                 }
-                Some(Binding::Tag(_)) => {
+                Some(Binding::Tag(..)) => {
                     return Err(format!(
                         "`{}` is an opt / res; VIR models only is_some / is_ok over it",
                         name
@@ -5212,23 +5614,65 @@ impl<'a> Lowerer<'a> {
                     Expr::Not(Box::new(t))
                 }
             }
-            // unwrap_or(e, d): both are evaluated; the value is unknown,
-            // since payloads are not modelled (#137).
+            // unwrap_or(e, d): both are evaluated, left to right; the
+            // value is `e`'s payload when its variant is `some` / `ok`, else
+            // `d` (#285). When VIR doesn't know the payload, an unknown
+            // value (#137).
             E::UnwrapOr { value, default, .. } => {
-                if self.lifted.is_none() {
-                    return Err("unwrap_or is not modelled in contract clauses".into());
-                }
                 let ty = self
                     .types
                     .get(e)
-                    .and_then(Ty::of)
+                    .and_then(|t| self.ty_of(t))
                     .ok_or("unwrap_or of a type VIR does not model")?;
-                self.tag(value)?;
-                self.payload(default)?;
-                let mut stmts = Vec::new();
-                let v = self.havoc(ty, e.span().start, &mut stmts);
-                self.lifted.as_mut().expect("lifting").extend(stmts);
-                Expr::Var(v)
+                let (t, payload) = self.tagged(value)?;
+                let d = match payload {
+                    Some(_) => self.try_expr(default).filter(|d| d.ty() == ty),
+                    None => None,
+                };
+                match (payload, d) {
+                    (Some(p), Some(d)) if p.ty() == ty => {
+                        // In a body, `d` is evaluated whatever the variant:
+                        // a temporary keeps its traps unconditional.
+                        let d = match (&d, self.lifted.as_mut()) {
+                            (Expr::Var(_) | Expr::Int(..) | Expr::Bool(_), _) | (_, None) => d,
+                            (_, Some(lifted)) => {
+                                let tmp = Var {
+                                    name: format!("l.{}.unwrap_or", self.next_id),
+                                    ty,
+                                };
+                                self.next_id += 1;
+                                lifted.push(Stmt::Assign {
+                                    var: tmp.clone(),
+                                    value: d,
+                                });
+                                Expr::Var(tmp)
+                            }
+                        };
+                        if crate::fault::active("lower-unwrap-or-ignores-variant") {
+                            p
+                        } else {
+                            Expr::Ite {
+                                cond: Box::new(t),
+                                then_: Box::new(p),
+                                else_: Box::new(d),
+                            }
+                        }
+                    }
+                    _ => {
+                        if self.lifted.is_none() {
+                            return Err(
+                                "unwrap_or is modelled in a contract clause only when the \
+                                 payload's type is an integer or `bool`"
+                                    .into(),
+                            );
+                        }
+                        self.payload(default)?;
+                        let mut stmts = Vec::new();
+                        let v = self.havoc(ty, e.span().start, &mut stmts);
+                        self.lifted.as_mut().expect("lifting").extend(stmts);
+                        Expr::Var(v)
+                    }
+                }
             }
             // `forall(i in lo..hi, p)` / `exists(..)` (RFC 0012), in a
             // specification only (the resolver refuses it anywhere else).
@@ -5981,6 +6425,7 @@ fn instantiate_ensures(
     elems: &[Option<Expr>],
     dest: Option<&Var>,
     dest_elems: Option<&Var>,
+    dest_payload: Option<&Var>,
 ) -> Option<Expr> {
     let mut out = clause.clone();
     // Parameters first: the argument temporaries are fresh locals, while
@@ -6006,6 +6451,13 @@ fn instantiate_ensures(
         && super::vc::mentions(&out, &r.name)
     {
         let d = dest_elems.filter(|d| d.ty == r.ty)?;
+        out = super::subst_var(&out, &r.name, &Expr::Var(d.clone()));
+    }
+    // The payload of an `opt` / `res` result (#285).
+    if let Some(r) = &ens.result_payload
+        && super::vc::mentions(&out, &r.name)
+    {
+        let d = dest_payload.filter(|d| d.ty == r.ty)?;
         out = super::subst_var(&out, &r.name, &Expr::Var(d.clone()));
     }
     Some(out)
@@ -6053,6 +6505,7 @@ pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures
                 vir.params.iter().any(|p| p.var.name == *v)
                     || vir.result.as_ref().is_some_and(|r| r.name == *v)
                     || vir.result_elems.as_ref().is_some_and(|r| r.name == *v)
+                    || vir.result_payload.as_ref().is_some_and(|r| r.name == *v)
             });
             (free_ok && enc.encode(c).is_ok() && enc.ub.len() == enc.ub_casts)
                 .then(|| (i, c.clone()))
@@ -6062,6 +6515,7 @@ pub fn callee_ensures(f: &FnDecl, vir: &Function) -> Option<super::CalleeEnsures
         params: vir.params.clone(),
         result: vir.result.clone(),
         result_elems: vir.result_elems.clone(),
+        result_payload: vir.result_payload.clone(),
         clauses,
     })
 }

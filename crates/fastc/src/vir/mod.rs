@@ -685,6 +685,10 @@ pub struct Function {
     pub tags: bool,
     /// The elements of a slice `result`, when modelled (RFC 0012).
     pub result_elems: Option<Var>,
+    /// The payload of an `opt` / `res` `result`, when modelled (#285, see
+    /// [`PAYLOAD_SUFFIX`]): assigned before every `return`, so an
+    /// `@ensures` reads it there (`unwrap_or(result, d)`).
+    pub result_payload: Option<Var>,
     /// The callees (mangled, sorted) whose calls keep every slice's
     /// elements because they never write memory ([`Ctx::pure_fns`], RFC
     /// 0012). A property of their bodies, not their signatures, so the
@@ -714,6 +718,8 @@ pub struct CalleeEnsures {
     pub result: Option<Var>,
     /// The elements of a slice `result` (RFC 0012).
     pub result_elems: Option<Var>,
+    /// The payload of an `opt` / `res` `result` (#285).
+    pub result_payload: Option<Var>,
     /// Clause index and clause.
     pub clauses: Vec<(usize, Expr)>,
 }
@@ -1058,6 +1064,14 @@ pub struct Inline {
     /// runs at V0 (which checks none).
     pub guard: Vec<Expr>,
     pub body: Expr,
+    /// For a function that returns an `opt` / `res` (#285, transparent
+    /// functions only), `body` is its variant, and this its payload when
+    /// VIR models it (see [`PAYLOAD_SUFFIX`]).
+    pub payload: Option<Expr>,
+    /// Does it return an `opt` / `res` (`body` is the variant)? Such a
+    /// function is only ever inlined at a call (#285), never into an
+    /// expression.
+    pub tagged: bool,
 }
 
 /// May a function starting at `caller` use the body of a transparent
@@ -1758,6 +1772,43 @@ pub const RESULT_SYMBOL: &str = "ret.result";
 /// names have no `.`, so it can't collide with another symbol.
 pub const VARIANT_SUFFIX: &str = ".variant";
 
+/// Suffix of the SMT symbol holding the payload of an `opt` / `res`
+/// parameter or `result` (#285): the value inside `some(v)` / `ok(v)`,
+/// when its type is an integer, a `bool` or an enum tag. Whatever it holds
+/// for `none` / `err` is never read: `unwrap_or` and `if let` read it only
+/// under the variant that has it.
+pub const PAYLOAD_SUFFIX: &str = ".payload";
+
+/// The VIR type of the payload of `some(v)` / `ok(v)` in a value of type
+/// `ty` (#285), when `ty` is an `opt` / `res` whose payload VIR models (an
+/// integer, a `bool`, an enum with payloads by its tag; not a float).
+pub fn payload_ty(
+    ty: &crate::ast::TypeExpr,
+    enums: Option<&std::collections::HashMap<String, crate::ast::EnumDecl>>,
+) -> Option<Ty> {
+    use crate::ast::TypeExpr;
+    let inner = match ty {
+        TypeExpr::Opt(t) | TypeExpr::Res(t, _) => t,
+        _ => return None,
+    };
+    Ty::of_in(inner, enums).filter(|t| matches!(t, Ty::Int(_) | Ty::Bool))
+}
+
+/// The parameters (by position) of a function with parameter types
+/// `params` whose payload VIR models ([`payload_ty`], #285), in order:
+/// each is a VIR parameter after the declared ones and their places
+/// ([`lower::places_of`]), which calls bind.
+pub fn payloads_of(
+    params: &[crate::ast::TypeExpr],
+    enums: Option<&std::collections::HashMap<String, crate::ast::EnumDecl>>,
+) -> Vec<(usize, Ty)> {
+    params
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| payload_ty(t, enums).map(|p| (i, p)))
+        .collect()
+}
+
 /// Suffix of the SMT symbol holding the length of a slice parameter or
 /// `result` (#155), a `usize`. Sanitized source names have no `/`, so it
 /// can't collide with another symbol (a parameter named `len` is `p.len`).
@@ -1800,6 +1851,8 @@ pub fn source_label(symbol: &str, source: &str) -> String {
     // variant of `o`.
     if symbol.ends_with(VARIANT_SUFFIX) && symbol.matches('.').count() >= 2 {
         format!("{} is some/ok", source)
+    } else if symbol.ends_with(PAYLOAD_SUFFIX) && symbol.matches('.').count() >= 2 {
+        format!("payload of {}", source)
     } else if symbol.ends_with(LEN_SUFFIX) {
         format!("{}.len", source)
     } else if symbol.ends_with(ELEMS_SUFFIX) {

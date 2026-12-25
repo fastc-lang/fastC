@@ -816,8 +816,12 @@ fn main() -> i32 {
 parse_digit ensures[0] proven smt
 ```
 
-Only the variant is modelled, not the value inside it, so a clause about
-the payload (`unwrap_or(result, -1) < 10`) stays a runtime check. The
+Since 2.0 the value inside is modelled too when it is an integer or
+`bool` (#285), so a clause about the payload (`unwrap_or(result, -1) <
+10`) is proven from the body. `main`'s `d - 7` needs to know `d`
+exactly: `fastc fix --v3` states the exact result,
+`@ensures(!((c >= 48) && (c <= 57)) || (is_some(result) &&
+(unwrap_or(result, 0) == (c - 48))))`, and then it is proven. The
 infix spelling `result is some` from early design notes does not parse;
 the `is_*` forms replace it. In 1.2 and earlier none of this was
 available: contract the inputs and leave the outcome to the return type.
@@ -839,7 +843,7 @@ boolean operators, and a body that is a single `return <expr>;`.
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type (except of a literal that fits) |
 | `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow (and, since 1.3, signed `MIN / -1`) traps, unsigned wraps at its type's width, `u8`/`u16` included (since 1.3, #149), `usize` wraps at its width on each target (both are checked) | bit operations and shifts |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
-| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3; otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3); index reads `at(a, i)` (any element value, since 1.3); `if let` (since 1.3; the bound payload is unconstrained) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
+| `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3; otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3); index reads `at(a, i)` (any element value, since 1.3); `if let` and `match` on an `opt` / `res` (since 1.3; the bound payload is its value since 2.0, #285) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
 <!-- doc-test: verdicts traps -->
 ```fastc

@@ -954,6 +954,7 @@ pub fn contract_stub(mut f: Function) -> Function {
     f.ensures.clear();
     f.body = Ok(vec![Stmt::Return(None)]);
     f.result_elems = None;
+    f.result_payload = None;
     f.abstracted = None;
     f.assumed.clear();
     f.decreases = None;

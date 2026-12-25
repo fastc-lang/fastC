@@ -744,3 +744,222 @@ fn prelude_readers_promise_their_ranges() {
         "{blocking:?}"
     );
 }
+
+/// #285: the payload of an `opt` / `res` is modelled: through `some(v)`,
+/// variables, `if let`, `match`, `unwrap_or`, transparent helpers that
+/// take or return one, and a callee's `@ensures` over
+/// `unwrap_or(result, d)`; and a check that really fires on a payload
+/// still fails.
+#[test]
+fn opt_res_payloads_are_modelled_soundly() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    const HELPERS: &str = "\
+@requires(is_some(o))
+fn get(o: opt(i32)) -> i32 {
+    return unwrap_or(o, 0);
+}
+
+fn first(r: res(i32, i32)) -> i32 {
+    match r {
+        ok(v) => {
+            return v;
+        }
+        err(_) => {
+            return 0;
+        }
+    }
+}
+
+fn halve(x: i32) -> opt(i32) {
+    if ((x % 2) != 0) {
+        return none(i32);
+    }
+    return some(x / 2);
+}
+
+@ensures(unwrap_or(result, cast(u32, 0)) < 8)
+fn tab(b: u32) -> opt(u32) {
+    let i: i32 = 0;
+    while (i < 1) {
+        i = i + 1;
+    }
+    if (b >= cast(u32, 8)) {
+        return none(u32);
+    }
+    return some(b);
+}
+
+";
+    let prog = |body: &str| format!("{HELPERS}fn main() -> i32 {{\n{body}\n}}\n");
+    // Exact through helpers, `if let`, `match` and `unwrap_or`, and within
+    // the range an `@ensures` gives.
+    let (passes, blocking) = v3_blocking(&prog(
+        "let a: i32 = get(some(7)) - 7;\n\
+         let b: i32 = first(ok(4)) - 4;\n\
+         let h: opt(i32) = halve(10);\n\
+         let c: i32 = unwrap_or(h, 0) - 5;\n\
+         let n: opt(i32) = some(3);\n\
+         n = none(i32);\n\
+         let d: i32 = unwrap_or(n, 1) - 1;\n\
+         if let some(t) = tab(cast(u32, 3)) {\n\
+             return ((a + b) + (c + d)) + (cast(i32, t) + 2147483640);\n\
+         }\n\
+         return (a + b) + (c + d);",
+    ));
+    assert!(passes, "{blocking:?}");
+    // A real division by a payload that is 0.
+    let (passes, blocking) = v3_blocking(&prog(
+        "let h: opt(i32) = halve(0);\n\
+         if let some(v) = h {\n\
+             return 100 / v;\n\
+         }\n\
+         return 1;",
+    ));
+    assert!(!passes, "a division by a zero payload passed V3");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+    // `unwrap_or` of `none` is the default, not an old payload (the fault
+    // `lower-unwrap-or-ignores-variant` reads the payload, 5 here).
+    let (passes, blocking) = v3_blocking(&prog(
+        "let o: opt(i32) = some(5);\n\
+         o = none(i32);\n\
+         return 100 / unwrap_or(o, 0);",
+    ));
+    assert!(!passes, "unwrap_or of none read a stale payload");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+    // An `@ensures` bounds the payload, no more: past it, the overflow is
+    // found.
+    let (passes, blocking) = v3_blocking(&prog(
+        "if let some(t) = tab(cast(u32, 7)) {\n\
+             return cast(i32, t) + 2147483641;\n\
+         }\n\
+         return 1;",
+    ));
+    assert!(
+        !passes,
+        "an overflow past an ensured payload range passed V3"
+    );
+    assert!(
+        blocking.iter().any(|b| b.starts_with("overflow")),
+        "{blocking:?}"
+    );
+    // A payload the program can't know is unknown: from a call that is not
+    // modelled (the fault `lower-unknown-payload-kept` keeps 5), and after
+    // the `opt` is lent by `addrm` (`lower-payload-kept-after-addrm`).
+    let unknown = format!(
+        "{HELPERS}fn loops(x: i32) -> i32 {{\n\
+             let i: i32 = 0;\n\
+             while (i < x) {{\n\
+                 i = i + 1;\n\
+             }}\n\
+             return i;\n\
+         }}\n\n\
+         fn main() -> i32 {{\n\
+             let o: opt(i32) = some(5);\n\
+             o = some(loops(0));\n\
+             if let some(v) = o {{\n\
+                 return 100 / v;\n\
+             }}\n\
+             return 1;\n\
+         }}\n"
+    );
+    let (passes, _) = v3_blocking(&unknown);
+    assert!(!passes, "an unknown payload kept its old value");
+    let lent = format!(
+        "{HELPERS}fn set_zero(o: mref(opt(i32))) -> void {{\n\
+             deref(o) = some(0);\n\
+         }}\n\n\
+         fn main() -> i32 {{\n\
+             let o: opt(i32) = some(5);\n\
+             set_zero(addrm(o));\n\
+             if let some(v) = o {{\n\
+                 return 100 / v;\n\
+             }}\n\
+             return 1;\n\
+         }}\n"
+    );
+    let (passes, _) = v3_blocking(&lent);
+    assert!(!passes, "a payload was kept across an addrm call");
+    // A function taking an `opt`: its payload is an input, any value.
+    let (passes, blocking) = v3_blocking(
+        "fn twice(o: opt(i32)) -> i32 {\n\
+             if let some(v) = o {\n\
+                 return v * 2;\n\
+             }\n\
+             return 0;\n\
+         }\n\n\
+         fn main() -> i32 {\n\
+             return twice(some(4)) - 8;\n\
+         }\n",
+    );
+    assert!(!passes, "an overflow on a parameter's payload passed V3");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("overflow")),
+        "{blocking:?}"
+    );
+}
+
+/// #285: `fastc fix --v3` states a precondition over an `opt` parameter's
+/// payload (`unwrap_or(o, 0)`), exact (it rejects no input that ran), and
+/// the exact result of a helper that returns an `opt`.
+#[test]
+fn fix_v3_states_payload_contracts() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "p.fc",
+        "fn twice(o: opt(i32)) -> i32 {\n\
+             if let some(v) = o {\n\
+                 return v * 2;\n\
+             }\n\
+             return 0;\n\
+         }\n\n\
+         @ensures(is_some(result) == ((c >= 48) && (c <= 57)))\n\
+         fn digit(c: i32) -> opt(i32) {\n\
+             if ((c >= 48) && (c <= 57)) {\n\
+                 return some(c - 48);\n\
+             }\n\
+             return none(i32);\n\
+         }\n\n\
+         fn main() -> i32 {\n\
+             if let some(d) = digit(55) {\n\
+                 return twice(some(4)) - (d + 1);\n\
+             }\n\
+             return 1;\n\
+         }\n",
+    );
+    assert!(!passes_v3(tmp.path(), "p.fc"));
+    let v = fix(tmp.path(), "p.fc", &["--write"]);
+    let clauses: Vec<String> = v["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|a| a["clauses"].as_array().unwrap().clone())
+        .map(|c| c.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        clauses.contains(
+            &"(unwrap_or(o, 0) >= -1073741824) && (unwrap_or(o, 0) <= 1073741823)".to_string()
+        ),
+        "{clauses:?}"
+    );
+    assert!(
+        clauses
+            .iter()
+            .any(|c| c.contains("unwrap_or(result, 0) == (c - 48)")),
+        "{clauses:?}"
+    );
+    assert!(passes_v3(tmp.path(), "p.fc"));
+}

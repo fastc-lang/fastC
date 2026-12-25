@@ -314,7 +314,8 @@ const MAX_TRANSPARENT_STMTS: usize = 24;
 /// own: a free, non-generic, safe function with no `@ensures` and no
 /// `@implements` (a function with a postcondition is known to its callers
 /// by it, and only by it: its body can change without them noticing),
-/// that is not a test, a stub or `main`, returns an integer or `bool`,
+/// that is not a test, a stub or `main`, returns an integer or `bool` (or
+/// an `opt` / `res` of one, whose payload is modelled too),
 /// only reads its arguments (no
 /// parameter is or holds an `mref`, a raw pointer, an `own` or a function
 /// pointer), and whose body is short and has no loop, no `unsafe` block
@@ -327,7 +328,7 @@ const MAX_TRANSPARENT_STMTS: usize = 24;
 /// Such a body is part of its module's function interface
 /// (`crate::db::units`): a caller's proof may depend on it, so editing it
 /// re-checks the modules that may call it.
-pub fn transparent_shape(f: &FnDecl) -> bool {
+pub fn transparent_shape(f: &FnDecl, enums: &HashMap<String, EnumDecl>) -> bool {
     if !f.generics.is_empty()
         || !f.ensures.is_empty()
         || f.implements.is_some()
@@ -335,11 +336,8 @@ pub fn transparent_shape(f: &FnDecl) -> bool {
         || f.is_test
         || f.is_stub()
         || f.name == "main"
-        || !matches!(
-            &f.return_type,
-            TypeExpr::Primitive(p) if !p.is_float()
-        )
-        || f.params.iter().any(|p| writable(&p.ty))
+        || !transparent_return(&f.return_type)
+        || f.params.iter().any(|p| !value_only(&p.ty, enums, 0))
     {
         return false;
     }
@@ -354,6 +352,47 @@ pub fn transparent_shape(f: &FnDecl) -> bool {
         }
     });
     ok && count <= MAX_TRANSPARENT_STMTS
+}
+
+/// Is a value of type `ty` plain data that can't be used to write memory
+/// ([`writable`] says no), or an `opt` / `res` / enum of such data (#285:
+/// an enum whose payloads are all plain data holds no pointer, so a
+/// function that takes it by value still only reads its arguments)? An
+/// enum the table doesn't know counts as writable.
+fn value_only(ty: &TypeExpr, enums: &HashMap<String, EnumDecl>, depth: usize) -> bool {
+    if !writable(ty) {
+        return true;
+    }
+    if depth > 4 {
+        return false;
+    }
+    match ty {
+        TypeExpr::Opt(t) | TypeExpr::Untrusted(t) | TypeExpr::Arr(t, _) => {
+            value_only(t, enums, depth + 1)
+        }
+        TypeExpr::Res(a, b) => value_only(a, enums, depth + 1) && value_only(b, enums, depth + 1),
+        TypeExpr::Named(n) => enums.get(n).is_some_and(|e| {
+            e.generics.is_empty()
+                && e.variants.iter().all(|v| {
+                    v.fields
+                        .iter()
+                        .flatten()
+                        .all(|t| value_only(t, enums, depth + 1))
+                })
+        }),
+        _ => false,
+    }
+}
+
+/// May a transparent function return a value of type `ty` (#285)? An
+/// integer or `bool`, or an `opt` / `res` of one (its variant and payload
+/// are modelled, `crate::vir::payload_ty`; an error type is never read).
+fn transparent_return(ty: &TypeExpr) -> bool {
+    let scalar = |t: &TypeExpr| matches!(t, TypeExpr::Primitive(p) if !p.is_float());
+    match ty {
+        TypeExpr::Opt(t) | TypeExpr::Res(t, _) => scalar(t),
+        t => scalar(t),
+    }
 }
 
 /// Which functions of a program a specification may call, by canonical
@@ -503,10 +542,10 @@ impl<'a> SpecFns<'a> {
             );
         };
         if self.transparent {
-            if !transparent_shape(f) {
+            if !transparent_shape(f, &self.enums) {
                 return Err(
                     "it is not a short, loop-free helper that returns an integer or \
-                            `bool` and only reads its arguments"
+                            `bool` (or an opt / res of one) and only reads its arguments"
                         .to_string(),
                 );
             }
@@ -525,7 +564,16 @@ impl<'a> SpecFns<'a> {
         if matches!(f.return_type, TypeExpr::Void) {
             return Err("it returns nothing".to_string());
         }
-        if let Some(p) = f.params.iter().find(|p| writable(&p.ty)) {
+        // A transparent function may also take plain-data enums by value
+        // (#285); a specification function only what `writable` allows.
+        let reads_only = |t: &TypeExpr| {
+            if self.transparent {
+                value_only(t, &self.enums, 0)
+            } else {
+                !writable(t)
+            }
+        };
+        if let Some(p) = f.params.iter().find(|p| !reads_only(&p.ty)) {
             return Err(format!(
                 "its parameter `{}` is `{}`: a function a specification calls can only read \
                  its arguments",

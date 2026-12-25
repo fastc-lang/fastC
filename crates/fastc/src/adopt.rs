@@ -913,6 +913,21 @@ fn called_functions(f: &FnDecl, site: &Span) -> Vec<String> {
                 Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Block(body) => {
                     walk(&body.stmts, out)
                 }
+                // `if let some(x) = f(..)` (#285): `x` is the payload of
+                // `f`'s result.
+                Stmt::IfLet {
+                    name,
+                    expr,
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    out.push((name.clone(), expr));
+                    walk(&then_block.stmts, out);
+                    if let Some(b) = else_block {
+                        walk(&b.stmts, out);
+                    }
+                }
                 _ => {}
             }
         }
@@ -959,9 +974,19 @@ fn exact_ensures(source: &str, mangled: &str, g: &FnDecl) -> Option<Suggestion> 
         return None;
     }
     let params: HashSet<&str> = g.params.iter().map(|p| p.name.as_str()).collect();
+    let tagged = matches!(
+        g.return_type,
+        crate::ast::TypeExpr::Opt(_) | crate::ast::TypeExpr::Res(..)
+    );
     let mut clauses = Vec::new();
     for (conds, value, _) in paths {
-        let eq = suggest::binary(BinOp::Eq, ident_expr("result"), value);
+        // An `opt` / `res` (#285): the variant, and the payload of `some` /
+        // `ok` as `unwrap_or(result, 0)`.
+        let eq = if tagged {
+            tagged_result(&g.return_type, value)?
+        } else {
+            suggest::binary(BinOp::Eq, ident_expr("result"), value)
+        };
         let clause = suggest::fold_variants(suggest::implication(&conds, eq));
         let text = crate::fmt::expr_to_source(&clause);
         if !only_names(&clause, &params, true) {
@@ -982,6 +1007,54 @@ fn exact_ensures(source: &str, mangled: &str, g: &FnDecl) -> Option<Suggestion> 
         clauses,
         place,
     ))
+}
+
+/// What `return value` says of an `opt` / `res` `result` (#285):
+/// `is_some(result) && (unwrap_or(result, 0) == v)` for `some(v)` (`ok`
+/// alike, for an integer payload), `is_none(result)` for `none`
+/// (`is_err(result)` for `err(e)`); `None` for anything else.
+fn tagged_result(ty: &crate::ast::TypeExpr, value: Expr) -> Option<Expr> {
+    use crate::ast::{Tag, TypeExpr};
+    let is_opt = matches!(ty, TypeExpr::Opt(_));
+    let payload_int = match ty {
+        TypeExpr::Opt(t) | TypeExpr::Res(t, _) => matches!(
+            &**t,
+            TypeExpr::Primitive(p) if !p.is_float() && *p != crate::ast::PrimitiveType::Bool
+        ),
+        _ => false,
+    };
+    let is = |tag| Expr::Is {
+        tag,
+        value: Box::new(ident_expr("result")),
+        span: 0..0,
+    };
+    let (some, none) = if is_opt {
+        (Tag::Some, Tag::None)
+    } else {
+        (Tag::Ok, Tag::Err)
+    };
+    match strip(&value) {
+        Expr::Some { value: v, .. } | Expr::Ok { value: v, .. } => {
+            if !payload_int {
+                return Some(is(some));
+            }
+            let payload = Expr::UnwrapOr {
+                value: Box::new(ident_expr("result")),
+                default: Box::new(Expr::IntLit {
+                    value: 0,
+                    span: 0..0,
+                }),
+                span: 0..0,
+            };
+            Some(suggest::binary(
+                BinOp::And,
+                is(some),
+                suggest::binary(BinOp::Eq, payload, (**v).clone()),
+            ))
+        }
+        Expr::None { .. } | Expr::Err { .. } => Some(is(none)),
+        _ => None,
+    }
 }
 
 /// `stmts` without `@assert` and `ghost let` statements, in nested
@@ -1074,7 +1147,10 @@ fn only_names(e: &Expr, names: &HashSet<&str>, result: bool) -> bool {
         | Expr::Unary { .. }
         | Expr::Paren { .. }
         | Expr::Cast { .. }
-        | Expr::Field { .. } => {}
+        | Expr::Field { .. }
+        // `is_some(o)`, `unwrap_or(o, 0)` (#285).
+        | Expr::Is { .. }
+        | Expr::UnwrapOr { .. } => {}
         _ => ok = false,
     });
     ok
@@ -1089,6 +1165,9 @@ struct Walk {
     state: HashMap<String, Expr>,
     /// Names whose value at the site is not known.
     unknown: HashSet<String>,
+    /// The `opt` / `res` values an enclosing `if let` matched (#285): in
+    /// `conds` as `is_some(o)` / `is_ok(o)`, and read as `unwrap_or(o, 0)`.
+    payloads: Vec<(crate::ast::Tag, Expr)>,
 }
 
 enum Found {
@@ -1202,6 +1281,47 @@ impl Walk {
                         }
                     }
                     Stmt::Block(b) => self.find(&b.stmts, site),
+                    // `if let some(x) = o` (#285): in the branch, `o` is
+                    // `some` and `x` its payload, `unwrap_or(o, 0)`.
+                    Stmt::IfLet {
+                        pattern,
+                        name,
+                        expr,
+                        then_block,
+                        ..
+                    } if contains(&then_block.span, site)
+                        && !matches!(pattern, crate::ast::LetPattern::Err) =>
+                    {
+                        let Some(o) = suggest::value(expr, &self.state) else {
+                            return Found::GiveUp;
+                        };
+                        if !matches!(strip(&o), Expr::Ident { .. }) {
+                            return Found::GiveUp;
+                        }
+                        let tag = match pattern {
+                            crate::ast::LetPattern::Ok => crate::ast::Tag::Ok,
+                            _ => crate::ast::Tag::Some,
+                        };
+                        self.conds.push(Expr::Is {
+                            tag,
+                            value: Box::new(o.clone()),
+                            span: 0..0,
+                        });
+                        self.payloads.push((tag, o.clone()));
+                        self.state.insert(
+                            name.clone(),
+                            Expr::UnwrapOr {
+                                value: Box::new(o),
+                                default: Box::new(Expr::IntLit {
+                                    value: 0,
+                                    span: 0..0,
+                                }),
+                                span: 0..0,
+                            },
+                        );
+                        self.unknown.remove(name.as_str());
+                        self.find(&then_block.stmts, site)
+                    }
                     Stmt::Let { .. }
                     | Stmt::Assign { .. }
                     | Stmt::Return { .. }
@@ -1254,6 +1374,7 @@ impl Walk {
                             conds: Vec::new(),
                             state: self.state.clone(),
                             unknown: self.unknown.clone(),
+                            payloads: Vec::new(),
                         };
                         if !matches!(walk.find(&else_stmts, &(usize::MAX..usize::MAX)), Found::No) {
                             return Found::GiveUp;
@@ -1266,6 +1387,7 @@ impl Walk {
                             conds: Vec::new(),
                             state: self.state.clone(),
                             unknown: self.unknown.clone(),
+                            payloads: Vec::new(),
                         };
                         if !matches!(
                             walk.find(&then_block.stmts, &(usize::MAX..usize::MAX)),
@@ -1529,6 +1651,7 @@ fn exact_requires(
         conds: Vec::new(),
         state: HashMap::new(),
         unknown: HashSet::new(),
+        payloads: Vec::new(),
     };
     if !matches!(walk.find(&f.body.stmts, &o.span), Found::Here) {
         return None;
@@ -1607,7 +1730,22 @@ fn exact_requires(
         _ => return None,
     };
     let goal_expr = drop_known(parse_clause(&goal)?, &walk.conds)?;
-    let clause = suggest::fold_variants(suggest::implication(&walk.conds, goal_expr));
+    // `is_some(o) -> g` is `g` alone when `g` holds of `unwrap_or(o, 0)`
+    // for `none` (that is, of 0): exact, and easier to read (#285).
+    let conds: Vec<Expr> = walk
+        .conds
+        .iter()
+        .filter(|c| {
+            !walk.payloads.iter().any(|(tag, o)| {
+                matches!(c, Expr::Is { tag: t, value, .. } if t == tag && same(value, o))
+                    && holds_at_zero(&goal_expr, o)
+            })
+        })
+        .cloned()
+        .collect();
+    let clause = unparen_payloads(suggest::fold_variants(suggest::implication(
+        &conds, goal_expr,
+    )));
     let params: HashSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     if !only_params(&clause, &params) {
         return None;
@@ -1620,6 +1758,88 @@ fn exact_requires(
         vec![crate::fmt::expr_to_source(&clause)],
         place,
     ))
+}
+
+/// `e` without the parentheses substitution put around `unwrap_or(o, 0)`
+/// (#285): it reads like a call.
+fn unparen_payloads(e: Expr) -> Expr {
+    let go = |b: Box<Expr>| Box::new(unparen_payloads(*b));
+    match e {
+        Expr::Paren { inner, span } => match *inner {
+            u @ Expr::UnwrapOr { .. } => u,
+            other => Expr::Paren {
+                inner: go(Box::new(other)),
+                span,
+            },
+        },
+        Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+            op,
+            lhs: go(lhs),
+            rhs: go(rhs),
+            span,
+        },
+        Expr::Unary { op, operand, span } => Expr::Unary {
+            op,
+            operand: go(operand),
+            span,
+        },
+        Expr::Cast { ty, expr, span } => Expr::Cast {
+            ty,
+            expr: go(expr),
+            span,
+        },
+        other => other,
+    }
+}
+
+/// Are `a` and `b` the same expression (as source)?
+fn same(a: &Expr, b: &Expr) -> bool {
+    crate::fmt::expr_to_source(a) == crate::fmt::expr_to_source(b)
+}
+
+/// Does `g` hold when every `unwrap_or(o, _)` in it is 0 (#285)? Only for
+/// a goal built from integer literals, arithmetic, comparisons and `&&` /
+/// `||` / `!` once those are replaced; anything else is "no".
+fn holds_at_zero(g: &Expr, o: &Expr) -> bool {
+    #[derive(Clone, Copy)]
+    enum V {
+        I(i128),
+        B(bool),
+    }
+    fn eval(e: &Expr, o: &Expr) -> Option<V> {
+        use crate::ast::UnaryOp;
+        Some(match e {
+            Expr::IntLit { value, .. } => V::I(*value),
+            Expr::BoolLit { value, .. } => V::B(*value),
+            Expr::Paren { inner, .. } => eval(inner, o)?,
+            Expr::Cast { expr, .. } => eval(expr, o)?,
+            Expr::UnwrapOr { value, .. } if same(value, o) => V::I(0),
+            Expr::Unary { op, operand, .. } => match (op, eval(operand, o)?) {
+                (UnaryOp::Not, V::B(b)) => V::B(!b),
+                (UnaryOp::Neg, V::I(i)) => V::I(-i),
+                _ => return None,
+            },
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let (a, b) = (eval(lhs, o)?, eval(rhs, o)?);
+                match (op, a, b) {
+                    (BinOp::Add, V::I(a), V::I(b)) => V::I(a.checked_add(b)?),
+                    (BinOp::Sub, V::I(a), V::I(b)) => V::I(a.checked_sub(b)?),
+                    (BinOp::Mul, V::I(a), V::I(b)) => V::I(a.checked_mul(b)?),
+                    (BinOp::Lt, V::I(a), V::I(b)) => V::B(a < b),
+                    (BinOp::Le, V::I(a), V::I(b)) => V::B(a <= b),
+                    (BinOp::Gt, V::I(a), V::I(b)) => V::B(a > b),
+                    (BinOp::Ge, V::I(a), V::I(b)) => V::B(a >= b),
+                    (BinOp::Eq, V::I(a), V::I(b)) => V::B(a == b),
+                    (BinOp::Ne, V::I(a), V::I(b)) => V::B(a != b),
+                    (BinOp::And, V::B(a), V::B(b)) => V::B(a && b),
+                    (BinOp::Or, V::B(a), V::B(b)) => V::B(a || b),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+    matches!(eval(g, o), Some(V::B(true)))
 }
 
 /// Does `e` read only `params` (a cast or a parameter's `.len` is fine)?

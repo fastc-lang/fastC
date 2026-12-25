@@ -87,9 +87,10 @@ so the checks that read them need no clause at all:
   function returns the value of its body: a short, loop-free,
   non-recursive, non-generic function with no `@ensures` (a function with
   a postcondition is known to its callers by it alone) that returns an
-  integer or `bool`, only reads its arguments (no `mref`, raw pointer,
-  `own` or function pointer parameter) and calls only other such
-  functions. `let x: i32 = smaller(3, 7); return x - 3;` is proven
+  integer or `bool` (or an `opt` / `res` of one), only reads its
+  arguments (no `mref`, raw pointer, `own` or function pointer parameter;
+  an `opt`, a `res` or an enum of plain data is fine) and calls only
+  other such functions. `let x: i32 = smaller(3, 7); return x - 3;` is proven
   without an `@ensures` on `smaller`. The helper's own checks are still
   proven in the helper. A caller sees through helpers in its own source
   file and the standard library's, not through another module file's,
@@ -101,6 +102,17 @@ so the checks that read them need no clause at all:
   `vec::get(addr(v), 1)` after three `vec::push` calls is the second
   value pushed. A vector passed by `addrm` to anything else (a user
   function, `vec::as_bytes`) is not tracked.
+- **The payload of an `opt` / `res`** whose payload type is an integer
+  or `bool`: `some(v)` holds `v`, `if let some(x) = o`, `match` and
+  `unwrap_or(o, d)` read it under the variant that has it, it follows
+  variables and transparent helpers that take or return one, and a
+  clause can state it (`@ensures(unwrap_or(result, 0) < 8)`), so a
+  caller assumes what a callee's `@ensures` say of it. A parameter's
+  payload is any value, as a parameter is: `fastc fix --v3` adds the
+  exact precondition (`@requires((unwrap_or(o, 0) >= -1073741824) &&
+  (unwrap_or(o, 0) <= 1073741823))` for a `value * 2` under `if let
+  some(value) = o`), and the exact result of a helper that returns one
+  (`is_some(result) && (unwrap_or(result, 0) == (c - 48))`).
 - **`math::min`, `math::max` and `math::clamp`** on integers: exactly the
   value their code computes.
 - **The fields of a local struct** of integers and `bool`s initialised by

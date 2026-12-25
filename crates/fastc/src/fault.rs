@@ -266,6 +266,21 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "a local `Vec`'s tracked elements are kept across a `vec::` call that reorders them",
     ),
     (
+        "lower-payload-kept-after-addrm",
+        "vir-lower",
+        "an `opt` / `res` local lent by `addrm` keeps its payload across the call",
+    ),
+    (
+        "lower-unwrap-or-ignores-variant",
+        "vir-lower",
+        "`unwrap_or(o, d)` is `o`'s payload whatever its variant",
+    ),
+    (
+        "lower-unknown-payload-kept",
+        "vir-lower",
+        "an `opt` / `res` assigned a value whose payload is unknown keeps its old payload",
+    ),
+    (
         "lower-places-off",
         "vir-lower",
         "no place behind a reference parameter is modelled (completeness)",
