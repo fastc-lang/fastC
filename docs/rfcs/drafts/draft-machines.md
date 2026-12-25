@@ -237,6 +237,14 @@ function and one test per pair; large matrices can exceed compiler
 limits on function size. These comparisons cover the declared matrix
 and do not prove arbitrary generated programs correct.
 
+`python scripts/machine.py scripts/fetch.machine --at-most-once Done --steps 4`
+finds `Start Done Start Done`. This counts accepted deliveries over the whole
+run, including accepted self-loops. Rejections leave the count unchanged.
+Fetch allows multiple requests, so the trace is legal even though it violates
+this particular property. A per-request property would need request identity.
+For `Close`, the absorbing state rejects subsequent deliveries. Search visits
+each state at most twice, once before and once after the first acceptance.
+
 `python scripts/machine.py scripts/fetch.machine --response Pending Idle Closed --steps 2`
 checks `always(Pending => eventually(Idle || Closed))` without fairness.
 The first `Start` enters `Pending`; another `Start` is rejected, so repeating

@@ -142,6 +142,33 @@ class Machine:
                                 trace=self.replay(events))
         return dict(status="no_witness_within_bound", steps=steps)
 
+    def check_at_most_once(self, watched, steps):
+        """Shortest trace accepting watched twice; rejections do not count."""
+        if watched not in self.events or type(steps) is not int or steps < 0:
+            raise ValueError("expected a declared event and nonnegative integer bound")
+        # Revisiting a state after the first acceptance changes what can fail.
+        start = (self.initial, False)
+        parents = {start: None}
+        queue = deque([(start, 0)])
+        while queue:
+            node, depth = queue.popleft()
+            if depth == steps:
+                break
+            state, seen = node
+            for event in self.events:
+                target = self.table[state, event]
+                if target is None:
+                    continue
+                if seen and event == watched:
+                    events = self.path(parents, node) + [event]
+                    return dict(status="counterexample", steps=steps, events=events,
+                                trace=self.replay(events))
+                child = (target, seen or event == watched)
+                if child not in parents:
+                    parents[child] = node, event
+                    queue.append((child, depth + 1))
+        return dict(status="no_witness_within_bound", steps=steps)
+
     def check_response(self, trigger, goals, steps):
         """Find a reachable trigger followed by a goal-free prefix and cycle."""
         if steps < 0 or not goals or not {trigger, *goals} <= set(self.states):
@@ -325,12 +352,15 @@ def main():
     action.add_argument("--timers", nargs="+", metavar="TICK:EVENT",
                         help="schedule all inputs at absolute nanoseconds and emit a JSON trace")
     action.add_argument("--absorbing")
+    action.add_argument("--at-most-once", metavar="EVENT",
+                        help="find two accepted occurrences of an event in one run")
     action.add_argument("--response", nargs="+", metavar="STATE",
                         help="trigger followed by one or more alternative goal states")
     parser.add_argument("--steps", type=int)
     args = parser.parse_args()
-    if (args.steps is None) != (args.absorbing is None and args.response is None):
-        parser.error("--steps requires --absorbing or --response and vice versa")
+    bounded = any(x is not None for x in (args.absorbing, args.response, args.at_most_once))
+    if (args.steps is not None) != bounded:
+        parser.error("supply --steps exactly with --absorbing, --response or --at-most-once")
     try:
         machine = Machine(args.file.read_text(encoding="utf-8"))
         if args.dot:
@@ -354,6 +384,8 @@ def main():
             result["trace"] = machine.replay(args.replay)
         elif args.absorbing is not None:
             result.update(machine.check_absorbing(args.absorbing, args.steps))
+        elif args.at_most_once is not None:
+            result.update(machine.check_at_most_once(args.at_most_once, args.steps))
         elif args.response is not None:
             result.update(machine.check_response(args.response[0], args.response[1:], args.steps))
         print(json.dumps(result))
