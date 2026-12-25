@@ -1316,6 +1316,10 @@ pub struct ReportIndex {
     call_sites: HashMap<String, Vec<usize>>,
     /// `entry_checks_removed`, ascending, by function.
     entries_removed: HashMap<String, Vec<usize>>,
+    /// Positions of every obligation (`false`) and check (`true`) a
+    /// function's lowering reads, by that function: its own obligations
+    /// and checks, and the call sites in its body.
+    owned: HashMap<String, Vec<(bool, usize)>>,
 }
 
 impl ReportIndex {
@@ -1341,11 +1345,22 @@ impl ReportIndex {
         for (f, idx) in &report.entry_checks_removed {
             entries_removed.entry(f.clone()).or_default().push(*idx);
         }
+        let mut owned: HashMap<String, Vec<(bool, usize)>> = HashMap::new();
+        for (i, o) in report.obligations.iter().enumerate() {
+            owned
+                .entry(crate::verify::owner(o))
+                .or_default()
+                .push((false, i));
+        }
+        for (i, o) in report.checks.iter().enumerate() {
+            owned.entry(o.function.clone()).or_default().push((true, i));
+        }
         ReportIndex {
             obligations: by_fn(&report.obligations),
             checks: by_fn(&report.checks),
             call_sites,
             entries_removed,
+            owned,
         }
     }
 
@@ -1530,6 +1545,28 @@ impl IndexedReport {
         span: &crate::ast::Span,
     ) -> bool {
         self.index.is_proven_at(&self.report, function, kind, span)
+    }
+
+    /// The report, without its index.
+    pub fn into_report(self) -> DischargeReport {
+        self.report
+    }
+
+    /// Every obligation and check whose verdict lowering `function` reads,
+    /// in report order: its own, and the call sites in its body.
+    pub fn owned_by(&self, function: &str) -> impl Iterator<Item = &ContractObligation> {
+        self.index
+            .owned
+            .get(function)
+            .into_iter()
+            .flatten()
+            .map(|&(check, i)| {
+                if check {
+                    &self.report.checks[i]
+                } else {
+                    &self.report.obligations[i]
+                }
+            })
     }
 
     /// The ID of the first obligation of `kind` at `span` in `function`.
@@ -1816,12 +1853,15 @@ fn discharge_program_for(
     // Every function in VIR, once, by mangled name. Impl methods need no
     // separate walk: desugar has already lifted them to free
     // `Type_method` functions by the time we run.
+    let t_collect = crate::timing::scope("d_collect");
     let mut ctx = crate::vir::Ctx::new(file, types, refinements);
     let mut program = Program {
         prelude: ctx.prelude.clone(),
         ..Program::default()
     };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
+    drop(t_collect);
+    let t_table = crate::timing::scope("d_ensures_table");
     // A proof that elides unchanged modules (RFC 0015 phase 2): whether
     // an elided function keeps its parameters comes from its record (its
     // body is blank here), and every other function's is noted.
@@ -1876,6 +1916,8 @@ fn discharge_program_for(
         stable_from_records(&mut program, false);
     }
 
+    drop(t_table);
+    let t_index = crate::timing::scope("d_index");
     let callees = callsite::callee_table(file);
     let by_name = cfg.cache_root.as_ref().map(|_| {
         let named: Vec<(String, &FnDecl)> = program
@@ -2110,6 +2152,8 @@ fn discharge_program_for(
         .copied()
         .filter(|n| !recorded.contains_key(n))
         .collect();
+    drop(t_index);
+    let t_fns = crate::timing::scope("d_fns");
     let mut proven = par_map(&to_prove, |name| one(name)).into_iter();
     let outcomes: Vec<FnOutcome> = names
         .iter()
@@ -2167,12 +2211,16 @@ fn discharge_program_for(
         "duplicate obligation IDs in a discharge report: {:?}",
         own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
     );
+    drop(t_fns);
     // Termination (#294): a whole-program pass, over the call graph.
+    let t_term = crate::timing::scope("d_termination");
     let (termination, terminates) = if lints_only {
         (Vec::new(), Vec::new())
     } else {
         termination::run(file, &program, cfg, smt.as_ref(), base, skip)
     };
+    drop(t_term);
+    let _t_lints = crate::timing::scope("d_lints");
     let lints = {
         let fns: Vec<&Lowered<'_>> = program
             .order

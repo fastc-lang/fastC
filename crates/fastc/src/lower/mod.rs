@@ -8,6 +8,7 @@ mod temporaries;
 mod unused;
 
 pub use c_ast::*;
+pub(crate) use prune::body_refs;
 
 use crate::ast;
 use crate::c_names::{self, c_field_name, c_global_name, c_local_name};
@@ -184,6 +185,37 @@ pub struct Lower {
     /// The array of each `embed(...)` table lowered so far, and its C
     /// name by (embed name, element type), so a table is emitted once.
     tables: std::cell::RefCell<EmbedTables>,
+    /// The function whose body is being lowered, which names its
+    /// `bytes("...")` buffers, and how many it has named so far. Names
+    /// are per function, as temporaries are, so a function's C does not
+    /// depend on the functions lowered before it (RFC 0015, #231): a
+    /// build replays an unchanged function's C from its record.
+    buffer_owner: String,
+    buffer_count: std::cell::Cell<usize>,
+    /// Buffers named outside any function (constants).
+    global_buffer_count: std::cell::Cell<usize>,
+    /// The function being lowered used an `embed(...)` table.
+    fn_used_table: std::cell::Cell<bool>,
+    /// What lowering each function contributed besides its definition,
+    /// by the start of its declaration's span ([`FnArtifacts`]).
+    artifacts: HashMap<usize, FnArtifacts>,
+}
+
+/// What lowering one function contributed to the C file besides its
+/// definition: what a build records with its body to replay it
+/// ([`crate::db::units::ElidedLowered`]).
+#[derive(Debug, Clone, Default)]
+pub struct FnArtifacts {
+    /// Its mangled name (the key of its trap facts) and C name.
+    pub mangled: String,
+    pub c_name: String,
+    /// The `bytes("...")` buffers its body named.
+    pub buffers: Vec<CByteBuffer>,
+    /// It lowered a tail call to another function (RFC 0024).
+    pub musttail: bool,
+    /// It used an `embed(...)` table, which is named program-wide: its C
+    /// is not replayed.
+    pub table: bool,
 }
 
 /// The `embed(...)` tables lowered so far, and each one's C name by
@@ -276,7 +308,49 @@ impl Lower {
             variant_index: HashMap::new(),
             unit_ctors: HashSet::new(),
             tables: Default::default(),
+            buffer_owner: String::new(),
+            buffer_count: std::cell::Cell::new(0),
+            global_buffer_count: std::cell::Cell::new(0),
+            fn_used_table: std::cell::Cell::new(false),
+            artifacts: HashMap::new(),
         }
+    }
+
+    /// What lowering each function contributed besides its definition,
+    /// by the start of its declaration ([`FnArtifacts`]).
+    pub fn take_artifacts(&mut self) -> HashMap<usize, FnArtifacts> {
+        std::mem::take(&mut self.artifacts)
+    }
+
+    /// What the C of the function `mangled` (declared at `start`) depends
+    /// on beyond its own text and the interfaces it sees: its obligations
+    /// as the program-wide passes left them (statuses, levels, entry checks
+    /// removed because every caller proves them, #87) and whether it can
+    /// be entered other than by a direct call. A build records it with the
+    /// function's C, and replays that C only while it is unchanged.
+    pub fn lowering_context(&self, mangled: &str, start: usize) -> String {
+        use std::hash::{Hash, Hasher};
+        // SipHash with fixed keys: the same on every run of one compiler,
+        // which is part of every record's key.
+        #[allow(deprecated)]
+        let mut h = std::hash::SipHasher::new();
+        if let Some(r) = self.discharge.as_ref() {
+            for o in r.owned_by(mangled) {
+                o.kind.hash(&mut h);
+                o.index.hash(&mut h);
+                o.function.hash(&mut h);
+                o.id.hash(&mut h);
+                matches!(o.status, crate::discharge::Status::Proven { .. }).hash(&mut h);
+                o.level.hash(&mut h);
+                o.detail.hash(&mut h);
+                (o.span.start as i64 - start as i64).hash(&mut h);
+                (o.span.end as i64 - start as i64).hash(&mut h);
+                o.prelude_callee.hash(&mut h);
+            }
+            r.entry_checks_removed_of(mangled).hash(&mut h);
+        }
+        self.escaping.contains(mangled).hash(&mut h);
+        format!("{:016x}", h.finish())
     }
 
     /// Attach the program's refinements (#22). Every flow of a value into
@@ -711,6 +785,14 @@ impl Lower {
     /// "always emit the trap" behavior (stage-1.5 default).
     pub fn set_discharge(&mut self, report: crate::discharge::DischargeReport) {
         self.discharge = Some(crate::discharge::IndexedReport::new(report));
+    }
+
+    /// The report [`Lower::set_discharge`] attached, back (empty if none).
+    pub fn take_discharge(&mut self) -> crate::discharge::DischargeReport {
+        self.discharge
+            .take()
+            .map(crate::discharge::IndexedReport::into_report)
+            .unwrap_or_default()
     }
 
     /// The trap facts of every function lowered so far (#179), by mangled
@@ -1568,7 +1650,10 @@ impl Lower {
         for item in items {
             match item {
                 ast::Item::Fn(fn_decl) => {
-                    let def = self.lower_fn(fn_decl);
+                    let def = match crate::db::units::elided_lowering(fn_decl.span.start) {
+                        Some(rec) => self.lower_fn_replayed(fn_decl, &rec),
+                        None => self.lower_fn(fn_decl),
+                    };
                     if fn_decl.is_test_entry() {
                         self.record_test(fn_decl, &def.name);
                     }
@@ -1849,8 +1934,26 @@ impl Lower {
                     }
                 }
             }
+            CStmt::Verbatim(v) => {
+                for (name, ty) in &v.generics {
+                    self.generic_types
+                        .entry(name.clone())
+                        .or_insert_with(|| ty.clone());
+                }
+            }
             _ => {}
         }
+    }
+
+    /// The `slice` / `opt` / `res` instances a body names, by struct name,
+    /// as [`Lower::generate_opt_res_typedefs`] collects them: what a
+    /// [`Verbatim`] body records for it.
+    pub(crate) fn body_generics(body: &[CStmt]) -> Vec<(String, CType)> {
+        let mut l = Lower::new();
+        for s in body {
+            l.collect_types_from_stmt(s);
+        }
+        l.generic_types.into_iter().collect()
     }
 
     fn collect_types_from_expr(&mut self, expr: &CExpr) {
@@ -1967,18 +2070,43 @@ impl Lower {
         }
     }
 
-    fn lower_fn(&mut self, fn_decl: &ast::FnDecl) -> CFnDef {
-        // Clear variable types from previous function
-        self.var_types.clear();
-        self.addr_taken.clear();
-        collect_addr_taken_block(&fn_decl.body, &mut self.addr_taken);
-        let prev_scopes = std::mem::take(&mut self.scopes);
+    /// The definition of `fn_decl`, whose body is elided, with the body an
+    /// earlier build lowered for it ([`crate::db::units::ElidedLowered`]):
+    /// the signature is lowered as always, the body and what it
+    /// contributed to the file (buffers, trap facts, a tail call) come from
+    /// the record. When the function's lowering context
+    /// ([`Lower::lowering_context`]) is not the recorded one, the record
+    /// does not hold and the build runs again without records.
+    fn lower_fn_replayed(
+        &mut self,
+        fn_decl: &ast::FnDecl,
+        rec: &crate::db::units::ElidedLowered,
+    ) -> CFnDef {
+        let mut def = self.lower_fn_header(fn_decl);
+        self.byte_buffers
+            .borrow_mut()
+            .extend(rec.buffers.iter().cloned());
+        self.needs_musttail |= rec.musttail;
+        def.body = vec![CStmt::Verbatim(rec.body.clone())];
+        let mangled = self.mangle_name(&fn_decl.name);
+        let mut facts = rec.facts.clone();
+        facts.span = fn_decl.span.clone();
+        facts.c_name = def.name.clone();
+        if self.lowering_context(&mangled, fn_decl.span.start) != rec.context {
+            crate::db::units::mark_stale();
+        }
+        self.trap_facts.insert(mangled, facts);
+        def
+    }
 
-        // Register parameter types. C passes an array parameter as a
-        // pointer to the caller's array; fastC passes it by value. Such a
-        // parameter arrives as `fc_arg_<name>` and is copied into a local
-        // array `<name>` on entry, so writes stay local and `addr(name)`
-        // is a pointer to an array, not to a pointer (#153).
+    /// The parameters of `fn_decl` as C parameters, and the copies into
+    /// locals that its array parameters need on entry (#153).
+    fn lower_params(&mut self, fn_decl: &ast::FnDecl) -> (Vec<CParam>, Vec<CStmt>) {
+        // C passes an array parameter as a pointer to the caller's array;
+        // fastC passes it by value. Such a parameter arrives as
+        // `fc_arg_<name>` and is copied into a local array `<name>` on
+        // entry, so writes stay local and `addr(name)` is a pointer to an
+        // array, not to a pointer (#153).
         let mut array_param_copies: Vec<CStmt> = Vec::new();
         let params: Vec<CParam> = fn_decl
             .params
@@ -2004,11 +2132,72 @@ impl Lower {
                 CParam { name, ty }
             })
             .collect();
-        let own_c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
+        (params, array_param_copies)
+    }
+
+    /// The C name of `fn_decl`: `main` at the root stays `main`.
+    fn fn_c_name(&self, fn_decl: &ast::FnDecl) -> String {
+        if fn_decl.name == "main" && self.module_path.is_empty() {
             "main".to_string()
         } else {
             self.c_item_name(&fn_decl.name)
+        }
+    }
+
+    /// The preconditions an `@export_checked` function checks on entry,
+    /// for its header comment (RFC 0024); empty for any other.
+    fn checked_entry(fn_decl: &ast::FnDecl) -> Vec<String> {
+        if fn_decl.is_export_checked() {
+            fn_decl
+                .requires
+                .iter()
+                .map(crate::fmt::expr_to_source)
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// [`Lower::lower_fn`]'s definition of `fn_decl` without a body: what
+    /// a body replayed from a record ([`Verbatim`]) goes into.
+    fn lower_fn_header(&mut self, fn_decl: &ast::FnDecl) -> CFnDef {
+        self.var_types.clear();
+        let (params, _) = self.lower_params(fn_decl);
+        let (source_line, source_file) = match self.source_pos(fn_decl.span.start) {
+            Some((line, file)) => (Some(line), Some(file)),
+            None => (None, None),
         };
+        CFnDef {
+            name: self.fn_c_name(fn_decl),
+            params,
+            return_type: self.lower_type(&fn_decl.return_type),
+            body: Vec::new(),
+            source_line,
+            source_file,
+            exported: self.is_exported(fn_decl),
+            checked_entry: Self::checked_entry(fn_decl),
+        }
+    }
+
+    fn lower_fn(&mut self, fn_decl: &ast::FnDecl) -> CFnDef {
+        // Temporaries, labels and buffers are numbered per function, so a
+        // function's C depends on nothing lowered before it (RFC 0015).
+        self.temp_counter = 0;
+        self.label_counter = 0;
+        self.buffer_owner = self.mangle_name(&fn_decl.name);
+        self.buffer_count.set(0);
+        self.fn_used_table.set(false);
+        let buffers_before = self.byte_buffers.borrow().len();
+        let musttail_before = std::mem::replace(&mut self.needs_musttail, false);
+        // Clear variable types from previous function
+        self.var_types.clear();
+        self.addr_taken.clear();
+        collect_addr_taken_block(&fn_decl.body, &mut self.addr_taken);
+        let prev_scopes = std::mem::take(&mut self.scopes);
+
+        // Register parameter types (array parameters are copied on entry).
+        let (params, mut array_param_copies) = self.lower_params(fn_decl);
+        let own_c_name = self.fn_c_name(fn_decl);
         let prev_c_fn = self.current_c_fn.replace((own_c_name, params.clone()));
         let prev_tail_entry = std::mem::replace(&mut self.tail_entry_used, false);
 
@@ -2211,11 +2400,7 @@ impl Lower {
         }
 
         // Mangle function name, except `main` in root scope
-        let c_name = if fn_decl.name == "main" && self.module_path.is_empty() {
-            "main".to_string()
-        } else {
-            self.c_item_name(&fn_decl.name)
-        };
+        let c_name = self.fn_c_name(fn_decl);
 
         // J1: stash the source line + file. Synthetic functions
         // (closure lambdas with span 0..0, generated drop / clone
@@ -2254,6 +2439,18 @@ impl Lower {
             && source_file
                 .as_deref()
                 .is_some_and(|f| f != crate::diag::files::PRELUDE_FILE);
+        self.artifacts.insert(
+            fn_decl.span.start,
+            FnArtifacts {
+                mangled: facts_key.clone(),
+                c_name: c_name.clone(),
+                buffers: self.byte_buffers.borrow()[buffers_before..].to_vec(),
+                musttail: self.needs_musttail,
+                table: self.fn_used_table.get(),
+            },
+        );
+        self.needs_musttail |= musttail_before;
+        self.buffer_owner.clear();
         self.trap_facts.insert(facts_key, facts);
 
         let exported = self.is_exported(fn_decl);
@@ -2265,15 +2462,7 @@ impl Lower {
             source_line,
             source_file,
             exported,
-            checked_entry: if export_checked {
-                fn_decl
-                    .requires
-                    .iter()
-                    .map(crate::fmt::expr_to_source)
-                    .collect()
-            } else {
-                Vec::new()
-            },
+            checked_entry: Self::checked_entry(fn_decl),
         }
     }
 
@@ -5095,6 +5284,7 @@ fn stmt_calls_user_fn(s: &CStmt) -> bool {
         }
         CStmt::Goto(_)
         | CStmt::Label(_)
+        | CStmt::Verbatim(_)
         | CStmt::Break
         | CStmt::Continue
         | CStmt::SourceMark { .. } => false,
@@ -5686,6 +5876,7 @@ impl Lower {
             .unwrap_or_else(|| std::sync::Arc::from(Vec::new()));
         let count = data.len().checked_div(size).unwrap_or(0);
         let key = (e.name.clone(), Self::c_type_to_name(&elem));
+        self.fn_used_table.set(true);
         let mut tables = self.tables.borrow_mut();
         let name = match tables.1.get(&key) {
             Some(n) => n.clone(),
@@ -5714,7 +5905,15 @@ impl Lower {
 
     fn bytes_slice(&self, value: &str) -> CExpr {
         let mut buffers = self.byte_buffers.borrow_mut();
-        let name = format!("fc_bytes_{}", buffers.len());
+        let name = if self.buffer_owner.is_empty() {
+            let k = self.global_buffer_count.get();
+            self.global_buffer_count.set(k + 1);
+            format!("fc_bytes_{}", k)
+        } else {
+            let k = self.buffer_count.get();
+            self.buffer_count.set(k + 1);
+            format!("fc_bytes_{}_{}", self.buffer_owner, k)
+        };
         buffers.push(CByteBuffer {
             name: name.clone(),
             value: value.to_string(),

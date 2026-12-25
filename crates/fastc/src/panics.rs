@@ -217,6 +217,7 @@ impl CFacts {
             }
             CStmt::Goto(_)
             | CStmt::Label(_)
+            | CStmt::Verbatim(_)
             | CStmt::Break
             | CStmt::Continue
             | CStmt::SourceMark { .. } => {}

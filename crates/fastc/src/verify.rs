@@ -431,6 +431,10 @@ pub fn residual_traps(
     facts: &std::collections::BTreeMap<String, crate::panics::CFacts>,
 ) -> Vec<ResidualTrap> {
     let mut out = Vec::new();
+    // The functions an unproven obligation (other than a `@requires`)
+    // explains a trap of: one pass over the report, not one per function
+    // (that scan was quadratic, 20 s of a build at 100K lines, #231).
+    let mut explained: Option<std::collections::HashSet<String>> = None;
     for (name, f) in facts {
         let Some(level) = f.program_level.filter(|l| l.elides_proven()) else {
             continue;
@@ -438,16 +442,18 @@ pub fn residual_traps(
         if f.traps.is_empty() {
             continue;
         }
-        let own = |o: &&ContractObligation| &owner(o) == name;
-        let explained = report
-            .obligations
-            .iter()
-            .chain(report.checks.iter())
-            .filter(own)
-            .any(|o| {
-                o.kind != ObligationKind::Requires && !matches!(o.status, Status::Proven { .. })
-            });
-        if explained {
+        let explained = explained.get_or_insert_with(|| {
+            report
+                .obligations
+                .iter()
+                .chain(report.checks.iter())
+                .filter(|o| {
+                    o.kind != ObligationKind::Requires && !matches!(o.status, Status::Proven { .. })
+                })
+                .map(owner)
+                .collect()
+        });
+        if explained.contains(name) {
             continue;
         }
         let reason = if f.traps.iter().any(|t| t == crate::panics::FALLS_OFF_END) {
