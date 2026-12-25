@@ -70,6 +70,7 @@ pub mod specfile;
 pub mod specgate;
 pub mod stack;
 pub mod stdlib_doc;
+pub mod syntax_dump;
 pub mod tailcall;
 pub mod targets;
 pub mod termination;

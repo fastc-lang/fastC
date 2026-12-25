@@ -1,0 +1,433 @@
+//! The self-hosted front end (#233, RFC 0034): `selfhost/`, a lexer,
+//! parser and pretty-printer for fastC written in fastC, must agree with
+//! the compiler's own Rust lexer and parser.
+//!
+//! The fastC program is built with `fastc` and a C compiler, then run on
+//! a corpus: every `.fc` file under `examples/`, the prelude, the
+//! self-hosted sources themselves, `selfhost/tests/syntax.fc` (every
+//! syntax form), the parse-error fixtures of `tests/errors/`, every
+//! ```` ```fastc ```` block of the documentation, and the lexer and parser
+//! edge cases below. For each input:
+//!
+//! 1. its token stream (`--tokens`) is byte-identical to
+//!    `fastc::syntax_dump::dump_tokens`, comments included;
+//! 2. its syntax tree with spans (the default output) is byte-identical
+//!    to `fastc::syntax_dump::dump_ast`, or both say `error`;
+//! 3. when it parses, the source printed back (`--pretty`) parses (with
+//!    the Rust parser) to the same tree, spans aside, and printing it
+//!    again gives the same text.
+//!
+//! `.fcs` spec files are compared at the token level only (the spec-file
+//! grammar is not ported yet). The test prints the share of the corpus
+//! that matched and fails on any difference, naming the first one.
+//!
+//! When the Rust lexer or parser changes, port the change to `selfhost/`
+//! (and the dump format to `selfhost/src/dump.fc`) in the same pull
+//! request. Skipped (with a message) when no C compiler is installed.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use fastc::syntax_dump::{dump_ast, dump_tokens};
+
+/// Build `selfhost/` into an executable in `dir`.
+fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path) -> PathBuf {
+    let c_file = dir.join("selfhost.c");
+    // At the default safety level: the Power of 10 rules hold.
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("compile")
+        .arg(root.join("selfhost/src/main.fc"))
+        .arg("-o")
+        .arg(&c_file)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "selfhost/ does not compile:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let exe = common::exe_path(dir, "selfhost");
+    let runtime = root.join("runtime");
+    cc.must_build("selfhost", &c_file, &[runtime.as_path()], &exe, &["-O2"]);
+    exe
+}
+
+fn run(exe: &Path, flag: Option<&str>, input: &str) -> String {
+    use std::io::Write;
+    let mut cmd = Command::new(exe);
+    if let Some(f) = flag {
+        cmd.arg(f);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "the self-hosted front end failed ({:?}) on input starting {:?}",
+        out.status,
+        input.chars().take(80).collect::<String>()
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Where two dumps first differ: the line, and each side's text of it.
+fn first_difference(ours: &str, theirs: &str) -> String {
+    let line = ours
+        .lines()
+        .zip(theirs.lines())
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| ours.lines().count().min(theirs.lines().count()));
+    format!(
+        "line {}: fastC `{}`, Rust `{}`",
+        line + 1,
+        ours.lines().nth(line).unwrap_or("<end>"),
+        theirs.lines().nth(line).unwrap_or("<end>")
+    )
+}
+
+fn files_under(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            files_under(&path, ext, out);
+        } else if path.extension().is_some_and(|e| e == ext) {
+            out.push(path);
+        }
+    }
+}
+
+/// The ```` ```fastc ```` blocks of the Markdown files under `dir`.
+fn doc_blocks(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+    let mut mds = Vec::new();
+    files_under(dir, "md", &mut mds);
+    for md in mds {
+        // A Windows checkout may have CRLF line endings.
+        let text = std::fs::read_to_string(&md).unwrap().replace("\r\n", "\n");
+        let rel = md.strip_prefix(root).unwrap_or(&md).display().to_string();
+        let mut rest = text.as_str();
+        let mut n = 0;
+        while let Some(start) = rest.find("```fastc\n") {
+            let body = &rest[start + "```fastc\n".len()..];
+            let Some(end) = body.find("```") else {
+                break;
+            };
+            n += 1;
+            out.push((format!("{rel} (block {n})"), body[..end].to_string()));
+            rest = &body[end..];
+        }
+    }
+}
+
+/// Edge cases the corpus doesn't hold: unterminated literals and
+/// comments, stray bytes, every literal shape, and programs each parser
+/// must reject (or accept) the same way.
+const EDGE_CASES: &[&str] = &[
+    "a \"x\\\ny\" b",
+    "a 'xy b\n c",
+    "a /* b \n c",
+    "a $ \u{e9} b \u{b}",
+    "a '\\\n'",
+    "'' 'ab' '\\q' '\\u{D800}' '\\u{110000}' '\\u{}' '\\u41' 'a",
+    "\"\\xff\" \"a\\qb\" \"ok\\n\\r\\t\\0\\\\\\\"\"",
+    "0x 0b2 0o8 1.5e 1e5 1E+3 2.0e-1 1..2 0x1F_ff 1_000.000_5 18446744073709551616",
+    "@requires @requiresx @pure @purity @ @foo a@b",
+    "... .. . -> => :: <<= >>= << >> <= >= == != && || += -= *= /= %= &= |= ^=",
+    "fnx _ __ a1 untrusted_2 f32ieee i8 true false",
+    "//// four\n/// three\n//! inner\n// two",
+    "/**/ /*/ x */ /* * / */",
+    "",
+    "   \n\t",
+    "fn f() { int x = 1; }",
+    "fn f() { let mut x = 1; }",
+    "fn f() { @requires(x) }",
+    "fn f() { if p == P { x: 1 } { } }",
+    "fn f() { if (p == P { x: 1 }) { } }",
+    "fn f() { match x { } }",
+    "fn f() { x += g(); }",
+    "fn f() { x += ; }",
+    "fn f() { a + b * c; }",
+    "fn f() { a - b - c; }",
+    "fn f() { a && b && c || d; }",
+    "@requires(a + b + c) fn f() {}",
+    "@requires((a + b) + c) fn f() {}",
+    "fn f(...) {}",
+    "fn f(a: i32, ...) {}",
+    "extern \"C\" { fn f(a: i32, ..., b: i32); }",
+    "struct S { /// d\n }",
+    "enum E { A, /// d\n }",
+    "fn f() { switch x { case 1: } }",
+    "fn f() { switch x { case 1: {} case 2: return; } }",
+    "pred f[T](x: T) = true;",
+    "@pure pred f(x: i32) = true;",
+    "pred f(x: i32) -> bool { return true; }",
+    "pred fn(x: i32) = true;",
+    "fn f() -> opt(void) {}",
+    "fn f() -> own(i32) {}",
+    "fn f() -> res(void, i32) {}",
+    "type T = untrusted(void);",
+    "type T = [u8; 4];",
+    "fn f() { if let _ = x {} }",
+    "fn f() { if let E_V(a) = x {} else if y {} }",
+    "fn f() { match x { some(a) => {} } }",
+    "fn f() { match x { some(a) => {} none => {} _ => {} } }",
+    "fn f() { match x { _ => {} some(a) => {} } }",
+    "fn f() { match x { some(a) => {} ok(b) => {} } }",
+    "fn f() { match x { some(a) => {} some(b) => {} } }",
+    "fn f() { match x { E_V(a) => {} some(b) => {} } }",
+    "fn f() { match x { E_V() => {} } }",
+    "fn f() { match x { E_V(a(b)) => {} } }",
+    "fn f() { match x { none(a) => {} } }",
+    "fn f() { match x { some => {} } }",
+    "fn f() { match x { E_V => 1, } }",
+    "fn f() { at(s, ..2); }",
+    "fn f() { at(s, 1..); }",
+    "fn f() { let a = []; }",
+    "test \"t\" (x in 3..1) {}",
+    "test \"t\" (x in 0..2, x in 0..2) {}",
+    "test \"t\" (x in 0..70000) {}",
+    "test { struct S {} }",
+    "@stack(<= 1) struct S {}",
+    "@stack(<= 1) @stack(<= 2) fn f() {}",
+    "fn f() { become; }",
+    "mod m { //! @bogus = \"x\"\n }",
+    "mod m { //! @module = \"x\" extra\n }",
+    "mod m { //! @module = x\n }",
+    "mod m { //! @module \"x\"\n }",
+    "fn f() { let x = 'ab'; }",
+    "fn f() { let s = \"\\q\"; }",
+    "fn f() { cstr(1); }",
+    "fn f() { \"bare\"; }",
+    "fn f() { unwrap(x); }",
+    "fn f() { let x = 1 }",
+    "fn f() { if let ok(v) = r {} else ok(w) {} }",
+    "fn f() { if let some(v) = r {} else err(w) {} }",
+    "fn f() { ghost let g = 1; }",
+    "fn f() { @invariant(true) if x {} }",
+    "fn f() { @decreases(a) @decreases(b) while x {} }",
+    "fn f() { @decreases() while x {} }",
+    "@alloc(lots) fn f() {}",
+    "@verify(V4) fn f() {}",
+    "@implements(one) fn f() {}",
+    "@mem(pool = x) fn f() {}",
+    "@panics(sometimes) fn f() {}",
+    "@purity(clean) fn f() {}",
+    "@complexity(O(n^1)) fn f() {}",
+    "@complexity(O(log)) fn f() {}",
+    "@complexity(Q(n)) fn f() {}",
+    "@purity(pure) @purity(io) fn f() {}",
+    "@verify(V1) pub @verify(V2) fn f() {}",
+    "impl T { struct S {} }",
+    "trait T { fn f() {} }",
+    "unsafe struct S {}",
+    "int main() {}",
+    "def f(): pass",
+    "fn f() { null(x); null(raw(u8)); forall(i in 0..n, true); exists(x); }",
+    "fn f() { match(x); match = 1; match.y = 2; match::z(); }",
+    "fn f() { let x = |a: i32| a; }",
+    "fn f() { let x = |a| -> i32 { return a; }; }",
+    "fn f() { for (let i = 0; i < 3; f()) {} }",
+    "fn f() { for (x += 1; ; ) {} }",
+    "fn f(a: i32,) -> Pair[i32, u8,] { return Pair { a: 1, }; }",
+];
+
+#[test]
+fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
+    let Some(cc) = common::compilers().into_iter().next() else {
+        eprintln!("skipping: no C compiler");
+        return;
+    };
+    let root = common::workspace_root();
+    let dir = tempfile::tempdir().unwrap();
+    let exe = build_selfhost(&cc, &root, dir.path());
+
+    let mut corpus: Vec<(String, String)> = vec![(
+        "<prelude>".to_string(),
+        fastc::prelude::PRELUDE_SRC.to_string(),
+    )];
+    let mut paths = Vec::new();
+    files_under(&root.join("examples"), "fc", &mut paths);
+    files_under(&root.join("selfhost"), "fc", &mut paths);
+    files_under(&root.join("crates/fastc/tests/errors"), "fc", &mut paths);
+    for path in &paths {
+        let rel = path.strip_prefix(&root).unwrap().display().to_string();
+        corpus.push((rel, std::fs::read_to_string(path).unwrap()));
+    }
+    let files = corpus.len();
+    doc_blocks(&root, &root.join("documentation/docs"), &mut corpus);
+    let blocks = corpus.len() - files;
+    for (i, case) in EDGE_CASES.iter().enumerate() {
+        corpus.push((format!("<edge case {i}: {case:?}>"), case.to_string()));
+    }
+    let mut specs = Vec::new();
+    files_under(&root.join("examples"), "fcs", &mut specs);
+
+    let mut problems = Vec::new();
+    let (mut tokens_same, mut trees_same, mut parsed, mut printed) = (0, 0, 0, 0);
+    for (name, text) in &corpus {
+        let ours = run(&exe, Some("--tokens"), text);
+        let theirs = dump_tokens(text);
+        if ours == theirs {
+            tokens_same += 1;
+        } else {
+            let at = first_difference(&ours, &theirs);
+            problems.push(format!("{name}: tokens differ at {at}"));
+        }
+        let ours = run(&exe, None, text);
+        let theirs = dump_ast(text, true);
+        if ours == theirs {
+            trees_same += 1;
+        } else {
+            let at = first_difference(&ours, &theirs);
+            problems.push(format!("{name}: syntax trees differ at {at}"));
+            continue;
+        }
+        if theirs == "error\n" {
+            continue;
+        }
+        parsed += 1;
+        let pretty = run(&exe, Some("--pretty"), text);
+        let reparsed = dump_ast(&pretty, false);
+        let again = run(&exe, Some("--pretty"), &pretty);
+        if reparsed != dump_ast(text, false) {
+            let at = first_difference(&reparsed, &dump_ast(text, false));
+            problems.push(format!(
+                "{name}: the pretty-printed source parses to another tree at {at}"
+            ));
+        } else if again != pretty {
+            let at = first_difference(&again, &pretty);
+            problems.push(format!("{name}: pretty-printing is not a fixpoint at {at}"));
+        } else {
+            printed += 1;
+        }
+    }
+    let mut spec_tokens_same = 0;
+    for path in &specs {
+        let text = std::fs::read_to_string(path).unwrap();
+        let ours = run(&exe, Some("--tokens"), &text);
+        if ours == dump_tokens(&text) {
+            spec_tokens_same += 1;
+        } else {
+            let at = first_difference(&ours, &dump_tokens(&text));
+            problems.push(format!("{}: tokens differ at {at}", path.display()));
+        }
+    }
+
+    let total = corpus.len();
+    let pct = |n: usize, d: usize| {
+        if d == 0 {
+            100.0
+        } else {
+            100.0 * n as f64 / d as f64
+        }
+    };
+    eprintln!(
+        "self-hosted front end: {files} files, {blocks} documentation blocks and {} edge cases; \
+         tokens identical \
+         {tokens_same}/{total} ({:.1}%), syntax trees identical {trees_same}/{total} ({:.1}%), \
+         pretty-printer round trip {printed}/{parsed} ({:.1}%), spec-file tokens identical \
+         {spec_tokens_same}/{}",
+        EDGE_CASES.len(),
+        pct(tokens_same, total),
+        pct(trees_same, total),
+        pct(printed, parsed),
+        specs.len()
+    );
+    assert!(
+        problems.is_empty(),
+        "{} difference(s) between the self-hosted and the Rust front end:\n{}",
+        problems.len(),
+        problems.join("\n")
+    );
+    // The corpus must actually exercise the parser.
+    assert!(parsed > 400, "only {parsed} files parsed");
+}
+
+fn z3() -> bool {
+    fastc::discharge::SmtBackend::detect().is_available()
+}
+
+/// The self-hosted lexer is proven at V3 (RFC 0014: no runtime trap
+/// left), but for the two lookups in the keyword and punctuation table
+/// (`at(TOKEN_TEXT, cast(usize, k))`): their bounds obligations are
+/// proven, but V3 can't yet match the proof to the check (a constant
+/// table of another module, indexed in a loop bounded by a named
+/// constant; RFC 0034, "Pain points"). When that is fixed this test still
+/// passes, and the lexer's functions can carry `@verify(V3)`. Needs z3.
+#[test]
+fn self_hosted_lexer_is_proven_at_v3_but_for_its_table_lookups() {
+    if !z3() {
+        eprintln!("skipping: no z3");
+        return;
+    }
+    let root = common::workspace_root();
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for f in ["tokens.fc", "lexer.fc"] {
+        std::fs::copy(root.join("selfhost/src").join(f), src.join(f)).unwrap();
+    }
+    std::fs::write(
+        src.join("main.fc"),
+        "mod tokens;\n\nmod lexer;\n\n\
+         fn count(src: slice(u8)) -> usize {\n\
+             let toks = lexer::lex(src);\n\
+             let n = vec::len(addr(toks));\n\
+             vec::release(addrm(toks));\n\
+             return n;\n\
+         }\n\n\
+         fn main() -> i32 {\n\
+             let s = str::make();\n\
+             str::push_bytes(addrm(s), bytes(\"fn f() {}\"));\n\
+             let n = count(str::as_bytes(addrm(s)));\n\
+             str::dispose(addrm(s));\n\
+             if n == 7 {\n\
+                 return 0;\n\
+             }\n\
+             return 1;\n\
+         }\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .arg("compile")
+        .arg("--level")
+        .arg("V3")
+        .arg(src.join("main.fc"))
+        .arg("-o")
+        .arg(dir.path().join("main.c"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    // One diagnostic per `×`, with the wrapping and the frame removed.
+    let flat: String = text
+        .replace(['│', '|'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let unproven: Vec<&str> = flat
+        .split('×')
+        .filter(|d| d.contains("not proven at V3"))
+        .collect();
+    for d in &unproven {
+        assert!(
+            (d.contains("`lexer::keyword`") || d.contains("`lexer::longest`"))
+                && d.contains("keeps 1 runtime check"),
+            "the self-hosted lexer has an unproven obligation at V3:\n{text}"
+        );
+    }
+    assert!(unproven.len() <= 2, "{text}");
+}
