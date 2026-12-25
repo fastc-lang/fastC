@@ -610,7 +610,11 @@ fn approve_writes_a_lock_and_the_gate_passes() {
     // Approval needs a person at a terminal...
     let o = fastc(p.path(), &["spec", "approve"]);
     assert!(!o.status.success());
-    assert!(text(&o).contains("refusing to approve spec changes without a terminal"));
+    assert!(text(&o).contains("spec approval is a human step: run it in a terminal"));
+    // The refusal names no flag that would get a script further.
+    for flag in ["--yes", "--key", "--as"] {
+        assert!(!text(&o).contains(flag), "{flag}: {}", text(&o));
+    }
     assert!(!p.path().join("specs.lock").exists());
     // ...or an explicit --yes.
     let o = fastc(p.path(), &["spec", "approve", "--yes"]);
@@ -1426,10 +1430,53 @@ fn fastc_new_with_specs_passes_spec_check() {
     }
     let agents = read(&root, "AGENTS.md");
     assert!(agents.contains("`fastc spec approve`"), "{}", agents);
+    // Since 1.6 the gate the docs describe is scaffolded too: the
+    // settings (approved in specs.lock), CI and CODEOWNERS.
+    let manifest = read(&root, "fastc.toml");
+    for needle in [
+        "[verification]\n",
+        "default = \"V3\"",
+        "release = \"V3\"",
+        "[specs]\n",
+        "weakened = \"deny\"",
+        "unimplemented = \"deny\"",
+        "approvers = []",
+        "# ",
+    ] {
+        assert!(manifest.contains(needle), "{needle:?}:\n{manifest}");
+    }
+    let lock = read(&root, "specs.lock");
+    assert!(
+        lock.contains("[policy]") && lock.contains("default = \"V3\""),
+        "{lock}"
+    );
+    let ci = read(&root, ".github/workflows/specs.yml");
+    for needle in [
+        "fastc verify --level V3",
+        "fastc spec check",
+        "--since \"origin/${{ github.base_ref }}\"",
+        "--deny-weakening",
+        "spec-approved",
+        &format!("--tag v{} fastc", {
+            let v = env!("CARGO_PKG_VERSION");
+            v.rsplit_once('.').map_or(v, |(mm, _)| mm).to_string()
+        }),
+    ] {
+        assert!(ci.contains(needle), "{needle:?}:\n{ci}");
+    }
+    let owners = read(&root, ".github/CODEOWNERS");
+    for path in ["/specs/ ", "/specs.lock ", "/fastc.toml ", "/.github/ "] {
+        assert!(owners.contains(path), "{path:?}:\n{owners}");
+    }
     let o = fastc(&root, &["spec", "check", "--no-smt"]);
     assert!(o.status.success(), "{}", text(&o));
     let o = fastc(&root, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
+    // An agent relaxing a setting still fails the build: it is approved.
+    let relaxed = manifest.replace("default = \"V3\"", "default = \"V1\"");
+    std::fs::write(root.join("fastc.toml"), relaxed).unwrap();
+    let o = fastc(&root, &["build"]);
+    assert!(!o.status.success(), "{}", text(&o));
 }
 
 #[test]

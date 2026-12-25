@@ -29,7 +29,7 @@ The frame example has one order. Its two implementations in `src/frame.fc` and `
 | `claim` | Since 2.0: the lock resource to claim the order with, `order:<id>` (`grite lock acquire order:<id>`) |
 | `status` | `unimplemented` for no binding, `stub` for any marked implementation, `failing` for a static gate failure, `done` for static success |
 
-Planning never executes project tests or the application. **Run the gate before accepting an order**, even when the static status is `done`. Use the same compiler, solver and budgets when comparing plans. The command fails on missing or stale approvals, including policy or signature failures. An unfinished implementation is a normal plan result.
+Planning never executes project tests or the application. **Run the gate before accepting an order**, even when the static status is `done`. The gate is for the agent's own loop, **not a merge gate**: see [Before merging](#before-merging). Use the same compiler, solver and budgets when comparing plans. The command fails on missing or stale approvals, including policy or signature failures. An unfinished implementation is a normal plan result.
 
 `--since REF` compares approved versions with the lock at that Git revision. It includes changed or new functions and callers, and functions in files with changed type approvals. Implementation-only edits do not change this selection. When the base lists approvers, those keys check the approvals.
 
@@ -56,3 +56,16 @@ starting parallel work.
 `verify --only` defaults to V3 and rejects lower levels. It checks signatures and inherited contracts, applies the project's V3 policy including residual trap checks, then runs executable examples and tests that directly reference an implementation. It follows named callees transitively. A missing implementation, a selected stub or a failed test exits nonzero. It skips the application entry point.
 
 All spec files and the entry module tree must parse. Shared declarations and imports still participate in resolution. The graph uses static name references, so it can include a function taken as a value and cannot infer arbitrary indirect calls. Run the full project gate after integration to cover application startup, indirect uses and other tests.
+
+## Before merging
+
+`verify --only` checks one order in the agent's copy. It does not compare the specs or `specs.lock` with the base, so an agent that weakened its own spec and re-approved it with a key it holds passes it. Before merging an agent's work, from a trusted checkout:
+
+```bash
+fastc spec check --since main   # specs.lock unchanged, or changed only with a listed human approver's signature
+git show main:specs/frame.fcs > /tmp/base.fcs   # each changed spec file
+fastc diff /tmp/base.fcs specs/frame.fcs --deny-weakening
+fastc verify --level V3         # the whole project
+```
+
+`fastc plan` prints this reminder after the orders (on stderr). A `fastc merge-gate` command that runs these checks in one step is planned for 2.0.

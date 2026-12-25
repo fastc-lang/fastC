@@ -1,7 +1,7 @@
 //! Approved work orders and their scoped acceptance gate (#263).
 use crate::{
     ast::{File, Item, UseItems},
-    diag::files::SourceFiles,
+    diag::{CompileError, files::SourceFiles},
     specfile, specgate,
     trust_surface::TrustSurface,
     verify::VerifyLevel,
@@ -301,15 +301,18 @@ impl Project<'_> {
         }
         let mut ast = self.ast.clone();
         select(&mut ast.items, "", keep, &self.graph);
-        specfile::bind(&mut ast, &self.specs, &self.source, None)
-            .map_err(|e| specgate::render_error(&e.relocate(&self.files)))?;
-        let program = crate::driver::compile_order(
-            ast,
-            self.files.clone(),
-            &self.source,
-            &self.entry.display().to_string(),
-        )
-        .map_err(|e| specgate::render_error(&e))?;
+        let entry = self.entry.display().to_string();
+        // Files are named from the project root, as `fastc verify` names them.
+        let root = self
+            .entry
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new(""));
+        let render =
+            |e: CompileError| specgate::render_error_in(&e.relocate(&self.files), &entry, root);
+        specfile::bind(&mut ast, &self.specs, &self.source, None).map_err(render)?;
+        let program = crate::driver::compile_order(ast, self.files.clone(), &self.source, &entry)
+            .map_err(render)?;
         if run {
             let result = crate::testrun::run_program(
                 self.entry,
@@ -326,6 +329,15 @@ impl Project<'_> {
         Ok(())
     }
 }
+
+/// What `fastc plan` prints after the orders, and `verify --only` after
+/// a pass: an order's gate is the agent's loop, not a merge gate (it
+/// compares nothing with the base, so a weakened spec re-approved with the
+/// agent's own key passes it).
+pub const MERGE_REMINDER: &str = "Each gate checks one order, for the agent's own loop; it is \
+     not a merge gate. Before merging: `fastc spec check --since <base>`, `fastc diff \
+     --deny-weakening` on each changed spec file, and `fastc verify --level V3` (a `fastc \
+     merge-gate` command is planned for 2.0).";
 
 /// Generate a static plan without executing any project code.
 pub fn orders(root: &Path, since: Option<&str>) -> Result<Vec<Order>, String> {

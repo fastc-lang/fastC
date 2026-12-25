@@ -13,7 +13,7 @@ fastc new my_project
 cd my_project
 ```
 
-With `--specs` (since 1.4), the project also gets `specs/clamp.fcs` (an example [spec file](../language/spec-files.md)), `src/clamp.fc` implementing it, `mod clamp;` in the entry file, and a `specs.lock` approving the example:
+With `--specs` (since 1.4), the project also gets `specs/clamp.fcs` (an example [spec file](../language/spec-files.md)), `src/clamp.fc` implementing it, `mod clamp;` in the entry file, and a `specs.lock` approving the example. Since 1.6 it also gets the gate around the specs: commented `[verification]` (V3) and `[specs]` tables in `fastc.toml`, approved in `specs.lock`; a CI workflow, `.github/workflows/specs.yml`, that runs `fastc verify --level V3` and the spec checks and rejects spec approvals without a maintainer's `spec-approved` label; and `.github/CODEOWNERS` for `specs/`, `specs.lock`, `fastc.toml` and `.github/` (replace its `@OWNER`). See [fastc new --specs](spec.md#fastc-new-specs):
 
 ```bash
 fastc new my_project --specs

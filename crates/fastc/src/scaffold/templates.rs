@@ -99,6 +99,121 @@ pub fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
     .to_string()
 }
 
+/// The spec gate's settings `fastc new --specs` appends to fastc.toml:
+/// V3 for builds and releases, every spec approved and implemented, and
+/// an (empty) approver list. Every template passes V3 as written.
+pub fn gate_manifest() -> String {
+    r#"
+# The spec gate (written by `fastc new --specs`). These two tables are
+# approved together with the specs in specs.lock: a change to them fails
+# `fastc build` until a person reviews it and runs `fastc spec approve`.
+# Coding agents never edit them.
+[verification]
+# The level `fastc build`, `fastc verify` and `fastc spec check` hold the
+# code to; V3: every contract and safety check proven, no runtime trap left.
+# CI (.github/workflows/specs.yml) checks the same.
+default = "V3"
+# The level release builds use.
+release = "V3"
+
+[specs]
+# What a spec item that is not approved in specs.lock does to the build:
+# "deny" fails it, "warn" only warns. `weakened` covers weakened and removed
+# items, `changed` other changes.
+weakened = "deny"
+changed = "deny"
+# A spec that no function implements (`@implements`) fails the build.
+unimplemented = "deny"
+# Who approves spec changes: one "identity ssh-ed25519 AAAA..." per person.
+# When the list is not empty, every approval must be signed with one of these
+# keys (docs: https://docs.fastc-lang.com/cli/spec/#signed-approvals).
+approvers = []
+"#
+    .to_string()
+}
+
+/// `.github/CODEOWNERS` for `fastc new --specs`: the specification, its
+/// approvals, the gate's settings and the CI that checks them are owned by
+/// people.
+pub fn codeowners() -> String {
+    r#"# Written by `fastc new --specs`. The specification, its approvals
+# (specs.lock), the gate's settings (fastc.toml) and the CI that checks them
+# are owned by people. Replace @OWNER with whoever approves spec changes (a
+# user, or a team such as @your-org/spec-owners), and turn on "Require review
+# from Code Owners" for the protected branch.
+/specs/      @OWNER
+/specs.lock  @OWNER
+/fastc.toml  @OWNER
+/.github/    @OWNER
+"#
+    .to_string()
+}
+
+/// `.github/workflows/specs.yml` for `fastc new --specs`: the CI half of
+/// the spec gate (the recipe in docs/cli/spec.md). `tag` is the fastC
+/// release to install (`v1.6`).
+pub fn specs_workflow(tag: &str) -> String {
+    r#"# Written by `fastc new --specs`: the spec gate in CI. Make the `specs` job a
+# required check on the protected branch. A pull request that approves spec
+# changes (changes specs.lock) or weakens a spec file fails unless it carries
+# the `spec-approved` label, which only maintainers can add; coding agents
+# must not run with credentials that can. See
+# https://docs.fastc-lang.com/cli/spec/#ci-recipe
+name: specs
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # A fastc you install, never one built from the pull request.
+      - name: Install z3 and fastc
+        run: |
+          sudo apt-get update && sudo apt-get install -y z3
+          cargo install --locked --git https://github.com/fastc-lang/fastC --tag FASTC_TAG fastc
+
+      - name: Check, prove at V3, build and test
+        run: fastc verify --level V3
+
+      - name: Specs implemented, met and approved
+        run: fastc spec check --level V3
+
+      - name: No spec approvals without the spec-approved label
+        if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'spec-approved') }}
+        run: fastc spec check --level V3 --since "origin/${{ github.base_ref }}"
+
+      - name: No weakened spec files without the spec-approved label
+        if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'spec-approved') }}
+        run: |
+          base="origin/${{ github.base_ref }}"
+          status=0
+          for f in $(git diff --name-only "$base"...HEAD -- specs | grep '\.fcs$' || true); do
+            if ! git cat-file -e "$base:$f" 2>/dev/null; then
+              continue  # a new spec file: nothing to weaken
+            fi
+            git show "$base:$f" > "$RUNNER_TEMP/base.fcs"
+            if [ -f "$f" ]; then
+              fastc diff "$RUNNER_TEMP/base.fcs" "$f" --deny-weakening || status=1
+            else
+              echo "spec file $f was removed"; status=1
+            fi
+          done
+          exit $status
+"#
+    .replace("FASTC_TAG", tag)
+}
+
 /// The binary template's `main.fc`, calling the spec'd `clamp`.
 pub fn with_clamp_main(main: &str) -> String {
     main.replacen("use io::println;", "mod clamp;\n\nuse io::println;", 1)

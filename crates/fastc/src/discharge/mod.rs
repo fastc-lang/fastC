@@ -767,7 +767,13 @@ pub struct DischargeReport {
     /// them. Listed on each of its unproven obligations as
     /// `unencoded_assumptions`.
     pub unencoded_requires: std::collections::BTreeMap<String, Vec<UnencodedRequires>>,
-    /// The run proved those functions too ([`DischargeConfig::prove_prelude`]):
+    /// Functions that implement a spec (`@implements`), by mangled name:
+    /// their `@requires` / `@ensures` / `@panics(never)` are the spec's,
+    /// which an implementation can't weaken or extend with a `@requires`,
+    /// so the help on their failures suggests fixing the body or reporting
+    /// to the spec's owner ([`crate::verify::suggestion`]).
+    pub spec_bound: std::collections::BTreeSet<String>,
+    /// The run proved prelude functions too ([`DischargeConfig::prove_prelude`]):
     /// their obligations are in this report, and their `@panics(never)`
     /// claims are checked like a user function's.
     pub prelude_proved: bool,
@@ -1207,7 +1213,11 @@ impl DischargeReport {
             if let Status::Unknown { reason, .. } | Status::Runtime { reason } = &o.status {
                 s.push_str(&format!(
                     ", \"help\": \"{}\"",
-                    json_escape(&crate::verify::suggestion(o, true))
+                    json_escape(&crate::verify::suggestion(
+                        o,
+                        true,
+                        crate::verify::is_spec_bound(self, o)
+                    ))
                 ));
                 s.push_str(&format!(", \"reason\": \"{}\"", json_escape(reason)));
             }
@@ -1918,6 +1928,14 @@ fn discharge_program_for(
             })
         })
         .collect();
+    // Functions implementing a spec: help on their failures never
+    // suggests weakening what the spec fixes.
+    let spec_bound: std::collections::BTreeSet<String> = program
+        .order
+        .iter()
+        .filter(|n| !skip(n) && program.fns[*n].decl.implements.is_some())
+        .cloned()
+        .collect();
     // Each function is proven on its own (its callees are read, never
     // written), so they are proven in parallel (#231) and the results
     // put back in program order: the report is the same whatever the
@@ -2236,6 +2254,7 @@ fn discharge_program_for(
             .map(SolverReport::of),
         stubs,
         unencoded_requires,
+        spec_bound,
     }
 }
 
@@ -2779,10 +2798,12 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             };
             format!(
                 "{} (in {}). Given the declared @requires and {}, Z3 found \
-                inputs for which @ensures does not hold. Two ways to fix: \
-                (a) strengthen @requires to exclude the counterexample, \
-                or (b) weaken @ensures to match what the body actually \
-                computes. The runtime check stays in until then.",
+                inputs for which @ensures does not hold. Fix the body for \
+                those inputs, or exclude them with a @requires if the \
+                function should not accept them (an implementation of a \
+                spec can't add one). If the @ensures itself is wrong, \
+                changing it is a contract change: ask first. The runtime \
+                check stays in until then.",
                 base, ob.function, body_note
             )
         }

@@ -1103,9 +1103,11 @@ enum Commands {
     /// survivor with its diff and a mutation score per function, killed /
     /// (killed + survived). Needs Z3 on PATH.
     Mutate {
-        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        /// Source file (only its own functions). Default: the whole
+        /// project, src/main.fc or src/lib.fc and the module files it loads
         input: Option<PathBuf>,
-        /// Only this function (`f` or `mod::f`)
+        /// Only this function (`f` or `mod::f`; a bare name finds the one
+        /// `mod::f` it names). An error when nothing matches
         #[arg(long, value_name = "NAME")]
         function: Option<String>,
         /// At most N mutants per function (the first N in source order)
@@ -2329,6 +2331,9 @@ fn real_main() -> Result<()> {
                 for order in orders.iter().filter(|o| !grite || !o.done()) {
                     println!("{}", order.line(grite))
                 }
+                if !grite && !orders.is_empty() {
+                    eprintln!("{}", fastc::plan::MERGE_REMINDER);
+                }
             }
         }
         Commands::MergeGate {
@@ -2957,7 +2962,14 @@ fn real_main() -> Result<()> {
                         continue;
                     }
                     eprintln!("  {}", fastc::verify::describe(ob));
-                    eprintln!("    help: {}", fastc::verify::suggestion(ob, true));
+                    eprintln!(
+                        "    help: {}",
+                        fastc::verify::suggestion(
+                            ob,
+                            true,
+                            fastc::verify::is_spec_bound(&report, ob)
+                        )
+                    );
                 }
             }
             // #182: with `[lints] misleading_contracts = "deny"`, a
@@ -3059,6 +3071,8 @@ fn real_main() -> Result<()> {
                 budget: budget.into(),
                 level,
                 cache_root: fastc::prove::cache_root_for(&path),
+                // No input: the whole project, module files included.
+                modules: input.is_none(),
                 ..Default::default()
             };
             if let Some(j) = jobs {
@@ -3595,6 +3609,19 @@ fn run_spec(action: SpecAction) -> Result<()> {
             key,
             identity,
         } => {
+            // Approval is a human step. Without a terminal (and without
+            // `--yes`, for a script a person runs) refuse before anything
+            // else, so the refusal names no flag that would get a
+            // non-interactive caller further.
+            use std::io::IsTerminal;
+            let interactive = std::io::stdin().is_terminal();
+            if !yes && !interactive {
+                return Err(miette::miette!(
+                    help = SPEC_APPROVE_HUMAN_HELP,
+                    "spec approval is a human step: run it in a terminal (refusing to \
+                     approve spec changes without one; nothing was approved)"
+                ));
+            }
             let specs = fastc::specfile::SpecSet::load_detached(&root)
                 .map_err(|e| miette::miette!("{}", fastc::specgate::render_error(&e)))?;
             let lock = fastc::specgate::Lock::read(&root).map_err(|e| miette::miette!("{}", e))?;
@@ -3621,13 +3648,22 @@ fn run_spec(action: SpecAction) -> Result<()> {
                         })?;
                     Some((key, who))
                 }
-                None if !approvers.is_empty() => {
+                // A person at a terminal is told how to sign; a script is
+                // not (it was written by a person who read the docs).
+                None if !approvers.is_empty() && interactive => {
                     return Err(miette::miette!(
                         help = "pass --key with your SSH key (and --as with the identity \
                                 `[specs] approvers` lists for it), or configure git's SSH \
                                 signing key (gpg.format = ssh, user.signingkey)",
                         "this project requires signed spec approvals (`[specs] approvers` in \
                          fastc.toml); nothing was approved"
+                    ));
+                }
+                None if !approvers.is_empty() => {
+                    return Err(miette::miette!(
+                        help = SPEC_APPROVE_HUMAN_HELP,
+                        "this project requires spec approvals signed by a listed approver \
+                         (`[specs] approvers` in fastc.toml); nothing was approved"
                     ));
                 }
                 None => None,
@@ -3650,15 +3686,6 @@ fn run_spec(action: SpecAction) -> Result<()> {
             }
             print!("{}", report.to_markdown(&cfg));
             if !yes {
-                use std::io::IsTerminal;
-                if !std::io::stdin().is_terminal() {
-                    return Err(miette::miette!(
-                        help = "approving a spec change is a human decision. Run \
-                                `fastc spec approve` yourself in a terminal after reviewing \
-                                `fastc spec check`; coding agents must never run it",
-                        "refusing to approve spec changes without a terminal"
-                    ));
-                }
                 eprint!(
                     "\nApprove {} spec change(s) as this project's specification? \
                      Type `approve` to confirm: ",
@@ -3825,6 +3852,12 @@ fn verify_json(report: &fastc::verify_all::Report) -> serde_json::Value {
     }
     value
 }
+
+/// The help of every `fastc spec approve` refusal a non-interactive
+/// caller sees: it names no flag, since approving is a person's decision.
+const SPEC_APPROVE_HUMAN_HELP: &str = "approving a spec change is a human decision: a person \
+     reviews `fastc spec check` and runs `fastc spec approve` in a terminal. Coding agents \
+     must never run it: if a spec needs to change, stop and report which clause and why";
 
 fn source_inputs(mut inputs: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     if !inputs.is_empty() {
@@ -6127,13 +6160,23 @@ fn run_prove_command(
         (false, ProveMode::List) => print!("{}", fastc::prove::render_text(&report)),
         (false, ProveMode::Prove { .. }) => {
             print!("{}", fastc::prove::render_text(&report));
+            // Module files are named by their own path and line (#408).
+            let files = std::cell::OnceCell::new();
             for ob in fastc::verify::unproven(&report, &policy) {
                 if ob.kind.is_safety_check() || ob.kind.is_invariant() {
-                    let location = fastc::diag::json::line_col(&source, ob.span.start)
-                        .map(|(line, column)| format!("{filename}:{line}:{column}: "))
+                    let files = files.get_or_init(|| fastc::source_files(&source, &filename));
+                    let location = fastc::locate(files, &filename, &source, ob.span.start)
+                        .map(|(file, line, column)| format!("{file}:{line}:{column}: "))
                         .unwrap_or_default();
                     println!("{location}{}", fastc::verify::describe(ob));
-                    println!("    help: {}", fastc::verify::suggestion(ob, true));
+                    println!(
+                        "    help: {}",
+                        fastc::verify::suggestion(
+                            ob,
+                            true,
+                            fastc::verify::is_spec_bound(&report, ob)
+                        )
+                    );
                 }
             }
             // #183: what the verdict rests on.

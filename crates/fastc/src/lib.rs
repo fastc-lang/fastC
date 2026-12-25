@@ -93,9 +93,9 @@ pub use driver::{
     check, check_with_files, check_with_lints, check_with_p10, compile, compile_pancake,
     compile_project, compile_project_report, compile_project_split, compile_project_verified,
     compile_tests, compile_verified, compile_with_options, compile_with_p10,
-    compile_with_p10_and_discharge, compile_with_policy, inferred_lets, parse, parse_with_modules,
-    project_entry_for, prove_functions, spec_bindings, stack_report, type_table,
-    verify_with_policy, vir_program,
+    compile_with_p10_and_discharge, compile_with_policy, inferred_lets, locate, parse,
+    parse_with_files, parse_with_modules, project_entry_for, prove_functions, source_files,
+    spec_bindings, stack_report, type_table, verify_with_policy, vir_program,
 };
 pub use fmt::{check_formatted, format};
 pub use p10::{ComplianceReport, P10Checker, P10Config, ProjectReport, SafetyLevel};

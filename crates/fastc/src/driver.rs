@@ -44,9 +44,15 @@ pub fn parse(source: &str, filename: &str) -> Result<File, CompileError> {
 /// `src/name.fc`. No prelude, no checking: this is the surface that
 /// `fastc explain` / `fastc context` describe.
 pub fn parse_with_modules(source: &str, filename: &str) -> Result<File, CompileError> {
+    parse_with_files(source, filename).map(|(ast, _)| ast)
+}
+
+/// [`parse_with_modules`], with the module, spec and prelude files its
+/// spans point into ([`crate::diag::files`]).
+pub fn parse_with_files(source: &str, filename: &str) -> Result<(File, SourceFiles), CompileError> {
     let mut ast = parse(source, filename)?;
-    load_modules(&mut ast, filename, source, Vec::new())?;
-    Ok(ast)
+    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
+    Ok((ast, files))
 }
 
 /// The `@implements` bindings of a source file and the modules it loads
@@ -1711,6 +1717,42 @@ pub(crate) fn compile_project_for_build(
 /// files with their base offsets, so later errors can be pointed at the
 /// file they belong to ([`CompileError::relocate`], #42), and the spec
 /// bindings. `source` is the entry file's text.
+/// Every file a compilation of `source` (the entry file `filename`)
+/// reads besides the entry file: module files, spec files and the
+/// prelude, each at the base its spans start from. Empty when the file
+/// does not parse or a module can't be loaded. For callers that print
+/// `file:line:col` for obligation spans ([`locate`]).
+pub fn source_files(source: &str, filename: &str) -> SourceFiles {
+    let Ok(mut ast) = crate::parse(source, filename) else {
+        return SourceFiles::default();
+    };
+    load_modules(&mut ast, filename, source, Vec::new())
+        .map(|(files, _)| files)
+        .unwrap_or_default()
+}
+
+/// `file:line:col` of `offset` (a merged-AST offset): in the entry file
+/// `filename` (text `source`), or in the module file, spec file or the
+/// prelude of `files` it belongs to.
+pub fn locate(
+    files: &SourceFiles,
+    filename: &str,
+    source: &str,
+    offset: usize,
+) -> Option<(String, usize, usize)> {
+    match files.locate(offset) {
+        Some(f) => {
+            let (line, col) = crate::diag::json::line_col(&f.text, offset - f.base)?;
+            Some((f.path.clone(), line, col))
+        }
+        None if offset < crate::diag::files::MODULE_BASE => {
+            let (line, col) = crate::diag::json::line_col(source, offset)?;
+            Some((filename.to_string(), line, col))
+        }
+        None => None,
+    }
+}
+
 fn load_modules(
     ast: &mut File,
     filename: &str,
