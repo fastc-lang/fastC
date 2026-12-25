@@ -183,6 +183,44 @@ class Machine:
                 yield f'  "{state}" -> "{target or state}" [label="{event}{suffix}"];'
         yield "}"
 
+    def fastc(self):
+        """Emit one payload-free machine. Prefix tags to avoid fastC keywords."""
+        yield f"// {self.name}: {self.digest}"
+        for kind, names in [("MachineState", self.states), ("MachineEvent", self.events)]:
+            yield f"enum {kind} {{"
+            for name in names:
+                yield f"    Tag{name},"
+            yield "}"
+            yield ""
+        yield "fn machine_initial() -> MachineState {"
+        yield f"    return MachineState_Tag{self.initial};"
+        yield "}"
+        yield ""
+        yield "fn machine_accept(state: mref(MachineState), target: MachineState) -> opt(MachineEvent) {"
+        yield "    deref(state) = target;"
+        yield "    return none(MachineEvent);"
+        yield "}"
+        yield ""
+        yield "fn machine_step(state: mref(MachineState), input: MachineEvent) -> opt(MachineEvent) {"
+        yield "    switch (deref(state)) {"
+        for state in self.states:
+            yield f"        case MachineState_Tag{state}: {{"
+            yield "            switch (input) {"
+            for event in self.events:
+                target = self.table[state, event]
+                yield f"                case MachineEvent_Tag{event}: {{"
+                if target is None:
+                    yield "                    return some(input);"
+                else:
+                    yield f"                    return machine_accept(state, MachineState_Tag{target});"
+                yield "                }"
+            yield "                default: { return some(input); }"
+            yield "            }"
+            yield "        }"
+        yield "        default: { return some(input); }"
+        yield "    }"
+        yield "}"
+
 
 def tick(value):
     if type(value) is not int or not 0 <= value < 2**64:
@@ -280,6 +318,8 @@ def main():
     parser.add_argument("file", type=Path)
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--dot", action="store_true")
+    action.add_argument("--emit-fastc", action="store_true",
+                        help="emit fastC enums, initializer and transition function")
     action.add_argument("--replay", nargs="*")
     action.add_argument("--trace", type=Path, help="validate a virtual driver JSON trace")
     action.add_argument("--timers", nargs="+", metavar="TICK:EVENT",
@@ -295,6 +335,9 @@ def main():
         machine = Machine(args.file.read_text(encoding="utf-8"))
         if args.dot:
             print("\n".join(machine.dot()))
+            return
+        if args.emit_fastc:
+            print("\n".join(machine.fastc()))
             return
         result = dict(machine=machine.name, digest=machine.digest, initial=machine.initial)
         if args.timers:
