@@ -69,10 +69,16 @@ fn main() -> i32 {
 
     unsafe {
         let value: i32 = dangerous_read(cast(raw(i32), addr(x)));
-        dangerous_write(cast(rawm(i32), addrm(x)), value + 1);
+        if (value != 42) {
+            return 1;
+        }
+        dangerous_write(cast(rawm(i32), addrm(x)), 43);
     }
 
-    return x - 43;
+    if (x == 43) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

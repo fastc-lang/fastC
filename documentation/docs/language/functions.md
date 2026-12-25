@@ -221,7 +221,10 @@ fn main() -> i32 {
     unsafe {
         dangerous_operation(cast(rawm(i32), addrm(x)));
     }
-    return (x - 42);
+    if (x == 42) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
