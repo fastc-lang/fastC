@@ -37,6 +37,7 @@ nav:
   - Home: index.md
   - Why fastC:
     - why/index.md
+    - Software factories: why/software-factories.md
     - Rubric: why/rubric.md
     - Benchmarks: why/benchmarks.md
     - Agent-friendly: why/agent-friendly.md

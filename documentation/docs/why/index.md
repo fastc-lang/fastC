@@ -13,6 +13,7 @@ This section walks through each piece in detail.
 
 ## In this section
 
+- [**Software factories**](software-factories.md) — what fastC provides when many agents build software against specifications people own, which parts have shipped and which are planned.
 - [**Rubric**](rubric.md) — side-by-side comparison with C, Rust, Zig, Go.
 - [**Benchmarks**](benchmarks.md) — measured compile time, binary size, runtime, token count, first-compile success rate, and the umbrella harness.
 - [**Agent-friendly by design**](agent-friendly.md) — what fastC's constraints buy you when an AI agent writes the code, plus the unified diagnostic envelope and MCP server.
