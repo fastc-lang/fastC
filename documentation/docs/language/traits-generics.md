@@ -109,15 +109,22 @@ impl Counter {
         return self.n;
     }
 
-    fn bump(self: mref(Self), by: i32) -> void {
-        self.n = (self.n + by);
+    fn bump(self: mref(Self), by: i32) -> bool {
+        let next: i64 = cast(i64, self.n) + cast(i64, by);
+        if ((next < -2147483648) || (next > 2147483647)) {
+            return false;
+        }
+        self.n = cast(i32, next);
+        return true;
     }
 }
 
 fn main() -> i32 {
     let c: Counter = Counter { n: 1 };
     let m: mref(Counter) = addrm(c);
-    m.bump(41);
+    if (!m.bump(41)) {
+        return 1;
+    }
     print_int(c.get());
     put_char(10);
     return 0;
@@ -144,7 +151,7 @@ provides them for one type.
 
 ```fastc
 trait Area {
-    fn area(self: ref(Self)) -> i32;
+    fn area(self: ref(Self)) -> i64;
 }
 
 struct Rect {
@@ -157,21 +164,24 @@ struct Square {
 }
 
 impl Area for Rect {
-    fn area(self: ref(Self)) -> i32 {
-        return (self.w * self.h);
+    fn area(self: ref(Self)) -> i64 {
+        return (cast(i64, self.w) * cast(i64, self.h));
     }
 }
 
 impl Area for Square {
-    fn area(self: ref(Self)) -> i32 {
-        return (self.side * self.side);
+    fn area(self: ref(Self)) -> i64 {
+        return (cast(i64, self.side) * cast(i64, self.side));
     }
 }
 
 fn main() -> i32 {
     let r: Rect = Rect { w: 3, h: 4 };
     let s: Square = Square { side: 2 };
-    return (r.area() - (s.area() * 3));
+    if ((r.area() == 12) && (s.area() == 4)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -199,12 +209,22 @@ struct Square {
 
 impl Area for Square {
     fn area(self: ref(Self)) -> i32 {
+        if ((self.side < 0) || (self.side > 46340)) {
+            return -1;
+        }
         return (self.side * self.side);
     }
 }
 
+fn twice(value: i32) -> i32 {
+    if ((value < 0) || (value > 1073741823)) {
+        return -1;
+    }
+    return (value * 2);
+}
+
 fn double_area[T: Area](shape: T) -> i32 {
-    return (shape.area() * 2);
+    return twice(shape.area());
 }
 
 fn main() -> i32 {
