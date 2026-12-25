@@ -12,6 +12,93 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
+## 2026-12-25, continued (Z3 5.5.0, 2.0 branch: #285 payloads, procedures, corpus)
+
+The corpus now leaves out the programs that keep a check that can fail
+on purpose: 22 of them (17 documentation blocks marked `<!-- doc-test:
+traps -->`, 5 examples with a `// v3-adoption: traps (...)` line):
+cookbook recipes that show a disproved call or a failing contract,
+refinement and invariant failures, the intermediate steps of the
+verify-a-parser tutorial, the agent-bug showcase's buggy version, and
+similar. `run.py` still proves them, lists them, and fails `--check`
+when one passes V3 (the marker would be stale). A `fastc review`
+transcript quoted in a four-backtick fence is no longer counted as a
+program. So the corpus is 307 programs (123 examples, 184 documentation
+blocks); 329 counting the excluded ones.
+
+| step | pass V3 before `fix --v3` | pass V3 after `fix --v3` |
+|---|---|---|
+| start of this run (96c87f64, 330 programs) | 154 (47%) | 173 (52%) |
+| 1. corpus: accidental edge traps fixed, intentional ones excluded (307 programs) | 165 (54%) | 184 (60%) |
+| 2. prelude readers promise their ranges | 166 (54%) | 185 (60%) |
+| 3. `opt` / `res` payloads modelled; `fix --v3` states payload contracts | 174 (57%) | 198 (64%) |
+| 4. `fix --v3` bounds typed counters and accumulators | 174 (57%) | 200 (65%) |
+| 5. transparent procedures (out-parameters); place preconditions | 175 (57%) | **205 (67%)** |
+
+| corpus | programs | pass V3 before | pass V3 after `fix --v3` | programs changed | clauses added | excluded |
+|---|---|---|---|---|---|---|
+| examples/ | 123 | 64 (52%) | 73 (59%) | 17 | 28 | 5 |
+| documentation blocks | 184 | 111 (60%) | 132 (72%) | 23 | 30 | 17 |
+| total | 307 | 175 (57%) | 205 (67%) | 40 | 58 | 22 |
+
+Counting the 22 excluded programs as failures, 205 of 329 (62%) pass.
+
+What each step did:
+
+1. **Accidental edge traps** in teaching programs are fixed the way a
+   reader would write them: `abs` excludes `-2147483648`, divisions
+   exclude `MIN / -1` or take a `Positive` divisor, helpers get bounded
+   `@requires`, the `hashmap` callbacks saturate, `sum4` adds in an
+   `i64`; the reason is said where the page discusses the function.
+2. **Prelude readers' ranges**: `fs::size_bytes >= -1`, `fs::exists` in
+   `{0, 1}`, `cli::count >= 0`, and the lengths `vec::len` /
+   `str::byte_count` did not already cover (`hashset::count`,
+   `str16::unit_count`, `latin1::len`, `peer::str_len`) at most
+   `isize::MAX`. The C-backed ones are trusted and checked at their
+   `return`. (On this branch unsigned arithmetic wraps, so the length
+   bounds pay off mostly once #416 checks it.)
+3. **Payloads**: the payload of `some(v)` / `ok(v)` (integer or `bool`)
+   is a variable beside the variant, through `if let`, `match`,
+   `unwrap_or` (also in clauses), variables, arguments, returns and
+   transparent helpers that take or return an `opt` / `res`; a callee's
+   `@ensures` over `unwrap_or(result, d)` is assumed. `fix --v3` adds
+   `@requires((unwrap_or(o, 0) >= -1073741824) && ...)` for a payload an
+   `if let` binds, and the exact result of a helper returning an `opt`.
+4. **Loops**: `fix --v3` bounds a counter of another type than its index
+   through a cast, and an accumulator of literals or narrower terms by
+   the index times the terms' range.
+5. **Out-parameters**: a short procedure that writes only through `mref`
+   parameters to scalars or structs is seen through at its calls; struct
+   locals stay tracked when lent whole by `addrm`; `fix --v3` states
+   preconditions over `deref(x)` and struct fields. Recursion is left as
+   it was (a recursive helper's result is unknown without an `@ensures`).
+
+With #416 (checked unsigned arithmetic, `feat/403-checked-unsigned` at
+77e5bcef, not merged) merged into this branch (one documentation
+conflict, resolved by keeping both texts): 171 (55%) before and **202 of
+309 (65%)** after the fix (#416 adds two documentation blocks). Checked
+unsigned arithmetic costs 5 programs (`unsafe` bodies whose unsigned
+arithmetic is now a check no obligation describes, and unsigned
+accumulators over data: `arrays-slices.md` `sum`, `tcp_echo_server`'s
+byte count, `functions.md`'s `u64` counter at its edge).
+
+**The #285 target (90%) is not met (67%).** What blocks the 102 programs
+that fail after the fix (occurrences, in how many programs):
+
+| what blocks | occurrences | programs | |
+|---|---|---|---|
+| overflow on a value the verifier leaves unknown | 170 | 55 | contents of a `HashMap` (`hashmap::lookup` / `put` results), strings built by the prelude (`str::byte_count` of a built `Str`, cast to `i32`), recursive helpers, calls through function pointers or closures (`vec::reduce`, `apply`), generic helpers (their instances have no types for VIR), enum payloads (`match` on `Shape_Rect(w, h)`), helpers that return structs, procedures with two `mref` parameters of one type, results of `extern` functions |
+| prelude call site on an argument VIR does not model | 60 | 25 | indexing vectors whose length depends on data (`str::split`, `vec::map`, a JSON tokenizer's output, `vec::concat`), vectors of `Str`, addresses of struct fields as values |
+| `residual_trap` | 37 | 23 | `unsafe`, `switch` without a `return` on every path, addresses of locals, a name declared twice with different types, C checks no obligation describes |
+| overflow in a loop the invariants don't bound | 41 | 20 | accumulators over input of unbounded length (real for a long enough input: need a bound on the input, a guard or a wider type), loops over `HashMap` data |
+| overflow that really fires at the type's edge | 19 | 12 | closures (no contract possible), recursive helpers, helpers whose author has to choose a bound (`fib`, `sum_to_n`, `pow`) |
+
+Next steps that would move the most programs: enum payloads (as `opt` /
+`res` ones are now), types for generic instances (so they can be
+transparent), the lengths of strings built from literals, and, for the
+programs themselves, guards before indexing vectors of data-dependent
+length.
+
 ## 2026-12-25 (Z3 5.5.0, 2.0 branch: V3 release default #50, verifier coverage #285)
 
 The corpus has grown since 2026-12-22 (330 programs: 128 examples, 202

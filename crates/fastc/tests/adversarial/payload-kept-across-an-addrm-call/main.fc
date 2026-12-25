@@ -1,0 +1,14 @@
+fn set_zero(o: mref(opt(i32))) -> void {
+    deref(o) = some(0);
+}
+
+// The callee writes `some(0)` through the reference: the payload known
+// before the call (5) says nothing afterwards.
+fn main() -> i32 {
+    let o: opt(i32) = some(5);
+    set_zero(addrm(o));
+    if let some(v) = o {
+        return 100 / v;
+    }
+    return 1;
+}

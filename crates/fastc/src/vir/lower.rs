@@ -1180,7 +1180,15 @@ pub fn inline_def_within(
     }
     let body = body.ok_or("it has no body")??;
     let payload = match (&func.result_payload, &func.body) {
-        (Some(rp), Ok(stmts)) => Some(body_expr_of(stmts, true, &mut 0, Some(rp))?),
+        (Some(rp), Ok(stmts)) => {
+            let p = body_expr_of(stmts, true, &mut 0, Some(rp))?;
+            // Every `return` assigns it first; one that didn't would leave
+            // its value free in every copy.
+            if free_vars(&p).contains(&rp.name) {
+                return Err("a `return` leaves its payload unset".into());
+            }
+            Some(p)
+        }
         _ => None,
     };
     let guard = if guarded && !crate::fault::active("inline-unguarded") {
@@ -4110,7 +4118,6 @@ impl<'a> Lowerer<'a> {
                 var: var.clone(),
                 value,
             }),
-            _ if crate::fault::active("lower-unknown-payload-kept") => {}
             _ => out.push(Stmt::Call {
                 site: at..at,
                 callee: "<unknown value>".to_string(),

@@ -852,8 +852,8 @@ fn tab(b: u32) -> opt(u32) {
         "{blocking:?}"
     );
     // A payload the program can't know is unknown: from a call that is not
-    // modelled (the fault `lower-unknown-payload-kept` keeps 5), and after
-    // the `opt` is lent by `addrm` (`lower-payload-kept-after-addrm`).
+    // modelled, and after the `opt` is lent by `addrm` (the fault
+    // `lower-payload-kept-after-addrm` keeps 5).
     let unknown = format!(
         "{HELPERS}fn loops(x: i32) -> i32 {{\n\
              let i: i32 = 0;\n\

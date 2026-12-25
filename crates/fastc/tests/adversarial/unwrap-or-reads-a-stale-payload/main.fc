@@ -1,0 +1,7 @@
+// `o` held 5, then `none`: the payload variable still holds 5, but
+// `unwrap_or` must read the default here, 0, and the division traps.
+fn main() -> i32 {
+    let o: opt(i32) = some(5);
+    o = none(i32);
+    return 100 / unwrap_or(o, 0);
+}
