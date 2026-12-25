@@ -203,12 +203,8 @@ fn spec_and_gate_edits_are_rejected() {
     assert!(!failed(&v).contains(&"protected-files".to_string()), "{v}");
     // A spec edited without re-approval.
     git(dir, &["checkout", "-q", "--", "."]);
-    edit(
-        dir,
-        "specs/calc.fcs",
-        "@requires(x > 0)\n",
-        "@requires(x > 1)\n",
-    );
+    // Checkout may have restored CRLF. Change only the predicate.
+    edit(dir, "specs/calc.fcs", "@requires(x > 0)", "@requires(x > 1)");
     let (ok, v) = gate(dir, &["--allow-spec-changes"]);
     assert!(!ok);
     assert!(failed(&v).contains(&"approvals".to_string()), "{v}");
