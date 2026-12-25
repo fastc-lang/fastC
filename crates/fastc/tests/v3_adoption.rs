@@ -26,13 +26,14 @@ fn json(out: &Output) -> serde_json::Value {
 
 /// Demo code of the kind #285 measured: arithmetic on unbounded
 /// parameters, a helper whose result the caller computes with, a counting
-/// loop.
+/// loop. `double` takes an `mref`, so it is not transparent (#285): its
+/// caller knows its result only through an `@ensures`.
 const DEMO: &str = "\
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
 }
 
-fn double(value: i32) -> i32 {
+fn double(value: i32, calls: mref(i32)) -> i32 {
     return value * 2;
 }
 
@@ -46,7 +47,8 @@ fn count_to(n: i32) -> i32 {
 
 fn main() -> i32 {
     let x: i32 = add(2, 3);
-    let y: i32 = double(21) - 42;
+    let n: i32 = 0;
+    let y: i32 = double(21, addrm(n)) - 42;
     return ((x - 5) + y) + (count_to(3) - 3);
 }
 ";
@@ -445,4 +447,241 @@ fn prove_explains_loop_models_and_attributes_cast_to_its_invariant() {
     assert!(check["solver_model"]["loop.words"].is_number(), "{check}");
     assert!(check["help"].as_str().unwrap().contains("wider type"));
     assert!(check.get("counterexample").is_none());
+}
+
+/// The verdict of `fastc prove --level V3` on `src`, and the clauses of
+/// its blocking obligations.
+fn v3_blocking(src: &str) -> (bool, Vec<String>) {
+    let tmp = tempfile::tempdir().unwrap();
+    write(tmp.path(), "m.fc", src);
+    let out = fastc(tmp.path())
+        .args([
+            "prove",
+            "m.fc",
+            "--level",
+            "V3",
+            "--no-suggest",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let v = json(&out);
+    let clauses = v["verdict"]["blocking"]
+        .as_array()
+        .map(|b| {
+            b.iter()
+                .map(|o| format!("{} {}", o["clause"].as_str().unwrap_or("?"), o["goal"]))
+                .collect()
+        })
+        .unwrap_or_default();
+    (v["verdict"]["passes"] == true, clauses)
+}
+
+/// #285: the result of a transparent helper (short, loop-free, reads
+/// only its arguments) is its body's value at the call, without an
+/// `@ensures`; and a check that really fires on that value still fails.
+#[test]
+fn transparent_helpers_model_their_results_exactly() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    const HELPERS: &str = "\
+fn smaller(a: i32, b: i32) -> i32 {
+    if (a < b) {
+        return a;
+    }
+    return b;
+}
+
+fn is_small(x: i32) -> bool {
+    return x < 10;
+}
+
+fn main() -> i32 {
+    let m: i32 = smaller(3, 7);
+    if (is_small(m)) {
+        return m - 3;
+    }
+    return 1;
+}
+";
+    let (passes, blocking) = v3_blocking(HELPERS);
+    assert!(passes, "{blocking:?}");
+    // `smaller(3, 7) - 3` is 0: dividing by it traps, and V3 says so.
+    let bad = HELPERS.replace("return m - 3;", "return 100 / (m - 3);");
+    let (passes, blocking) = v3_blocking(&bad);
+    assert!(!passes, "a division by zero passed V3");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+    // A helper that writes through a reference is not transparent: its
+    // caller doesn't know what it returns.
+    let writes = "\
+fn bump(c: mref(i32)) -> i32 {
+    deref(c) = 1;
+    return 3;
+}
+
+fn main() -> i32 {
+    let n: i32 = 0;
+    return 100 / (bump(addrm(n)) - 2);
+}
+";
+    let (passes, _) = v3_blocking(writes);
+    assert!(!passes, "the result of a non-transparent call was assumed");
+}
+
+/// #285: the elements of a local `Vec` changed only through the prelude's
+/// value operations are known exactly; one that reorders them forgets
+/// them, and a vector handed to anything else is not tracked.
+#[test]
+fn local_vec_elements_are_tracked_soundly() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let prog = |body: &str| {
+        format!(
+            "fn main() -> i32 {{\n\
+             let v: Vec[i32] = vec::new(0);\n\
+             vec::push(addrm(v), 5);\n\
+             vec::push(addrm(v), 1);\n\
+             {body}\n\
+             }}\n"
+        )
+    };
+    // Exact after two pushes, and through `vec::set`.
+    let (passes, blocking) = v3_blocking(&prog(
+        "let r: i32 = vec::get(addr(v), cast(usize, 1)) - 1;\n\
+         vec::set(addrm(v), cast(usize, 0), 9);\n\
+         let s: i32 = vec::get(addr(v), cast(usize, 0)) - 9;\n\
+         vec::release(addrm(v));\n\
+         return r + s;",
+    ));
+    assert!(passes, "{blocking:?}");
+    // A real trap on the second element is still found.
+    let (passes, blocking) = v3_blocking(&prog(
+        "let d: i32 = vec::get(addr(v), cast(usize, 1)) - 1;\n\
+         vec::release(addrm(v));\n\
+         return 100 / d;",
+    ));
+    assert!(!passes, "a division by zero passed V3");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+    // After `vec::sort` the first element is 1, not 5: what was known is
+    // forgotten (the fault `lower-local-vec-elems-kept` keeps it, and this
+    // division would pass).
+    let (passes, blocking) = v3_blocking(&prog(
+        "vec::sort(addrm(v));\n\
+         let d: i32 = vec::get(addr(v), cast(usize, 0)) - 1;\n\
+         vec::release(addrm(v));\n\
+         return 100 / d;",
+    ));
+    assert!(!passes, "elements were kept across vec::sort");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+    // Lent to a user function by `addrm`: not tracked at all.
+    let lent = "\
+fn zero_first(v: mref(Vec[i32])) -> void {
+    if (vec::len(v) > cast(usize, 0)) {
+        vec::set(v, cast(usize, 0), 0);
+    }
+}
+
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 5);
+    zero_first(addrm(v));
+    let d: i32 = vec::get(addr(v), cast(usize, 0));
+    vec::release(addrm(v));
+    return 100 / d;
+}
+";
+    let (passes, _) = v3_blocking(lent);
+    assert!(!passes, "elements were kept across a user function's write");
+}
+
+/// #285: `math::min`, `max` and `clamp` on integers are their exact
+/// values.
+#[test]
+fn integer_min_max_clamp_are_exact() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let (passes, blocking) = v3_blocking(
+        "fn main() -> i32 {\n\
+         let lo: i32 = math::min(7, 35);\n\
+         let hi: i32 = math::max(7, 35);\n\
+         let c: i32 = math::clamp(50, lo, hi);\n\
+         return ((lo + hi) + c) - 77;\n\
+         }\n",
+    );
+    assert!(passes, "{blocking:?}");
+    let (passes, blocking) = v3_blocking(
+        "fn main() -> i32 {\n\
+         let c: i32 = math::clamp(50, 7, 35);\n\
+         return 100 / (c - 35);\n\
+         }\n",
+    );
+    assert!(!passes, "a division by zero passed V3");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+}
+
+/// #285: the fields of a local struct initialised by a literal are known,
+/// through assignments; a struct lent by `addrm` is not tracked.
+#[test]
+fn local_struct_fields_are_tracked_soundly() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    const POINT: &str = "struct Point {\n    x: i32,\n    y: i32,\n}\n\n";
+    let prog = |body: &str| {
+        format!(
+            "{POINT}fn main() -> i32 {{\n\
+             let p: Point = Point {{ x: 10, y: 20 }};\n\
+             {body}\n\
+             }}\n"
+        )
+    };
+    let (passes, blocking) = v3_blocking(&prog(
+        "p.y = p.y + 1;\n\
+         return (p.x - 10) + (p.y - 21);",
+    ));
+    assert!(passes, "{blocking:?}");
+    let (passes, blocking) = v3_blocking(&prog(
+        "p.x = 0;\n\
+         return 100 / p.x;",
+    ));
+    assert!(!passes, "a division by zero passed V3");
+    assert!(
+        blocking.iter().any(|b| b.starts_with("div_by_zero")),
+        "{blocking:?}"
+    );
+    let (passes, _) = v3_blocking(&prog(
+        "p = Point { x: 0, y: 1 };\n\
+         return 100 / p.x;",
+    ));
+    assert!(!passes, "a whole assignment kept the old fields");
+    let lent = format!(
+        "{POINT}fn zero(q: mref(Point)) -> void {{\n    deref(q).x = 0;\n}}\n\n\
+         fn main() -> i32 {{\n\
+         let p: Point = Point {{ x: 10, y: 20 }};\n\
+         zero(addrm(p));\n\
+         return 100 / p.x;\n\
+         }}\n"
+    );
+    let (passes, _) = v3_blocking(&lent);
+    assert!(!passes, "fields were kept across an addrm call");
 }

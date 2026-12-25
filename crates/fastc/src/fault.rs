@@ -261,6 +261,11 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "a local lent to a call by `addrm` keeps its value after the call",
     ),
     (
+        "lower-local-vec-elems-kept",
+        "vir-lower",
+        "a local `Vec`'s tracked elements are kept across a `vec::` call that reorders them",
+    ),
+    (
         "lower-places-off",
         "vir-lower",
         "no place behind a reference parameter is modelled (completeness)",

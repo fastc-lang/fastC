@@ -1838,7 +1838,7 @@ fn discharge_program_for(
     // Calls in specifications (RFC 0023) are inlined: the clauses are
     // lowered again with the inlined callees before the callee `@ensures`
     // table is built from them.
-    let inlined = inline_table(file, &program, &mut ctx, &level_of);
+    let inlined = inline_table(file, &program, &mut ctx, &level_of, true);
     if inlined {
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
@@ -2245,12 +2245,15 @@ fn names_for_ranges<'p>(program: &'p Program<'_>) -> Vec<(&'p String, usize)> {
 /// Build `ctx.inline` (RFC 0023): every function a specification may call,
 /// as the verifier inlines it, callees first. A function at V1 or above
 /// checks its `@requires` on entry, so the inlined call traps unless they
-/// hold. Whether any function was inlined.
+/// hold. Then `ctx.transparent` (#285): the transparent functions, whose
+/// bodies model their calls in function bodies. Whether any function was
+/// inlined.
 fn inline_table(
     file: &File,
     program: &Program<'_>,
     ctx: &mut crate::vir::Ctx<'_>,
     level_of: &dyn Fn(&FnDecl) -> crate::verify::VerifyLevel,
+    exact_calls: bool,
 ) -> bool {
     let order = crate::spec_calls::SpecFns::new(&file.items).inline_order();
     for name in order {
@@ -2268,7 +2271,33 @@ fn inline_table(
             }
         }
     }
-    !ctx.inline.is_empty()
+    // Transparent functions (#285): short helpers a call in a body is
+    // modelled by, each after the transparent functions it calls. For
+    // proofs only (see `Ctx::exact_calls`).
+    ctx.exact_calls = exact_calls;
+    if !exact_calls {
+        return !ctx.inline.is_empty();
+    }
+    for name in crate::spec_calls::SpecFns::transparent(&file.items).inline_order() {
+        if ctx.inline.contains_key(&name) {
+            continue;
+        }
+        let Some(lw) = program.fns.get(&name) else {
+            continue;
+        };
+        let guarded = level_of(lw.decl).checks_contracts();
+        if let Ok(def) = crate::vir::lower::inline_def_within(
+            lw.decl,
+            &name,
+            lw.types,
+            ctx,
+            guarded,
+            crate::vir::lower::MAX_TRANSPARENT_SIZE,
+        ) {
+            ctx.transparent.insert(name, (def, lw.decl.span.start));
+        }
+    }
+    !ctx.inline.is_empty() || !ctx.transparent.is_empty()
 }
 
 /// Every function of `file` in VIR as [`discharge_program`] proves it:
@@ -2297,7 +2326,7 @@ pub fn vir_functions(
     };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
-    if inline_table(file, &program, &mut ctx, &level_of) {
+    if inline_table(file, &program, &mut ctx, &level_of, false) {
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
             lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));

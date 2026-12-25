@@ -84,8 +84,11 @@ def prove(fastc: str, path: Path, cwd: Path, env: dict) -> dict:
         if b.get("function") == "main":
             k += " in main"
         kinds[k] = kinds.get(k, 0) + 1
+    blockers = [{"function": b.get("function"), "clause": b.get("clause") or b.get("kind"),
+                 "goal": (b.get("goal") or "")[:120], "reason": (b.get("reason") or "")[:200]}
+                for b in verdict.get("blocking") or []]
     return {"passes": bool(verdict.get("passes")), "blocking": len(verdict.get("blocking") or []),
-            "kinds": kinds}
+            "kinds": kinds, "blockers": blockers}
 
 
 def run_one(prog: dict, fastc: str, trials: int) -> dict:

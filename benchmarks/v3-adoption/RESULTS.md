@@ -1,12 +1,66 @@
 # V3 adoption: examples and documentation programs (#285)
 
-`run.py` proves every program of `examples/` (115 files; module files of
+Since 2.0 (#50) V3 is the default level of `fastc build --release`, so
+these numbers are the share of the repository's programs whose release
+build passes as written (before) or after `fastc fix --v3` (after).
+
+`run.py` proves every program of `examples/` (128 programs; module files of
 project examples are proven through their `main.fc`) and every
-documentation block with a `main` that is meant to compile (163 blocks
+documentation block with a `main` that is meant to compile (202 blocks
 under `documentation/docs/` and `docs/`) with `fastc prove --level V3`,
 then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
+
+## 2026-12-25 (Z3 5.5.0, 2.0 branch: V3 release default #50, verifier coverage #285)
+
+The corpus has grown since 2026-12-22 (330 programs: 128 examples, 202
+documentation blocks). Measured on `main` at 3a82fd19 (with #408's
+explanations), then after each change of this branch:
+
+| fastc | pass V3 before `fix --v3` | pass V3 after `fix --v3` |
+|---|---|---|
+| `main` (3a82fd19) | 143 (43%) | 161 (49%) |
+| + transparent helpers: a direct call to a short, loop-free, read-only function returns its body's value | 150 (45%) | 167 (51%) |
+| + elements of local integer `Vec`s through `vec::push` / `set` / ...; `math::min` / `max` / `clamp` exact | 152 (46%) | 170 (52%) |
+| + helpers with refined parameters | 153 (46%) | 171 (52%) |
+| + fields of local structs initialised by a literal; models through a transparent call are real runs | 154 (47%) | 173 (52%) |
+
+| corpus | programs | pass V3 before | pass V3 after `fix --v3` | programs changed | clauses added |
+|---|---|---|---|---|---|
+| examples/ | 128 | 59 (46%) | 67 (52%) | 21 | 35 |
+| documentation blocks | 202 | 95 (47%) | 106 (52%) | 15 | 18 |
+| total | 330 | 154 (47%) | 173 (52%) | 36 | 53 |
+
+For comparison, the unsigned-arithmetic branch (#416,
+`feat/403-checked-unsigned` at 3dcc9629, which predates #408 and #421)
+gave 138 (42%) before and 156 of 329 (47%) after the fix: unsigned
+overflow becomes an obligation, so it lowers these numbers by about five
+programs when it lands, until #423 proves the prelude functions it leaves
+with checks.
+
+Outside the corpus: every `fastc new` project (binary, library,
+ffi-wrapper, `--specs`, `--template parser|out-param|state-machine`)
+builds with `fastc build --release` at V3 as generated, and 10 of the 12
+fastc-core packages build at V3 (unchanged: `fastc-core-base64` and
+`fastc-core-sqlite` fail at V3 with this compiler and with `main`'s, as
+RFC 0014 recorded).
+
+**The #285 target (90%) is still far.** What blocks the 157 programs that
+fail after the fix (occurrences, in how many programs):
+
+| what blocks | occurrences | programs | |
+|---|---|---|---|
+| overflow on a value the verifier leaves unknown | 195 | 73 | results of prelude calls (`str::len`, `hashmap::get`, `vec::get` on vectors from other functions), `opt` / `res` payloads, recursive helpers, functions with an `mref` result, structs from calls |
+| overflow that really fires at the type's edge | 39 | 26 | functions with a contract (adding a `@requires` would weaken it) or called through a function pointer |
+| overflow in a loop the invariants don't bound | 39 | 21 | accumulators over data: need a bound on the input or a guard |
+| prelude call site on an argument VIR does not model | 33 | 15 | vectors of `Str`, vectors returned by `vec::map` / `str::split`, addresses of struct fields |
+| `residual_trap` | 40 | 29 | `unsafe`, `switch` without a `return`, addresses of locals, C checks no obligation describes |
+| bounds in loops, `ensures`, `div_by_zero`, `shift`, `refinement` | 40 | 30 | richer invariants, real edge cases |
+
+Next steps that would move the most programs: postconditions for the
+prelude's readers (`str::len`, `vec::len` of returned vectors,
+`hashmap::get`), `opt` / `res` payloads of transparent functions, and #423.
 
 ## 2026-12-22 (Z3 5.5.0, this branch on `main` with RFC 0014, #258)
 

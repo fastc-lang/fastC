@@ -304,12 +304,67 @@ enum State {
     Done(Result<(), String>),
 }
 
+/// The most statements a transparent function's body may have (#285):
+/// small helpers only, so inlining their results stays cheap to prove.
+const MAX_TRANSPARENT_STMTS: usize = 24;
+
+/// May `f` be *transparent* (#285, since 2.0): may a direct call to it
+/// in a function body be modelled by its body, so the caller knows the
+/// value it returns without an `@ensures`? The shape it must have on its
+/// own: a free, non-generic, safe function with no `@ensures` and no
+/// `@implements` (a function with a postcondition is known to its callers
+/// by it, and only by it: its body can change without them noticing),
+/// that is not a test, a stub or `main`, returns an integer or `bool`,
+/// only reads its arguments (no
+/// parameter is or holds an `mref`, a raw pointer, an `own` or a function
+/// pointer), and whose body is short and has no loop, no `unsafe` block
+/// and no store through an index, a field or a pointer. Its calls are
+/// checked by [`SpecFns::transparent`] (only to other transparent
+/// functions, no recursion); the verifier then inlines it as it inlines a
+/// specification function (`crate::vir::lower::inline_def`), which also
+/// refuses anything else it can't state exactly.
+///
+/// Such a body is part of its module's function interface
+/// (`crate::db::units`): a caller's proof may depend on it, so editing it
+/// re-checks the modules that may call it.
+pub fn transparent_shape(f: &FnDecl) -> bool {
+    if !f.generics.is_empty()
+        || !f.ensures.is_empty()
+        || f.implements.is_some()
+        || f.is_unsafe
+        || f.is_test
+        || f.is_stub()
+        || f.name == "main"
+        || !matches!(
+            &f.return_type,
+            TypeExpr::Primitive(p) if !p.is_float()
+        )
+        || f.params.iter().any(|p| writable(&p.ty))
+    {
+        return false;
+    }
+    let mut ok = true;
+    let mut count = 0usize;
+    crate::vir::lower::for_each_stmt_in_block(&f.body, &mut |s| {
+        count += 1;
+        match s {
+            Stmt::While { .. } | Stmt::For { .. } | Stmt::Unsafe { .. } => ok = false,
+            Stmt::Assign { lhs, .. } if !matches!(lhs, Expr::Ident { .. }) => ok = false,
+            _ => {}
+        }
+    });
+    ok && count <= MAX_TRANSPARENT_STMTS
+}
+
 /// Which functions of a program a specification may call, by canonical
-/// name (`m::f`), each with why not.
+/// name (`m::f`), each with why not. With `transparent`, which functions'
+/// bodies a call in a function body may be modelled by instead (#285, see
+/// [`transparent_shape`]).
 pub struct SpecFns<'a> {
     decls: HashMap<String, (&'a FnDecl, Vec<String>)>,
     enums: HashMap<String, EnumDecl>,
     memo: HashMap<String, State>,
+    transparent: bool,
 }
 
 impl<'a> SpecFns<'a> {
@@ -323,6 +378,18 @@ impl<'a> SpecFns<'a> {
             decls,
             enums,
             memo: HashMap::new(),
+            transparent: false,
+        }
+    }
+
+    /// The transparent functions of `items` (#285): those of
+    /// [`transparent_shape`] whose calls all go to transparent functions,
+    /// with no recursion. They need not be `@purity(pure)`: their result is
+    /// modelled in their callers' bodies only, never in a specification.
+    pub fn transparent(items: &'a [Item]) -> Self {
+        SpecFns {
+            transparent: true,
+            ..Self::new(items)
         }
     }
 
@@ -435,7 +502,15 @@ impl<'a> SpecFns<'a> {
                     .to_string(),
             );
         };
-        if !matches!(f.purity, Some(crate::ast::PurityLevel::Pure)) {
+        if self.transparent {
+            if !transparent_shape(f) {
+                return Err(
+                    "it is not a short, loop-free helper that returns an integer or \
+                            `bool` and only reads its arguments"
+                        .to_string(),
+                );
+            }
+        } else if !matches!(f.purity, Some(crate::ast::PurityLevel::Pure)) {
             return Err("it is not `@purity(pure)`".to_string());
         }
         if !f.generics.is_empty() {

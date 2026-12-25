@@ -617,7 +617,20 @@ impl Encoder {
                 let v = self.encode(value)?;
                 let marks = self.marks();
                 let b = self.encode(body)?;
-                let bind = |f: &str| format!("(let (({} {})) {})", var.name, v, f);
+                // A fact that doesn't mention `var` is stated without the
+                // `let` (the same meaning), so it doesn't name the value
+                // `var` is bound to: a model of it never rests on that
+                // value (#285).
+                let bind = |f: &str| {
+                    let uses = f
+                        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+                        .any(|tok| tok == var.name);
+                    if uses {
+                        format!("(let (({} {})) {})", var.name, v, f)
+                    } else {
+                        f.to_string()
+                    }
+                };
                 self.wrap_since(marks, &bind);
                 bind(&b)
             }

@@ -1026,6 +1026,23 @@ pub struct Ctx<'a> {
     /// Why each other function a specification may call is not inlined,
     /// by mangled name, for messages.
     pub inline_why: std::collections::HashMap<String, String>,
+    /// The transparent functions (#285, see
+    /// [`crate::spec_calls::transparent_shape`]), by mangled name, as
+    /// [`Inline`]s: a direct call to one in a function body returns the
+    /// value of its body, as a call to a specification function does.
+    /// Never inlined into a specification. Each with where its
+    /// declaration starts: a call uses it only from the same source file,
+    /// or when it is the prelude's ([`same_unit`]).
+    pub transparent: std::collections::HashMap<String, (Inline, usize)>,
+    /// The functions the prelude defines (monomorphized instances
+    /// included), by mangled name (`math__min_i32`): calls whose value
+    /// VIR may state from what the prelude's code computes (#285).
+    pub prelude_fns: std::collections::HashSet<String>,
+    /// Model the values of calls to transparent functions and to the
+    /// prelude's `math::min` / `max` / `clamp` (#285). Only for proofs:
+    /// VIR that is run or compiled (the reference evaluator, the Pancake
+    /// backend) keeps every call a call.
+    pub exact_calls: bool,
 }
 
 /// A function a specification calls, as the verifier inlines it (RFC
@@ -1042,6 +1059,36 @@ pub struct Inline {
     pub guard: Vec<Expr>,
     pub body: Expr,
 }
+
+/// May a function starting at `caller` use the body of a transparent
+/// function starting at `callee` (#285)? When both are in the same source
+/// file, or the callee is the prelude's. Per-module checking (RFC 0015)
+/// elides the bodies of unchanged module files: within one file a caller
+/// is proven again exactly when the callee's body is there, and the
+/// prelude's bodies are always there, so a proof never depends on whether
+/// another file's bodies were elided.
+pub fn same_unit(caller: usize, callee: usize) -> bool {
+    use crate::diag::files::{MODULE_BASE, PRELUDE_BASE};
+    if callee >= PRELUDE_BASE {
+        return true;
+    }
+    if caller < MODULE_BASE || callee < MODULE_BASE {
+        return caller < MODULE_BASE && callee < MODULE_BASE;
+    }
+    match (
+        crate::diag::files::file_range(caller),
+        crate::diag::files::file_range(callee),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The callee of the `Stmt::Call` that gives a new local `Vec`'s tracked
+/// elements (#285) their unknown start. Unlike any other unknown value,
+/// a model may rely on it: none of those elements is read before it is
+/// written, so every value of them is one a run can have.
+pub const FRESH_VEC_ELEMS: &str = "<new vector's elements>";
 
 /// The types the prelude declares, as far as VIR needs them (#245).
 #[derive(Debug, Clone, Default)]
@@ -1078,6 +1125,9 @@ impl<'a> Ctx<'a> {
             param_types: Default::default(),
             inline: Default::default(),
             inline_why: Default::default(),
+            transparent: Default::default(),
+            prelude_fns: Default::default(),
+            exact_calls: false,
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
         ctx.alias_covered = collect_alias_covered(&file.items);
@@ -1108,6 +1158,7 @@ impl<'a> Ctx<'a> {
         );
         collect_enums(&file.items, &mut Vec::new(), &mut ctx.enums);
         collect_returns(&file.items, &mut Vec::new(), &ctx.enums, &mut ctx.returns);
+        collect_prelude_fns(&file.items, &mut Vec::new(), &mut ctx.prelude_fns);
         ctx.pure_fns = pure_functions(&file.items, &ctx.enums);
         let mut accessors = Default::default();
         collect_len_accessors(&file.items, &mut Vec::new(), &ctx, &mut accessors);
@@ -1535,6 +1586,31 @@ fn collect_enums(
 }
 
 /// The modelled return types of non-generic functions, by mangled name.
+/// The mangled names of the functions the prelude defines (#285).
+fn collect_prelude_fns(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashSet<String>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Fn(f) if f.span.start >= crate::diag::files::PRELUDE_BASE => {
+                let mut p = path.clone();
+                p.push(f.name.clone());
+                out.insert(p.join("__"));
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_prelude_fns(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_returns(
     items: &[crate::ast::Item],
     path: &mut Vec<String>,

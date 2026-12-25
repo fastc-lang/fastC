@@ -478,6 +478,13 @@ impl Gen<'_> {
             Stmt::Assign { var, value } => {
                 let mut enc = Encoder::new();
                 let t = enc.encode(value)?;
+                // A value nothing after reads (#285: the result of a
+                // transparent call the goal doesn't depend on): only its
+                // trap facts matter, so a model never rests on what it
+                // read.
+                if !reads(&q, &var.name) {
+                    return Ok(guard(enc, &q));
+                }
                 guard(enc, &format!("(let (({} {})) {})", var.name, t, q))
             }
             Stmt::Assume(e) => {
@@ -509,10 +516,10 @@ impl Gen<'_> {
             }
             Stmt::Call {
                 site,
+                callee,
                 args,
                 elems,
                 dest,
-                ..
             } => {
                 let mut enc = Encoder::new();
                 let terms = args
@@ -577,7 +584,7 @@ impl Gen<'_> {
                     None => match dest {
                         Some(d) => {
                             let h = format!("h.{}", self.fresh.len());
-                            if reads(&q, &d.name) {
+                            if reads(&q, &d.name) && callee != super::FRESH_VEC_ELEMS {
                                 self.called.push(h.clone());
                             }
                             self.fresh.push(Decl {

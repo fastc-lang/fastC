@@ -682,8 +682,29 @@ pub struct Lowerer<'a> {
     /// Local `Vec`s whose length is tracked ([`trackable_vecs`]): the
     /// variable holding it, by source name.
     local_lens: HashMap<String, Var>,
+    /// The elements of tracked local `Vec`s of an integer type (#285), by
+    /// source name: set where the vector is created (unknown), and kept
+    /// exact through `vec::push` / `push_within` / `set`; any other call
+    /// that may change them gives them a new unknown value, and a call
+    /// that could hand out a reference into the vector stops their
+    /// tracking ([`Self::elems_after_call`]).
+    local_elems: HashMap<String, Var>,
     /// The locals [`trackable_vecs`] found, before their `let` is reached.
     trackable: HashSet<String>,
+    /// Those of them whose elements may be tracked too
+    /// ([`elem_trackable_vecs`], #285).
+    elem_trackable: HashSet<String>,
+    /// The struct locals whose scalar fields may be tracked
+    /// ([`trackable_structs`], #285).
+    struct_trackable: HashSet<String>,
+    /// Where the function being lowered starts: which transparent
+    /// functions it may use ([`super::same_unit`], #285).
+    fn_start: usize,
+    /// The tracked fields of struct locals (#285), by local and field:
+    /// set from the struct literal that initialises the local, and by
+    /// assignments to the field; an assignment to the whole local gives
+    /// them new values.
+    local_fields: HashMap<(String, String), Var>,
     /// `mref(Vec[T])` parameters whose length is tracked through the body
     /// ([`trackable_mref_params`]): their entry length, by name.
     mref_entry_lens: HashMap<String, Var>,
@@ -1063,6 +1084,26 @@ pub fn inline_def(
     if (0..f.params.len()).any(|i| ctx.param_refinement(name, i).is_some()) {
         return Err("it has a parameter of a refined type".into());
     }
+    inline_def_within(f, name, types, ctx, guarded, MAX_INLINE_SIZE)
+}
+
+/// The most nodes a transparent function's inlined body may have (#285):
+/// it is inlined at every call in a body, so smaller than a
+/// specification function's.
+pub const MAX_TRANSPARENT_SIZE: usize = 600;
+
+/// [`inline_def`] with at most `max_size` nodes, for a transparent
+/// function (#285). A parameter of a refined type is allowed here: a call
+/// in a body checks the refinement of its argument before the callee runs
+/// (a specification could not).
+pub fn inline_def_within(
+    f: &FnDecl,
+    name: &str,
+    types: Option<&FnTypes>,
+    ctx: &Ctx<'_>,
+    guarded: bool,
+    max_size: usize,
+) -> Result<super::Inline, String> {
     if f.return_type != TypeExpr::Primitive(ast::PrimitiveType::Bool)
         && !matches!(Ty::of(&f.return_type), Some(Ty::Int(_)))
     {
@@ -1078,7 +1119,7 @@ pub fn inline_def(
     } else {
         Vec::new()
     };
-    if super::size(&body) > MAX_INLINE_SIZE {
+    if super::size(&body) > max_size {
         return Err("its body is too large to inline".into());
     }
     if body.ty() != func.result.as_ref().map_or(Ty::Bool, |r| r.ty) {
@@ -1089,6 +1130,23 @@ pub fn inline_def(
         guard,
         body,
     })
+}
+
+/// Does `def`'s body or guard read the variable `name`?
+fn def_reads(def: &super::Inline, name: &str) -> bool {
+    let mut found = false;
+    let mut look = |e: &Expr| {
+        if let Expr::Var(v) = e
+            && v.name == name
+        {
+            found = true;
+        }
+    };
+    super::walk(&def.body, &mut look);
+    for g in &def.guard {
+        super::walk(g, &mut look);
+    }
+    found
 }
 
 /// A modelled body as one expression (RFC 0023): `let`s for assignments,
@@ -1218,6 +1276,9 @@ fn lower_function_with(
     lw.lens_stable = lens_stable(f, prelude);
     lw.unstable_lens = unstable_lens(f, prelude, ctx.map(|c| &c.alias_covered));
     lw.trackable = trackable_vecs(f);
+    lw.elem_trackable = elem_trackable_vecs(f, &lw.trackable);
+    lw.struct_trackable = trackable_structs(f);
+    lw.fn_start = f.span.start;
     let mref_tracked = trackable_mref_params(f, prelude);
     {
         let scan = scan(f, Some(types));
@@ -2302,6 +2363,11 @@ impl<'a> Lowerer<'a> {
             rebound_params: HashSet::new(),
             lens_stable: false,
             local_lens: HashMap::new(),
+            local_elems: HashMap::new(),
+            elem_trackable: HashSet::new(),
+            struct_trackable: HashSet::new(),
+            fn_start: 0,
+            local_fields: HashMap::new(),
             trackable: HashSet::new(),
             mref_entry_lens: HashMap::new(),
             entry_clause: false,
@@ -2349,11 +2415,59 @@ impl<'a> Lowerer<'a> {
             }
             _ => return None,
         };
+        // A tracked field of a struct local (#285): `p.f`, not through a
+        // `deref`.
+        if let (ast::Expr::Field { base, .. }, (local, Some(field))) = (strip_parens(e), &key)
+            && matches!(strip_parens(base), ast::Expr::Ident { .. })
+            && let Some(v) = self.local_fields.get(&(local.clone(), field.clone()))
+        {
+            return Some(v.clone());
+        }
         // A local of the same name hides the parameter.
         if self.scopes[1..].iter().any(|s| s.contains_key(&key.0)) {
             return None;
         }
         self.places.get(&key).cloned()
+    }
+
+    /// The fields of struct local `name` initialised by `init` (#285), as
+    /// statements assigning their tracked variables, when `name` is
+    /// [`trackable_structs`] and `init` a struct literal, without calls, of
+    /// a struct whose fields are all integers or `bool`s and all given.
+    /// `None` (nothing tracked) otherwise.
+    fn struct_fields_from(&mut self, name: &str, init: &ast::Expr) -> Option<StructFields> {
+        let ast::Expr::StructLit {
+            name: sname,
+            fields,
+            ..
+        } = strip_parens(init)
+        else {
+            return None;
+        };
+        if !self.struct_trackable.contains(name) || self.is_unsafe {
+            return None;
+        }
+        let decl = self.ctx?.structs.get(sname)?.clone();
+        let mut calls = false;
+        for fi in fields {
+            visit(&fi.value, &mut |x| {
+                calls |= matches!(x, ast::Expr::Call { .. })
+            });
+        }
+        if calls || decl.len() != fields.len() {
+            return None;
+        }
+        let mut stmts = Vec::new();
+        let mut vars = Vec::new();
+        // In the literal's order, as written.
+        for fi in fields {
+            let (_, fty) = decl.iter().find(|(n, _)| *n == fi.name)?;
+            let t = Ty::of(fty)?;
+            let var = self.fresh(&format!("{}.{}", name, fi.name), t);
+            self.assign(&var, &fi.value, &mut stmts).ok()?;
+            vars.push((fi.name.clone(), var));
+        }
+        Some((stmts, vars))
     }
 
     /// The caller's value of the callee place `field` (or pointee) behind
@@ -2961,6 +3075,17 @@ impl<'a> Lowerer<'a> {
                         self.bind(name, Binding::Slice(var, elems));
                     }
                     None => {
+                        // A struct local whose fields are tracked (#285).
+                        if self.struct_trackable.contains(name.as_str())
+                            && let Some((stmts, vars)) = self.struct_fields_from(name, init)
+                        {
+                            out.extend(stmts);
+                            for (field, var) in vars {
+                                self.local_fields.insert((name.clone(), field), var);
+                            }
+                            self.bind(name, Binding::Opaque);
+                            return Ok(());
+                        }
                         self.effect(init, out)?;
                         // `let v: Vec[T] = vec::new(seed);`: an empty
                         // vector whose length is tracked from here on.
@@ -2971,6 +3096,27 @@ impl<'a> Lowerer<'a> {
                                 value: Expr::Int(0, IntTy::USIZE),
                             });
                             self.local_lens.insert(name.clone(), len);
+                            // Its elements, when they are integers (#285).
+                            if let Some(Some(t)) =
+                                container_view(&TypeExpr::Ref(Box::new(ty.clone())))
+                                && self.elem_trackable.contains(name.as_str())
+                                && !self.is_unsafe
+                            {
+                                // Any contents: none is read before it is
+                                // written (reads are below the length,
+                                // which starts at 0), so a model with any
+                                // is a real run.
+                                let at = init.span().start;
+                                let e = self.fresh(&format!("{}/elems", name), Ty::Elems(t));
+                                out.push(Stmt::Call {
+                                    site: at..at,
+                                    callee: super::FRESH_VEC_ELEMS.to_string(),
+                                    args: Vec::new(),
+                                    elems: Vec::new(),
+                                    dest: Some(e.clone()),
+                                });
+                                self.local_elems.insert(name.clone(), e);
+                            }
                         }
                         self.bind(name, Binding::Opaque);
                     }
@@ -3018,7 +3164,41 @@ impl<'a> Lowerer<'a> {
                     Some(Binding::View(..)) => {
                         Err(format!("assignment to the vector reference `{}`", name))
                     }
-                    Some(Binding::Opaque) => self.effect(rhs, out),
+                    Some(Binding::Opaque) => {
+                        let mut tracked: Vec<(String, Var)> = self
+                            .local_fields
+                            .iter()
+                            .filter(|((l, _), _)| l == name)
+                            .map(|((_, f), v)| (f.clone(), v.clone()))
+                            .collect();
+                        if tracked.is_empty() {
+                            return self.effect(rhs, out);
+                        }
+                        tracked.sort_by(|a, b| a.0.cmp(&b.0));
+                        // A tracked struct local (#285): its fields from
+                        // a struct literal, else new unknown values.
+                        if let Some((stmts, vars)) = self.struct_fields_from(name, rhs) {
+                            out.extend(stmts);
+                            for (field, var) in vars {
+                                if let Some((_, old)) = tracked.iter().find(|(f, _)| *f == field) {
+                                    out.push(Stmt::Assign {
+                                        var: old.clone(),
+                                        value: Expr::Var(var),
+                                    });
+                                }
+                            }
+                            return Ok(());
+                        }
+                        self.effect(rhs, out)?;
+                        for (_, v) in tracked {
+                            let fresh = self.havoc(v.ty, rhs.span().start, out);
+                            out.push(Stmt::Assign {
+                                var: v,
+                                value: Expr::Var(fresh),
+                            });
+                        }
+                        Ok(())
+                    }
                     None => Err(format!("assignment to `{}`, which is not a local", name)),
                 }
             }
@@ -3778,7 +3958,11 @@ impl<'a> Lowerer<'a> {
             && self.lookup(&name).is_none()
         {
             let key = name.replace("::", "__");
-            if let Some(def) = self.ctx.and_then(|c| c.inline.get(&key)) {
+            if let Some(def) = self
+                .ctx
+                .and_then(|c| c.inline.get(&key))
+                .or_else(|| self.transparent_def(&key))
+            {
                 let value = self.inline_call(&name, &key, def, args)?;
                 let var = match dest {
                     Some(d) if d.ty == value.ty() => d,
@@ -3979,7 +4163,9 @@ impl<'a> Lowerer<'a> {
         // What the prelude's readers return (RFC 0017): the call (and its
         // `@requires`, a call-site goal) as usual, then its value, exact,
         // so a model through it is a real run.
-        let reads = self.prelude_read(&callee, args, &vargs);
+        let mut reads = self
+            .prelude_read(&callee, args, &vargs)
+            .or_else(|| self.prelude_order_value(&key, &vargs));
         // The callee's places (#271), after its declared parameters: the
         // caller's own places (or locals) the arguments point to. Not
         // captured: a `@requires` reads them at the call, an `@ensures`
@@ -3991,6 +4177,19 @@ impl<'a> Lowerer<'a> {
                     .and_then(|a| self.place_arg(a, pl.field.as_deref(), pl.ty));
                 vargs.push(v);
             }
+        }
+        // A transparent function (#285) returns the value of its body:
+        // exactly a function of the arguments, so a model through it is a
+        // real run, as for the prelude's readers. (After the places: its
+        // body may read the pointee of a reference parameter.)
+        if reads.is_none()
+            && direct
+            && !self.ctx.is_some_and(|c| c.inline.contains_key(&key))
+            && let (Some(d), Some(def)) = (&dest, self.transparent_def(&key))
+        {
+            reads = self
+                .instantiate_with(&key, def, &vargs, &elem_args)
+                .filter(|v| v.ty() == d.ty);
         }
         self.lifted.as_mut().expect("lifting").push(Stmt::Call {
             site: span.clone(),
@@ -4106,6 +4305,17 @@ impl<'a> Lowerer<'a> {
                 && let Some(len) = self.local_lens.get(name.as_str()).cloned()
             {
                 let mut stmts = Vec::new();
+                // Its elements first, from its length before the call.
+                if let Some(elems) = self.local_elems.get(name.as_str()).cloned() {
+                    let first =
+                        std::ptr::eq(args.first().map_or(std::ptr::null(), |x| x as *const _), a);
+                    let kept = self.elems_after_call(
+                        &key, direct, first, &elems, &len, &vargs, span.start, &mut stmts,
+                    );
+                    if !kept {
+                        self.local_elems.remove(name.as_str());
+                    }
+                }
                 self.len_after_call(&key, direct, &len, &vargs, args, a, span.start, &mut stmts);
                 self.lifted.as_mut().expect("lifting").extend(stmts);
             }
@@ -4156,7 +4366,7 @@ impl<'a> Lowerer<'a> {
         }
         // A specification function (RFC 0023) returned the value of its
         // body: the same function of the arguments a specification
-        // inlines.
+        // inlines. (A transparent function's value is its result above.)
         if direct
             && let (Some(d), Some(def)) = (&dest, self.ctx.and_then(|c| c.inline.get(&key)))
             && let Some(v) = self.instantiate_with(&key, def, &vargs, &elem_args)
@@ -4260,6 +4470,99 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// The statements that give the tracked elements `elems` of a local
+    /// `Vec` (#285, length `len` before the call) their value after a call
+    /// to `key` that received `addrm(v)` (as its first argument when
+    /// `first`). `vec::push` and `vec::push_within` store the pushed value
+    /// at the old length and `vec::set` at its index (each `@requires` its
+    /// index in range, a call-site goal); `clear`, `release`, `reserve`,
+    /// `truncate` and `pop` leave every element below the new length as it
+    /// was; the prelude's other `vec::` functions that take `mref(Vec[T])`
+    /// and return a value give them a new unknown value. Any other call
+    /// (a user function, or one that returns a reference or a slice, such
+    /// as `vec::as_bytes`, which could write the vector later) ends their
+    /// tracking: `false`.
+    #[allow(clippy::too_many_arguments)]
+    fn elems_after_call(
+        &mut self,
+        key: &str,
+        direct: bool,
+        first: bool,
+        elems: &Var,
+        len: &Var,
+        vargs: &[Option<Expr>],
+        at: usize,
+        out: &mut Vec<Stmt>,
+    ) -> bool {
+        let Ty::Elems(t) = elems.ty else {
+            return false;
+        };
+        let op = key
+            .strip_prefix("vec__")
+            .and_then(|r| r.strip_suffix(&format!("_{}", t.name())))
+            .filter(|_| direct && first && self.ctx.is_some_and(|c| c.prelude_fns.contains(key)));
+        let usize_ty = IntTy::USIZE;
+        let value_at = |i: usize, ty: Ty| vargs.get(i).cloned().flatten().filter(|v| v.ty() == ty);
+        let store = |index: Expr, len: Expr, value: Expr| Expr::Store {
+            arr: Box::new(Expr::Var(elems.clone())),
+            index: Box::new(index),
+            len: Box::new(len),
+            value: Box::new(value),
+            elem: t,
+        };
+        match op {
+            Some("push" | "push_within") => {
+                let stored = value_at(1, Ty::Int(t)).map(|x| {
+                    store(
+                        Expr::Var(len.clone()),
+                        Expr::Arith(
+                            ArithOp::Add,
+                            Box::new(Expr::Var(len.clone())),
+                            Box::new(Expr::Int(1, usize_ty)),
+                            usize_ty,
+                        ),
+                        x,
+                    )
+                });
+                self.set_elems(elems, stored, at, out);
+                true
+            }
+            Some("set") => {
+                let stored = value_at(1, Ty::Int(usize_ty))
+                    .zip(value_at(2, Ty::Int(t)))
+                    .map(|(i, x)| store(i, Expr::Var(len.clone()), x));
+                self.set_elems(elems, stored, at, out);
+                true
+            }
+            Some("clear" | "release" | "reserve" | "truncate" | "pop") => true,
+            Some(
+                "swap" | "sort" | "reverse" | "insert_at" | "remove_at" | "dedup" | "replace"
+                | "try_push" | "try_reserve",
+            ) => {
+                if !crate::fault::active("lower-local-vec-elems-kept") {
+                    self.set_elems(elems, None, at, out);
+                }
+                true
+            }
+            _ => {
+                self.set_elems(elems, None, at, out);
+                false
+            }
+        }
+    }
+
+    /// `elems = value`, or a new unknown value when `value` is `None`.
+    fn set_elems(&mut self, elems: &Var, value: Option<Expr>, at: usize, out: &mut Vec<Stmt>) {
+        let value = match value {
+            Some(v) => v,
+            None => Expr::Var(self.havoc(elems.ty, at, out)),
+        };
+        out.push(Stmt::Assign {
+            var: elems.clone(),
+            value,
+        });
+    }
+
     /// Is `e` a place whose fields can be read without running anything
     /// that traps: a variable, `deref(r)` of a reference (outside `unsafe`
     /// code), or a field of one.
@@ -4329,6 +4632,58 @@ impl<'a> Lowerer<'a> {
         None
     }
 
+    /// The value of the prelude's `math::min`, `max` or `clamp` on
+    /// integers (#285), whose instances (`math__min_i32`) the verifier has
+    /// no body for (they are generic): exactly what their code computes
+    /// through the integer `Ord` impls (`less_than` is `<`). `min(a, b)`
+    /// is `a` when `a < b`, else `b`; `max(a, b)` is `b` when `a < b`,
+    /// else `a`; `clamp(x, lo, hi)` is `lo` when `x < lo`, else `hi` when
+    /// `hi < x`, else `x`.
+    fn prelude_order_value(&self, key: &str, vargs: &[Option<Expr>]) -> Option<Expr> {
+        let ctx = self.ctx?;
+        if !ctx.exact_calls || !ctx.prelude_fns.contains(key) {
+            return None;
+        }
+        let (op, t) = key.strip_prefix("math__")?.split_once('_')?;
+        let ty = match Ty::of(&TypeExpr::Primitive(primitive_named(t)?))? {
+            Ty::Int(it) => Ty::Int(it),
+            _ => return None,
+        };
+        let arg = |i: usize| -> Option<Expr> {
+            let v = vargs.get(i)?.clone()?;
+            (v.ty() == ty).then_some(v)
+        };
+        let lt =
+            |a: &Expr, b: &Expr| Expr::Cmp(CmpOp::Lt, Box::new(a.clone()), Box::new(b.clone()));
+        let ite = |c: Expr, t: Expr, e: Expr| Expr::Ite {
+            cond: Box::new(c),
+            then_: Box::new(t),
+            else_: Box::new(e),
+        };
+        Some(match (op, vargs.len()) {
+            ("min", 2) => {
+                let (a, b) = (arg(0)?, arg(1)?);
+                ite(lt(&a, &b), a, b)
+            }
+            ("max", 2) => {
+                let (a, b) = (arg(0)?, arg(1)?);
+                ite(lt(&a, &b), b, a)
+            }
+            ("clamp", 3) => {
+                let (x, lo, hi) = (arg(0)?, arg(1)?, arg(2)?);
+                ite(lt(&x, &lo), lo, ite(lt(&hi, &x), hi, x))
+            }
+            _ => return None,
+        })
+    }
+
+    /// The transparent function `key` (#285), when this function may use
+    /// its body ([`super::same_unit`]).
+    fn transparent_def(&self, key: &str) -> Option<&'a super::Inline> {
+        let (def, at) = self.ctx?.transparent.get(key)?;
+        super::same_unit(self.fn_start, *at).then_some(def)
+    }
+
     /// `name(args)`, a call to a function a specification may call, as
     /// its definition `def` with the arguments bound (RFC 0023): each
     /// argument is evaluated in order (`let`), the callee's `@requires`
@@ -4387,10 +4742,13 @@ impl<'a> Lowerer<'a> {
     ) -> Option<Expr> {
         let mut binds = Vec::new();
         for p in &def.params {
-            binds.push((
-                p.var.clone(),
-                super::arg_for(&p.var, p.index, args, elems)?.clone(),
-            ));
+            match super::arg_for(&p.var, p.index, args, elems) {
+                Some(v) => binds.push((p.var.clone(), v.clone())),
+                // A parameter (a place behind a reference, #271) the body
+                // and its guard never read needs no value (#285).
+                None if !def_reads(def, &p.var.name) => {}
+                None => return None,
+            }
         }
         let id = self.next_id;
         self.next_id += 1;
@@ -4761,7 +5119,14 @@ impl<'a> Lowerer<'a> {
             {
                 let name = callee_name(callee).expect("checked");
                 let key = name.replace("::", "__");
-                match self.ctx.and_then(|c| c.inline.get(&key)) {
+                // A transparent function (#285) only inside another one
+                // being inlined, never in a specification.
+                let def = self.ctx.and_then(|c| c.inline.get(&key)).or_else(|| {
+                    self.inline_mode
+                        .then(|| self.transparent_def(&key))
+                        .flatten()
+                });
+                match def {
                     Some(def) => self.inline_call(&name, &key, def, args)?,
                     None if self.lifted.is_some() => {
                         let v = self.call(e, None)?;
@@ -5327,6 +5692,16 @@ impl<'a> Lowerer<'a> {
     /// `deref(v)`, `addr(deref(v))`, and a `Str`'s `s.data`.
     fn view_of(&self, e: &ast::Expr) -> Option<(Var, Option<Var>)> {
         match strip_parens(e) {
+            // A tracked local `Vec` whose elements are tracked (#285).
+            ast::Expr::Ident { name, .. }
+                if self.local_elems.contains_key(name.as_str())
+                    && self.local_lens.contains_key(name.as_str()) =>
+            {
+                Some((
+                    self.local_lens[name.as_str()].clone(),
+                    Some(self.local_elems[name.as_str()].clone()),
+                ))
+            }
             ast::Expr::Ident { name, .. } => match self.lookup(name)? {
                 Binding::View(len, elems) => Some((len.clone(), elems.clone())),
                 _ => None,
@@ -5971,6 +6346,175 @@ fn trackable_vecs(f: &FnDecl) -> HashSet<String> {
         .into_iter()
         .filter(|n| declared.get(n) == Some(&1))
         .filter(|n| uses.get(*n).is_none_or(|(all, ok)| all == ok))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The struct locals of `f` whose integer and `bool` fields VIR may track
+/// (#285): declared once, by a `let` initialised with a struct literal,
+/// and never lent mutably (no `addrm` of the local or of anything inside
+/// it), in a function with no closure and no `unsafe` block. Only reads,
+/// assignments to a field or to the whole local, and `addr` (a `ref`
+/// can't be written through) remain, and each is seen.
+fn trackable_structs(f: &FnDecl) -> HashSet<String> {
+    if f.is_unsafe {
+        return HashSet::new();
+    }
+    let declared = declaration_counts(f);
+    let mut lets: HashSet<&str> = HashSet::new();
+    let mut hazard = false;
+    for_each_stmt_in_block(&f.body, &mut |s| match s {
+        AStmt::Let { name, init, .. }
+            if matches!(strip_parens(init), ast::Expr::StructLit { .. }) =>
+        {
+            lets.insert(name.as_str());
+        }
+        AStmt::Unsafe { .. } => hazard = true,
+        _ => {}
+    });
+    if hazard || lets.is_empty() {
+        return HashSet::new();
+    }
+    let mut exprs = Vec::new();
+    exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
+    let mut bad: HashSet<String> = HashSet::new();
+    for e in &exprs {
+        visit(e, &mut |x| match x {
+            ast::Expr::Closure { .. } => hazard = true,
+            ast::Expr::AddrM { operand, .. } => {
+                let mut root = strip_parens(operand);
+                loop {
+                    match root {
+                        ast::Expr::Field { base, .. } | ast::Expr::Deref { operand: base, .. } => {
+                            root = strip_parens(base)
+                        }
+                        ast::Expr::At { base, .. } => root = strip_parens(base),
+                        _ => break,
+                    }
+                }
+                if let ast::Expr::Ident { name, .. } = root {
+                    bad.insert(name.clone());
+                }
+            }
+            _ => {}
+        });
+    }
+    if hazard {
+        return HashSet::new();
+    }
+    lets.into_iter()
+        .filter(|n| declared.get(*n) == Some(&1) && !bad.contains(*n))
+        .map(str::to_string)
+        .collect()
+}
+
+/// How many times each name of `f` is declared: parameters, `let`s,
+/// `for` variables, `if let` and `match` binders.
+fn declaration_counts(f: &FnDecl) -> HashMap<&str, usize> {
+    let mut declared: HashMap<&str, usize> = HashMap::new();
+    for p in &f.params {
+        *declared.entry(p.name.as_str()).or_default() += 1;
+    }
+    for_each_stmt_in_block(&f.body, &mut |s| match s {
+        AStmt::Let { name, .. } | AStmt::GhostLet { name, .. } => {
+            *declared.entry(name.as_str()).or_default() += 1;
+        }
+        AStmt::For {
+            init: Some(ast::ForInit::Let { name, .. }),
+            ..
+        } => *declared.entry(name.as_str()).or_default() += 1,
+        AStmt::IfLet {
+            name, else_name, ..
+        } => {
+            *declared.entry(name.as_str()).or_default() += 1;
+            if let Some(n) = else_name {
+                *declared.entry(n.as_str()).or_default() += 1;
+            }
+        }
+        AStmt::Match { arms, .. } => {
+            for arm in arms {
+                for n in arm.pattern.kind.bound_names() {
+                    *declared.entry(n).or_default() += 1;
+                }
+            }
+        }
+        _ => {}
+    });
+    declared
+}
+
+/// The statements that set a struct local's tracked fields, and each
+/// field's variable, by name ([`Lowerer::struct_fields_from`]).
+type StructFields = (Vec<Stmt>, Vec<(String, Var)>);
+
+/// The `mref` operations on a `Vec[T]` of the prelude that return a value
+/// (no reference into the vector) and change it only through that call
+/// (#285, [`elem_trackable_vecs`]).
+const VEC_VALUE_OPS: [&str; 17] = [
+    "push",
+    "push_within",
+    "set",
+    "clear",
+    "release",
+    "reserve",
+    "truncate",
+    "pop",
+    "swap",
+    "sort",
+    "reverse",
+    "insert_at",
+    "remove_at",
+    "dedup",
+    "replace",
+    "try_push",
+    "try_reserve",
+];
+
+/// The [`trackable_vecs`] of `f` (in `trackable`) of an integer element
+/// type whose elements VIR may track too (#285): every call that receives
+/// `addrm(v)` is one of the prelude's [`VEC_VALUE_OPS`] for that element
+/// type (after monomorphization, `vec__push_i32`). Nothing else can then
+/// write the vector, then or later: a `ref` to it can't be written
+/// through, and no call hands out a reference into it that could be
+/// (`vec::as_bytes` returns a slice, so a vector passed to it is not
+/// tracked).
+fn elem_trackable_vecs(f: &FnDecl, trackable: &HashSet<String>) -> HashSet<String> {
+    let mut elem: HashMap<&str, String> = HashMap::new();
+    for_each_stmt_in_block(&f.body, &mut |s| {
+        if let AStmt::Let { name, ty, .. } = s
+            && trackable.contains(name.as_str())
+            && let Some(Some(t)) = container_view(&TypeExpr::Ref(Box::new(ty.clone())))
+        {
+            elem.insert(name.as_str(), t.name());
+        }
+    });
+    let mut exprs = Vec::new();
+    exprs_in_block(&f.body, &mut exprs, &mut Vec::new());
+    let mut bad: HashSet<String> = HashSet::new();
+    for e in &exprs {
+        visit(e, &mut |x| {
+            if let ast::Expr::Call { callee, args, .. } = x {
+                let key = callee_name(callee).map(|n| n.replace("::", "__"));
+                for a in args {
+                    if let ast::Expr::AddrM { operand, .. } = strip_parens(a)
+                        && let ast::Expr::Ident { name, .. } = strip_parens(operand)
+                        && let Some(t) = elem.get(name.as_str())
+                    {
+                        let ok = key.as_deref().is_some_and(|k| {
+                            VEC_VALUE_OPS
+                                .iter()
+                                .any(|op| k == format!("vec__{}_{}", op, t))
+                        });
+                        if !ok {
+                            bad.insert(name.clone());
+                        }
+                    }
+                }
+            }
+        });
+    }
+    elem.into_keys()
+        .filter(|n| !bad.contains(*n))
         .map(str::to_string)
         .collect()
 }

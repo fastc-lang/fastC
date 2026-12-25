@@ -338,7 +338,11 @@ fn after_early_return(x: i32) -> i32 {
     return g(y);
 }
 
+// The loop keeps `step` from being transparent (#285): a call to it is a
+// call whose result is unknown.
 fn step(v: i32) -> i32 {
+    while (false) {
+    }
     return v;
 }
 
