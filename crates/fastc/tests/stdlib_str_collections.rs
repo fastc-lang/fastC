@@ -1015,6 +1015,163 @@ fn main() -> i32 {
     );
 }
 
+/// A prelude function proven when fastC is built is proven at the
+/// element types fastC's tests use; the `Eq` / `Ord` impl a
+/// specialisation calls is the program's, and its traps still count:
+/// `vec::binary_search` over a type whose `less_than` can overflow can't
+/// be called from `@panics(never)` code, over one whose can't, it can.
+/// Needs Z3.
+#[test]
+fn binary_search_is_judged_with_the_ord_impl_it_calls() {
+    if !have_z3() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = |cmp: &str| {
+        format!(
+            r#"
+struct Key {{
+    k: i32,
+}}
+impl Ord for Key {{
+    fn less_than(self: ref(Self), other: ref(Self)) -> bool {{
+        return {cmp};
+    }}
+}}
+@panics(never)
+fn search(v: ref(Vec[Key]), x: ref(Key)) -> bool {{
+    return is_ok(vec::binary_search(v, x));
+}}
+fn main() -> i32 {{
+    return 0;
+}}
+"#
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let compile = |name: &str, src: &str| {
+        let fc = dir.path().join(format!("{name}.fc"));
+        std::fs::write(&fc, src).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .arg("compile")
+            .arg(&fc)
+            .arg("-o")
+            .arg(dir.path().join(format!("{name}.c")))
+            .output()
+            .unwrap()
+    };
+    let out = compile("safe", &src("(self.k < other.k)"));
+    assert!(
+        out.status.success(),
+        "rejected:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = compile("overflow", &src("((self.k + 1) < other.k)"));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success()
+            && err.contains("is @panics(never), but a trap may be")
+            && err.contains("`Key_less_than`"),
+        "expected a rejected @panics(never):\n{err}"
+    );
+}
+
+/// The functions `fastc-core.md` documents as trap-free compile to C
+/// with no overflow check and no trap at all, unsigned index and length
+/// arithmetic included (RFC 0033): they are proven when fastC is built
+/// (`@verify(V3)`; `text_codecs.rs`,
+/// `prelude_proven_by_build_functions_are_proven_at_v3`), so lowering
+/// leaves their checks out. Growing a container past `isize::MAX`
+/// elements calls `mem::capacity_overflow`, an allocation failure.
+#[test]
+fn trap_free_additions_have_no_checks_in_their_c() {
+    let src = r#"
+fn main() -> i32 {
+    let s: Str = str::make();
+    let t: Str = str::from_i64(cast(i64, -5));
+    str::push_i64(addrm(s), cast(i64, -1));
+    str::push_u64(addrm(s), cast(u64, 1));
+    str::push_hex_u64(addrm(s), cast(u64, 1), cast(usize, 4));
+    str::push_str(addrm(s), addr(t));
+    str::push_padded(addrm(s), addr(t), cast(usize, 8), cast(u8, 32), true);
+    let d: Deque[i32] = deque::new(0);
+    deque::push_back(addrm(d), 1);
+    deque::push_front(addrm(d), 2);
+    discard(deque::pop_back(addrm(d)));
+    discard(deque::pop_front(addrm(d)));
+    discard(deque::front(addr(d)));
+    discard(deque::back(addr(d)));
+    let v: Vec[i32] = vec::new(0);
+    vec::push(addrm(v), 3);
+    vec::reserve(addrm(v), cast(usize, 4));
+    discard(vec::try_push(addrm(v), 4));
+    discard(vec::try_reserve(addrm(v), cast(usize, 4)));
+    vec::dedup(addrm(v));
+    vec::truncate(addrm(v), cast(usize, 3));
+    let x: i32 = 3;
+    discard(vec::binary_search(addr(v), addr(x)));
+    str::dispose(addrm(s));
+    str::dispose(addrm(t));
+    deque::release(addrm(d));
+    vec::release(addrm(v));
+    return 0;
+}
+"#;
+    let c = fastc::compile(src, "t.fc").unwrap_or_else(|e| panic!("{:?}", e));
+    let body = |name: &str| -> String {
+        let head = c
+            .lines()
+            .find(|l| l.contains(&format!(" {name}(")) && l.trim_end().ends_with('{'))
+            .unwrap_or_else(|| panic!("no definition of {name}"));
+        let start = c.find(head).unwrap() + head.len();
+        let end = c[start..].find("\n}\n").unwrap() + start;
+        c[start..end].to_string()
+    };
+    for f in [
+        "str__push_i64",
+        "str__push_u64",
+        "str__push_hex_u64",
+        "str__reverse_from",
+        "str__push_str",
+        "str__push_padded",
+        "str__from_i64",
+        "str__push_byte",
+        "vec__push_u8",
+        "vec__reserve_u8",
+        "vec__next_cap",
+        "vec__with_capacity_u8",
+        "deque__push_back_i32",
+        "deque__push_front_i32",
+        "deque__pop_back_i32",
+        "deque__pop_front_i32",
+        "deque__front_i32",
+        "deque__back_i32",
+        "deque__grow_i32",
+        "deque__slot_i32",
+        "vec__push_i32",
+        "vec__reserve_i32",
+        "vec__dedup_i32",
+        "vec__truncate_i32",
+        "vec__binary_search_i32",
+        "vec__try_push_i32",
+        "vec__try_reserve_i32",
+    ] {
+        // `mem::capacity_overflow` is the allocation failure, not a check.
+        let b = body(f).replace("mem__capacity_overflow(", "");
+        for trap in [
+            "_overflow(",
+            "fc_trap",
+            "fc_contract_fail",
+            "fc_shl",
+            "fc_shr",
+        ] {
+            assert!(!b.contains(trap), "{f} has `{trap}`:\n{b}");
+        }
+    }
+    // Growth past the limit is an allocation failure, not a trap.
+    assert!(body("vec__push_i32").contains("mem__capacity_overflow()"));
+}
+
 /// The `test "..." { }` blocks in the four 1.5 examples (one per type,
 /// with empty and single-element cases) pass under `fastc test`, with
 /// each C compiler and, on Unix, ASan and UBSan.

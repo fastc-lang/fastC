@@ -79,7 +79,7 @@ mod smt;
 mod spec;
 pub(crate) mod suggest;
 mod syntactic;
-mod termination;
+pub(crate) mod termination;
 pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 
 #[cfg(test)]
@@ -141,6 +141,12 @@ pub struct DischargeConfig {
     /// `--solver`. Part of every cache key. Default [`Solver::Z3`], or
     /// the mode `FASTC_SOLVER` names ([`Solver::fallback`]).
     pub solver: Solver,
+    /// Also prove the prelude's `@verify(V3)` functions and their
+    /// specialisations, in place, instead of skipping them as every build
+    /// does (since 1.6). Lowering compiles those functions without their
+    /// checks ([`crate::prelude::is_proven_by_build`]); fastC's own test
+    /// suite sets this to show that is sound. Never set by a user build.
+    pub prove_prelude: bool,
 }
 
 impl Default for DischargeConfig {
@@ -154,6 +160,7 @@ impl Default for DischargeConfig {
             cache_root: None,
             lint_smt: false,
             solver: Solver::fallback(),
+            prove_prelude: false,
         }
     }
 }
@@ -757,6 +764,10 @@ pub struct DischargeReport {
     /// them. Listed on each of its unproven obligations as
     /// `unencoded_assumptions`.
     pub unencoded_requires: std::collections::BTreeMap<String, Vec<UnencodedRequires>>,
+    /// The run proved those functions too ([`DischargeConfig::prove_prelude`]):
+    /// their obligations are in this report, and their `@panics(never)`
+    /// claims are checked like a user function's.
+    pub prelude_proved: bool,
 }
 
 /// Which solvers decided a report's SMT verdicts (#90).
@@ -2263,6 +2274,7 @@ fn discharge_program_for(
         unmodelled,
         trust: Default::default(),
         proven_by_build: Default::default(),
+        prelude_proved: false,
         solver: smt
             .as_ref()
             .filter(|b| b.solver() != Solver::Z3)

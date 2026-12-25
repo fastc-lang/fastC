@@ -289,7 +289,7 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
     (
         "iv-unsigned-clamped",
         "interval",
-        "unsigned `+ - *` that may wrap is clamped instead of widened to the full range",
+        "a wrapping unsigned `+ - *` (`@overflow(wrap)`) that may wrap is clamped instead of widened to the full range",
     ),
     (
         "iv-narrow-le-off-by-one",
@@ -763,6 +763,22 @@ pub const FAULTS: &[(&str, &str, &str)] = &[
         "pred-checks-dropped-unproven",
         "spec-calls",
         "a predicate's expression loses its safety checks without a proof that it never traps",
+    ),
+    // --- Checked unsigned arithmetic (bv.rs, interval.rs, lower/, RFC 0033)
+    (
+        "bv-unsigned-overflow-dropped",
+        "smt",
+        "unsigned `+ - *` and `-x` never trap in the encoding (they wrap, as before 1.6)",
+    ),
+    (
+        "iv-unsigned-overflow-wraps",
+        "interval",
+        "an unsigned `+ - *` that may overflow is widened to the full range instead of trapping",
+    ),
+    (
+        "lower-unsigned-unchecked",
+        "check-removal",
+        "the C wraps unsigned `+ - *` and `-x` outside `@overflow(wrap)` instead of checking them",
     ),
 ];
 

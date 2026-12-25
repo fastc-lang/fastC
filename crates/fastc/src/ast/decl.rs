@@ -241,10 +241,22 @@ pub struct FnDecl {
 /// function with any arguments.
 pub const EXPORT_CHECKED: &str = "export_checked";
 
+/// The [`FnDecl::annotations`] entry of `@overflow(wrap)` (RFC 0033):
+/// unsigned `+ - *` (and unary `-`) in the function's body and contract
+/// clauses wrap modulo 2^N instead of trapping, and carry no obligation.
+/// Signed arithmetic is unaffected.
+pub const OVERFLOW_WRAP: &str = "overflow(wrap)";
+
 impl FnDecl {
     /// Declared `@export_checked` (RFC 0024).
     pub fn is_export_checked(&self) -> bool {
         self.annotations.iter().any(|a| a == EXPORT_CHECKED)
+    }
+
+    /// Declared `@overflow(wrap)` (RFC 0033): its unsigned arithmetic
+    /// wraps.
+    pub fn wraps_unsigned(&self) -> bool {
+        self.annotations.iter().any(|a| a == OVERFLOW_WRAP)
     }
 }
 

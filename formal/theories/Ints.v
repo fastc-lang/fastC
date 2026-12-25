@@ -58,27 +58,47 @@ Definition wrap (W : Z) (t : ity) (v : Z) : Z :=
     trap (a runtime safety check fires; the C calls [fc_trap()]). *)
 Inductive ires := IOk (z : Z) | ITrap.
 
-(** A signed result traps when it doesn't fit; an unsigned one wraps. *)
+(** A signed result traps when it doesn't fit; an unsigned one wraps.
+    This is [<<]'s rule (and, where it can't matter, [/]'s and [%]'s). *)
 Definition fit (W : Z) (t : ity) (z : Z) : ires :=
   if signed t then (if in_rangeb W t z then IOk z else ITrap)
   else IOk (wrap W t z).
+
+(** An exact result traps when it doesn't fit, signed or unsigned: the
+    rule of [+ - *] (for unsigned types since 1.6, RFC 0033). *)
+Definition checked (W : Z) (t : ity) (z : Z) : ires :=
+  if in_rangeb W t z then IOk z else ITrap.
 
 Inductive arith_op := Add | Sub | Mul | Div | Rem.
 Inductive bit_op := BAnd | BOr | BXor | Shl | Shr.
 Inductive cmp_op := Eq | Ne | Lt | Le | Gt | Ge.
 
-(** [+ - * / %] at type [t].  Signed [+ - *] trap on overflow; unsigned
-    ones wrap; [/] and [%] trap on a zero divisor and, signed, on
+(** [+ - * / %] at type [t].  [+ - *] trap when the exact result doesn't
+    fit, signed or unsigned (unsigned since 1.6, RFC 0033: a result below
+    0 doesn't fit either); [/] and [%] trap on a zero divisor and, signed, on
     [MIN / -1] and [MIN % -1] (since 1.3, #149).  Division truncates
     toward zero, as in C ([Z.quot] / [Z.rem]). *)
 Definition arith (W : Z) (op : arith_op) (x y : Z) (t : ity) : ires :=
   match op with
-  | Add => fit W t (x + y)
-  | Sub => fit W t (x - y)
-  | Mul => fit W t (x * y)
+  | Add => checked W t (x + y)
+  | Sub => checked W t (x - y)
+  | Mul => checked W t (x * y)
   | Div | Rem =>
       if (y =? 0) || (signed t && (x =? min_of W t) && (y =? -1)) then ITrap
       else fit W t (match op with Div => Z.quot x y | _ => Z.rem x y end)
+  end.
+
+(** Wrapping [+ - *] at type [t] (RFC 0033): the exact result wrapped to
+    [t], never a trap.  VIR builds them at unsigned types only, for the
+    arithmetic of an [@overflow(wrap)] function ([vir::Expr::Wrap]).  It
+    never builds a wrapping [/] or [%]; those are [arith]'s, which is what
+    they would be (an unsigned quotient or remainder fits its type). *)
+Definition wrapping (W : Z) (op : arith_op) (x y : Z) (t : ity) : ires :=
+  match op with
+  | Add => IOk (wrap W t (x + y))
+  | Sub => IOk (wrap W t (x - y))
+  | Mul => IOk (wrap W t (x * y))
+  | Div | Rem => arith W op x y t
   end.
 
 (** The bits of [x] at [t]'s width, as an unsigned number. *)
@@ -101,10 +121,11 @@ Definition bit (W : Z) (op : bit_op) (x y : Z) (t : ity) : ires :=
            end
   end.
 
-(** Negation: signed traps at [MIN] (#40), unsigned wraps. *)
+(** Negation: signed traps at [MIN] (#40); unsigned is [0 - x], which
+    traps unless [x] is 0 (since 1.6, RFC 0033). *)
 Definition neg (W : Z) (x : Z) (t : ity) : ires :=
   if signed t then (if x =? min_of W t then ITrap else IOk (- x))
-  else IOk (wrap W t (- x)).
+  else (if x =? 0 then IOk 0 else ITrap).
 
 (** [~x]: exact for signed values ([-x - 1]); [max - x] for unsigned
     ones, which is [~x] at the type's width. *)
@@ -198,13 +219,29 @@ Proof.
   - inversion H; subst. apply wrap_in_range; assumption.
 Qed.
 
+Lemma checked_in_range : forall W t z r,
+  checked W t z = IOk r -> in_range W t r.
+Proof.
+  unfold checked; intros W t z r H.
+  destruct (in_rangeb W t z) eqn:E; inversion H; subst.
+  apply in_rangeb_spec; assumption.
+Qed.
+
 Lemma arith_in_range : forall W op x y t r, wf_width W -> wf_ity t ->
   arith W op x y t = IOk r -> in_range W t r.
 Proof.
   unfold arith; intros W op x y t r HW Ht H.
-  destruct op; try (eapply fit_in_range; eassumption).
+  destruct op; try (eapply checked_in_range; eassumption).
   - destruct (_ || _); [discriminate|eapply fit_in_range; eassumption].
   - destruct (_ || _); [discriminate|eapply fit_in_range; eassumption].
+Qed.
+
+Lemma wrapping_in_range : forall W op x y t r, wf_width W -> wf_ity t ->
+  wrapping W op x y t = IOk r -> in_range W t r.
+Proof.
+  unfold wrapping; intros W op x y t r HW Ht H.
+  destruct op; try (eapply arith_in_range; eassumption);
+    inversion H; subst; apply wrap_in_range; assumption.
 Qed.
 
 Lemma neg_in_range : forall W x t r, wf_width W -> wf_ity t ->
@@ -216,7 +253,8 @@ Proof.
   - destruct (x =? min_of W t) eqn:E; inversion H; subst.
     apply Z.eqb_neq in E.
     unfold in_range, min_of, max_of in *; rewrite Hs in *. lia.
-  - inversion H; subst. apply wrap_in_range; assumption.
+  - destruct (x =? 0) eqn:E; inversion H; subst.
+    apply Z.eqb_eq in E; subst. assumption.
 Qed.
 
 Lemma bitnot_in_range : forall W x t, wf_width W -> wf_ity t ->

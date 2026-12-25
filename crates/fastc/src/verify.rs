@@ -1095,6 +1095,15 @@ const RUNTIME_TRAP_TAIL: &str = "V3 keeps no runtime trap (RFC 0014); to accept 
      anyway, set `allow_runtime_checks = true` under [verification] in fastc.toml (an \
      approved setting, listed in every verdict), or build this function at V2";
 
+/// An overflow check of an unsigned operation (`type u32`, `type usize`):
+/// RFC 0033.
+fn unsigned_check(ob: &ContractObligation) -> bool {
+    ob.detail
+        .as_deref()
+        .and_then(|d| d.strip_prefix("type "))
+        .is_some_and(|t| t.starts_with('u') && !t.contains(' '))
+}
+
 /// What to do about an unproven safety check or prelude call site, which
 /// are runtime traps rather than contract goals. `None` for anything else
 /// (and for a disproved prelude call, a plain contract violation).
@@ -1118,6 +1127,15 @@ fn runtime_trap_suggestion(ob: &ContractObligation) -> Option<String> {
         ObligationKind::DivByZero => {
             "the division traps on a zero divisor (and, signed, on MIN / -1): add a @requires \
              that excludes it (`@requires(d != 0)`), or guard the operation"
+        }
+        // Unsigned `+ - *` and `-x` are checked since 1.6 (RFC 0033).
+        ObligationKind::Overflow if unsigned_check(ob) => {
+            "the unsigned arithmetic may overflow (or, `-`, go below zero), which traps \
+             (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >= b)`), prove a \
+             bound with @requires or a refined type, or compute in a wider type; if wrapping \
+             is intended (a hash, a checksum), say so with `math::add_wrap_u32(a, b)` (and \
+             `sub_wrap` / `mul_wrap`, for each unsigned type) or mark the function \
+             `@overflow(wrap)`"
         }
         ObligationKind::Overflow => {
             "the signed arithmetic may overflow, which traps: bound the operands with \

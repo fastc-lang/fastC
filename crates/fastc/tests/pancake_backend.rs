@@ -321,6 +321,20 @@ fn ops_program(t: T) -> (String, Vec<Case>) {
         );
         ops.push((f, 2, n.clone()));
     }
+    // Wrapping unsigned `+ - *` (`@overflow(wrap)`, RFC 0033): the pure
+    // masked word operation that `compile_pure` translates and
+    // formal-hol4/pancake proves (EWrap); without the annotation the same
+    // operations trap on overflow (above).
+    if !t.signed {
+        for (name, op) in [("wadd", "+"), ("wsub", "-"), ("wmul", "*")] {
+            let f = format!("{name}_{n}");
+            let _ = writeln!(
+                fns,
+                "@overflow(wrap)\nfn {f}(a: {n}, b: {n}) -> {n} {{\n    return a {op} b;\n}}"
+            );
+            ops.push((f, 2, n.clone()));
+        }
+    }
     for (name, op) in [
         ("eq", "=="),
         ("ne", "!="),

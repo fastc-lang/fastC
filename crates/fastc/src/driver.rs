@@ -1012,7 +1012,7 @@ fn finish_pipeline(
     }
     // `@panics(never)` (#179): every trap site each such function can
     // reach must be proven unreachable, at any level. Needs the C.
-    if trap_facts.values().any(|f| f.user && f.never) {
+    if discharge_report.prelude_proved || trap_facts.values().any(|f| f.user && f.never) {
         let _t = crate::timing::scope("panics");
         let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver)
             .with_rlimit(discharge_config.smt_rlimit)
@@ -1536,7 +1536,21 @@ fn analyze_loaded(
 
     // Generic functions are erased here; every call site is rewritten to the
     // mangled specialized name. Non-generic programs see no change.
-    let mono_ast = time_pass("mono", || monomorphize(&ast, &symbols, source))?;
+    let (mono_ast, instances) = time_pass("mono", || {
+        crate::mono::monomorphize_with_instances(&ast, &symbols, source)
+    })?;
+    // A run that proves the prelude (`DischargeConfig::prove_prelude`)
+    // gives its proven generic functions' specialisations the types of
+    // the generic body, so VIR can model them. A user build never
+    // discharges them, so it has no use for those types.
+    if discharge_config.prove_prelude {
+        let proven = crate::prelude::proven_by_build_names(&mono_ast.items);
+        for (mangled, generic, subst) in &instances {
+            if proven.contains(mangled) {
+                types.specialise(mangled, generic, subst);
+            }
+        }
+    }
     // The verifier reads generic enum instances by the names mono gave them.
     time_pass("remap_types", || {
         crate::mono::remap_types(&mut types, &ast, &mono_ast)
@@ -1597,6 +1611,10 @@ fn analyze_loaded(
         } else {
             crate::discharge::discharge_program
         };
+        // fastC's own tests prove the prelude's `@verify(V3)` functions
+        // in place (`DischargeConfig::prove_prelude`).
+        let proven_by_build = crate::prelude::proven_by_build_names(&mono_ast.items);
+        let prove_prelude = discharge_config.prove_prelude;
         let mut report = time_pass("discharge_program", || {
             program(
                 &mono_ast,
@@ -1605,7 +1623,8 @@ fn analyze_loaded(
                 discharge_config,
                 policy.level,
                 &|name| {
-                    crate::prelude::is_prelude_fn(&prelude_fns.0, &prelude_fns.1, name)
+                    (crate::prelude::is_prelude_fn(&prelude_fns.0, &prelude_fns.1, name)
+                        && !(prove_prelude && proven_by_build.contains(name)))
                         || !keep(name)
                 },
             )
@@ -1625,7 +1644,8 @@ fn analyze_loaded(
             }
         }
         crate::verify::assign_levels(&mut report, &declared, policy.level);
-        report.proven_by_build = crate::prelude::proven_by_build_names(&mono_ast.items);
+        report.proven_by_build = proven_by_build;
+        report.prelude_proved = prove_prelude;
         if tests {
             // A test's own checks are what running it exercises, so they
             // stay at V2 or below unless the test says `@verify(V3)`.

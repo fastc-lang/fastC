@@ -41,7 +41,7 @@ fastc run
 |---------|---|-------|
 | Null pointer dereference | Undefined behavior | Safe references (`ref`, `mref`) can't be null; raw pointers need `unsafe` |
 | Array bounds | Unchecked | Checked at runtime; removed when proven (since 1.3) |
-| Integer overflow | Undefined (signed) | Signed overflow traps; unsigned wraps |
+| Integer overflow | Undefined (signed); unsigned wraps silently | Traps, signed and unsigned (since 1.6); wrapping is explicit (`math::add_wrap_u32`, `@overflow(wrap)`) |
 | Optional values | Manual NULL checks | `opt(T)` with `if-let` |
 | Error handling | Return codes | `res(T,E)` result types |
 
