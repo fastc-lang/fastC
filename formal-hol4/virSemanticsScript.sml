@@ -138,6 +138,15 @@ Definition eval_def:
           | _ => EStuck)
      | ETrap => ETrap
      | _ => EStuck) /\
+  eval w s (EWrap op a b t) =
+    (case eval w s a of
+       EOk (VInt x) =>
+         (case eval w s b of
+            EOk (VInt y) => lift (wrapping w op x y t)
+          | ETrap => ETrap
+          | _ => EStuck)
+     | ETrap => ETrap
+     | _ => EStuck) /\
   eval w s (ECmp op a b) =
     (case eval w s a of
        EOk va =>

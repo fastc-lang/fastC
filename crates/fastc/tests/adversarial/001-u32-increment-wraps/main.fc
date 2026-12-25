@@ -1,3 +1,4 @@
+@overflow(wrap)
 @verify(V3)
 @ensures(result > x)
 fn inc(x: u32) -> u32 {

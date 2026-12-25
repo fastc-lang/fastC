@@ -57,8 +57,20 @@ fn first_len(l: ref(RingLog)) -> usize {
 fn drop_oldest(l: mref(RingLog)) {
     let n = first_len(addr(deref(l))) + 2;
     let cap = deref(l).cap;
+    // A well-formed log has a record to drop and its bytes in use; say so
+    // for the checked `-` (RFC 0033).
+    if (deref(l).count == 0) || (deref(l).used < n) {
+        return;
+    }
     if cap > 0 {
-        deref(l).head = ((deref(l).head % cap) + (n % cap)) % cap;
+        // (head + n) % cap without overflowing: both parts are below cap.
+        let a = deref(l).head % cap;
+        let b = n % cap;
+        if a >= (cap - b) {
+            deref(l).head = a - (cap - b);
+        } else {
+            deref(l).head = a + b;
+        }
     }
     deref(l).used = deref(l).used - n;
     deref(l).count = deref(l).count - 1;
@@ -77,7 +89,15 @@ fn rl_push(l: mref(RingLog), rec: ref(Vec[u8])) -> i32 {
         drop_oldest(l);
         dropped += 1;
     }
-    let tail = deref(l).head + deref(l).used;
+    // A log made by rl_new: cap at most 65537, head below it, used and
+    // count within it (RFC 0033: the sums below are checked).
+    let head = deref(l).head;
+    let used = deref(l).used;
+    let count = deref(l).count;
+    if (cap > 65537) || (head >= cap) || (used > cap) || (count > cap) {
+        return -1;
+    }
+    let tail = head + used;
     let h = deref(l).head;
     discard(h);
     ring_set(addrm(deref(l).buf), tail, 0, cast(u8, n / 256));
@@ -86,8 +106,8 @@ fn rl_push(l: mref(RingLog), rec: ref(Vec[u8])) -> i32 {
     for (let i: usize = 0; i < n; i += 1) {
         ring_set(addrm(deref(l).buf), tail, i + 2, byte_or0(rec, i));
     }
-    deref(l).used = deref(l).used + (n + 2);
-    deref(l).count = deref(l).count + 1;
+    deref(l).used = used + (n + 2);
+    deref(l).count = count + 1;
     return dropped;
 }
 

@@ -25,6 +25,7 @@ Datatype:
   | ENot expr
   | ENeg expr ity
   | EArith arith_op expr expr ity
+  | EWrap arith_op expr expr ity
   | ECmp cmp_op expr expr
   | EAnd expr expr
   | EOr expr expr

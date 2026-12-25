@@ -124,7 +124,7 @@ fn verify_only_names_the_module_file_and_gives_spec_aware_help() {
     assert!(!o.status.success());
     let t = text(&o);
     // `let p: i32 = base + worker;` is line 5 of src/port.fc.
-    assert!(t.contains("src/port.fc:5:"), "{t}");
+    assert!(t.replace('\\', "/").contains("src/port.fc:5:"), "{t}");
     assert!(!t.contains("<input>"), "{t}");
     assert!(
         t.contains("help: the signed arithmetic may overflow"),
@@ -172,12 +172,15 @@ fn test_and_prove_point_at_the_module_file() {
     let o = fastc(p.path(), &["test", "--level", "V2"]);
     assert!(!o.status.success());
     let t = text(&o);
-    assert!(t.contains("src/port.fc:5:"), "{t}");
+    assert!(t.replace('\\', "/").contains("src/port.fc:5:"), "{t}");
     assert!(!t.contains("main.fc:1:1"), "{t}");
     no_forbidden_shortcut(&t);
     let o = fastc(p.path(), &["prove", "--level", "V3"]);
     let t = text(&o);
-    assert!(t.contains("src/port.fc:5:18: PO-"), "{t}");
+    assert!(
+        t.replace('\\', "/").contains("src/port.fc:5:18: PO-"),
+        "{t}"
+    );
 }
 
 #[test]
@@ -192,7 +195,7 @@ fn mutate_covers_module_files_and_rejects_an_unknown_function() {
     let f = &v["functions"][0];
     assert_eq!(f["function"], "port::worker_port", "{v}");
     assert!(
-        f["file"].as_str().unwrap_or("").ends_with("src/port.fc"),
+        Path::new(f["file"].as_str().unwrap_or("")).ends_with("src/port.fc"),
         "{v}"
     );
     assert_eq!(f["mutants"].as_array().map(Vec::len), Some(2), "{v}");

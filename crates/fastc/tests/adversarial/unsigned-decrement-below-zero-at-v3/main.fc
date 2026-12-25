@@ -1,0 +1,11 @@
+/// The last valid index, claimed below `n`: `n - 1` for `n == 0` is below
+/// zero, which traps since 1.6 (#403), so V3 must not pass it.
+@verify(V3)
+@ensures(result < n)
+fn last_index(n: usize) -> usize {
+    return n - cast(usize, 1);
+}
+
+fn main() -> i32 {
+    return cast(i32, last_index(cast(usize, 3)));
+}

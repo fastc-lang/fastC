@@ -1,12 +1,13 @@
 //! Evaluation of `const` initializers (#163, since 1.4).
 //!
 //! A `const` initializer is evaluated by fastC, with the semantics of the
-//! same operations in a function body, at the declared type's width: signed
-//! `+ - *`, negation and `<<` must not overflow, `/` and `%` must not divide
-//! by zero (nor, signed, `MIN` by `-1`), and a shift count must be in
-//! `[0, width)`. A body traps on these; a constant can't trap, so each is a
-//! compile-time error ([`check_file`]). Unsigned arithmetic wraps, `>>` of a
-//! negative value is arithmetic, and a cast to an unsigned type wraps. (A
+//! same operations in a function body, at the declared type's width: `+ -
+//! *` and negation must not overflow (signed, and since 1.6 unsigned: RFC
+//! 0033), nor signed `<<`, `/` and `%` must not divide by zero (nor,
+//! signed, `MIN` by `-1`), and a shift count must be in `[0, width)`. A
+//! body traps on these; a constant can't trap, so each is a compile-time
+//! error ([`check_file`]). Unsigned `<<` wraps, `>>` of a negative value
+//! is arithmetic, and a cast to an unsigned type wraps. (A
 //! cast to a signed type the value doesn't fit is implementation-defined in
 //! C; such a constant is not evaluated, and the C compiler decides.)
 //!
@@ -429,22 +430,18 @@ impl Eval<'_> {
                     let v = -n;
                     if k.fits(v, w) {
                         Ok(v)
-                    } else if !k.signed {
-                        Ok(k.wrap(v, w))
                     } else {
                         err(format!("the literal {} does not fit `{}`", v, k.name()))
                     }
                 }
                 UnaryOp::Neg => {
                     let v = self.int(operand, k, path)?;
-                    if k.signed {
-                        if v == k.min(w) {
-                            return err(format!("`-({})` overflows `{}`", v, k.name()));
-                        }
-                        Ok(-v)
-                    } else {
-                        Ok(k.wrap(-v, w))
+                    // Signed `-MIN`, and unsigned `-x` for any `x` but 0
+                    // (RFC 0033), don't fit.
+                    if (k.signed && v == k.min(w)) || (!k.signed && v != 0) {
+                        return err(format!("`-({})` overflows `{}`", v, k.name()));
                     }
+                    Ok(-v)
                 }
                 UnaryOp::BitNot => {
                     let v = self.int(operand, k, path)?;
@@ -475,15 +472,10 @@ impl Eval<'_> {
             _ => "",
         };
         let overflow = || err(format!("`{} {} {}` overflows `{}`", l, sym, r, name));
+        // Unsigned too, since 1.6 (RFC 0033).
         let arith = |v: Option<i128>| -> R<i128> {
             let v = v.ok_or(Stop::Skip)?;
-            if k.fits(v, w) {
-                Ok(v)
-            } else if k.signed {
-                overflow()
-            } else {
-                Ok(k.wrap(v, w))
-            }
+            if k.fits(v, w) { Ok(v) } else { overflow() }
         };
         match op {
             BinOp::Add => arith(l.checked_add(r)),
@@ -553,8 +545,8 @@ fn check_items(
                         c.span.clone(),
                         source,
                         "a constant is evaluated by fastC with the body's rules, where this \
-                         would trap; change the value, or use a wider or unsigned type \
-                         (which wraps)",
+                         would trap (unsigned arithmetic too, since 1.6); change the value, or \
+                         use a wider type",
                     ));
                 }
             }
@@ -586,14 +578,14 @@ mod tests {
     }
 
     #[test]
-    fn signed_overflow_is_an_error_unsigned_wraps() {
+    fn signed_and_unsigned_overflow_is_an_error() {
         assert!(eval("const X: i32 = 2147483647 + 1;").is_err());
         assert!(eval("const X: i8 = 100 + 100;").is_err());
-        assert_eq!(eval("const X: u8 = 200 + 100;"), Ok(Some(Value::Int(44))));
-        assert_eq!(
-            eval("const X: u32 = 65536 * 65536;"),
-            Ok(Some(Value::Int(0)))
-        );
+        // RFC 0033: unsigned `+ - *` trap in a body, so here they are errors.
+        assert!(eval("const X: u8 = 200 + 100;").is_err());
+        assert!(eval("const X: u32 = 65536 * 65536;").is_err());
+        assert!(eval("const X: u16 = 3 - 4;").is_err());
+        assert_eq!(eval("const X: u8 = 200 + 55;"), Ok(Some(Value::Int(255))));
         assert_eq!(
             eval("const X: i32 = -2147483648;"),
             Ok(Some(Value::Int(i32::MIN as i128)))
@@ -637,8 +629,10 @@ mod tests {
             Some(Value::Int(30))
         );
         assert!(eval("const A: i32 = 2147483647;\nconst X: i32 = A + 1;").is_err());
-        // Wraps differently at 32 and 64 bits: not folded, not an error.
-        assert_eq!(eval("const X: usize = 0 - 1;"), Ok(None));
+        // Below zero at either width (RFC 0033).
+        assert!(eval("const X: usize = 0 - 1;").is_err());
+        // Fits at 64 bits but not at 32: an error.
+        assert!(eval("const X: usize = 65536 * 65536;").is_err());
         assert_eq!(eval("const X: usize = 7 << 3;"), Ok(Some(Value::Int(56))));
         assert!(eval("const X: usize = 1 << 40;").is_err());
         assert!(eval("const X: isize = 2147483647 + 1;").is_err());

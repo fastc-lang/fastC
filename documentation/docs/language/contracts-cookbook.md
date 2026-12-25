@@ -196,13 +196,16 @@ folds `n >= 0` to `true`; the check is removed and nothing was gained.
 A proven clause in `discharge.json` is only as useful as the clause
 itself: review what a contract says, not only whether it is proven.
 
-## 4. Unsigned wraparound in a postcondition
+## 4. Unsigned overflow in a postcondition
 
 **Problem.** `@ensures(result >= x)` on `x + y` looks obviously true.
 
-**Pattern.** Recognise that it is false for unsigned types. fastC's
-signed arithmetic traps on overflow, but unsigned arithmetic wraps
-(as in C), so `4000000000 + 500000000` on `u32` is `205032704`.
+**Pattern.** It holds on every run that returns, because the sum can't
+silently wrap: since 1.6 (unreleased, [RFC 0033](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0033-checked-unsigned.md))
+unsigned `+ - *` trap on overflow like signed ones, so `4000000000 +
+500000000` on `u32` aborts instead of giving `205032704`. The overflow
+check is an obligation of its own, so proving the clause is not the end:
+at V3 the unproven check fails the build, with a counterexample.
 
 <!-- doc-test: verdicts run-stderr -->
 ```fastc
@@ -218,24 +221,28 @@ fn main() -> i32 {
 ```
 
 ```text
-add_sizes ensures[0] disproved
+add_sizes ensures[0] proven smt
 ```
 
 ```text
-fastc: contract violated: PO-c9ad0c339b: @ensures(result >= x) in add_sizes
+fastc: runtime safety check failed (integer overflow, out-of-bounds index, division by zero or failed unwrap); aborting
 ```
 
-**What fastC does.** Since 1.1 the SMT tier is
-bit-precise: `u32` arithmetic wraps as in the generated C
-([#13](https://github.com/fastc-lang/fastC/issues/13)). Z3 disproves
-the clause, and `discharge.json` carries a counterexample such as
-`x = 1, y = 4294967295, result = 0`. The runtime check stays and catches
-the wrap: the contract doing its job. Bound the inputs
-(`@requires(x <= 1000000)` and `@requires(y <= 1000000)`) and the same
-`@ensures` is proven.
+**What fastC does.** The SMT tier is bit-precise
+([#13](https://github.com/fastc-lang/fastC/issues/13)) and knows the
+`+` traps when the sum doesn't fit: a run that returns has `result = x +
+y`, exactly, so the `@ensures` is proven. The overflow check stays in the
+C and `fastc prove --level V3` reports it as blocking. Bound the inputs
+(`@requires(x <= 1000000)` and `@requires(y <= 1000000)`) and the check
+is proven and removed too. If the sum is meant to wrap (a hash), say so
+with `math::add_wrap_u32(x, y)` or `@overflow(wrap)`: then the clause is
+about the wrapped value, and Z3 disproves it with a counterexample such
+as `x = 1, y = 4294967295, result = 0`.
 
-In 1.0 the verdict was `runtime`: unsigned arithmetic was never sent to
-Z3, with or without bounds, and nothing said the clause was false.
+Before 1.6 unsigned arithmetic wrapped, as in C: the clause was disproved
+and its runtime check caught the wrap, but a function without such a
+clause wrapped silently and still passed V3 (#403). In 1.0 the verdict
+was `runtime`: unsigned arithmetic was never sent to Z3.
 
 ## 5. Get a proof for arithmetic: use a signed type
 
@@ -245,7 +252,7 @@ not just checked.
 **Pattern.** Do the arithmetic in a signed type and state the
 non-negativity you need as preconditions. Signed overflow traps before
 the postcondition is reached, so modelling integers as unbounded is
-sound for signed types.
+sound for signed types (and, since 1.6, for unsigned ones: section 4).
 
 <!-- doc-test: verdicts -->
 ```fastc

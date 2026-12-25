@@ -1,0 +1,9 @@
+// #425: a struct can't contain itself by value, not even through `opt`.
+struct List {
+    value: i32,
+    next: opt(List),
+}
+
+fn main() -> i32 {
+    return 0;
+}
