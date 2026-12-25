@@ -171,7 +171,7 @@ fn main() -> i32 {
     let e: u8 = cast(u8, 255);
     let f: u16 = cast(u16, 65535);
     let g: u32 = cast(u32, 4294967295);
-    let h: u64 = (cast(u64, 0) - cast(u64, 1));
+    let h: u64 = (~cast(u64, 0));
     let i: usize = cast(usize, 12);
     let j: isize = cast(isize, -12);
     let k: f32 = cast(f32, 0.25);

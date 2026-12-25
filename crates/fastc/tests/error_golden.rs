@@ -386,6 +386,16 @@ fn test_error_enum_recursive_by_value() {
 }
 
 #[test]
+fn test_error_struct_recursive_by_value() {
+    // #425: the struct rule matching `enum_recursive_by_value`; its C
+    // would have a field of incomplete type.
+    test_error_snapshot(
+        "struct_recursive_by_value",
+        include_str!("errors/struct_recursive_by_value.fc"),
+    );
+}
+
+#[test]
 fn test_error_variant_payload_as_value() {
     test_error_snapshot(
         "variant_payload_as_value",

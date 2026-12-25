@@ -310,6 +310,9 @@ pub enum Token {
         |lex| lex.slice()[1..].to_string()
     )]
     AtReserved(String),
+    /// `@overflow(wrap)` (RFC 0033): unsigned arithmetic wraps.
+    #[token("@overflow")]
+    AtOverflow,
 
     // Operators
     #[token("+")]
@@ -762,6 +765,7 @@ impl fmt::Display for Token {
             Token::AtDecreases => write!(f, "@decreases"),
             Token::AtTerminates => write!(f, "@terminates"),
             Token::AtReserved(name) => write!(f, "@{}", name),
+            Token::AtOverflow => write!(f, "@overflow"),
             Token::Plus => write!(f, "+"),
             Token::Minus => write!(f, "-"),
             Token::Star => write!(f, "*"),

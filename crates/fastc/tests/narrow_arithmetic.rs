@@ -130,14 +130,17 @@ fn trapped(_: &std::process::ExitStatus) -> bool {
     false
 }
 
-/// #148: `u16 * u16` and chains of `u8 *` overflowed C `int`.
+/// #148: `u16 * u16` and chains of `u8 *` overflowed C `int`. Since 1.6
+/// (RFC 0033) only an `@overflow(wrap)` function wraps.
 #[test]
 fn narrow_unsigned_products_are_defined_and_wrap() {
     let src = r#"
+@overflow(wrap)
 fn f(a: u16, b: u16) -> u16 {
     return a * b;
 }
 
+@overflow(wrap)
 fn g(a: u8, b: u8, c: u8, d: u8) -> u8 {
     return ((a * b) * c) * d;
 }
@@ -160,28 +163,34 @@ fn main() -> i32 {
 }
 
 /// #149: the same expression had different values in a comparison and
-/// when stored.
+/// when stored. Since 1.6 (RFC 0033) only an `@overflow(wrap)` function
+/// wraps.
 #[test]
 fn narrow_unsigned_intermediates_wrap_where_they_are_used() {
     let src = r#"
+@overflow(wrap)
 fn direct(a: u8, b: u8) -> bool {
     return (a + b) < a;
 }
 
+@overflow(wrap)
 fn stored(a: u8, b: u8) -> bool {
     let c: u8 = a + b;
     return c < a;
 }
 
+@overflow(wrap)
 @ensures(result == (a - b))
 fn diff(a: u8, b: u8) -> u8 {
     return a - b;
 }
 
+@overflow(wrap)
 fn below(a: u16, b: u16) -> bool {
     return (a - b) > a;
 }
 
+@overflow(wrap)
 fn neg(a: u8) -> u8 {
     return -a;
 }
@@ -194,6 +203,7 @@ fn shl(a: u8, n: u8) -> bool {
     return (a << n) == cast(u8, 128);
 }
 
+@overflow(wrap)
 fn main() -> i32 {
     if (!direct(cast(u8, 200), cast(u8, 100))) { return 1; }
     if (!stored(cast(u8, 200), cast(u8, 100))) { return 2; }
@@ -203,6 +213,44 @@ fn main() -> i32 {
     if (!inv(cast(u16, 255))) { return 6; }
     if (!shl(cast(u8, 255), cast(u8, 7))) { return 7; }
     if ((cast(u8, 0) - cast(u8, 1)) != cast(u8, 255)) { return 8; }
+    return 0;
+}
+"#;
+    check(src, End::Exit(0));
+}
+
+/// Narrow unsigned `+ - *` and `-x` trap at their own width outside
+/// `@overflow(wrap)` (RFC 0033), and in range they don't.
+#[test]
+fn narrow_unsigned_arithmetic_traps_at_its_width() {
+    for (ty, body, args) in [
+        ("u8", "return a + b;", "cast(u8, 200), cast(u8, 56)"),
+        ("u8", "return a - b;", "cast(u8, 1), cast(u8, 2)"),
+        ("u8", "return a * b;", "cast(u8, 16), cast(u8, 16)"),
+        ("u8", "return -a;", "cast(u8, 1), cast(u8, 0)"),
+        ("u16", "return a * b;", "cast(u16, 65535), cast(u16, 65535)"),
+        ("u16", "return a + b;", "cast(u16, 65535), cast(u16, 1)"),
+        ("u32", "return a * b;", "cast(u32, 65536), cast(u32, 65536)"),
+        ("u64", "return a - b;", "cast(u64, 0), cast(u64, 1)"),
+        ("usize", "return a - b;", "cast(usize, 3), cast(usize, 4)"),
+    ] {
+        let src = format!(
+            "fn f(a: {ty}, b: {ty}) -> {ty} {{ discard(b); {} }}\n\
+             fn main() -> i32 {{ return cast(i32, f({})); }}\n",
+            body, args
+        );
+        check(&src, End::Trap);
+    }
+    let src = r#"
+fn f(a: u8, b: u8) -> u8 {
+    return a + b;
+}
+fn g(a: u16, b: u16) -> u16 {
+    return a * b;
+}
+fn main() -> i32 {
+    if (f(cast(u8, 200), cast(u8, 55)) != cast(u8, 255)) { return 1; }
+    if (g(cast(u16, 255), cast(u16, 257)) != cast(u16, 65535)) { return 2; }
     return 0;
 }
 "#;
@@ -291,23 +339,25 @@ fn main() -> i32 {
     check(src, End::Trap);
 }
 
-/// `const` initializers and `case` labels follow the same rule.
+/// `const` initializers and `case` labels follow the same rule: since 1.6
+/// (RFC 0033) a narrow unsigned constant that doesn't fit its width is an
+/// error, like a signed one, and one that fits is exact.
 #[test]
-fn narrow_constants_wrap_at_their_width() {
+fn narrow_constants_fit_their_width() {
     let src = r#"
-const A: u8 = 200;
+const A: u8 = 100;
 const B: u8 = A + A;
 const H: u8 = (A + A) / cast(u8, 2);
-const C: u16 = 60000;
+const C: u16 = 250;
 const D: u16 = C * C;
 const F: bool = (A + A) < A;
 
 fn main() -> i32 {
-    if (B != cast(u8, 144)) { return 1; }
-    if (H != cast(u8, 72)) { return 2; }
-    if (D != cast(u16, 41984)) { return 3; }
-    if (!F) { return 4; }
-    let x: u8 = cast(u8, 144);
+    if (B != cast(u8, 200)) { return 1; }
+    if (H != cast(u8, 100)) { return 2; }
+    if (D != cast(u16, 62500)) { return 3; }
+    if (F) { return 4; }
+    let x: u8 = cast(u8, 200);
     switch (x) {
         case A + A: { return 0; }
         default: { return 5; }
@@ -316,4 +366,18 @@ fn main() -> i32 {
 }
 "#;
     check(src, End::Exit(0));
+    for bad in [
+        "const A: u8 = 200;\nconst B: u8 = A + A;\nfn main() -> i32 { return cast(i32, B); }\n",
+        "const C: u16 = 60000;\nconst D: u16 = C * C;\nfn main() -> i32 { return cast(i32, D); }\n",
+        "const A: u8 = 1;\nconst B: u8 = A - cast(u8, 2);\nfn main() -> i32 { return cast(i32, B); }\n",
+    ] {
+        let r = fastc::compile_with_policy(
+            bad,
+            "narrow.fc",
+            fastc::P10Config::relaxed(),
+            &fastc::discharge::DischargeConfig::default(),
+            &fastc::verify::VerifyPolicy::default(),
+        );
+        assert!(r.is_err(), "{}", bad);
+    }
 }

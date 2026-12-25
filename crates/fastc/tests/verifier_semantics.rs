@@ -148,9 +148,9 @@ const FALSE_CLAIMS: &[(&str, &str, &str, ObligationKind)] = &[
         ObligationKind::Ensures,
     ),
     (
-        // With 32-bit `usize` (wasm32), `n + 1` wraps to 0.
+        // With 32-bit `usize` (wasm32), a wrapping `n + 1` wraps to 0.
         "iv-usize-64-only",
-        "@requires(n <= cast(usize, 4294967295))\n@ensures(result >= cast(usize, 1))\nfn f(n: usize) -> usize {\n    return n + cast(usize, 1);\n}\n",
+        "@overflow(wrap)\n@requires(n <= cast(usize, 4294967295))\n@ensures(result >= cast(usize, 1))\nfn f(n: usize) -> usize {\n    return n + cast(usize, 1);\n}\n",
         "f",
         ObligationKind::Ensures,
     ),

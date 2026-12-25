@@ -1,3 +1,4 @@
+@overflow(wrap)
 fn spin(n: u8) -> u8 {
     let i: u8 = 0;
     let s: u8 = 0;

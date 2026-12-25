@@ -1,0 +1,29 @@
+/// Decimal digits to a `u32`. The overflow guard (`v <= (MAX - d) / 10`)
+/// was dropped: before 1.6 "4294967296" came back as `some(0)` and V3
+/// passed (#403).
+fn parse_u32(s: slice(u8)) -> opt(u32) {
+    if (s.len == cast(usize, 0)) {
+        return none(u32);
+    }
+    let v: u32 = cast(u32, 0);
+    let i: usize = cast(usize, 0);
+    while (i < s.len) {
+        let c: u8 = at(s, i);
+        if ((c < cast(u8, 48)) || (c > cast(u8, 57))) {
+            return none(u32);
+        }
+        v = ((v * cast(u32, 10)) + cast(u32, (c - cast(u8, 48))));
+        i = (i + cast(usize, 1));
+    }
+    return some(v);
+}
+
+const INPUT: slice(u8) = bytes("4294967296");
+
+fn main() -> i32 {
+    let r: opt(u32) = parse_u32(INPUT);
+    if let some(v) = r {
+        return cast(i32, (v & cast(u32, 127)));
+    }
+    return 100;
+}

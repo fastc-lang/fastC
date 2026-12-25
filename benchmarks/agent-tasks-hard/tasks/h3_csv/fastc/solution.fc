@@ -16,13 +16,14 @@ fn csv_split(line: ref(Vec[u8]), out: mref(Vec[u8]), lens: mref(Vec[usize])) -> 
     vec::clear(lens);
     let n = vec::len(line);
     let i: usize = 0;
-    @invariant(i >= 0)
+    @invariant(i <= (n + 1))
     while i <= n {
         let flen: usize = 0;
         if byte_at(line, i) == 34 {
             i += 1;
             let closed = false;
-            @invariant(flen >= 0)
+            // A field is no longer than the bytes read so far.
+            @invariant((flen <= i) && (i <= (n + 1)))
             while !closed {
                 let ch = byte_at(line, i);
                 if ch < 0 {
@@ -50,7 +51,7 @@ fn csv_split(line: ref(Vec[u8]), out: mref(Vec[u8]), lens: mref(Vec[usize])) -> 
             }
             i += 1;
         } else {
-            @invariant(flen >= 0)
+            @invariant((flen <= i) && (i <= n))
             while (i < n) && (byte_at(line, i) != 44) {
                 if byte_at(line, i) == 34 {
                     return -1;

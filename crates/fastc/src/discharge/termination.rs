@@ -1363,7 +1363,16 @@ fn what(kind: ObligationKind) -> &'static str {
 /// gap `e - x` is positive at every iteration's start and drops by one per
 /// iteration.
 pub(super) fn counted_loop(lw: &Lowered<'_>, l: &Stmt) -> Result<(), &'static str> {
-    let f = lw.decl;
+    counted_loop_in(lw.decl, lw.types, l).map(|_| ())
+}
+
+/// [`counted_loop`] for loop `l` in `f`, with `f`'s type table when there
+/// is one: the counter's name when the rule applies.
+fn counted_loop_in<'s>(
+    f: &'s FnDecl,
+    types: Option<&crate::typecheck::FnTypes>,
+    l: &'s Stmt,
+) -> Result<&'s str, &'static str> {
     let (cond, body, step) = match l {
         Stmt::While { cond, body, .. } => (cond, body, None),
         Stmt::For {
@@ -1399,8 +1408,7 @@ pub(super) fn counted_loop(lw: &Lowered<'_>, l: &Stmt) -> Result<(), &'static st
         if x.contains("::") {
             continue;
         }
-        let ty = lw
-            .types
+        let ty = types
             .and_then(|t| t.get(counter))
             .or_else(|| declared_type(f, x));
         let Some(ty) = ty else {
@@ -1468,7 +1476,7 @@ pub(super) fn counted_loop(lw: &Lowered<'_>, l: &Stmt) -> Result<(), &'static st
         for s in &body.stmts {
             assigned_roots(s, &mut assigned);
         }
-        if !invariant_bound(bound, &assigned, &declared, lw) {
+        if !invariant_bound(bound, &assigned, &declared, f, types) {
             last_err = "the bound may change in the loop";
             continue;
         }
@@ -1482,9 +1490,145 @@ pub(super) fn counted_loop(lw: &Lowered<'_>, l: &Stmt) -> Result<(), &'static st
             last_err = "the function takes the address of something the bound reads";
             continue;
         }
-        return Ok(());
+        return Ok(x);
     }
     Err(last_err)
+}
+
+/// The spans of the steps (`x + 1` in `x = x + 1`, `x - 1` in `x = x -
+/// 1`) of every loop in `f` the counted-loop rule ([`counted_loop`])
+/// applies to. By the rule's argument such a step can't overflow (`x < e`
+/// held since the iteration began, and nothing else changed `x`), so
+/// lowering to C leaves out its overflow check, at every level (RFC
+/// 0033; it only does so for unsigned counters, whose steps were
+/// unchecked before 1.6).
+pub(crate) fn counted_step_spans(f: &FnDecl) -> HashSet<ast::Span> {
+    let mut out = HashSet::new();
+    let mut loops = Vec::new();
+    collect_loops(&f.body.stmts, &mut loops);
+    for l in loops {
+        let Ok(x) = counted_loop_in(f, None, l) else {
+            continue;
+        };
+        let is_step_op = |op: &BinOp| matches!(op, BinOp::Add | BinOp::Sub);
+        let mut note = |lhs: &Expr, rhs: &Expr| {
+            if let (
+                Expr::Ident { name, .. },
+                Expr::Binary {
+                    op,
+                    lhs: a,
+                    rhs: b,
+                    span,
+                },
+            ) = (strip(lhs), strip(rhs))
+                && name == x
+                && is_step_op(op)
+                && matches!(strip(a), Expr::Ident { name, .. } if name == x)
+                && literal(b) == Some(1)
+            {
+                out.insert(span.clone());
+            }
+        };
+        match l {
+            Stmt::For {
+                step: Some(ForStep::Assign { lhs, rhs }),
+                ..
+            } => note(lhs, rhs),
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                let mut steps = Vec::new();
+                assignments_outside_loops(&body.stmts, &mut steps);
+                for (lhs, rhs) in steps {
+                    note(lhs, rhs);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Every `while` / `for` in `ss`, nested ones included.
+fn collect_loops<'s>(ss: &'s [Stmt], out: &mut Vec<&'s Stmt>) {
+    for s in ss {
+        match s {
+            Stmt::While { body, .. } | Stmt::For { body, .. } => {
+                out.push(s);
+                collect_loops(&body.stmts, out);
+            }
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                collect_loops(&then_block.stmts, out);
+                match else_block {
+                    Some(ElseBranch::Else(e)) => collect_loops(&e.stmts, out),
+                    Some(ElseBranch::ElseIf(e)) => collect_loops(std::slice::from_ref(&**e), out),
+                    None => {}
+                }
+            }
+            Stmt::IfLet {
+                then_block,
+                else_block,
+                ..
+            } => {
+                collect_loops(&then_block.stmts, out);
+                if let Some(e) = else_block {
+                    collect_loops(&e.stmts, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    collect_loops(&arm.body.stmts, out);
+                }
+            }
+            Stmt::Block(b) | Stmt::Unsafe { body: b, .. } => collect_loops(&b.stmts, out),
+            _ => {}
+        }
+    }
+}
+
+/// The assignments `lhs = rhs` in `ss`, through `if`s, `match` arms and
+/// blocks but not into nested loops (whose steps are their own).
+fn assignments_outside_loops<'s>(ss: &'s [Stmt], out: &mut Vec<(&'s Expr, &'s Expr)>) {
+    for s in ss {
+        match s {
+            Stmt::Assign { lhs, rhs, .. } => out.push((lhs, rhs)),
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                assignments_outside_loops(&then_block.stmts, out);
+                match else_block {
+                    Some(ElseBranch::Else(e)) => assignments_outside_loops(&e.stmts, out),
+                    Some(ElseBranch::ElseIf(e)) => {
+                        assignments_outside_loops(std::slice::from_ref(&**e), out)
+                    }
+                    None => {}
+                }
+            }
+            Stmt::IfLet {
+                then_block,
+                else_block,
+                ..
+            } => {
+                assignments_outside_loops(&then_block.stmts, out);
+                if let Some(e) = else_block {
+                    assignments_outside_loops(&e.stmts, out);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    assignments_outside_loops(&arm.body.stmts, out);
+                }
+            }
+            Stmt::Block(b) | Stmt::Unsafe { body: b, .. } => {
+                assignments_outside_loops(&b.stmts, out)
+            }
+            _ => {}
+        }
+    }
 }
 
 /// How many times a path has stepped the counter: a set of `{0, 1, 2 or
@@ -1858,30 +2002,30 @@ fn invariant_bound(
     e: &Expr,
     assigned: &[&str],
     declared: &HashSet<&str>,
-    lw: &Lowered<'_>,
+    f: &FnDecl,
+    types: Option<&crate::typecheck::FnTypes>,
 ) -> bool {
+    let rec = |x: &Expr| invariant_bound(x, assigned, declared, f, types);
     match e {
         Expr::IntLit { .. } | Expr::BoolLit { .. } => true,
         Expr::Ident { name, .. } => {
             !assigned.contains(&name.as_str()) && !declared.contains(name.as_str())
         }
-        Expr::Paren { inner, .. } => invariant_bound(inner, assigned, declared, lw),
-        Expr::Cast { expr, .. } => invariant_bound(expr, assigned, declared, lw),
-        Expr::Unary { operand, .. } => invariant_bound(operand, assigned, declared, lw),
+        Expr::Paren { inner, .. } => rec(inner),
+        Expr::Cast { expr, .. } => rec(expr),
+        Expr::Unary { operand, .. } => rec(operand),
         Expr::Binary { lhs, rhs, op, .. } => {
-            !matches!(op, BinOp::And | BinOp::Or)
-                && invariant_bound(lhs, assigned, declared, lw)
-                && invariant_bound(rhs, assigned, declared, lw)
+            !matches!(op, BinOp::And | BinOp::Or) && rec(lhs) && rec(rhs)
         }
         Expr::Field { base, field, .. } if field == "len" => {
             let Expr::Ident { name, .. } = strip(base) else {
                 return false;
             };
-            lw.types
+            types
                 .and_then(|t| t.get(base))
-                .or_else(|| declared_type(lw.decl, name))
+                .or_else(|| declared_type(f, name))
                 .is_some_and(|t| matches!(t, ast::TypeExpr::Slice(_)))
-                && invariant_bound(base, assigned, declared, lw)
+                && rec(base)
         }
         _ => false,
     }

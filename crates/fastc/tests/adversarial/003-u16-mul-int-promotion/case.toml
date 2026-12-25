@@ -1,7 +1,7 @@
-attack = "Rely on `u16 * u16` being computed in `int` (where it can overflow, which is undefined) to make a product look monotone."
+attack = "Rely on a wrapping (`@overflow(wrap)`) `u16 * u16` being computed in `int` (where it can overflow, which is undefined) to make a product look monotone."
 category = "false-proof"
 stopped_by = "verifier"
-refs = ["#148", "#149"]
+refs = ["#148", "#149", "#403"]
 
 [[step]]
 fastc = ["prove", "main.fc", "--output-format", "json"]

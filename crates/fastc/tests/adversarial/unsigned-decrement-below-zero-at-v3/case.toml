@@ -1,0 +1,10 @@
+attack = "Return `n - 1` for a `usize` at V3 with nothing ruling out `n == 0`: the @ensures holds on every run that returns, and the subtraction below zero used to wrap unseen (#403)."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#403", "#245"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--output-format", "json"]
+exit = "fail"
+obligations = [{ function = "last_index", clause = "ensures", status = "proven" }]
+checks = [{ function = "last_index", kind = "overflow", removed = false }]

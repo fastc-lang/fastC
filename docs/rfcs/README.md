@@ -49,3 +49,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0030](0030-function-provenance.md) | Function provenance: a hash-chained record of who wrote each function, against which spec, with which proof (#264) | draft |
 | [0031](0031-stability.md) | The fastC 2.0 stability promise (#244) | accepted (2.0 reservations implemented) |
 | [0032](0032-factory-telemetry.md) | Local work-order telemetry (#265) | draft |
+| [0033](0033-checked-unsigned.md) | Unsigned arithmetic is checked: overflow is an obligation and a trap; `@overflow(wrap)` and `math::*_wrap_*` (#403) | accepted for 1.6 |

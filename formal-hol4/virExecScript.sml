@@ -75,6 +75,15 @@ Definition xeval_def:
           | _ => XUnknown)
      | XTrap => XTrap
      | _ => XUnknown) /\
+  xeval w E (EWrap op a b t) =
+    (case xeval w E a of
+       XOk (SOME (VInt x)) =>
+         (case xeval w E b of
+            XOk (SOME (VInt y)) => xlift (wrapping w op x y t)
+          | XTrap => XTrap
+          | _ => XUnknown)
+     | XTrap => XTrap
+     | _ => XUnknown) /\
   xeval w E (ECmp op a b) =
     (case xeval w E a of
        XOk va =>
