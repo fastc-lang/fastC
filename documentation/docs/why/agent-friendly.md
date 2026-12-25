@@ -63,7 +63,7 @@ Available via `fastc compile --output-format=json` and `fastc check --output-for
 
 ### LSP capabilities
 
-`fastc-lsp` advertises `code_action_provider` (quick-fixes from the `Fixit` infrastructure), `semantic_tokens_provider` (fastC-specific highlighting that knows about `@purity` / `@panics` / cap params), and `rename_provider` (workspace rename through the resolver's symbol table). Wire-up details in [Editor setup](../getting-started/editor-setup.md).
+`fastc-lsp` offers compiler quick fixes, Go to Definition and Find All References. Workspace rename is not yet supported. See [Editor setup](../getting-started/editor-setup.md).
 
 ### Agent-applicable fix-its
 
