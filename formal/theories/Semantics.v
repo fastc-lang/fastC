@@ -272,8 +272,7 @@ Inductive bind_params (W : Z) (vals : list (option value)) : list param -> env -
     known result is the destination's value; only a result VIR does not
     know (a void callee, or one it does not model: [rv = None]) is any
     value of the destination's type. So a call whose callee returns a
-    value is deterministic (#234 M2c: a forward simulation must match
-    it). *)
+    value is deterministic (#234: a forward simulation must match it). *)
 Inductive bind_dest (W : Z) (σ : env) : option (string * ty) -> option value -> env -> Prop :=
   | bd_none : forall rv, bind_dest W σ None rv σ
   | bd_known : forall x τ v, bind_dest W σ (Some (x, τ)) (Some v) (upd σ x v)

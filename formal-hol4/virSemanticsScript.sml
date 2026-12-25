@@ -285,7 +285,7 @@ End
    result is the destination's value; only a result VIR does not know (a
    void callee, or one it does not model: rv = NONE) is any value of the
    destination's type. So a call whose callee returns a value is
-   deterministic (#234 M2c: a forward simulation must match it). *)
+   deterministic (#234: a forward simulation must match it). *)
 Inductive bind_dest:
 [~none:]
   bind_dest w s NONE rv s

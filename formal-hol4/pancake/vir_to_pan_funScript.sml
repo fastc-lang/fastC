@@ -1,5 +1,5 @@
 (*
-  Functions and calls of the verified core (#234, M2c): the function
+  Functions and calls of the verified core (#234, M2b: the prologue and calls): the function
   prologue, and the simulation of calls by induction on VIR's derivation.
 
   What the backend emits for a function (vir_to_pan_stmtTheory.compile_fun,
@@ -130,7 +130,7 @@ Proof
   simp[] >> strip_tac >> simp[] >> metis_tac[]
 QED
 
-(* The function prologue (goal of M2c): from Pancake's call frame (the
+(* The function prologue: from Pancake's call frame (the
    parameters bound to the arguments' words), the declarations reach the
    locals frame_locals, which hold init_env G s0 (the callee's parameters,
    and every other variable of G at its zero) and declare every temporary;
@@ -312,7 +312,7 @@ Proof
   metis_tac[exec_qexec]
 QED
 
-(* A call to a function inside the translation (M2c): if VIR calls g on
+(* A call to a function inside the translation: if VIR calls g on
    the argument values vs (of g's parameter types) with result r (a
    value, none, or a trap; not a false assumption), then the Pancake code
    table holds g's compiled function, and its body, run from the call

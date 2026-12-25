@@ -98,29 +98,32 @@ need the whole of HOL4 and part of CakeML, so they build separately
 | `pancake/fc_sdivmodScript.sml` | The signed routine `fc_sdivmod`, which divides the magnitudes with `fc_udivmod`. `udivmod_deccall`: a `DecCall` of `fc_udivmod` (installed in the code table) takes one tick for the call and 64 for the body, then runs the continuation with `<n // d, word_mod n d>` bound. `sdivmod_parses`: the parser reads `pancake/fc_sdivmod.pnk` (which `routines.rs` emits) as the function with body `sdivmod_body`. `sdivmod_body_correct`: for every `a` and nonzero `b`, that body returns `<word_quot a b, word_rem a b>`, HOL4's signed truncating division and remainder, in 65 ticks. |
 | `pancake/vir_to_panScript.sml` | The translation from VIR to Pancake, started (M2b). `compile_pure` transcribes what `src/pancake/mod.rs` emits for an expression that needs no statement before it: booleans, integer literals and variables, comparisons, `&&`, `\|\|`, `!`, unsigned `+ - *` on atoms, and the casts that keep or mask the bits. `compile_pure_correct`: for a well-typed expression (with well-formed integer types, `ints_ok`), and Pancake locals holding the VIR environment's values as canonical 64-bit words (`locals_rel`, `enc`), the VIR expression evaluates to a value of its type, and the Pancake expression to that value's word. |
 | `pancake/vir_to_pan_expScript.sml` | Expressions that need statements before them (M2b). `compile_exp` extends `compile_pure` as `FnEmit::expr` does: checked signed `+` and `-` (a range test below 64 bits, the sign test at 64), checked signed `*` up to 32 bits, signed negation, and `!`, comparisons, casts, `&&` and `\|\|` over such operands (a right side with statements runs under an `if`). Operands are made atoms in fresh temporaries (`atomize`); a failed check calls the FFI function `fc_trap` (`trap`). `compile_exp_correct`: for a well-typed expression and Pancake locals holding the VIR environment's values, if VIR gives a value the statements run to the end, change only the temporaries, and leave the expression evaluating to the value's word; if VIR traps, the statements stop at the call of `fc_trap`. On the way: `ovf_test_correct` and `checked_step` (the overflow tests decide VIR's range check; `add64_overflow_test` and `sub64_overflow_test` for the sign tests), `atomize_correct`, `compile_exp_skip` (no statement exactly when `compile_pure` applies). |
-| `pancake/vir_to_pan_stmtScript.sml` | Statements (M2b). `compile_stmt` / `compile_block` transcribe `FnEmit::stmt` for assignment, evaluation, `if`, `return`, `while` in VIR's loop form (no `@invariant`, and not the flag form the backend uses when a body that continues has a step), `break`, `continue`, assumptions and operation checks. `compile_stmt_correct`: a forward simulation from VIR's big-step semantics (`exec`, all three of statements, blocks and loops, by induction) to `panSem.evaluate`: a VIR run to an outcome other than a false assumption is matched, with enough clock, by the compiled code ending with the corresponding result (`res_rel`: normal, break, continue, the return of the value's word, or the `fc_trap` call when VIR traps), with only the locals and the clock changed. `compile_block_correct`, `compile_block_trap` and `compile_block_return` state it for a block. Its hypotheses: the Pancake locals hold the VIR environment (`locals_rel`) and declare the temporaries (`temps_ok`), names are apart (`names_ok`), `fc_trap` does not return (`trap_stops`: an assumption about the FFI, which its C stub meets by exiting), the function has no `@ensures`, and the statements are well-typed in a type environment the VIR environment matches. |
+| `pancake/vir_qexecScript.sml` | VIR's runs with calls set apart (for the proof of calls). `qstmt` / `qblock` / `qloop` are `exec_stmt` / `exec_block` / `exec_loop` rule for rule, except that a call to a function with a modelled body takes its result from a predicate `Q` on the callee, the arguments and the result. `qexec_ext`: VIR's semantics only reads the environment, so a run from `s` is a run from any `t` that contains `s` (`ext`), to an environment that contains the first run's (with `eval_ext`, `clauses_ext`, `eval_args_ext`, `bind_dest_ext`). |
+| `pancake/vir_to_pan_stmtScript.sml` | Statements (M2b), calls included. `compile_stmt` / `compile_block` transcribe `FnEmit::stmt` for assignment, evaluation, `if`, `return`, `while` in VIR's loop form (no `@invariant`, and not the flag form the backend uses when a body that continues has a step), `break`, `continue`, assumptions, operation checks, and calls to compiled functions (`compile_args`: each argument's statements, then the argument as an atom; then `f_callee(xs)` or `v = f_callee(xs)`); `compile_fun` is a whole function (parameters, declarations, body, the tail that returns 0). `compile_stmt_correct`: a forward simulation from `qexec` runs (all three of statements, blocks and loops, by induction) to `panSem.evaluate`: a run to an outcome other than a false assumption is matched, with enough clock, by the compiled code ending with the corresponding result (`res_rel`: normal, break, continue, the return of the value's word of the function's result type, or the `fc_trap` call when VIR traps), with only the locals and the clock changed. A call relies on `call_sim` (the callee's compiled body, run from the call frame, ends as the callee's VIR run does: `call_step`, with `compile_args_correct` and `evaluate_call`); `compile_qblock_correct` states it for a block. Hypotheses: the Pancake locals hold the VIR environment (`locals_rel`) and declare the temporaries (`temps_ok`), names are apart (`names_ok`), `fc_trap` does not return (`trap_stops`: an assumption about the FFI, which its C stub meets by exiting), the code table holds every function a call reaches, compiled and inside the translation (`code_rel`, `fun_ok`), the function has no `@ensures`, and the statements are well-typed in a type environment the VIR environment matches, with the callees' signatures and the function's result type (`stmt_ok`). |
+| `pancake/vir_to_pan_funScript.sml` | The function prologue and calls (M2b). `prologue_correct`: from Pancake's call frame (the parameters bound to the arguments' words), the declarations reach locals that hold the callee's parameters and every other local at its type's zero (`init_env`), declare every temporary, and are well-typed; VIR's own start (the parameters alone) is contained in it. `exec_qexec`: by induction on VIR's derivation, so through callees of any depth, every VIR run is a `qexec` run whose calls satisfy `call_sim`, and every VIR call satisfies `call_sim` (`call_sim_holds`: the prologue, then the body's simulation, then the tail). `compile_fun_correct`: if VIR calls a function inside the translation with arguments of its parameter types, its compiled body, run from the call frame with enough clock, returns the word of the callee's result (0 for none) or stops at the `fc_trap` call when the callee traps. `compile_block_correct`, `compile_block_trap`, `compile_block_return`: the statement simulation for VIR's own runs, calls included. |
 
 `pancake/check.sh` refuses a `cheat` as `check.sh` does, and checks the
 tags of every theorem. Tags are inherited, so that also covers every
 CakeML theorem the proofs use.
 
-What is not yet proven: the function prologue (the declarations of locals
-and temporaries, and the parameters: the statement theorem assumes a
-state that already holds the function's variables), calls (blocked first
-by VIR's semantics: `bind_dest_any` lets a call's destination take any
-value of its type even when the callee's result is known, so a forward
-simulation can't match it; restricting that rule to unknown results is
-the next step), contract checks (`@requires`, `@ensures`, `@assert`,
-`@invariant`: FFI calls that pass memory), the routines through the
-backend's own `Call`, `fc_smul64`, `/` and `%`, shifts, bitwise operators,
-signed narrowing casts, unsigned arithmetic whose operands need
-statements, the flag form of loops, and the composition with the Pancake
-compiler's theorem. That `compile_pure`, `compile_exp` and `compile_stmt`
+What is not yet proven: contract checks (`@requires`, `@ensures`,
+`@assert`, `@invariant`: FFI calls that pass memory), the routines
+through the backend's own `Call`, `fc_smul64`, `/` and `%`, shifts,
+bitwise operators, signed narrowing casts, unsigned arithmetic whose
+operands need statements, the flag form of loops, calls to the I/O
+builtins, the entry point (`main`, the code table, the exit), and the
+composition with the Pancake compiler's theorem. VIR's semantics was
+changed for the proof of calls: `bind_dest_any` (in `formal/` and here)
+now applies only to an unknown result, so a call whose callee returns a
+value stores exactly that value (no evaluator-soundness proof changed).
+That `compile_pure`, `compile_exp`, `compile_stmt` and `compile_fun`
 match the Rust lowering is by transcription until M2c checks it; the
-backend marks the functions whose bodies are in the proven translation
-(`src/pancake/proven.rs`, a comment above each function in the `.pnk`),
-and `tests/pancake_backend.rs` runs random programs inside it through both
-backends. RFC 0013's tracking table lists every M2 obligation.
+backend marks the functions inside the proven translation (their bodies
+are in it, and they call only such functions:
+`src/pancake/proven.rs`, a comment above each function in the `.pnk`),
+and `tests/pancake_backend.rs` runs random programs inside it, calls
+included, through both backends. RFC 0013's tracking table lists every
+M2 obligation.
 
 To build it you need a full HOL4 build (`bin/build`, about an hour) and a
 CakeML checkout at the pinned commit; `CAKEMLDIR` points at it, and Holmake

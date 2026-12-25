@@ -1,6 +1,6 @@
 (*
   VIR's statements with the calls set apart, for the proof of calls
-  (#234, M2c).
+  (#234, M2b: calls).
 
   qstmt / qblock / qloop are virSemanticsTheory's exec_stmt / exec_block /
   exec_loop, rule for rule, except that a call to a function with a

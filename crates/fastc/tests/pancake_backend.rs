@@ -12,9 +12,11 @@
 //!   one batch per type, and a sample of the trapping ones one by one.
 //!
 //! - The functions inside the translation proven in HOL4 (#234 M2b,
-//!   `formal-hol4/pancake/vir_to_pan_stmtScript.sml`) are marked, and
-//!   random programs inside it run the same through both backends, traps
-//!   included (`FASTC_PROVEN_PROGRAMS` programs, default 8).
+//!   `formal-hol4/pancake/vir_to_pan_stmtScript.sml` and
+//!   `vir_to_pan_funScript.sml`) are marked, and random programs inside
+//!   it, calls between their functions included, run the same through
+//!   both backends, traps included (`FASTC_PROVEN_PROGRAMS` programs,
+//!   default 8).
 //!
 //! The generated programs of `soundness_differential.rs` are compared too
 //! (`pancake_backend_agrees_on_generated_programs` there).
@@ -554,38 +556,47 @@ fn sixteen_bit_routines_round_trip() {
 // The proven translation (#234, M2b)
 // ---------------------------------------------------------------------
 
-/// The backend marks the functions whose bodies are inside the
-/// translation proven in HOL4 (`formal-hol4/pancake`,
-/// `compile_stmt_correct`), and names the first construct of the others.
+/// The backend marks the functions inside the translation proven in HOL4
+/// (`formal-hol4/pancake`, `compile_fun_correct`): their bodies are in
+/// it and they call only such functions, themselves included. It names
+/// the first construct of the others.
 #[test]
 fn the_proven_translation_is_marked() {
     let src = "fn plain(a: i32, b: i32) -> i32 {\n    let x: i32 = a + b;\n    if (x > 3) {\n        return x - 1;\n    }\n    return -x;\n}\n\
                fn looping(n: i64) -> i64 {\n    let i: i64 = cast(i64, 0);\n    let s: i64 = cast(i64, 0);\n    while (i < n) {\n        i = i + cast(i64, 1);\n        if (i == cast(i64, 3)) {\n            continue;\n        }\n        s = s + i;\n        if (s > cast(i64, 100)) {\n            break;\n        }\n    }\n    return s;\n}\n\
-               fn caller(a: i32) -> i32 {\n    return plain(a, 1) + 1;\n}\n\
+               fn caller(a: i32) -> i32 {\n    return plain(a, 1) + plain(plain(a, a), 2);\n}\n\
+               fn fact(n: i32) -> i32 {\n    if (n <= 1) {\n        return 1;\n    }\n    return n * fact(n - 1);\n}\n\
+               fn even(n: i32) -> bool {\n    if (n == 0) {\n        return true;\n    }\n    return odd(n - 1);\n}\n\
+               fn odd(n: i32) -> bool {\n    if (n == 0) {\n        return false;\n    }\n    return even(n - 1);\n}\n\
                fn div(a: i32, b: i32) -> i32 {\n    return a / b;\n}\n\
-               fn main() -> i32 {\n    io::print_int(plain(1, 2) + caller(3) + div(4, 2));\n    io::print_i64(looping(cast(i64, 5)));\n    return 0;\n}\n";
+               fn via_div(a: i32) -> i32 {\n    return div(a, 2) + 1;\n}\n\
+               fn main() -> i32 {\n    io::print_int(plain(1, 2) + caller(3) + via_div(4) + fact(5));\n    if (even(4)) {\n        io::print_i64(looping(cast(i64, 5)));\n    }\n    return 0;\n}\n";
     let out = support::lower_pancake(src, "proven.fc").unwrap();
-    for f in ["plain", "looping"] {
+    for f in ["plain", "looping", "caller", "fact", "even", "odd"] {
         assert!(
             out.proven.iter().any(|p| p == f),
             "{f} should be in the proven translation:\n{}",
             out.pancake
         );
     }
-    for f in ["caller", "div", "main"] {
+    for f in ["div", "via_div", "main"] {
         assert!(
             !out.proven.iter().any(|p| p == f),
             "{f} should not be in the proven translation"
         );
     }
-    assert!(
-        out.pancake
-            .contains("Proven translation (formal-hol4/pancake): no, a call")
-    );
-    assert!(
-        out.pancake
-            .contains("Proven translation (formal-hol4/pancake): no, signed / or %")
-    );
+    for why in [
+        "no, signed / or %",
+        "no, a call to `div`, which is not in the proven translation",
+        "no, a call to `io::print_int` (an FFI call passing memory)",
+    ] {
+        assert!(
+            out.pancake
+                .contains(&format!("Proven translation (formal-hol4/pancake): {why}")),
+            "{why}:\n{}",
+            out.pancake
+        );
+    }
 }
 
 /// A small deterministic generator (xorshift64*).
@@ -603,8 +614,10 @@ impl Gen {
 /// A random function over `t` (`i32` or `i64`) whose body stays inside
 /// the proven translation: locals, assignments, checked `+ - *` (`*` at
 /// 32 bits) and negation, comparisons, `&&`, `||`, `!`, `if`, counted
-/// `while` loops with `break` and `continue`, and `return`.
-fn proven_fn(g: &mut Gen, name: &str, t: T) -> String {
+/// `while` loops with `break` and `continue`, `return`, and calls to the
+/// functions `callees` (of the same type and parameters), alone or in an
+/// expression.
+fn proven_fn(g: &mut Gen, name: &str, t: T, callees: &[String]) -> String {
     let n = t.name();
     let lit = |v: i128| -> String {
         if t.bits == 32 {
@@ -673,6 +686,7 @@ fn proven_fn(g: &mut Gen, name: &str, t: T) -> String {
         vars: &[&str],
         assignable: &[&str],
         lit: &dyn Fn(i128) -> String,
+        callees: &[String],
         depth: usize,
         in_loop: bool,
         ind: &str,
@@ -682,21 +696,58 @@ fn proven_fn(g: &mut Gen, name: &str, t: T) -> String {
             // Below two levels, only assignments and jumps: the program
             // stays small.
             let pick = if depth < 2 {
-                g.below(6)
+                g.below(7)
             } else {
                 [0, 3][g.below(2) as usize]
             };
             match pick {
-                0 | 1 => {
+                6 if !callees.is_empty() => {
+                    // A call: alone, or in a checked expression.
+                    let v = assignable[g.below(assignable.len() as u64) as usize];
+                    let f = &callees[g.below(callees.len() as u64) as usize];
+                    let call = format!(
+                        "{f}({}, {})",
+                        expr(g, t, vars, lit, 1),
+                        expr(g, t, vars, lit, 1)
+                    );
+                    if g.below(2) == 0 {
+                        let _ = writeln!(out, "{ind}{v} = {call};");
+                    } else {
+                        let _ = writeln!(out, "{ind}{v} = {call} + {};", expr(g, t, vars, lit, 1));
+                    }
+                }
+                0 | 1 | 6 => {
                     let v = assignable[g.below(assignable.len() as u64) as usize];
                     let _ = writeln!(out, "{ind}{v} = {};", expr(g, t, vars, lit, 2));
                 }
                 2 => {
                     let _ = writeln!(out, "{ind}if {} {{", cond(g, t, vars, lit, 2));
                     let inner = format!("{ind}    ");
-                    block(g, t, vars, assignable, lit, depth + 1, in_loop, &inner, out);
+                    block(
+                        g,
+                        t,
+                        vars,
+                        assignable,
+                        lit,
+                        callees,
+                        depth + 1,
+                        in_loop,
+                        &inner,
+                        out,
+                    );
                     let _ = writeln!(out, "{ind}}} else {{");
-                    block(g, t, vars, assignable, lit, depth + 1, in_loop, &inner, out);
+                    block(
+                        g,
+                        t,
+                        vars,
+                        assignable,
+                        lit,
+                        callees,
+                        depth + 1,
+                        in_loop,
+                        &inner,
+                        out,
+                    );
                     let _ = writeln!(out, "{ind}}}");
                 }
                 3 if in_loop => {
@@ -723,13 +774,35 @@ fn proven_fn(g: &mut Gen, name: &str, t: T) -> String {
                         1 + g.below(4)
                     );
                     let inner = format!("{ind}    ");
-                    block(g, t, vars, assignable, lit, depth + 1, true, &inner, out);
+                    block(
+                        g,
+                        t,
+                        vars,
+                        assignable,
+                        lit,
+                        callees,
+                        depth + 1,
+                        true,
+                        &inner,
+                        out,
+                    );
                     let _ = writeln!(out, "{ind}}}");
                 }
             }
         }
     }
-    block(g, t, &vars, &assignable, &lit, 0, false, "    ", &mut body);
+    block(
+        g,
+        t,
+        &vars,
+        &assignable,
+        &lit,
+        callees,
+        0,
+        false,
+        "    ",
+        &mut body,
+    );
     let _ = writeln!(body, "    return {};", expr(g, t, &vars, &lit, 2));
     format!("fn {name}(a: {n}, b: {n}) -> {n} {{\n{body}}}\n")
 }
@@ -761,7 +834,7 @@ fn proven_fragment_differential() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(8);
     let tmp = tempfile::tempdir().unwrap();
-    let (mut batch_total, mut trap_total) = (0usize, 0usize);
+    let (mut batch_total, mut trap_total, mut call_total) = (0usize, 0usize, 0usize);
     for p in 0..programs {
         let mut g = Gen(0x9e37_79b9_7f4a_7c15 ^ (p + 1).wrapping_mul(0x1000_0001));
         let types = [T::new(32, true), T::new(64, true)];
@@ -769,9 +842,16 @@ fn proven_fragment_differential() {
         let mut names = Vec::new();
         for (j, t) in types.iter().cycle().take(6).enumerate() {
             let f = format!("pv{j}");
-            fns.push_str(&proven_fn(&mut g, &f, *t));
+            // Each function may call the earlier ones of its type.
+            let callees: Vec<String> = names
+                .iter()
+                .filter(|(_, u): &&(String, T)| u.bits == t.bits)
+                .map(|(n, _)| n.clone())
+                .collect();
+            fns.push_str(&proven_fn(&mut g, &f, *t, &callees));
             names.push((f, *t));
         }
+        call_total += fns.matches("= pv").count();
         let mut consts = String::new();
         let mut cases: Vec<(String, T, i128, i128)> = Vec::new();
         let mut bodies = Vec::new();
@@ -845,8 +925,8 @@ fn proven_fragment_differential() {
         }
     }
     eprintln!(
-        "proven fragment: {programs} programs, {batch_total} returning cases and \
-         {trap_total} traps compared"
+        "proven fragment: {programs} programs ({call_total} call sites), {batch_total} \
+         returning cases and {trap_total} traps compared"
     );
-    assert!(batch_total > 0 && trap_total > 0);
+    assert!(batch_total > 0 && trap_total > 0 && call_total > 0);
 }

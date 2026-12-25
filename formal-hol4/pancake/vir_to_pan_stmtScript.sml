@@ -1,6 +1,6 @@
 (*
   The translation of VIR statements to Pancake, and its correctness
-  (#234, M2b; calls since M2c).
+  (#234, M2b).
 
   compile_stmt and compile_block transcribe what
   crates/fastc/src/pancake/mod.rs (FnEmit::stmt, FnEmit::call, FnEmit::lp,

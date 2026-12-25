@@ -13,12 +13,13 @@ fastC has two backends.
 
 For a program in the core, the Pancake backend takes gcc and clang out of
 the trusted base for the program's own code. The step from fastC to
-Pancake is **tested, and partly proven**: for the statements of a function
-without contracts or calls (assignments, `if`, `while`, `break`,
-`continue`, `return`, checked signed arithmetic and its trap), a HOL4
-transcription of the lowering is proven to keep VIR's meaning; the rest of
-the proof is milestone M2 of #234. The output marks each function the
-proof covers. See [What the Pancake path trusts](#what-the-pancake-path-trusts).
+Pancake is **tested, and partly proven**: for functions without
+contracts (assignments, `if`, `while`, `break`, `continue`, `return`,
+checked signed arithmetic and its trap, and calls between such functions,
+recursion included), a HOL4 transcription of the lowering, the function
+prologue included, is proven to keep VIR's meaning; the rest of the proof
+is milestone M2 of #234. The output marks each function the proof
+covers. See [What the Pancake path trusts](#what-the-pancake-path-trusts).
 
 ## Using the Pancake backend
 
@@ -232,7 +233,7 @@ prints a message and aborts. The C build would usually crash with
 | Component | Status |
 |---|---|
 | fastC's front end, checks and VIR lowering | unverified, as for the C backend ([THREAT_MODEL.md](../THREAT_MODEL.md#trusted-computing-base)) |
-| fastC to Pancake (`src/pancake/`) | **tested** (see below). For the functions marked `Proven translation ...: yes` in the `.pnk`, a HOL4 transcription of the lowering of their statements is proven against VIR's and Pancake's semantics, traps included (`formal-hol4/pancake/vir_to_pan_stmtScript.sml`, `compile_stmt_correct`); the Rust code itself is trusted to match that transcription until M2c checks it, and the function prologue, calls and contract checks are not proven yet (M2) |
+| fastC to Pancake (`src/pancake/`) | **tested** (see below). For the functions marked `Proven translation ...: yes` in the `.pnk`, a HOL4 transcription of their lowering (the prologue, the statements, and calls between marked functions) is proven against VIR's and Pancake's semantics, traps included (`formal-hol4/pancake/vir_to_pan_funScript.sml`, `compile_fun_correct`, `compile_block_correct`); the Rust code itself is trusted to match that transcription until M2c checks it, and the entry point, contract checks and the composition with the Pancake compiler's theorem are not proven yet (M2) |
 | the Pancake routines (division, 64-bit multiplication) | compiled by the verified compiler. `fc_udivmod` and `fc_sdivmod` are proven correct in Pancake's semantics (M2); `fc_smul64` is tested, not proven |
 | Pancake to machine code | covered by CakeML's theorem `pan_to_target_compile_semantics`: if the Pancake program's semantics is not `Fail`, the machine code behaves the same. The theorem assumes the CakeML memory-layout preconditions and an FFI oracle that matches the C stubs. |
 | the `pancake` binary | built from the release archive's `pancake.S` (the CakeML bootstrap output, from release v3757), checked by SHA-256. We have not rebuilt it from HOL4 |
