@@ -411,6 +411,7 @@ fn main() -> i32 {
 fn initialize_advertises_capabilities() {
     let s = Server::start(&[], "");
     let caps = &s.init["capabilities"];
+    assert!(caps.get("renameProvider").is_none(), "{caps}");
     let shown = json!({
         "hoverProvider": caps["hoverProvider"],
         "codeActionProvider": caps["codeActionProvider"],
