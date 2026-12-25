@@ -4997,10 +4997,40 @@ fn ends_in_return(body: &[CStmt]) -> bool {
     }
 }
 
+// Inside a switch, a break (including one in a conditional) can bypass
+// a later return. Accept only a single return tree in each arm. A switch
+// without a default still has an unmatched path for an out-of-range tag.
+fn returning_case(stmts: &[ast::Stmt]) -> bool {
+    match stmts {
+        [ast::Stmt::Return { .. }] => true,
+        [ast::Stmt::Block(b)] => returning_case(&b.stmts),
+        [ast::Stmt::Switch { .. }] => always_returns(stmts),
+        [
+            ast::Stmt::If {
+                then_block,
+                else_block: Some(branch),
+                ..
+            },
+        ] => {
+            returning_case(&then_block.stmts)
+                && match branch {
+                    ast::ElseBranch::Else(b) => returning_case(&b.stmts),
+                    ast::ElseBranch::ElseIf(s) => returning_case(std::slice::from_ref(s)),
+                }
+        }
+        _ => false,
+    }
+}
+
 fn always_returns(stmts: &[ast::Stmt]) -> bool {
     stmts.iter().any(|s| match s {
         ast::Stmt::Return { .. } => true,
         ast::Stmt::Block(b) => always_returns(&b.stmts),
+        ast::Stmt::Switch {
+            cases,
+            default: Some(default),
+            ..
+        } => returning_case(default) && cases.iter().all(|case| returning_case(&case.stmts)),
         ast::Stmt::If {
             then_block,
             else_block: Some(e),
