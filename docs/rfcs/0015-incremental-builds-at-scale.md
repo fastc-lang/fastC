@@ -2,7 +2,7 @@
 
 - Author(s): fastC maintainers
 - Discussion: [#231](https://github.com/fastc-lang/fastC/issues/231) (2.0 scope); [#253](https://github.com/fastc-lang/fastC/issues/253) (LSP module files); [#99](https://github.com/fastc-lang/fastC/issues/99) (realistic compile-time comparison), [#31](https://github.com/fastc-lang/fastC/issues/31) (daemon), [#30](https://github.com/fastc-lang/fastC/issues/30) (10K budgets), [#184](https://github.com/fastc-lang/fastC/issues/184) (`fastc recheck`)
-- Status: accepted. Phase 0 merged (#256); phases 1 to 3 implemented (see [Progress](#progress))
+- Status: accepted. Phase 0 merged (#256); phases 1 to 3 implemented; phase 4 in progress: builds from records, and a compiler service prototype (see [Progress](#progress))
 - Measurements: [benchmarks/scale/RESULTS.md](../../benchmarks/scale/RESULTS.md)
 
 ## Summary
@@ -152,6 +152,14 @@ Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-2-obligation-reco
 
 Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-3-translation-units)): at 100K lines a no-op `fastc build --level V3 --cc` takes 0.13 s of CPU instead of 8.3 s (the C compiler no longer reruns), and a build after a body edit 4.9 s of CPU instead of 21 s (one unit of 202 recompiled, then the link). The machine was loaded (70 to 140), so wall times are several times higher; on an idle machine the edit-build cycle is the fastC front end (about 1.3 s), the proofs of the edited function, one unit and the link.
 
+**Phase 4, first part** (builds from records; a compiler service prototype, [crates/fastc/src/daemon.rs](../../crates/fastc/src/daemon.rs)) closes phase 3's gap and starts the service:
+
+- **Builds elide unchanged modules**, at every level, V3 included: a build's module record carries each function's C body as the emitter wrote it, with what every whole-file pass reads of it (prelude pruning, the constants and buffers the emitter keeps, the generated `slice`/`opt`/`res` and function-pointer types), its trap facts (so the residual-trap check of V3 needs no fresh lowering), its buffers, the generic struct and enum instances and the value names its body uses (monomorphization and the entry checks of refined parameters read them), and a fingerprint of what its C depends on beyond its text and the interfaces it sees (its obligations after the program-wide passes, the entry checks its callers prove, whether it can be entered other than by a direct call). A replayed function whose fingerprint changed makes the build run again without records. Temporaries, labels and buffers are numbered per function so a function's C does not depend on the functions before it, and each translation unit declares only what it uses, so a signature edit recompiles the units that define or call the function (2 of 202 at 100K, not all of them) and a new function its own.
+- **The quadratic residual-trap check** (RFC 0014's, one scan of every obligation per function with a trap) is fixed: it was 20 s of a build after an edit at 100K on a fixture with many traps.
+- **A compiler service prototype**: `fastc daemon` (hidden, Unix, opt-in with `FASTC_DAEMON=1`) serves `fastc build` for one project from a long-lived process, running the client's command line with its working directory, environment and standard streams (passed as descriptors), and keeps what a fresh process reads and decodes before any pass: the records, decoded, and the blanked module files, parsed. Module base offsets come in power-of-two slots, so an edit rarely moves other files' spans and those entries stay valid. It saves about 0.7 s of CPU (0.1 to 0.3 s of wall time) per build at 100K and 180 MB of memory. Not done: routing `check`/`prove`, the language server's query database (the rest of phase 4), finer-grained (per function) queries in memory.
+
+Measured ([RESULTS.md](../../benchmarks/scale/RESULTS.md#phase-4-builds-from-records-and-a-compiler-service)): at 100K lines a `fastc build --level V3 --cc` after a body edit takes 1.7 s instead of 3.7 s (1.5 s through the daemon), after a signature edit or a new function 1.7 to 1.9 s instead of about 6 s (2.2 to 2.3 s of CPU instead of 32 to 36 s), at load 5 to 26; at 1M lines 23 s instead of 59 s (linear but for file writes: 13x the 100K time). The C, report and program equal a clean build's after every edit (`equiv.py`, `tests/build_records.rs`). Profiling at 1M found a second quadratic pass, the no-alias analysis's coverage of struct types (6 s at 1M), also fixed.
+
 ### Budgets for 2.0
 
 The provisional targets of #231, revised from the measurements (100K lines, warm caches, CI hardware; the local numbers are on the machine above, and GitHub's runners have been 2 to 3x slower on the 10K budgets):
@@ -159,7 +167,7 @@ The provisional targets of #231, revised from the measurements (100K lines, warm
 | Target (#231, provisional) | Measured at 100K after phase 0 (local) | Met by | Proposed for 2.0 |
 |---|---|---|---|
 | body edit: `fastc check` < 100 ms | 1.38 s (0.31 s after phase 1) | 1 (CLI ~0.2 to 0.3 s), 4 (service) | **revised: < 100 ms through the service and the LSP; < 300 ms for a fresh CLI process**, which pays ~0.1 s of fixed cost before any user code |
-| body edit: `fastc build --level V3` < 2 s | 2.85 s fastC + 7.5 s `cc -O0` | 1 + 2 + 3 | **confirmed, and stated as including the C compiler and link** (front end ~0.3 s, proofs of one function, one unit + link) |
+| body edit: `fastc build --level V3` < 2 s | 2.85 s fastC + 7.5 s `cc -O0` | 1 + 2 + 3 + 4 | **confirmed, and stated as including the C compiler and link**; met locally after phase 4's builds from records (1.7 s, 1.5 s through the service), not yet on CI hardware |
 | contract edit: re-prove the function and its callers, < 3 s | 2.46 s (only those reach Z3 already) | 0 locally; 1 + 2 on CI hardware | **confirmed** |
 | no-op rebuild < 200 ms | 0.04 s fastC (project cache hit) + 7.4 s `cc` rerun | 3 (link skip) | **confirmed**, for `fastc build --cc`; needs phase 3's up-to-date check |
 | LSP diagnostics after an edit < 300 ms | 0.76 s for `main.fc`; a module file is checked wrongly (0.18 s and 0.20 s after phase 1, #253 fixed) | 4 | **confirmed, and extended: diagnostics < 300 ms for any file of the project, and the background proof < 2 s** (2.9 s today) |

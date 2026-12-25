@@ -5,15 +5,21 @@ with warm caches (the per-module check records, the proof caches) against
 a clean run of the same sources (no caches, per-module checking off).
 
 Usage: equiv.py --fastc target/release/fastc --work /tmp/fastc-equiv
-                [--size 10k] [--steps check,prove,build]
+                [--size 10k] [--steps check,prove,build,build_v3] [--daemon]
 
 Compared after each edit:
   check  `fastc check` (text and exit code) and `fastc check
          --output-format json`
   prove  `fastc prove --output-format json` (needs z3 on PATH)
   build  `fastc build --cc` and the program it builds: exit codes, the
-         program's output, and the C and assumptions the build wrote (on
-         the `_nospec` fixture: the spec gate refuses unapproved specs)
+         program's output, and the C (the single file and every unit) and
+         assumptions the build wrote (on the `_nospec` fixture: the spec
+         gate refuses unapproved specs)
+  build_v3  the same for `fastc build --level V3 --cc`, after `build`
+
+With --daemon, the incremental builds go through `fastc daemon` (RFC 0015
+phase 4): the daemon is started on the fixture and `FASTC_DAEMON=1` is
+set for them; the clean builds never use it.
 
 Exits 1 on the first difference, printing both outputs. The fixture is
 written by the compiler under test (`fastc bench --write-fixture`); the
@@ -51,17 +57,30 @@ def commands(steps, timing):
     return out
 
 
-def build_and_run(fastc, root, env):
-    """`fastc build --cc`, then the program: their exit codes, the
-    program's output, and the C and verdict the build wrote."""
-    out = run([fastc, "build", "--cc"], root, env)
+def build_and_run(fastc, root, env, level=None, timing=None):
+    """`fastc build --cc` (at `level`), then the program: their exit
+    codes, the program's output, and the C (the single file and the
+    units) and verdict the build wrote."""
+    cmd = [fastc, "build", "--cc"] + (["--level", level] if level else [])
+    if timing:
+        cmd += ["--timing", "--timing-output", timing]
+        if os.path.exists(timing):
+            os.remove(timing)
+    out = run(cmd, root, env)
     status = out.split("\n", 1)[0]
+    if timing and "Cache hit:" in out and os.path.exists(timing):
+        os.remove(timing)  # the project cache answered: nothing compiled
     if status != "exit 0":
         return out
     exe = os.path.join(root, "build", "main.exe" if os.name == "nt" else "main")
     prog = run([exe], root, env)
     files = []
-    for rel in ["build/main.c", "build/main.h", "build/assumptions.json"]:
+    rels = ["build/main.c", "build/main.h", "build/assumptions.json"]
+    units = os.path.join(root, "build", "main.units")
+    if os.path.isdir(units):
+        rels += sorted(f"build/main.units/{n}" for n in os.listdir(units)
+                       if n.endswith((".c", ".h")) and n != "fastc_runtime.h")
+    for rel in rels:
         with open(os.path.join(root, rel), encoding="utf-8") as f:
             files.append(f"--- {rel}\n{f.read()}")
     return "\n".join([status, "--- program", prog] + files)
@@ -73,6 +92,8 @@ def main():
     ap.add_argument("--work", required=True)
     ap.add_argument("--size", default="10k")
     ap.add_argument("--steps", default="check,prove")
+    ap.add_argument("--daemon", action="store_true",
+                    help="build through `fastc daemon` (the incremental runs)")
     args = ap.parse_args()
     fastc = os.path.abspath(args.fastc)
     steps = set(args.steps.split(","))
@@ -82,13 +103,14 @@ def main():
     # `fastc build` refuses specs no person approved, so it builds the
     # fixture without them.
     if steps & {"check", "prove"}:
-        suite(fastc, work, f"scale_{args.size}", steps - {"build"})
-    if "build" in steps:
-        suite(fastc, work, f"scale_{args.size}_nospec", {"build"})
+        suite(fastc, work, f"scale_{args.size}", steps & {"check", "prove"})
+    if steps & {"build", "build_v3"}:
+        suite(fastc, work, f"scale_{args.size}_nospec", steps & {"build", "build_v3"},
+              args.daemon)
     print("incremental equals clean")
 
 
-def suite(fastc, work, name, steps):
+def suite(fastc, work, name, steps, daemon=False):
     base_env = dict(os.environ)
     base_env.pop("FASTC_CACHE_DIR", None)
     base_env.pop("FASTC_INCREMENTAL", None)
@@ -130,6 +152,8 @@ def suite(fastc, work, name, steps):
         ("body edit", fixture_edit("body", 1)),
         ("another body edit", fixture_edit("body", 2)),
         ("contract edit", fixture_edit("contract", 3)),
+        ("signature edit", fixture_edit("signature", 4)),
+        ("new function", fixture_edit("newfn", 5)),
         ("reset", fixture_edit("reset")),
         ("type error in a module", text_edit("m0003.fc", "return (w * h);", "return (w * true);")),
         ("type error fixed", restore("m0003.fc")),
@@ -142,17 +166,39 @@ def suite(fastc, work, name, steps):
     ]
     timing = os.path.join(work, "timing.json")
     cmds = commands(steps, timing)
+    builds = {"build-run": None, "build-v3-run": "V3"}
     if "build" in steps:
         cmds.append(("build-run", None))
+    if "build_v3" in steps:
+        cmds.append(("build-v3-run", None))
 
-    def run_all(env):
-        return {k: (run([fastc] + c, root, env) if c else build_and_run(fastc, root, env))
-                for k, c in cmds}
+    def run_all(env, timed=False):
+        out = {}
+        for k, c in cmds:
+            if c:
+                out[k] = run([fastc] + c, root, env)
+            else:
+                t = f"{timing}.{k}" if timed else None
+                out[k] = build_and_run(fastc, root, env, builds[k], t)
+        return out
+
+    daemon_proc = None
+    served = 0
+    if daemon:
+        daemon_proc = subprocess.Popen([fastc, "daemon"], cwd=root, env=inc_env,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        sock = os.path.join(root, ".fastc", "daemon.sock")
+        for _ in range(100):
+            if os.path.exists(sock):
+                break
+            import time
+            time.sleep(0.05)
+        inc_env = dict(inc_env, FASTC_DAEMON="1")
 
     for label, edit in edits:
         if edit:
             edit()
-        inc = run_all(inc_env)
+        inc = run_all(inc_env, timed=True)
         # A failing check writes no timing report.
         ok = "check" in steps and inc["check"].startswith("exit 0")
         hits = json.load(open(timing))["salsa_cache_hits"] if ok else None
@@ -161,6 +207,11 @@ def suite(fastc, work, name, steps):
             proved = json.load(open(timing + ".prove"))["salsa_cache_hits"]
         # Clean: the same sources, no caches and no earlier build at all.
         stashed = []
+        if daemon_proc:
+            # The daemon's socket is under .fastc: stop it for the clean run.
+            subprocess.run([fastc, "daemon", "--stop"], cwd=root, env=base_env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            served += daemon_proc.communicate()[1].decode().count("fastc daemon: served")
         for d in [".fastc", "build"]:
             path = os.path.join(root, d)
             if os.path.exists(path):
@@ -174,12 +225,34 @@ def suite(fastc, work, name, steps):
         for aside, path in stashed:
             shutil.rmtree(path, ignore_errors=True)
             shutil.move(aside, path)
+        if daemon_proc:
+            daemon_proc = subprocess.Popen([fastc, "daemon"], cwd=root,
+                                           env=dict(inc_env, FASTC_DAEMON="0"),
+                                           stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.PIPE)
+            sock = os.path.join(root, ".fastc", "daemon.sock")
+            for _ in range(100):
+                if os.path.exists(sock):
+                    break
+                import time
+                time.sleep(0.05)
         if "check" in steps:
             # The incremental check must have used the module records.
             if label != "cold" and hits == 0:
                 sys.exit(f"equiv.py: no module was checked from its record after '{label}'")
         if label != "cold" and proved == 0:
             sys.exit(f"equiv.py: no module was proven from its record after '{label}'")
+        # A build after an edit takes the unchanged modules (and their C)
+        # from their records (RFC 0015): `salsa_cache_hits` of its timing.
+        built = {}
+        for k in builds:
+            t = f"{timing}.{k}"
+            if k in inc and inc[k].startswith("exit 0") and os.path.exists(t):
+                built[k] = json.load(open(t))["salsa_cache_hits"]
+                os.remove(t)
+                if label != "cold" and built[k] == 0:
+                    sys.exit(f"equiv.py: no module was built from its record after "
+                             f"'{label}' ({k})")
         for k, _ in cmds:
             if inc[k] != clean[k]:
                 print(f"DIFFERENT after '{label}' ({name}): {k}")
@@ -189,7 +262,17 @@ def suite(fastc, work, name, steps):
                 sys.exit(1)
         print(f"same after '{label}' ({name}): {', '.join(k for k, _ in cmds)}"
               + (f" (from their records: {hits} modules checked" if hits is not None else " (")
-              + (f", {proved} proven)" if proved is not None else ")"))
+              + (f", {proved} proven" if proved is not None else "")
+              + "".join(f", {v} built ({k})" for k, v in built.items()) + ")")
+    if daemon_proc:
+        subprocess.run([fastc, "daemon", "--stop"], cwd=root, env=base_env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        daemon_proc.wait()
+        # Every incremental build went through the daemon.
+        expected = len(edits) * sum(1 for k, c in cmds if c is None)
+        if served != expected:
+            sys.exit(f"equiv.py: the daemon served {served} of {expected} builds")
+        print(f"the daemon served all {served} incremental builds")
 
 
 if __name__ == "__main__":
