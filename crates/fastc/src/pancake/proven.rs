@@ -2,7 +2,7 @@
 //!
 //! `formal-hol4/pancake/vir_to_pan_stmtScript.sml` defines
 //! `compile_stmt` / `compile_block` (and `vir_to_pan_expScript.sml`,
-//! `compile_exp`), a transcription of what [`super::FnEmit`] emits for a
+//! `compile_exp`), a transcription of what `super::FnEmit` emits for a
 //! subset of VIR, and proves it correct against Pancake's semantics
 //! (`compile_stmt_correct`): when VIR runs a statement to an outcome, the
 //! emitted Pancake ends the same way, a trap included (the `fc_trap` FFI
