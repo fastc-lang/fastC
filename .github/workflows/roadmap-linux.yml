@@ -26,6 +26,7 @@ jobs:
       - run: cargo build --locked --release -p fastc --bin fastc
       - name: Daemon, modules and refinement checks
         run: |
+          cargo test --locked --release -p fastc --test generic_structs --test sum_types --test closure_captures --no-fail-fast -- --test-threads=2
           cargo test --locked --release -p fastc --bin fastc --test build_records --test refinements --test module_queries --no-fail-fast -- --test-threads=2
           python3 -B benchmarks/scale/test_matrix.py
       - name: Predicate proofs and stateful verification
