@@ -422,6 +422,61 @@ fn z3() -> bool {
     fastc::discharge::SmtBackend::detect().is_available()
 }
 
+/// Check the cursor arithmetic in isolation so normal V2 builds still
+/// work without Z3. The token arena and the rest of the parser remain V2.
+#[test]
+fn token_cursor_arithmetic_is_proven() {
+    if !z3() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = common::workspace_root().join("selfhost/src");
+    for name in ["tokens.fc", "lexer.fc", "ast.fc"] {
+        std::fs::copy(src.join(name), dir.path().join(name)).unwrap();
+    }
+    let parser = std::fs::read_to_string(src.join("parser.fc")).unwrap();
+    let (cursor, _) = parser.split_once("/// Do tokens `i` and `j`").unwrap();
+    let mut cursor = cursor.to_owned();
+    let functions = ["peek", "peek_is", "prev_end", "prev_kind", "advance"];
+    for name in functions {
+        let signature = format!("fn {name}(");
+        assert_eq!(cursor.matches(&signature).count(), 1);
+        cursor = cursor.replace(&signature, &format!("@verify(V3)\n{signature}"));
+    }
+    std::fs::write(dir.path().join("parser.fc"), cursor).unwrap();
+    let main = dir.path().join("main.fc");
+    std::fs::write(
+        &main,
+        "mod tokens;\nmod lexer;\nmod ast;\nmod parser;\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["prove", "--no-suggest", "--output-format", "json"])
+        .arg(main)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for name in functions {
+        let target = format!("parser::{name}");
+        let checks: Vec<_> = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["display_function"] == target)
+            .collect();
+        assert!(!checks.is_empty(), "{target}");
+        for check in checks {
+            assert_eq!(check["status"], "proven", "{check}");
+            assert_eq!(check["level"], "V3", "{check}");
+        }
+    }
+}
+
 /// V3 must discharge both token table lookups, including the one
 /// passed straight to another function as a slice argument.
 #[test]

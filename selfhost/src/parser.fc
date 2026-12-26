@@ -84,10 +84,13 @@ fn cur(p: ref(Parser)) -> u8 {
 
 /// The kind of the token `n` after the current one.
 fn peek(p: ref(Parser), n: usize) -> u8 {
-    if p.failed {
+    let len = vec::len(addr(p.toks));
+    let pos = p.pos;
+    if p.failed || (pos >= len) || (n >= (len - pos)) {
         return T_EOF;
     }
-    return tok(p, p.pos + n).kind;
+    let t = tok(p, pos + n);
+    return t.kind;
 }
 
 fn check(p: ref(Parser), k: u8) -> bool {
@@ -108,22 +111,28 @@ fn cur_end(p: ref(Parser)) -> usize {
 
 /// The end of the token before the current one.
 fn prev_end(p: ref(Parser)) -> usize {
-    if p.pos == 0 {
-        return tok(p, 0).end;
+    let i = p.pos;
+    if i > 0 {
+        i -= 1;
     }
-    return tok(p, p.pos - 1).end;
+    let t = tok(p, i);
+    return t.end;
 }
 
 fn prev_kind(p: ref(Parser)) -> u8 {
-    if p.pos == 0 {
-        return tok(p, 0).kind;
+    let i = p.pos;
+    if i > 0 {
+        i -= 1;
     }
-    return tok(p, p.pos - 1).kind;
+    let t = tok(p, i);
+    return t.kind;
 }
 
 fn advance(p: mref(Parser)) {
-    if cur(p) != T_EOF {
-        p.pos += 1;
+    let pos = p.pos;
+    let len = vec::len(addr(p.toks));
+    if (pos < len) && (cur(p) != T_EOF) {
+        p.pos = pos + 1;
     }
 }
 
@@ -157,7 +166,12 @@ fn tok_is(p: ref(Parser), i: usize, word: slice(u8)) -> bool {
 
 /// Is the token `n` after the current one the identifier `word`?
 fn peek_is(p: ref(Parser), n: usize, word: slice(u8)) -> bool {
-    return !p.failed && tok_is(p, p.pos + n, word);
+    let len = vec::len(addr(p.toks));
+    let pos = p.pos;
+    if p.failed || (pos >= len) || (n >= (len - pos)) {
+        return false;
+    }
+    return tok_is(p, pos + n, word);
 }
 
 fn cur_is(p: ref(Parser), word: slice(u8)) -> bool {
