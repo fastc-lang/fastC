@@ -41,6 +41,8 @@ jobs:
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --extend
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-slice
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-bytes
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --concat
+          python3 -B benchmarks/runtime/css.py --fastc target/release/fastc --cc gcc
           python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
       - name: Recursive measures, lexer parity and executable examples
         run: |
@@ -55,4 +57,4 @@ jobs:
         if: '!cancelled()'
         run: |
           python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 2 --trials 64 --check benchmarks/v3-adoption/baseline.json --tolerance 10 --min-percent 90 --out "$RUNNER_TEMP/adoption.json"
-          jq -r '.programs[] | select(.after.passes != true) | [.name, .after.blockers[0].function, .after.blockers[0].goal] | @tsv' "$RUNNER_TEMP/adoption.json"
+          jq -r '.programs[] | select(.traps != true and .after.passes != true) | [.name, .after.blockers[0].function, (.after.blockers[0].goal // .after.error)] | @tsv' "$RUNNER_TEMP/adoption.json"
