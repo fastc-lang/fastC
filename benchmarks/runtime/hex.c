@@ -5,7 +5,7 @@
 #undef main
 #include <inttypes.h>
 
-static size_t allocations, resizes, peak;
+static size_t allocations, resizes, releases, peak;
 void *fc_custom_malloc(size_t n) {
     ++allocations;
     if (n > peak) peak = n;
@@ -16,7 +16,10 @@ void *fc_custom_realloc(void *p, size_t n) {
     if (n > peak) peak = n;
     return realloc(p, n);
 }
-void fc_custom_free(void *p) { free(p); }
+void fc_custom_free(void *p) {
+    if (p) ++releases;
+    free(p);
+}
 
 #ifdef _MSC_VER
 __declspec(noinline)
@@ -48,7 +51,10 @@ int main(void) {
     for (size_t w = 0; w < sizeof widths / sizeof widths[0]; ++w) {
         for (unsigned bit = 0; bit <= 64; ++bit) {
             uint64_t x = bit == 64 ? UINT64_MAX : (UINT64_C(1) << bit);
-            for (int k = 0; k < 2; ++k, --x) {
+            for (int k = 0; k < 3; ++k) {
+                if (k == 1) --x;
+                if (k == 2) x = UINT64_C(0x91ac42bd30ef5876) * (bit + 1);
+                allocations = resizes = releases = peak = 0;
                 int n = snprintf(expected, sizeof expected, "%0*" PRIx64, widths[w], x);
                 if (n < 1 || n > 4096) return 1;
 #ifdef REFERENCE
@@ -62,11 +68,12 @@ int main(void) {
                 if (s.data.len != 1 + (size_t)n || s.data.len > s.data.cap ||
                     s.data.data[0] || memcmp(s.data.data + 1, expected, n)) return 2;
                 str__dispose(&s);
+                if (allocations != 1 || releases != 1) return 6;
             }
         }
     }
     for (size_t n = 8; n <= 4096; n *= 8) {
-        allocations = resizes = peak = 0;
+        allocations = resizes = releases = peak = 0;
         Str s = str__with_cap(TOTAL);
         for (int run = 0; run <= 21; ++run) {
             uint64_t x = UINT64_C(0xfedcba98) + run;
@@ -82,6 +89,7 @@ int main(void) {
                 (unsigned long long)(end - start), allocations, resizes, peak);
         }
         str__dispose(&s);
+        if (releases != 1) return 7;
     }
     return 0;
 }
