@@ -6568,6 +6568,9 @@ mod vec {
     @panics(never)
     pub fn copy_range[T](v: ref(Vec[T]), start: usize, end: usize) -> Vec[T] {
         let n: usize = (end - start);
+        if (n == cast(usize, 0)) {
+            return Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
+        }
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
@@ -8258,6 +8261,8 @@ mod str {
     /// newline, carriage return. Helper for the trim family. Kept
     /// private to mod str — exposing a per-byte classification needs
     /// a fuller Unicode story than v1 has.
+    @verify(V3)
+    @panics(never)
     fn is_ws(b: u8) -> bool {
         if (b == cast(u8, 32)) {
             return true;
@@ -8274,83 +8279,63 @@ mod str {
         return false;
     }
 
-    /// Return a fresh `Str` with leading ASCII whitespace removed.
-    /// Caller owns the original and the result; neither is freed by
-    /// this call.
     // Trusted @terminates (#294): i moves up to n.
     @terminates
-    pub fn trim_start(s: ref(Str)) -> Str {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+    @ensures(result <= s.len)
+    @verify(V3)
+    @panics(never)
+    fn trim_begin(s: ref(Str)) -> usize {
+        let n: usize = byte_count(s);
         let i: usize = cast(usize, 0);
-        let scanning: bool = true;
-        while (scanning) {
-            if (i >= n) {
-                scanning = false;
-            } else {
-                unsafe {
-                    if (!is_ws(at(buf, i))) {
-                        scanning = false;
-                    } else {
-                        i = (i + cast(usize, 1));
-                    }
-                }
-            }
+        while (i < n) {
+            if (!is_ws(byte_at(s, i))) { return i; }
+            i = (i + cast(usize, 1));
         }
-        let out: Str = make();
-        let k: usize = i;
-        while (k < n) {
-            unsafe {
-                push_byte(addrm(out), at(buf, k));
-            }
-            k = (k + cast(usize, 1));
-        }
-        return out;
+        return n;
     }
 
-    /// Return a fresh `Str` with trailing ASCII whitespace removed.
-    // Trusted @terminates (#294): last moves down to 0.
+    // Trusted @terminates (#294): last moves down to start.
     @terminates
-    pub fn trim_end(s: ref(Str)) -> Str {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
-        // Walk backward to find the new logical length. Use a signed
-        // loop counter via `cast(isize, ...)` to handle the all-
-        // whitespace input cleanly without underflowing usize.
-        let last: usize = n;
-        let scanning: bool = (n > cast(usize, 0));
-        while (scanning) {
+    @requires(start <= s.len)
+    @ensures(start <= result)
+    @ensures(result <= s.len)
+    @verify(V3)
+    @panics(never)
+    fn trim_limit(s: ref(Str), start: usize) -> usize {
+        let last: usize = byte_count(s);
+        @invariant(last <= s.len)
+        while (last > start) {
             let prev: usize = (last - cast(usize, 1));
-            unsafe {
-                if (is_ws(at(buf, prev))) {
-                    last = prev;
-                    if (last == cast(usize, 0)) {
-                        scanning = false;
-                    }
-                } else {
-                    scanning = false;
-                }
-            }
+            if (!is_ws(byte_at(s, prev))) { return last; }
+            last = prev;
         }
-        let out: Str = make();
-        let k: usize = cast(usize, 0);
-        while (k < last) {
-            unsafe {
-                push_byte(addrm(out), at(buf, k));
-            }
-            k = (k + cast(usize, 1));
-        }
-        return out;
+        return start;
     }
 
-    /// Return a fresh `Str` with both leading and trailing ASCII
-    /// whitespace removed. Two passes for clarity — micro-optimizing
-    /// to a single walk waits until benchmarks identify a hotspot.
+    /// Return a fresh `Str` without leading spaces, tabs, LF or CR.
+    @verify(V3)
+    @panics(never)
+    pub fn trim_start(s: ref(Str)) -> Str {
+        let start: usize = trim_begin(s);
+        return Str { data: vec::copy_range(addr((deref(s)).data), start, byte_count(s)) };
+    }
+
+    /// Return a fresh `Str` without trailing spaces, tabs, LF or CR.
+    @verify(V3)
+    @panics(never)
+    pub fn trim_end(s: ref(Str)) -> Str {
+        let end: usize = trim_limit(s, 0);
+        return Str { data: vec::copy_range(addr((deref(s)).data), 0, end) };
+    }
+
+    /// Strip spaces, tabs, LF and CR from both ends and copy the retained
+    /// bytes once. The caller owns the original and the result.
+    @verify(V3)
+    @panics(never)
     pub fn trim(s: ref(Str)) -> Str {
-        let mid: Str = trim_start(s);
-        let out: Str = trim_end(addr(mid));
-        dispose(addrm(mid));
-        return out;
+        let start: usize = trim_begin(s);
+        let end: usize = trim_limit(s, start);
+        return Str { data: vec::copy_range(addr((deref(s)).data), start, end) };
     }
 
     /// Deep-copy a `Str`: allocate a fresh byte buffer and bit-copy

@@ -10,6 +10,16 @@ The driver calls `str::push_bytes` with dynamic slices. The reference uses
 a capacity check and `memcpy` on the same preallocated string. Both use
 a non-inlined call per append.
 
+Use `--trim` to measure `str::trim` against a C whitespace scan and
+`memcpy`. Each timed input has a leading tab, a binary payload ending in
+NUL and a trailing CR. Sizes and throughput count retained bytes. The
+driver checks the bytes, one allocation per nonempty result, zero resizes,
+and matching releases. `peak_bytes` is the largest single allocation.
+For 8 MiB of 4096-byte payloads on Windows x64 with Clang, the median
+fell from 23.507 ms at `468eb3a0` to 1.003 ms (C: 0.517 ms). Allocations
+fell from 4096 to 2048 and resizes from 43008 to zero. The generated
+benchmark executable grew by 2048 bytes. Timings are informational.
+
 Use `--extend` for `vec::extend` with byte vectors. This uses the same
 growth cases, counters and reference. On Windows x64 with Clang 23.1.7,
 an 8 MiB append in 4096-byte chunks took 6.458 ms median at `3b0e96a7`
