@@ -305,5 +305,10 @@ The C comparison uses `memchr` to locate
 the final byte and remembers the last mismatch. Each row reports the
 median and nearest-rank p95 over 21 searches after warm-up, median
 throughput through the end of the first match, and the size of the
-whole test executable. Remembering a mismatch helps on repeated input, but
+whole test executable. `peak_MiB` measures process peak RSS (Windows:
+peak working set; Linux requires GNU `/usr/bin/time`). Synthetic cases share one process including the binary
+oracle; each stylesheet pattern runs in its own process, including the
+loaded stylesheet buffer. The driver aborts on any fastC allocator call
+(allocation, resize or release); its own input storage is separate.
+Remembering a mismatch helps on repeated input, but
 varying mismatch positions can still produce quadratic work.
