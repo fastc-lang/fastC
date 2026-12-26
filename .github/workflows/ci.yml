@@ -124,7 +124,12 @@ jobs:
 
       - name: Run tests
         if: env.QUEUE_SKIP != 'true' && (runner.os != 'Windows')
-        run: cargo test --locked --all
+        run: |
+          export FASTC_PRELUDE_REPORT="$RUNNER_TEMP/prelude-coverage.md"
+          rm -f "$FASTC_PRELUDE_REPORT"
+          cargo test --locked --all
+          test -s "$FASTC_PRELUDE_REPORT"
+          cat "$FASTC_PRELUDE_REPORT" >> "$GITHUB_STEP_SUMMARY"
 
       # The differential harness on two compilers at -O0 and -O2, and
       # against the VIR reference evaluator (#187): a short fixed seed here,
