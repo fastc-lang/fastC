@@ -1703,8 +1703,8 @@ pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
             if cfg.approvers.is_empty() {
                 ""
             } else {
-                " This project requires each approval to be signed by a key in `[specs] \
-                 approvers` (`fastc spec approve --key`)."
+                " This project requires each approval to be signed by a listed approver's \
+                 key (`[specs] approvers`)."
             }
         ));
     }
@@ -1712,8 +1712,8 @@ pub fn enforce(root: &Path, cfg: &SpecsConfig) -> Result<(), String> {
         msg.push(format!(
             "specs without an implementation:\n  {}\n\
              Add `@implements(module::name)` to the function that implements each spec. \
-             For spec-first work, `[specs] unimplemented = \"warn\"` in fastc.toml only \
-             warns (a gate setting, so a person approves it with `fastc spec approve`).",
+             (For spec-first work, the project owner can make this a warning with \
+             `[specs] unimplemented = \"warn\"`, a gate setting a person approves.)",
             unimplemented.join("\n  ")
         ));
     }
@@ -1732,11 +1732,44 @@ pub fn render_error(e: &CompileError) -> String {
             .map(render_error)
             .collect::<Vec<_>>()
             .join("\n"),
+        other => render_one(other, other.file().unwrap_or("<input>")),
+    }
+}
+
+/// [`render_error`] for a compilation of the entry file `entry`: a
+/// diagnostic in that file (one not relocated to a module file) is named
+/// by it, and each file is named relative to `base` when it is under it.
+/// Each diagnostic's help follows it on a `  help:` line.
+pub fn render_error_in(e: &CompileError, entry: &str, base: &Path) -> String {
+    let shown = |file: &str| -> String {
+        Path::new(file)
+            .strip_prefix(base)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| file.to_string())
+    };
+    match e {
+        CompileError::Multiple { errors } => errors
+            .iter()
+            .map(|e| render_error_in(e, entry, base))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => {
+            let mut line = render_one(other, &shown(other.file().unwrap_or(entry)));
+            if let Some(help) = miette::Diagnostic::help(other) {
+                line.push_str(&format!("\n  help: {}", help));
+            }
+            line
+        }
+    }
+}
+
+/// One diagnostic as `file:line: message`.
+fn render_one(other: &CompileError, file: &str) -> String {
+    match other {
         other if other.file().is_none() && other.source_text().is_none_or(str::is_empty) => {
             other.to_string()
         }
         other => {
-            let file = other.file().unwrap_or("<input>");
             let line = match (other.source_text(), span_start(other)) {
                 (Some(src), Some(start)) if !src.is_empty() => {
                     let start = start.min(src.len());

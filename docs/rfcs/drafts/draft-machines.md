@@ -187,6 +187,72 @@ another control-flow syntax here.
 
 ## Staging and acceptance tests
 
+Run the payload-free reference model from the repository root (Python 3):
+
+```sh
+python scripts/test_machine.py
+python scripts/machine.py scripts/fetch.machine --dot
+python scripts/machine.py scripts/fetch.machine --replay Start Close Timeout
+python scripts/machine.py scripts/fetch.machine --absorbing Closed --steps 4
+```
+
+The last command checks `always(Closed => next(Closed))`. Replace `Closed`
+with `Pending` to get a shortest counterexample (`Start Done`, exit 1).
+Since tags are the complete state, a shortest path to the selected tag
+and one outgoing edge suffice. Rejection preserves the tag. The digest
+covers the name, initial tag and expanded matrix in declaration order.
+This standalone prototype accepts one declaration in the format of
+`scripts/fetch.machine`. It excludes comments, payloads, commands, sessions,
+annotations and general temporal queries. `--replay` takes event names only.
+It supplies no evidence to the compiler or verifier.
+
+Record three inputs in virtual time and check the saved trace:
+
+```sh
+python scripts/machine.py scripts/fetch.machine --timers 5:Start 10:Close 10:Timeout > fetch.json
+python scripts/machine.py scripts/fetch.machine --trace fetch.json
+```
+
+Ticks are absolute u64 nanoseconds. At tick 10, registration order delivers
+`Close` first, so `Timeout` is rejected. The Python `VirtualDriver` also
+supports cancellation by registration number and stepping to an intermediate
+tick. A full log leaves the next timer queued. The CLI reserves one record
+per timer. Schema 1 stores a single destination in the header. Replay
+checks the header, record count, sequence, time and each transition outcome
+without scheduling timers again. The trace records deliveries only; it
+cannot resume a pending timer queue or authenticate an edited log.
+
+`python scripts/machine.py scripts/fetch.machine --emit-fastc` emits two
+enums, `machine_initial()` and `machine_step(addrm(state), input)` for one
+machine. `none(MachineEvent)` means accepted. On rejection, `some(input)`
+returns the event and the state stays unchanged. The output includes the
+digest and uses ordinary fastC syntax. It has no live driver or `main`.
+
+`python scripts/check_machine.py scripts/fetch.machine --cc gcc` adds a test
+driver. For each cell it reaches the source state via a shortest path,
+dispatches the event and checks the state and returned event against
+the interpreter at every step. Use `--cc cl` or `--cc clang-cl` in a
+Windows developer shell. This small-table prototype emits one switch
+function and one test per pair; large matrices can exceed compiler
+limits on function size. These comparisons cover the declared matrix
+and do not prove arbitrary generated programs correct.
+
+`python scripts/machine.py scripts/fetch.machine --at-most-once Done --steps 4`
+finds `Start Done Start Done`. This counts accepted deliveries over the whole
+run, including accepted self-loops. Rejections leave the count unchanged.
+Fetch allows multiple requests, so the trace is legal even though it violates
+this particular property. A per-request property would need request identity.
+For `Close`, the absorbing state rejects subsequent deliveries. Search visits
+each state at most twice, once before and once after the first acceptance.
+
+`python scripts/machine.py scripts/fetch.machine --response Pending Idle Closed --steps 2`
+checks `always(Pending => eventually(Idle || Closed))` without fairness.
+The first `Start` enters `Pending`; another `Start` is rejected, so repeating
+it can keep the machine pending forever. `loop` is the zero-based index of
+the first event to repeat. A bound of one only reaches the pending state
+and returns `no_witness_within_bound`. The search considers paths and
+cycles through tags outside the goal set after reaching the trigger.
+
 1. Parse and format the example. Delete one reject, overlap one wildcard
    and orphan a state. Check exact diagnostics and golden diagrams.
 2. Compare emitted steps on all three compilers with an interpreter.

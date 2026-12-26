@@ -128,7 +128,32 @@ Measured on the repository and its packages with `fastc prove --level V3` (or `f
 | #242's cross-language fastC reference solutions a1-a6 | 6 | 4 as written; 6 after two edits to the references | a3: a binary search with no loop `@invariant` bounding `hi` (one line added proves it); a2: `src: ref(Vec)` and `dst: mref(Vec)` may alias, and `rle_encode(addr(v), addrm(v), ..)` really can index past the end, so the reference re-reads `vec::len(src)` before each read |
 | fastc-core packages (12) | 10 | 10 | `fastc-core-sqlite` fails at both (unrelated `@ensures`); `fastc-core-base64` fails at both with this compiler: it forwards a `Vec` to `base32::encode` without that function's length bound, which the verifier now models and disproves (with the 1.5 compiler the call was `runtime` and passed) |
 
-No package or example in this repository sets V3 as its build level, and every CI build of them still passes; the numbers say what 2.0's V3 default would cost them. The parallel-development benchmark (`benchmarks/parallel-dev`, #232) builds its fastC project at V3 and keeps the rule it was piloted with by setting `allow_runtime_checks = true`: its reference modules index vectors through out-parameters (`addrm` of an integer) the verifier does not model, and the ledger lists every check that setting accepts.
+No package or example in this repository sets V3 as its build level, and every CI build of them still passes; the numbers say what 2.0's V3 default would cost them.
+
+**2.0 note ([#50](https://github.com/fastc-lang/fastC/issues/50), [#285](https://github.com/fastc-lang/fastC/issues/285)).** On the 2.0 branch `[verification] release` defaults to `"V3"` with this meaning: `fastc build --release` fails unless no runtime trap is left, and says how many checks remain and how to get there (`fastc fix --v3`) or opt out (`release = "V2"`, or `allow_runtime_checks = true`, the 1.5 rule above). To make that default affordable the verifier now models, without annotations, the results of small transparent helpers, the elements of local integer `Vec`s changed only through the prelude's value operations, and `math::min` / `max` / `clamp` on integers; the current adoption numbers are in `benchmarks/v3-adoption/RESULTS.md`. The parallel-development benchmark (`benchmarks/parallel-dev`, #232) builds its fastC project at V3 and keeps the rule it was piloted with by setting `allow_runtime_checks = true`: its reference modules index vectors through out-parameters (`addrm` of an integer) the verifier does not model, and the ledger lists every check that setting accepts.
+
+### Release migration check (#50)
+
+The [Windows integration measurement](../../benchmarks/v3-adoption/RESULTS.md)
+through #474 passed the independent 90% thresholds after `fix --v3`:
+114/124 examples and 176/188 documentation programs. The unchanged
+sources in that run passed 259/312 before automatic annotation.
+These numbers include manual improvements to the corpus. They do not
+establish that arbitrary existing projects will pass on upgrade.
+
+On the [fastc-core integration](https://github.com/fastc-lang/fastc-core/pull/25)
+at `7d023ad`, `fastc migrate --trials 0` passed 13 of 14 library entry
+files without edits. SQLite retained three range obligations:
+`parameter_count`, `column_count` and `column_type`. The 14 consumer
+scripts passed separately. These are package counts, not a percentage
+of all obligations or a proof of the foreign implementation.
+
+Use `fastc migrate` to compare the entry point before and after proposed
+annotations. Its exit status tracks the source on disk, including
+unfinished stubs and other non-clause failures. Review the diff after
+`--write` and confirm with `fastc build --release`. The migration command
+does not choose verification opt-outs. See the
+[migration guide](../../documentation/docs/guides/getting-to-v3.md).
 
 ## Cost
 

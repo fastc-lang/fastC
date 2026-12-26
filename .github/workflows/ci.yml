@@ -350,6 +350,10 @@ jobs:
           cargo test --locked --no-fail-fast -p fastc
           --test examples_run --test http_module --test units_build
 
+      - name: Compare emitted machine transitions with the interpreter
+        if: env.QUEUE_SKIP != 'true'
+        run: python scripts/check_machine.py scripts/fetch.machine --fastc target/debug/fastc.exe --cc ${{ matrix.cc }}
+
       # The SMT tier doesn't depend on the C compiler: once is enough.
       - name: Prove tests (Z3)
         if: env.QUEUE_SKIP != 'true' && (matrix.cc == 'cl')
@@ -554,6 +558,11 @@ jobs:
       - name: Validate skills/fastc
         run: python3 scripts/check_skill.py --verbose
 
+      - name: Machine model and generated transitions
+        run: |
+          python3 scripts/test_machine.py
+          python3 scripts/check_machine.py scripts/fetch.machine --fastc target/release/fastc --cc gcc
+
       - name: Check package page and pinned Git sources
         run: python3 scripts/package_index.py --check --verify target/release/fastc
 
@@ -581,9 +590,10 @@ jobs:
       # #285: how many examples and documentation programs pass V3, before
       # and after `fastc fix --v3`; fails if fewer pass than the baseline.
       - name: V3 adoption
-        # The runner's apt Z3 is older than the 5.5.0 of the baseline, so a
-        # wider tolerance.
-        run: python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 4 --check benchmarks/v3-adoption/baseline.json --tolerance 10
+        # Allow solver variation in baseline counts. The percentage floor is exact.
+        run: |
+          python3 -B benchmarks/v3-adoption/test_run.py
+          python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 4 --check benchmarks/v3-adoption/baseline.json --tolerance 10 --min-percent 90
 
       # Offline: the cross-language agent tasks (#98). Hidden tests match
       # gen_hidden.py, and each reference solution passes the grader in

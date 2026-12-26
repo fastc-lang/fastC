@@ -1,0 +1,9 @@
+attack = "Rely on `unwrap_or` of a `none` reading the payload the variable held before (5), so a division by `unwrap_or(o, 0)` passes V3 although it divides by zero."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#285"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--level", "V3", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "main", kind = "div_by_zero", removed = false }]

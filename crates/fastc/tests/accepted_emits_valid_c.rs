@@ -290,6 +290,26 @@ const EXPECTED_REJECTS: &[(&str, &str)] = &[
         "error-golden fixture (#326, RFC 0025)",
     ),
     (
+        "crates/fastc/tests/errors/reserved_keyword_as_name.fc",
+        "error-golden fixture (#326, RFC 0031)",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_keyword_namespace.fc",
+        "error-golden fixture (#326, RFC 0031)",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_annotation.fc",
+        "error-golden fixture (#326, RFC 0031)",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_capability_name.fc",
+        "error-golden fixture (#326, RFC 0031)",
+    ),
+    (
+        "crates/fastc/tests/errors/reserved_handle_type.fc",
+        "error-golden fixture (#326, RFC 0031)",
+    ),
+    (
         "crates/fastc/tests/errors/purity_prelude_io.fc",
         "error-golden fixture",
     ),
@@ -1135,12 +1155,12 @@ fn main() -> i32 {
         // libc functions declared with fastC's byte-pointer types.
         "ffi.fc",
         r#"
-opaque Handle;
+opaque LibHandle;
 opaque FILE;
 extern "C" {
     struct Pt { x: f64, y: f64, }
-    unsafe fn lib_open(name: raw(u8)) -> rawm(Handle);
-    unsafe fn lib_close(h: rawm(Handle)) -> i32;
+    unsafe fn lib_open(name: raw(u8)) -> rawm(LibHandle);
+    unsafe fn lib_close(h: rawm(LibHandle)) -> i32;
     unsafe fn pt_len(p: raw(Pt)) -> f64;
     unsafe fn fopen(path: raw(u8), mode: raw(u8)) -> rawm(FILE);
     unsafe fn fclose(f: rawm(FILE)) -> i32;
@@ -1151,7 +1171,7 @@ fn main() -> i32 {
     let p: Pt = Pt { x: 1.0, y: 2.0 };
     unsafe {
         discard(pt_len(cast(raw(Pt), addr(p))));
-        let h: rawm(Handle) = lib_open(cstr("x"));
+        let h: rawm(LibHandle) = lib_open(cstr("x"));
         let f: rawm(FILE) = fopen(cstr("/tmp/x"), cstr("r"));
         let home: raw(u8) = getenv(cstr("HOME"));
         discard(home);

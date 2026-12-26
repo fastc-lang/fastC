@@ -41,6 +41,12 @@
 //!   build and run the program; the next `text` fence (after the
 //!   verdicts fence, if any; stdout before stderr) must equal what it
 //!   writes there. Checked only when a C compiler is found.
+//! - `<!-- doc-test: traps -->`: the block deliberately keeps a check
+//!   that can fail (it demonstrates a trap, a disproved call or a
+//!   failing contract), so it is not expected to pass V3. It changes
+//!   nothing here; `benchmarks/v3-adoption/run.py` leaves the block out
+//!   of the V3 adoption corpus, and fails `--check` if it passes V3 after
+//!   all (a stale marker).
 //!
 //! fastC code must not hide in another fence: a ```c or
 //! unlabelled fence with a line that looks like fastC (`fn f(`, `let x:`,
@@ -291,6 +297,8 @@ fn blocks() -> (Vec<Block>, Vec<String>) {
                     "run-stdout" => run_out = true,
                     "run-stderr" => run_err = true,
                     "tests" => b.tests = true,
+                    // Read by benchmarks/v3-adoption/run.py only.
+                    "traps" => {}
                     other => lint.push(format!("{at}: unknown doc-test marker `{other}`")),
                 }
             }

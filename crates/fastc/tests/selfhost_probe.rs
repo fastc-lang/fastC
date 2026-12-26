@@ -52,6 +52,7 @@ fn f(x: i32, y: u64) -> res(i32, E) {
     v.len; m::n; f(...); 1..2; x=>y; @requires @pure @purity @ensures(result)
     unwrap_checked unwrap_or is_some none(T) own rawm fnx _ __ a1 0x 0b2
     untrusted(u8) untrusted_2 @validator @verify @overflow(wrap)
+    capture dyn frozen view view_2 dynamic @packed @step @steps @realtime @private
 }
 "#;
 

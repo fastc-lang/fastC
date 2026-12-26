@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`@packed` is reserved for a later release (engine data types)", span: 66..73, src: "// `@packed` is reserved for a later release (RFC 0031).\n@repr(C)\n@packed\nstruct Header {\n    tag: u8,\n    len: u32,\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("remove it: fastC does not implement `@packed` yet"), file: None }

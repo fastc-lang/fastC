@@ -26,14 +26,17 @@ fn find_first_even(start: i32, end: i32) -> opt(i32) {
         if ((i % 2) == 0) {
             return some(i);
         }
+        if (i == end) {
+            return none(i32);
+        }
         i = (i + 1);
     }
     return none(i32);
 }
 
-// Safe division - returns none if divisor is zero
+// A zero divisor or an unrepresentable quotient gives none.
 fn safe_divide(a: i32, b: i32) -> opt(i32) {
-    if (b == 0) {
+    if ((b == 0) || ((a == -2147483648) && (b == -1))) {
         return none(i32);
     }
     return some(a / b);
@@ -42,7 +45,10 @@ fn safe_divide(a: i32, b: i32) -> opt(i32) {
 // Use if-let to safely handle optionals
 fn process_optional(maybe_value: opt(i32)) -> i32 {
     if let value = unwrap_checked(maybe_value) {
-        // value is available here, guaranteed non-null
+        // Use the same fallback for an unrepresentable double.
+        if ((value < -1073741824) || (value > 1073741823)) {
+            return -1;
+        }
         return (value * 2);
     } else {
         // Handle the none case
@@ -54,6 +60,9 @@ fn process_optional(maybe_value: opt(i32)) -> i32 {
 fn double_if_positive(x: i32) -> opt(i32) {
     let maybe: opt(i32) = find_positive(x);
     if let value = unwrap_checked(maybe) {
+        if ((value < 1) || (value > 1073741823)) {
+            return none(i32);
+        }
         return some(value * 2);
     } else {
         return none(i32);
@@ -72,8 +81,8 @@ fn main() -> i32 {
     }
 
     let result2: i32 = -1;
-    if let val = unwrap_checked(absent) {
-        result2 = val;  // Won't execute
+    if let other = unwrap_checked(absent) {
+        result2 = other;  // Won't execute
     }
 
     // Functions returning optionals
@@ -87,10 +96,15 @@ fn main() -> i32 {
     let div_result: opt(i32) = safe_divide(10, 3);
     let div_by_zero: opt(i32) = safe_divide(10, 0);
 
-    discard(result2);
-    discard(processed2);
-    discard(div_result);
-    discard(div_by_zero);
+    if ((result2 != -1) || (processed2 != -1) || is_some(div_by_zero)) {
+        return 1;
+    }
+    if ((unwrap_or(div_result, 0) != 3) || (result1 != 42) || (processed1 != 20)) {
+        return 1;
+    }
+    if (is_some(find_first_even(2147483647, 2147483647)) || is_some(double_if_positive(1073741824))) {
+        return 1;
+    }
 
     return (result1 + processed1);
 }

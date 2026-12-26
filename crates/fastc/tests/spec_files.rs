@@ -610,7 +610,11 @@ fn approve_writes_a_lock_and_the_gate_passes() {
     // Approval needs a person at a terminal...
     let o = fastc(p.path(), &["spec", "approve"]);
     assert!(!o.status.success());
-    assert!(text(&o).contains("refusing to approve spec changes without a terminal"));
+    assert!(text(&o).contains("spec approval is a human step: run it in a terminal"));
+    // The refusal names no flag that would get a script further.
+    for flag in ["--yes", "--key", "--as"] {
+        assert!(!text(&o).contains(flag), "{flag}: {}", text(&o));
+    }
     assert!(!p.path().join("specs.lock").exists());
     // ...or an explicit --yes.
     let o = fastc(p.path(), &["spec", "approve", "--yes"]);
@@ -831,7 +835,7 @@ fn the_gate_settings_need_approval() {
         ),
         (
             "[verification]\nrelease = \"V0\"\n",
-            "[verification] release: \"V2\" -> \"V0\"",
+            "[verification] release: \"V3\" -> \"V0\"",
             "weakened",
         ),
         (
@@ -1248,6 +1252,27 @@ fn diff_compares_spec_files() {
 // ---- reporting --------------------------------------------------------------
 
 #[test]
+fn review_predicates_have_no_implementation_requirement() {
+    let p = project(&[
+        (
+            "specs/math.fcs",
+            "pred digit(x: i32) = (x >= 0) && (x <= 9);\n",
+        ),
+        ("src/main.fc", "fn main() -> i32 { return 0; }\n"),
+    ]);
+    let o = fastc(p.path(), &["review", "--no-smt"]);
+    let md = text(&o);
+    assert!(
+        md.contains("### `math::digit` (pred, specs/math.fcs)"),
+        "{md}"
+    );
+    assert!(!md.contains("Implemented by:"), "{md}");
+    let o = fastc(p.path(), &["review", "--json", "--no-smt"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["specs"][0]["kind"], "pred");
+}
+
+#[test]
 fn review_explain_and_list_report_bindings() {
     let p = approved_project();
     let o = fastc(p.path(), &["review", "--json", "--no-smt"]);
@@ -1405,10 +1430,53 @@ fn fastc_new_with_specs_passes_spec_check() {
     }
     let agents = read(&root, "AGENTS.md");
     assert!(agents.contains("`fastc spec approve`"), "{}", agents);
+    // Since 1.6 the gate the docs describe is scaffolded too: the
+    // settings (approved in specs.lock), CI and CODEOWNERS.
+    let manifest = read(&root, "fastc.toml");
+    for needle in [
+        "[verification]\n",
+        "default = \"V3\"",
+        "release = \"V3\"",
+        "[specs]\n",
+        "weakened = \"deny\"",
+        "unimplemented = \"deny\"",
+        "approvers = []",
+        "# ",
+    ] {
+        assert!(manifest.contains(needle), "{needle:?}:\n{manifest}");
+    }
+    let lock = read(&root, "specs.lock");
+    assert!(
+        lock.contains("[policy]") && lock.contains("default = \"V3\""),
+        "{lock}"
+    );
+    let ci = read(&root, ".github/workflows/specs.yml");
+    for needle in [
+        "fastc verify --level V3",
+        "fastc spec check",
+        "--since \"origin/${{ github.base_ref }}\"",
+        "--deny-weakening",
+        "spec-approved",
+        &format!("--tag v{} fastc", {
+            let v = env!("CARGO_PKG_VERSION");
+            v.rsplit_once('.').map_or(v, |(mm, _)| mm).to_string()
+        }),
+    ] {
+        assert!(ci.contains(needle), "{needle:?}:\n{ci}");
+    }
+    let owners = read(&root, ".github/CODEOWNERS");
+    for path in ["/specs/ ", "/specs.lock ", "/fastc.toml ", "/.github/ "] {
+        assert!(owners.contains(path), "{path:?}:\n{owners}");
+    }
     let o = fastc(&root, &["spec", "check", "--no-smt"]);
     assert!(o.status.success(), "{}", text(&o));
     let o = fastc(&root, &["build"]);
     assert!(o.status.success(), "{}", text(&o));
+    // An agent relaxing a setting still fails the build: it is approved.
+    let relaxed = manifest.replace("default = \"V3\"", "default = \"V1\"");
+    std::fs::write(root.join("fastc.toml"), relaxed).unwrap();
+    let o = fastc(&root, &["build"]);
+    assert!(!o.status.success(), "{}", text(&o));
 }
 
 #[test]
@@ -1424,6 +1492,8 @@ fn fastc_new_with_parallel_agents_adds_the_guidance_once() {
         "FASTC_CACHE_READONLY=1",
         "never run `fastc spec approve`",
         "--label spec-change",
+        "fastc merge-gate --base <base branch> --order <id>",
+        "grite lock acquire order:<id>",
     ] {
         assert!(agents.contains(needle), "missing {needle:?}:\n{agents}");
     }

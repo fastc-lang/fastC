@@ -487,33 +487,40 @@ pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), Comp
     let mut p = Prep {
         source,
         aliases: HashMap::new(),
+        unique: HashMap::new(),
+        resolver: None,
+        scope: Vec::new(),
         resolved: HashMap::new(),
         out: Refinements::default(),
         errors: Vec::new(),
         refined_param_fns: HashSet::new(),
         type_params: HashSet::new(),
         defer_depth: 0,
+        fn_values: None,
     };
     let mut decls = Vec::new();
-    let mut type_names = HashSet::new();
-    collect(&file.items, &mut Vec::new(), &mut decls, &mut type_names);
+    let mut nominal = HashMap::new();
+    collect(&file.items, &mut Vec::new(), &mut decls, &mut nominal);
     if decls.is_empty() && !has_spec_code(&file.items) {
         return Ok((file, p.out));
     }
     for d in decls {
         let b = bare(&d.decl.name).to_string();
-        if type_names.contains(&b) {
+        if nominal
+            .get(&d.module)
+            .is_some_and(|names| names.contains(&b))
+        {
             p.error(
                 format!(
                     "type alias `{}` has the same name as another type",
                     d.display
                 ),
                 d.decl.span.clone(),
-                "type alias names are visible in the whole program; rename one of them",
+                "rename one of the types declared in this module",
             );
             continue;
         }
-        if let Some(prev) = p.aliases.get(&b) {
+        if let Some(prev) = p.aliases.get(&d.display) {
             let msg = format!(
                 "type alias `{}` is declared twice (also as `{}`)",
                 d.display, prev.display
@@ -521,11 +528,20 @@ pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), Comp
             p.error(
                 msg,
                 d.decl.span.clone(),
-                "type alias names are visible in the whole program, so each must be unique",
+                "rename one of the aliases declared in this module",
             );
             continue;
         }
-        p.aliases.insert(b, d);
+        // Preserve bare references to unique aliases in existing programs.
+        let unique = !nominal.values().any(|names| names.contains(&b));
+        p.unique
+            .entry(b)
+            .and_modify(|v| *v = None)
+            .or_insert_with(|| unique.then(|| d.display.clone()));
+        p.aliases.insert(d.display.clone(), d);
+    }
+    if p.unique.values().any(Option::is_none) {
+        p.resolver = Some(crate::resolve::Resolver::alias_scopes(source, &file));
     }
     let names: Vec<String> = p.aliases.keys().cloned().collect();
     for b in names {
@@ -598,8 +614,9 @@ fn collect(
     items: &[Item],
     path: &mut Vec<String>,
     out: &mut Vec<AliasDecl>,
-    type_names: &mut HashSet<String>,
+    type_names: &mut HashMap<Vec<String>, HashSet<String>>,
 ) {
+    let mut local = HashSet::new();
     for item in items {
         match item {
             Item::TypeAlias(a) => out.push(AliasDecl {
@@ -609,28 +626,28 @@ fn collect(
                 decl: a.clone(),
             }),
             Item::Struct(s) => {
-                type_names.insert(s.name.clone());
+                local.insert(s.name.clone());
             }
             Item::Enum(e) => {
-                type_names.insert(e.name.clone());
+                local.insert(e.name.clone());
             }
             Item::Opaque(o) => {
-                type_names.insert(o.name.clone());
+                local.insert(o.name.clone());
             }
             Item::Trait(t) => {
-                type_names.insert(t.name.clone());
+                local.insert(t.name.clone());
             }
             Item::Extern(b) => {
                 for ext in &b.items {
                     match ext {
                         ExternItem::Struct(s) => {
-                            type_names.insert(s.name.clone());
+                            local.insert(s.name.clone());
                         }
                         ExternItem::Enum(e) => {
-                            type_names.insert(e.name.clone());
+                            local.insert(e.name.clone());
                         }
                         ExternItem::Opaque(o) => {
-                            type_names.insert(o.name.clone());
+                            local.insert(o.name.clone());
                         }
                         ExternItem::Fn(_) => {}
                     }
@@ -645,6 +662,9 @@ fn collect(
             }
             _ => {}
         }
+    }
+    if !local.is_empty() {
+        type_names.entry(path.clone()).or_default().extend(local);
     }
 }
 
@@ -666,9 +686,13 @@ enum Ctx {
 
 struct Prep<'s> {
     source: &'s str,
-    /// Declared aliases by bare name.
+    /// Declared aliases by qualified name.
     aliases: HashMap<String, AliasDecl>,
-    /// Bare alias name -> (expanded base type, refinement chain).
+    /// None means a bare reference requires module lookup.
+    unique: HashMap<String, Option<String>>,
+    resolver: Option<crate::resolve::Resolver<'s>>,
+    scope: Vec<String>,
+    /// Qualified alias name -> (expanded base type, refinement chain).
     resolved: HashMap<String, (TypeExpr, Vec<String>)>,
     out: Refinements,
     errors: Vec<CompileError>,
@@ -679,15 +703,23 @@ struct Prep<'s> {
     type_params: HashSet<String>,
     /// Nesting depth of `defer` bodies around the statement being walked.
     defer_depth: usize,
+    /// The names the body being walked uses as values, when a build
+    /// records them with its C (RFC 0015, #231).
+    fn_values: Option<Vec<String>>,
 }
 
 impl Prep<'_> {
+    /// `name` is used as a value (a function named so may be entered
+    /// other than by a direct call).
+    fn value_name(&mut self, name: String) {
+        if let Some(v) = self.fn_values.as_mut() {
+            v.push(name.clone());
+        }
+        self.out.value_names.insert(name);
+    }
+
     fn error(&mut self, message: String, span: Span, hint: &str) {
-        let span = if span.end <= self.source.len() && span.start <= span.end {
-            span
-        } else {
-            0..0
-        };
+        let span = crate::diag::files::clamp_span(&span, self.source);
         self.errors.push(CompileError::type_error_with_hint(
             message,
             span,
@@ -696,23 +728,22 @@ impl Prep<'_> {
         ));
     }
 
-    /// The alias a type name refers to, by bare name: `Port`, or
-    /// `net::Port` when the path is the alias's module.
+    /// Select the declaration before replacing a type with its base.
     fn alias_of(&self, name: &str) -> Option<&AliasDecl> {
         if self.type_params.contains(name) {
             return None;
         }
-        let a = self.aliases.get(bare(name))?;
         if name.contains("::") {
-            let prefix = &name[..name.len() - bare(name).len() - 2];
-            if prefix != a.module.join("::") {
-                return None;
-            }
+            return self.aliases.get(name);
         }
-        Some(a)
+        let key = match self.unique.get(name)? {
+            Some(key) => key.as_str(),
+            None => self.resolver.as_ref()?.visible_type(&self.scope, name)?,
+        };
+        self.aliases.get(key)
     }
 
-    /// Resolve the alias with bare name `b`: its base type and chain.
+    /// Resolve the alias with qualified name `b`: its base type and chain.
     fn resolve_alias(
         &mut self,
         b: &str,
@@ -731,18 +762,21 @@ impl Prep<'_> {
             return None;
         }
         stack.push(b.to_string());
-        let (base, mut chain) = match &a.decl.ty {
+        let previous = std::mem::replace(&mut self.scope, a.module.clone());
+        let result = match &a.decl.ty {
             TypeExpr::Named(n) if self.alias_of(n).is_some() => {
-                let inner = bare(n).to_string();
-                self.resolve_alias(&inner, stack)?
+                let inner = self.alias_of(n)?.display.clone();
+                self.resolve_alias(&inner, stack)
             }
             other => {
                 let mut t = other.clone();
                 self.expand_nested(&mut t, &a.decl.span);
-                (t, Vec::new())
+                Some((t, Vec::new()))
             }
         };
         stack.pop();
+        self.scope = previous;
+        let (base, mut chain) = result?;
         if a.decl.refinement.is_some() {
             chain.push(a.mangled.clone());
         }
@@ -815,8 +849,7 @@ impl Prep<'_> {
         match ty {
             TypeExpr::Named(n) => {
                 let a = self.alias_of(n)?.clone();
-                let b = bare(&a.decl.name).to_string();
-                let (base, chain) = self.resolved.get(&b).cloned()?;
+                let (base, chain) = self.resolved.get(&a.display).cloned()?;
                 *ty = base;
                 if chain.is_empty() {
                     return None;
@@ -876,12 +909,13 @@ impl Prep<'_> {
             return None;
         };
         let a = self.alias_of(n)?;
-        let (_, chain) = self.resolved.get(bare(&a.decl.name))?;
+        let (_, chain) = self.resolved.get(&a.display)?;
         (!chain.is_empty()).then(|| a.mangled.clone())
     }
 
     /// Function signatures and struct fields with refinements.
     fn signatures(&mut self, items: &[Item], path: &mut Vec<String>) {
+        self.scope.clone_from(path);
         for item in items {
             match item {
                 Item::Fn(f) if f.generics.is_empty() => {
@@ -911,6 +945,7 @@ impl Prep<'_> {
                         path.push(m.name.clone());
                         self.signatures(body, path);
                         path.pop();
+                        self.scope.clone_from(path);
                     }
                 }
                 _ => {}
@@ -919,6 +954,7 @@ impl Prep<'_> {
     }
 
     fn items(&mut self, items: &mut [Item], path: &mut Vec<String>) {
+        self.scope.clone_from(path);
         for item in items {
             self.type_params = match item {
                 Item::Fn(f) => f.generics.iter().map(|g| g.name.clone()).collect(),
@@ -1005,7 +1041,7 @@ impl Prep<'_> {
                     }
                 }
                 Item::TypeAlias(a) => {
-                    let b = bare(&a.name).to_string();
+                    let b = display(path, &a.name);
                     if let Some((base, _)) = self.resolved.get(&b) {
                         a.ty = base.clone();
                     }
@@ -1019,6 +1055,7 @@ impl Prep<'_> {
                         path.push(m.name.clone());
                         self.items(body, path);
                         path.pop();
+                        self.scope.clone_from(path);
                     }
                 }
                 Item::Opaque(_) | Item::Use(_) => {}
@@ -1082,7 +1119,25 @@ impl Prep<'_> {
         for c in f.decreases.iter_mut().flat_map(|d| d.exprs.iter_mut()) {
             expr_types(self, c, &span);
         }
+        // A build that replays an elided body's C (RFC 0015) takes the
+        // names it uses as values from its record, and records them for
+        // the bodies it lowers.
+        let elision = crate::db::units::elision();
+        let start = f.span.start;
+        if let Some(l) = elision.as_ref().and_then(|e| e.lowered(start)) {
+            self.out.value_names.extend(l.values.iter().cloned());
+        }
+        let noting = elision.filter(|e| e.collects_lowering(start));
+        if noting.is_some() {
+            self.fn_values = Some(Vec::new());
+        }
         w.block(self, &mut f.body);
+        if let Some(e) = noting {
+            let mut values = self.fn_values.take().unwrap_or_default();
+            values.sort();
+            values.dedup();
+            e.note_values(start, values);
+        }
         // A function that calls a function with refined parameters by its
         // bare name can't also have a local of that name: the call must be
         // unambiguously direct, so its arguments are checked there.
@@ -1718,7 +1773,7 @@ impl FnWalk {
         match e {
             Expr::Ident { name, span: at } => {
                 if self.lookup(name).is_none() {
-                    p.out.value_names.insert(bare(name).to_string());
+                    p.value_name(bare(name).to_string());
                 }
                 if ctx == Ctx::Exec && self.lookup(name).is_some_and(|b| b.ghost) {
                     p.error(
@@ -1788,7 +1843,7 @@ impl FnWalk {
             }
             Expr::Field { base, field, .. } => {
                 // `m.f` could name a function; count it, conservatively.
-                p.out.value_names.insert(field.clone());
+                p.value_name(field.clone());
                 self.expr(p, base, ctx, span);
             }
             Expr::Unary { operand, .. }

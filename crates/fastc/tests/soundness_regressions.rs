@@ -153,7 +153,8 @@ fn main() -> i32 {
 
 /// A call's result is left unconstrained, so a model that picks it is
 /// not something the program does: it must be inconclusive, not a
-/// counterexample (`fastc prove` exits 1 on a counterexample).
+/// counterexample (`fastc prove` exits 1 on a counterexample). (The loop
+/// keeps `g` from being transparent, #285, whose result would be known.)
 #[test]
 fn models_through_call_results_are_inconclusive() {
     if !z3_available() {
@@ -162,6 +163,8 @@ fn models_through_call_results_are_inconclusive() {
     }
     let src = r#"
 fn g(x: i32) -> i32 {
+    while (false) {
+    }
     return x;
 }
 

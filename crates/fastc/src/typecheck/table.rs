@@ -12,8 +12,8 @@
 //! - An entry the checker recorded twice with different types (a span
 //!   reused by a rewrite) is poisoned and reads as absent.
 //! - Synthetic nodes (span `0..0`) are never recorded.
-//! - Monomorphized copies of generic functions get new names, so they
-//!   have no entries at all.
+//! - Monomorphized copies get new names. Only explicitly specialised
+//!   tables supply entries for those names.
 //!
 //! Absent means "unknown type", and every consumer treats unknown as
 //! "do not model", so a missing or poisoned entry can only cost a proof,

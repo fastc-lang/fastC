@@ -18,7 +18,7 @@ fastc build [OPTIONS]
 
 | Option | Description |
 |--------|-------------|
-| `--release` | Build with optimizations, at the `[verification] release` level (V2 by default; set `release = "V3"` to require proofs). Since 1.6 a release build fails while any function in `src/` is marked [`@stub`](../language/annotations.md#stub) |
+| `--release` | Build with optimizations, at the `[verification] release` level: V3 by default since 2.0 (unreleased, #50), so every obligation and safety check must be proven; the error says how many remain and points to `fastc fix --v3`. Opt out with `release = "V2"` or `allow_runtime_checks = true`. Since 1.6 a release build fails while any function in `src/` is marked [`@stub`](../language/annotations.md#stub) |
 | `--keep-checks` | Keep proven runtime checks in generated C at the selected verification level |
 | `--level <LEVEL>` | Verification level `V0`..`V3`, overriding `[verification]`. See [verification levels](prove.md#verification-levels) |
 | `--prove-rlimit <N>` | Z3 resource limit per proof obligation, overriding `[verification] prove_rlimit` (default 10000000). Deterministic: decides every verdict. Also on `fastc run` |
@@ -106,7 +106,7 @@ C compilation complete.
 
 ### Translation units and the object cache
 
-*Since 1.6, RFC 0015 phase 3, #231.* A dev build (without `--release`) also writes the program split into translation units, in `build/main.units/`: a shared header (`main_units.h`: every type, constant and function declaration), one `.c` per source file (`u_<stem>.c`: the entry file, each module file, the prelude) holding the functions lowered from it, with their `#line` directives, and `fc_data.c`, which defines the `bytes("...")` buffers and the runtime's process-wide state (program arguments, the random generator) once for all units. `build/main.c` is still written, the whole program in one file, byte for byte as before.
+*Since 1.6, RFC 0015 phase 3, #231.* A dev build (without `--release`) also writes the program split into translation units, in `build/main.units/`: a shared header (`main_units.h`: the includes and every type), one `.c` per source file (`u_<stem>.c`: the entry file, each module file, the prelude) holding the functions lowered from it, with their `#line` directives, after declarations of the buffers, constants and functions they use (since 2.0, so a signature edit compiles again only the units that define or call the function), and `fc_data.c`, which defines the `bytes("...")` buffers and the runtime's process-wide state (program arguments, the random generator) once for all units. `build/main.c` is still written, the whole program in one file.
 
 With `--cc`, each unit is compiled to an object on its own and the objects are linked. Objects are cached in `.fastc/cache/obj/`, keyed by the unit's text, the shared and runtime headers, the files in `[build] include_dirs`, the compiler (path, size, modification time), its arguments and the unit's path; units are compiled in parallel (`FASTC_CC_JOBS`, default the available parallelism up to 16). After an edit only the units whose text changed are compiled again; when nothing changed, the link is skipped too:
 
@@ -120,6 +120,12 @@ C compilation complete.
 ```
 
 The program is the same as the single file compiled whole. The functions the single file makes `static` (all but a library's interface, see [exposing an API](../c-interop/exposing-api.md)) are called across units, so there they have external linkage with hidden visibility (`FC_UNIT_INTERNAL`): the link makes them local, and a shared library the program loads can't bind to them. Every `bytes("...")` buffer still has one definition. Each unit and the link get the same floating-point flags as the single file (`-ffp-contract=off`, `/fp:precise`). Only an executable (`src/main.fc`) is split: a library's C is the single file, whose only external symbols are its interface. A cross build (`--target`) compiles the single file too. `--release` compiles the single file, so `-O2` can inline across modules. `fastc cache info` lists the object cache as `objects`; `fastc cache clean --build` empties it.
+
+### Builds from records (2.0)
+
+*RFC 0015 phase 4, #231.* A build checks, proves and lowers only the modules an edit touched: after a successful build, each module's obligations and C are recorded under `.fastc/cache/queries/`, and a later build takes every module whose text and whose dependencies' interfaces are unchanged from its record. A body edit rebuilds its module; a contract or signature edit, its module and the modules that may call it; a type edit, everything. What the build writes (the C, the units, the assumptions) and the program it builds are the same as a clean build's; `FASTC_INCREMENTAL=0` turns records off. `fastc build --timing` shows which modules came from their records (`build(<module>)` entries that hit) and each pass's wall and CPU time.
+
+**Experimental: `fastc daemon`** (Unix). Run `fastc daemon` in a project (it stays in the foreground; `fastc daemon --stop` stops it), then build with `FASTC_DAEMON=1 fastc build ...`: the daemon runs the build, with your working directory, environment and terminal, and keeps the records and the unchanged module files decoded in memory between builds. The build and its output are the same as without it; when no daemon is running, `fastc build` builds as usual.
 
 ## Run Command
 

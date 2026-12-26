@@ -320,7 +320,7 @@ A verification level fixes how much of the contract surface must be proven. It i
 ```toml
 [verification]
 default = "V2"        # fastc build
-release = "V2"        # fastc build --release ("V3" to require proofs)
+release = "V3"        # fastc build --release (V3 by default since 2.0; "V2" opts out)
 allow_unknown = false # at V3, accept `unknown` (solver budget exhausted); the check stays in
 allow_runtime_checks = false # at V3, accept unproven safety checks (the 1.5 rule; since 1.6)
 ```

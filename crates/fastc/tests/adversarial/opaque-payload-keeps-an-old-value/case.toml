@@ -1,0 +1,9 @@
+attack = "Assign an `opt` a `some(v)` whose payload the verifier can't state (the result of a function it does not see through), hoping the payload it held before (5) is still assumed, so a division by it passes V3 although it divides by zero."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#285"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--level", "V3", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "main", kind = "div_by_zero", removed = false }]

@@ -22,22 +22,27 @@ fn check_len(len: i32) -> res(i32, ParseError) {
 }
 
 // The digits of `s` as a number.
-fn parse_digits(s: raw(u8), len: i32) -> res(i32, ParseError) {
+fn parse_digits(s: slice(u8)) -> res(i32, ParseError) {
+    if (s.len > cast(usize, 9)) {
+        return err(ParseError_TooLarge);
+    }
+    let len: i32 = cast(i32, s.len);
     if let err(e) = check_len(len) {
         return err(e);
     }
     let n: i32 = 0;
-    let i: i32 = 0;
-    while (i < len) {
-        let b: u8 = cast(u8, 0);
-        unsafe {
-            b = at(s, cast(usize, i));
-        }
+    let i: usize = cast(usize, 0);
+    @invariant(n >= 0)
+    while (i < s.len) {
+        let b: u8 = at(s, i);
         if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
             return err(ParseError_NotADigit);
         }
-        n = (n * 10) + cast(i32, (b - cast(u8, 48)));
-        i = i + 1;
+        if (n > 99999999) {
+            return err(ParseError_TooLarge);
+        }
+        n = (n * 10) + (cast(i32, b) - 48);
+        i = i + cast(usize, 1);
     }
     return ok(n);
 }
@@ -68,7 +73,10 @@ fn present(o: opt(i32)) -> i32 {
 }
 
 fn main() -> i32 {
-    let good: res(i32, ParseError) = parse_digits(cstr("1234"), 4);
+    if ((unwrap_or(parse_digits(bytes("999999999")), 0) != 999999999) || is_ok(parse_digits(bytes("1000000000")))) {
+        return 4;
+    }
+    let good: res(i32, ParseError) = parse_digits(bytes("1234"));
     if let ok(n) = good {
         io::print_int(n);
         io::put_char(10);
@@ -77,16 +85,16 @@ fn main() -> i32 {
         io::println(msg);
         return 1;
     }
-    if let err(why) = parse_digits(cstr("12x"), 3) {
+    if let err(why) = parse_digits(bytes("12x")) {
         let reason: raw(u8) = describe(why);
         io::println(reason);
     } else ok(m) {
         return 2;
     }
-    if (is_err(parse_digits(cstr(""), 0)) && is_ok(good)) {
+    if (is_err(parse_digits(bytes(""))) && is_ok(good)) {
         io::println(cstr("empty input is an error"));
     }
-    let fallback: i32 = unwrap_or(parse_digits(cstr("?"), 1), -1);
+    let fallback: i32 = unwrap_or(parse_digits(bytes("?")), -1);
     io::print_int(fallback);
     io::put_char(10);
     let o: opt(i32) = to_opt(good);

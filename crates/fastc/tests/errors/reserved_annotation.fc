@@ -1,0 +1,11 @@
+// `@packed` is reserved for a later release (RFC 0031).
+@repr(C)
+@packed
+struct Header {
+    tag: u8,
+    len: u32,
+}
+
+fn main() -> i32 {
+    return 0;
+}

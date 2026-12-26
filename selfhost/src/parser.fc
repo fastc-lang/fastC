@@ -1,0 +1,3410 @@
+//! The parser: tokens to the syntax tree of `ast.fc`, as the Rust parser
+//! (`crates/fastc/src/parser`) builds it for a `.fc` file.
+//!
+//! It is a recursive-descent parser over the tokens the lexer kept for
+//! it (`lexer::strip_comments`). Every function takes the parser state,
+//! `p: mref(Parser)`, and returns the index of the node it built.
+//!
+//! Errors are sticky rather than values: the first error sets
+//! `p.failed`, after which the current token reads as `eof`, so every
+//! loop ends and every function returns at once with a dummy index (0,
+//! which each arena holds a placeholder for). fastC has no `?` operator,
+//! and threading `res(usize, ParseError)` through ~150 functions would
+//! put a `match` after every call. Only whether a file parses is
+//! compared with the Rust parser, not the message.
+//!
+//! Child lists are collected on `p.scratch` and copied into
+//! `p.ast.lists` when complete (`mark` / `finish`), so a list nested in
+//! another (the arguments of a call inside the arguments of a call)
+//! never interleaves with it.
+
+use tokens::*;
+use lexer::Token;
+use ast::*;
+
+pub struct Parser {
+    src: slice(u8),
+    toks: Vec[Token],
+    pos: usize,
+    ast: Ast,
+    scratch: Vec[usize],
+    failed: bool,
+    /// Parsing a bare condition, where `name {` is a name and a block.
+    no_struct_lit: bool,
+    /// Parsing a contract clause, where operator chains need parentheses.
+    spec_expr: bool,
+    /// Parsing a function body, where a declaration annotation is an
+    /// error.
+    in_fn: bool,
+    /// `test "name" { }` blocks so far.
+    test_blocks: usize,
+}
+
+/// A parser over `toks` (comments already stripped) of `src`.
+pub fn new_parser(src: slice(u8), toks: Vec[Token]) -> Parser {
+    let p = Parser { src: src, toks: toks, pos: 0, ast: new_ast(), scratch: vec::new(
+        cast(usize, 0),
+    ), failed: false, no_struct_lit: false, spec_expr: false, in_fn: false, test_blocks: 0 };
+    // Index 0 of the arenas a parser reads back holds a placeholder, so
+    // the dummy index returned after an error is always valid.
+    let l = empty_list();
+    vec::push(addrm(p.ast.types), Type_Void);
+    vec::push(addrm(p.ast.exprs), Expr { kind: ExprKind_Int(0), start: 0, end: 0 });
+    vec::push(addrm(p.ast.stmts), Stmt { kind: StmtKind_Break, start: 0, end: 0 });
+    vec::push(addrm(p.ast.blocks), Block { stmts: l, start: 0, end: 0 });
+    vec::push(addrm(p.ast.pats), Pattern { kind: PatKind_Wild, start: 0, end: 0 });
+    vec::push(addrm(p.ast.items), Item_FnItem(0));
+    vec::push(addrm(p.ast.fns), empty_fn());
+    return p;
+}
+
+pub fn release_parser(p: mref(Parser)) {
+    vec::release(addrm(p.toks));
+    vec::release(addrm(p.scratch));
+    release_ast(addrm(p.ast));
+}
+
+// ---- tokens -------------------------------------------------------------
+
+/// Token `i`, or `eof` at the end of the source past the last one.
+pub fn tok(p: ref(Parser), i: usize) -> Token {
+    if i < vec::len(addr(p.toks)) {
+        return vec::get(addr(p.toks), i);
+    }
+    return Token { kind: T_EOF, start: p.src.len, end: p.src.len };
+}
+
+/// The current token's kind; `eof` once an error was found.
+fn cur(p: ref(Parser)) -> u8 {
+    if p.failed {
+        return T_EOF;
+    }
+    return tok(p, p.pos).kind;
+}
+
+/// The kind of the token `n` after the current one.
+fn peek(p: ref(Parser), n: usize) -> u8 {
+    if p.failed {
+        return T_EOF;
+    }
+    return tok(p, p.pos + n).kind;
+}
+
+fn check(p: ref(Parser), k: u8) -> bool {
+    return cur(p) == k;
+}
+
+fn at_end(p: ref(Parser)) -> bool {
+    return cur(p) == T_EOF;
+}
+
+fn cur_start(p: ref(Parser)) -> usize {
+    return tok(p, p.pos).start;
+}
+
+fn cur_end(p: ref(Parser)) -> usize {
+    return tok(p, p.pos).end;
+}
+
+/// The end of the token before the current one.
+fn prev_end(p: ref(Parser)) -> usize {
+    if p.pos == 0 {
+        return tok(p, 0).end;
+    }
+    return tok(p, p.pos - 1).end;
+}
+
+fn prev_kind(p: ref(Parser)) -> u8 {
+    if p.pos == 0 {
+        return tok(p, 0).kind;
+    }
+    return tok(p, p.pos - 1).kind;
+}
+
+fn advance(p: mref(Parser)) {
+    if cur(p) != T_EOF {
+        p.pos += 1;
+    }
+}
+
+fn fail(p: mref(Parser)) {
+    p.failed = true;
+}
+
+/// Consume a `k` token, or fail.
+fn consume(p: mref(Parser), k: u8) {
+    if check(p, k) {
+        advance(p);
+    } else {
+        fail(p);
+    }
+}
+
+/// Consume a `k` token if there is one.
+fn accept(p: mref(Parser), k: u8) -> bool {
+    if check(p, k) {
+        advance(p);
+        return true;
+    }
+    return false;
+}
+
+/// Is token `i` the identifier `word`?
+fn tok_is(p: ref(Parser), i: usize, word: slice(u8)) -> bool {
+    let t = tok(p, i);
+    return (t.kind == T_IDENT) && lexer::text_is(p.src, t.start, t.end, word);
+}
+
+/// Is the token `n` after the current one the identifier `word`?
+fn peek_is(p: ref(Parser), n: usize, word: slice(u8)) -> bool {
+    return !p.failed && tok_is(p, p.pos + n, word);
+}
+
+fn cur_is(p: ref(Parser), word: slice(u8)) -> bool {
+    return peek_is(p, 0, word);
+}
+
+/// Do tokens `i` and `j` have the same text?
+fn same_text(p: ref(Parser), i: usize, j: usize) -> bool {
+    let a = tok(p, i);
+    let b = tok(p, j);
+    if (a.end - a.start) != (b.end - b.start) {
+        return false;
+    }
+    for (let k: usize = 0; k < (a.end - a.start); k += 1) {
+        if at(p.src, a.start + k) != at(p.src, b.start + k) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// The value of an integer or character literal token. A literal past
+/// `u64` reads as `u64::MAX` (the Rust parser keeps an `i128`).
+pub fn int_value(src: slice(u8), t: Token) -> u64 {
+    if t.kind == T_CHAR {
+        return cast(u64, unwrap_or(lexer::char_value(src, t.start, t.end), cast(u32, 0)));
+    }
+    let radix: u64 = 10;
+    let i = t.start;
+    if t.kind == T_HEX {
+        radix = 16;
+        i += 2;
+    } else if t.kind == T_BIN {
+        radix = 2;
+        i += 2;
+    } else if t.kind == T_OCT {
+        radix = 8;
+        i += 2;
+    }
+    let v: u64 = 0;
+    let max: u64 = 0xFFFFFFFFFFFFFFFF;
+    while i < t.end {
+        let c = at(src, i);
+        if c != '_' {
+            let d = cast(u64, lexer::hex_value(c));
+            if v > ((max - d) / radix) {
+                return max;
+            }
+            v = (v * radix) + d;
+        }
+        i += 1;
+    }
+    return v;
+}
+
+fn is_int_tok(k: u8) -> bool {
+    return (k == T_INT) || (k == T_HEX) || (k == T_BIN) || (k == T_OCT);
+}
+
+/// The current token, an identifier: its index, or fail.
+fn expect_ident(p: mref(Parser)) -> usize {
+    if check(p, T_IDENT) {
+        let i = p.pos;
+        advance(p);
+        return i;
+    }
+    fail(p);
+    return 0;
+}
+
+/// A primitive type keyword: the integer and float types and `bool`.
+fn is_prim(k: u8) -> bool {
+    return (k >= T_BOOL) && (k <= T_ISIZE);
+}
+
+/// A name or a primitive type keyword (the target of an `impl`).
+fn expect_type_name(p: mref(Parser)) -> usize {
+    let k = cur(p);
+    if (k == T_IDENT) || is_prim(k) {
+        let i = p.pos;
+        advance(p);
+        return i;
+    }
+    fail(p);
+    return 0;
+}
+
+/// RFC 0031 reserves these names at type binding sites only.
+fn expect_type_binding(p: mref(Parser)) -> usize {
+    let i = expect_ident(p);
+    if tok_is(p, i, bytes("Handle")) || tok_is(p, i, bytes("CapThread")) || tok_is(
+        p,
+        i,
+        bytes("CapAlloc"),
+    ) || tok_is(p, i, bytes("CapMemoryPressure")) || tok_is(p, i, bytes("CapLocalIpc")) || tok_is(
+        p,
+        i,
+        bytes("CapHandleTransfer"),
+    ) || tok_is(p, i, bytes("CapSignalWatch")) || tok_is(p, i, bytes("CapExecMemory")) {
+        fail(p);
+    }
+    return i;
+}
+
+// ---- lists and nodes ----------------------------------------------------
+
+fn mark(p: ref(Parser)) -> usize {
+    return vec::len(addr(p.scratch));
+}
+
+fn push_s(p: mref(Parser), x: usize) {
+    vec::push(addrm(p.scratch), x);
+}
+
+/// The entries pushed on the scratch stack since `m`, as a list.
+fn finish(p: mref(Parser), m: usize) -> List {
+    let off = vec::len(addr(p.ast.lists));
+    let n = vec::len(addr(p.scratch));
+    if n <= m {
+        return List { off: off, len: 0 };
+    }
+    for (let i: usize = m; i < n; i += 1) {
+        let x = vec::get(addr(p.scratch), i);
+        vec::push(addrm(p.ast.lists), x);
+    }
+    vec::truncate(addrm(p.scratch), m);
+    return List { off: off, len: n - m };
+}
+
+/// Drop what was pushed on the scratch stack since `m`.
+fn drop_to(p: mref(Parser), m: usize) {
+    if vec::len(addr(p.scratch)) > m {
+        vec::truncate(addrm(p.scratch), m);
+    }
+}
+
+fn add_type(p: mref(Parser), t: Type) -> usize {
+    let i = vec::len(addr(p.ast.types));
+    vec::push(addrm(p.ast.types), t);
+    return i;
+}
+
+fn add_cexpr(p: mref(Parser), c: CExpr) -> usize {
+    let i = vec::len(addr(p.ast.cexprs));
+    vec::push(addrm(p.ast.cexprs), c);
+    return i;
+}
+
+fn add_expr(p: mref(Parser), k: ExprKind, start: usize, end: usize) -> usize {
+    let i = vec::len(addr(p.ast.exprs));
+    vec::push(addrm(p.ast.exprs), Expr { kind: k, start: start, end: end });
+    return i;
+}
+
+fn add_stmt(p: mref(Parser), k: StmtKind, start: usize, end: usize) -> usize {
+    let i = vec::len(addr(p.ast.stmts));
+    vec::push(addrm(p.ast.stmts), Stmt { kind: k, start: start, end: end });
+    return i;
+}
+
+fn add_item(p: mref(Parser), it: Item) -> usize {
+    let i = vec::len(addr(p.ast.items));
+    vec::push(addrm(p.ast.items), it);
+    return i;
+}
+
+fn add_fn(p: mref(Parser), f: FnDecl) -> usize {
+    let i = vec::len(addr(p.ast.fns));
+    vec::push(addrm(p.ast.fns), f);
+    return i;
+}
+
+fn get_expr(p: ref(Parser), i: usize) -> Expr {
+    return vec::get(addr(p.ast.exprs), i);
+}
+
+fn get_type(p: ref(Parser), i: usize) -> Type {
+    return vec::get(addr(p.ast.types), i);
+}
+
+fn is_void(p: ref(Parser), t: usize) -> bool {
+    return is(get_type(p, t), Type_Void);
+}
+
+// ---- types --------------------------------------------------------------
+
+/// `ctor ( T )` after the constructor's keyword: the inner type.
+fn paren_type(p: mref(Parser)) -> usize {
+    advance(p);
+    consume(p, T_LPAREN);
+    let inner = parse_type(p);
+    consume(p, T_RPAREN);
+    return inner;
+}
+
+/// A comma-separated list of types up to `close` (a trailing comma
+/// allowed), the opening token already consumed.
+fn type_list(p: mref(Parser), close: u8) -> List {
+    let m = mark(p);
+    if !check(p, close) {
+        push_s(p, parse_type(p));
+        while accept(p, T_COMMA) {
+            if check(p, close) {
+                break;
+            }
+            push_s(p, parse_type(p));
+        }
+    }
+    return finish(p, m);
+}
+
+pub fn parse_type(p: mref(Parser)) -> usize {
+    let k = cur(p);
+    if is_prim(k) {
+        advance(p);
+        return add_type(p, Type_Prim(k));
+    }
+    if k == T_VOID {
+        advance(p);
+        return add_type(p, Type_Void);
+    }
+    if k == T_REF {
+        let t = paren_type(p);
+        return add_type(p, Type_Ref(t));
+    }
+    if k == T_MREF {
+        let t = paren_type(p);
+        return add_type(p, Type_Mref(t));
+    }
+    if k == T_RAW {
+        let t = paren_type(p);
+        return add_type(p, Type_Raw(t));
+    }
+    if k == T_RAWM {
+        let t = paren_type(p);
+        return add_type(p, Type_Rawm(t));
+    }
+    return parse_type_ctor(p, k);
+}
+
+/// The rest of `parse_type`: `slice`, `opt`, `arr`, `res`, function
+/// types, `untrusted` and names.
+fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
+    if (k == T_SLICE) || (k == T_OPT) {
+        let t = paren_type(p);
+        if is_void(p, t) {
+            fail(p);
+        }
+        if k == T_SLICE {
+            return add_type(p, Type_Slice(t));
+        }
+        return add_type(p, Type_Opt(t));
+    }
+    if k == T_ARR {
+        advance(p);
+        consume(p, T_LPAREN);
+        let elem = parse_type(p);
+        consume(p, T_COMMA);
+        let size = parse_const_expr(p);
+        consume(p, T_RPAREN);
+        if is_void(p, elem) {
+            fail(p);
+        }
+        return add_type(p, Type_Arr(elem, size));
+    }
+    if k == T_RES {
+        advance(p);
+        consume(p, T_LPAREN);
+        let ok_t = parse_type(p);
+        consume(p, T_COMMA);
+        let err_t = parse_type(p);
+        consume(p, T_RPAREN);
+        if is_void(p, ok_t) || is_void(p, err_t) {
+            fail(p);
+        }
+        return add_type(p, Type_Res(ok_t, err_t));
+    }
+    if (k == T_FN) || (k == T_UNSAFE) {
+        let is_unsafe = accept(p, T_UNSAFE);
+        consume(p, T_FN);
+        consume(p, T_LPAREN);
+        let params = type_list(p, T_RPAREN);
+        consume(p, T_RPAREN);
+        consume(p, T_ARROW);
+        let ret = parse_type(p);
+        return add_type(p, Type_FnType(is_unsafe, params, ret));
+    }
+    if (k == T_UNTRUSTED) && (peek(p, 1) == T_LPAREN) {
+        let t = paren_type(p);
+        if is_void(p, t) {
+            fail(p);
+        }
+        // `untrusted(untrusted(T))` is `untrusted(T)`.
+        if let Type_Untrusted(inner) = get_type(p, t) {
+            return t;
+        }
+        return add_type(p, Type_Untrusted(t));
+    }
+    if k == T_IDENT {
+        let name = p.pos;
+        advance(p);
+        if accept(p, T_LBRACKET) {
+            let args = type_list(p, T_RBRACKET);
+            consume(p, T_RBRACKET);
+            return add_type(p, Type_Generic(name, args));
+        }
+        return add_type(p, Type_Named(name));
+    }
+    // `own(T)` is reserved; anything else is not a type.
+    fail(p);
+    return 0;
+}
+
+// ---- constant expressions -----------------------------------------------
+
+fn is_binop(k: u8) -> bool {
+    return ((k >= T_PLUS) && (k <= T_OROR)) || ((k >= T_AND) && (k <= T_CARET)) || (k == T_SHL) || (k == T_SHR);
+}
+
+/// Operators that chain without parentheses (RFC 0010).
+fn chainable(k: u8) -> bool {
+    return (k == T_PLUS) || (k == T_STAR) || (k == T_ANDAND) || (k == T_OROR) || (k == T_AND) || (k == T_OR) || (k == T_CARET);
+}
+
+pub fn parse_const_expr(p: mref(Parser)) -> usize {
+    let left = const_unary(p);
+    let op = cur(p);
+    if !is_binop(op) {
+        return left;
+    }
+    advance(p);
+    let right = const_unary(p);
+    if is_binop(cur(p)) {
+        fail(p);
+    }
+    return add_cexpr(p, CExpr_CBinary(op, left, right));
+}
+
+fn const_unary(p: mref(Parser)) -> usize {
+    let k = cur(p);
+    if (k == T_MINUS) || (k == T_NOT) || (k == T_TILDE) {
+        advance(p);
+        let operand = const_unary(p);
+        return add_cexpr(p, CExpr_CUnary(k, operand));
+    }
+    return const_primary(p);
+}
+
+/// `( "..." )` after `cstr` / `bytes` / `embed`: the string's token.
+fn paren_string(p: mref(Parser)) -> usize {
+    advance(p);
+    consume(p, T_LPAREN);
+    let s = p.pos;
+    consume(p, T_STRING);
+    consume(p, T_RPAREN);
+    return s;
+}
+
+fn const_primary(p: mref(Parser)) -> usize {
+    let k = cur(p);
+    if is_int_tok(k) || (k == T_CHAR) {
+        let v = int_value(p.src, tok(p, p.pos));
+        advance(p);
+        return add_cexpr(p, CExpr_CInt(v));
+    }
+    if k == T_LBRACKET {
+        return const_array(p);
+    }
+    return const_primary_rest(p, k);
+}
+
+/// A constant table at `[`: `[a, b, c]` or `[v; N]`.
+fn const_array(p: mref(Parser)) -> usize {
+    advance(p);
+    if check(p, T_RBRACKET) {
+        fail(p);
+        return 0;
+    }
+    let first = parse_const_expr(p);
+    if accept(p, T_SEMI) {
+        let count = parse_const_expr(p);
+        consume(p, T_RBRACKET);
+        let m1 = mark(p);
+        push_s(p, first);
+        let one = finish(p, m1);
+        return add_cexpr(p, CExpr_CArray(one, count, true));
+    }
+    let m = mark(p);
+    push_s(p, first);
+    while accept(p, T_COMMA) {
+        if check(p, T_RBRACKET) {
+            break;
+        }
+        push_s(p, parse_const_expr(p));
+    }
+    let elems = finish(p, m);
+    consume(p, T_RBRACKET);
+    return add_cexpr(p, CExpr_CArray(elems, 0, false));
+}
+
+/// The rest of `const_primary`: floats, booleans, `embed`, names,
+/// parentheses, `cast`, `cstr` and `bytes`.
+fn const_primary_rest(p: mref(Parser), k: u8) -> usize {
+    if k == T_FLOAT {
+        let t = p.pos;
+        advance(p);
+        return add_cexpr(p, CExpr_CFloat(t));
+    }
+    if (k == T_TRUE) || (k == T_FALSE) {
+        advance(p);
+        return add_cexpr(p, CExpr_CBool(k == T_TRUE));
+    }
+    if cur_is(p, bytes("embed")) && (peek(p, 1) == T_LPAREN) {
+        let s = paren_string(p);
+        return add_cexpr(p, CExpr_CEmbed(s));
+    }
+    if k == T_IDENT {
+        let name = p.pos;
+        advance(p);
+        return add_cexpr(p, CExpr_CIdent(name));
+    }
+    if k == T_LPAREN {
+        advance(p);
+        let inner = parse_const_expr(p);
+        consume(p, T_RPAREN);
+        return add_cexpr(p, CExpr_CParen(inner));
+    }
+    if k == T_CAST {
+        advance(p);
+        consume(p, T_LPAREN);
+        let ty = parse_type(p);
+        consume(p, T_COMMA);
+        let e = parse_const_expr(p);
+        consume(p, T_RPAREN);
+        return add_cexpr(p, CExpr_CCast(ty, e));
+    }
+    if k == T_CSTR {
+        let s = paren_string(p);
+        return add_cexpr(p, CExpr_CCStr(s));
+    }
+    if k == T_BYTES {
+        let s = paren_string(p);
+        return add_cexpr(p, CExpr_CBytes(s));
+    }
+    fail(p);
+    return 0;
+}
+
+// ---- expressions --------------------------------------------------------
+
+/// An expression inside a delimiter, where a struct literal is allowed.
+pub fn parse_expr(p: mref(Parser)) -> usize {
+    let outer = p.no_struct_lit;
+    p.no_struct_lit = false;
+    let e = parse_binary(p);
+    p.no_struct_lit = outer;
+    return e;
+}
+
+/// An expression followed by a block: `name {` is a name and the block.
+fn parse_expr_before_block(p: mref(Parser)) -> usize {
+    let outer = p.no_struct_lit;
+    p.no_struct_lit = true;
+    let e = parse_binary(p);
+    p.no_struct_lit = outer;
+    return e;
+}
+
+/// A contract clause or another spec-layer expression.
+fn parse_spec_expr(p: mref(Parser)) -> usize {
+    let outer = p.spec_expr;
+    p.spec_expr = true;
+    let e = parse_expr(p);
+    p.spec_expr = outer;
+    return e;
+}
+
+/// The condition of `if`, `while`, `switch` or `match`: the parentheses
+/// around the whole condition are dropped, so `if (c)` and `if c` give
+/// the same tree.
+fn parse_condition(p: mref(Parser)) -> usize {
+    if check(p, T_LBRACE) {
+        fail(p);
+        return 0;
+    }
+    let e = parse_expr_before_block(p);
+    // `if p == P { x: 1 } { .. }`: a struct literal cut short.
+    if check(p, T_LBRACE) && (prev_kind(p) == T_IDENT) && (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_COLON) {
+        fail(p);
+        return 0;
+    }
+    let x = get_expr(p, e);
+    if let ExprKind_Paren(inner) = x.kind {
+        let y = get_expr(p, inner);
+        if (x.start != y.start) || (x.end != y.end) {
+            return inner;
+        }
+    }
+    return e;
+}
+
+/// A binary expression: one operator, or a chain of one associative
+/// operator outside a contract (`a + b + c` is `(a + b) + c`, the inner
+/// pair in a parenthesis whose span is its contents').
+fn parse_binary(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let left = parse_unary(p);
+    let op = cur(p);
+    if !is_binop(op) {
+        return left;
+    }
+    advance(p);
+    let right = parse_unary(p);
+    let expr = add_expr(p, ExprKind_Binary(op, left, right), start, prev_end(p));
+    while is_binop(cur(p)) {
+        if (cur(p) == op) && chainable(op) && !p.spec_expr {
+            advance(p);
+            let r = parse_unary(p);
+            let inner = get_expr(p, expr);
+            let paren = add_expr(p, ExprKind_Paren(expr), inner.start, inner.end);
+            expr = add_expr(p, ExprKind_Binary(op, paren, r), start, prev_end(p));
+            continue;
+        }
+        fail(p);
+        return 0;
+    }
+    return expr;
+}
+
+fn parse_unary(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let k = cur(p);
+    if (k == T_MINUS) || (k == T_NOT) || (k == T_TILDE) {
+        advance(p);
+        let operand = parse_unary(p);
+        return add_expr(p, ExprKind_Unary(k, operand), start, prev_end(p));
+    }
+    return parse_postfix(p);
+}
+
+fn parse_postfix(p: mref(Parser)) -> usize {
+    let e = parse_primary(p);
+    while check(p, T_LPAREN) || check(p, T_DOT) {
+        let start = get_expr(p, e).start;
+        if accept(p, T_LPAREN) {
+            let m = mark(p);
+            if !check(p, T_RPAREN) {
+                push_s(p, parse_expr(p));
+                while accept(p, T_COMMA) {
+                    if check(p, T_RPAREN) {
+                        break;
+                    }
+                    push_s(p, parse_expr(p));
+                }
+            }
+            let args = finish(p, m);
+            consume(p, T_RPAREN);
+            e = add_expr(p, ExprKind_Call(e, args), start, prev_end(p));
+        } else {
+            advance(p);
+            let field = expect_ident(p);
+            e = add_expr(p, ExprKind_Field(e, field), start, prev_end(p));
+        }
+    }
+    return e;
+}
+
+/// A token that can only start a type.
+fn is_type_keyword(k: u8) -> bool {
+    let ctor = (k == T_RAW) || (k == T_RAWM) || (k == T_REF) || (k == T_MREF) || (k == T_OWN);
+    let more = (k == T_UNTRUSTED) || (k == T_SLICE) || (k == T_ARR) || (k == T_OPT) || (k == T_RES);
+    return ctor || more || (k == T_VOID) || is_prim(k);
+}
+
+/// `kw ( e )` after the keyword: the operand.
+fn paren_expr(p: mref(Parser)) -> usize {
+    advance(p);
+    consume(p, T_LPAREN);
+    let e = parse_expr(p);
+    consume(p, T_RPAREN);
+    return e;
+}
+
+/// `kw ( a , b )` after the keyword: the operands, as a two-entry list.
+fn paren_pair(p: mref(Parser)) -> List {
+    advance(p);
+    consume(p, T_LPAREN);
+    let a = parse_expr(p);
+    consume(p, T_COMMA);
+    let b = parse_expr(p);
+    consume(p, T_RPAREN);
+    let m = mark(p);
+    push_s(p, a);
+    push_s(p, b);
+    return finish(p, m);
+}
+
+/// `kw ( T )` after the keyword: the type.
+fn paren_type_arg(p: mref(Parser)) -> usize {
+    advance(p);
+    consume(p, T_LPAREN);
+    let t = parse_type(p);
+    consume(p, T_RPAREN);
+    return t;
+}
+
+/// The builtins written `kw(e)`, `kw(T)`, `kw(a, b)` or `kw(T, e)`.
+fn parse_builtin(p: mref(Parser), k: u8, start: usize) -> usize {
+    if (k == T_ADDR) || (k == T_ADDRM) || (k == T_DEREF) || (k == T_SOME) || (k == T_OK) || (k == T_ERR) {
+        let e = paren_expr(p);
+        let end = prev_end(p);
+        if k == T_ADDR {
+            return add_expr(p, ExprKind_Addr(e), start, end);
+        }
+        if k == T_ADDRM {
+            return add_expr(p, ExprKind_AddrM(e), start, end);
+        }
+        if k == T_DEREF {
+            return add_expr(p, ExprKind_Deref(e), start, end);
+        }
+        if k == T_SOME {
+            return add_expr(p, ExprKind_SomeOf(e), start, end);
+        }
+        if k == T_OK {
+            return add_expr(p, ExprKind_OkOf(e), start, end);
+        }
+        return add_expr(p, ExprKind_ErrOf(e), start, end);
+    }
+    if (k >= T_IS_SOME) && (k <= T_IS_ERR) {
+        let e = paren_expr(p);
+        return add_expr(p, ExprKind_Is(k, e), start, prev_end(p));
+    }
+    if (k == T_IS_NAN) || (k == T_IS_FINITE) || (k == T_SIGNBIT) {
+        let e = paren_expr(p);
+        return add_expr(p, ExprKind_FloatFn(k, e), start, prev_end(p));
+    }
+    if (k == T_SIZEOF) || (k == T_NONE) {
+        let t = paren_type_arg(p);
+        if k == T_SIZEOF {
+            return add_expr(p, ExprKind_SizeOf(t), start, prev_end(p));
+        }
+        return add_expr(p, ExprKind_NoneOf(t), start, prev_end(p));
+    }
+    if (k == T_CSTR) || (k == T_BYTES) {
+        let s = paren_string(p);
+        if k == T_CSTR {
+            return add_expr(p, ExprKind_CStr(s), start, prev_end(p));
+        }
+        return add_expr(p, ExprKind_Bytes(s), start, prev_end(p));
+    }
+    if (k == T_CAST) || (k == T_BIT_CAST) {
+        advance(p);
+        consume(p, T_LPAREN);
+        let t = parse_type(p);
+        consume(p, T_COMMA);
+        let e = parse_expr(p);
+        consume(p, T_RPAREN);
+        if k == T_CAST {
+            return add_expr(p, ExprKind_Cast(t, e), start, prev_end(p));
+        }
+        return add_expr(p, ExprKind_BitCast(t, e), start, prev_end(p));
+    }
+    if (k == T_MUL_HI) || (k == T_UNWRAP_OR) {
+        let pair = paren_pair(p);
+        let a = list_at(addr(p.ast), pair, 0);
+        let b = list_at(addr(p.ast), pair, 1);
+        if k == T_MUL_HI {
+            return add_expr(p, ExprKind_MulHi(a, b), start, prev_end(p));
+        }
+        return add_expr(p, ExprKind_UnwrapOr(a, b), start, prev_end(p));
+    }
+    return parse_at(p, start);
+}
+
+/// `at(s, i)` or `at(s, lo..hi)` at `at`.
+fn parse_at(p: mref(Parser), start: usize) -> usize {
+    advance(p);
+    consume(p, T_LPAREN);
+    let base = parse_expr(p);
+    consume(p, T_COMMA);
+    if check(p, T_DOTDOT) {
+        fail(p);
+        return 0;
+    }
+    let index = parse_expr(p);
+    if accept(p, T_DOTDOT) {
+        if check(p, T_RPAREN) {
+            fail(p);
+            return 0;
+        }
+        let hi = parse_expr(p);
+        consume(p, T_RPAREN);
+        return add_expr(p, ExprKind_SubSlice(base, index, hi), start, prev_end(p));
+    }
+    consume(p, T_RPAREN);
+    return add_expr(p, ExprKind_At(base, index), start, prev_end(p));
+}
+
+fn is_builtin(k: u8) -> bool {
+    let a = (k == T_ADDR) || (k == T_ADDRM) || (k == T_DEREF) || (k == T_AT) || (k == T_CAST);
+    let b = (k == T_SIZEOF) || (k == T_CSTR) || (k == T_BYTES) || (k == T_NONE) || (k == T_SOME);
+    let c = (k == T_OK) || (k == T_ERR) || ((k >= T_IS_SOME) && (k <= T_IS_ERR)) || (k == T_UNWRAP_OR);
+    let d = (k == T_IS_NAN) || (k == T_IS_FINITE) || (k == T_SIGNBIT) || (k == T_BIT_CAST) || (k == T_MUL_HI);
+    return a || b || c || d;
+}
+
+fn parse_primary(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let k = cur(p);
+    if is_int_tok(k) || (k == T_CHAR) {
+        let v = int_value(p.src, tok(p, p.pos));
+        advance(p);
+        return add_expr(p, ExprKind_Int(v), start, prev_end(p));
+    }
+    if k == T_LBRACKET {
+        return parse_array_literal(p, start);
+    }
+    if k == T_FLOAT {
+        let t = p.pos;
+        advance(p);
+        return add_expr(p, ExprKind_Float(t), start, prev_end(p));
+    }
+    if (k == T_TRUE) || (k == T_FALSE) {
+        advance(p);
+        return add_expr(p, ExprKind_Bool(k == T_TRUE), start, prev_end(p));
+    }
+    if (k == T_OR) || (k == T_OROR) {
+        return parse_closure(p, start);
+    }
+    if k == T_LPAREN {
+        advance(p);
+        let inner = parse_expr(p);
+        consume(p, T_RPAREN);
+        return add_expr(p, ExprKind_Paren(inner), start, prev_end(p));
+    }
+    if is_builtin(k) {
+        return parse_builtin(p, k, start);
+    }
+    if k != T_IDENT {
+        fail(p);
+        return 0;
+    }
+    // `null(T)`: a null raw pointer, when a type keyword follows.
+    if cur_is(p, bytes("null")) && (peek(p, 1) == T_LPAREN) && is_type_keyword(peek(p, 2)) {
+        let t = paren_type_arg(p);
+        return add_expr(p, ExprKind_Null(t), start, prev_end(p));
+    }
+    // `forall(i in lo..hi, e)` / `exists(...)`.
+    let quant = cur_is(p, bytes("forall")) || cur_is(p, bytes("exists"));
+    if quant && (peek(p, 1) == T_LPAREN) && (peek(p, 2) == T_IDENT) && peek_is(p, 3, bytes("in")) {
+        return parse_quantifier(p, start);
+    }
+    let name = parse_path(p);
+    if check(p, T_LBRACE) && !p.no_struct_lit {
+        advance(p);
+        let m = mark(p);
+        if !check(p, T_RBRACE) {
+            while !at_end(p) {
+                let fstart = cur_start(p);
+                let fname = expect_ident(p);
+                consume(p, T_COLON);
+                let value = parse_expr(p);
+                let fi = vec::len(addr(p.ast.inits));
+                let init = FieldInit { name: fname, value: value, start: fstart, end: prev_end(p) };
+                vec::push(addrm(p.ast.inits), init);
+                push_s(p, fi);
+                if !accept(p, T_COMMA) {
+                    break;
+                }
+                if check(p, T_RBRACE) {
+                    break;
+                }
+            }
+        }
+        let fields = finish(p, m);
+        consume(p, T_RBRACE);
+        return add_expr(p, ExprKind_StructLit(name, fields), start, prev_end(p));
+    }
+    return add_expr(p, ExprKind_Ident(name), start, prev_end(p));
+}
+
+/// `a::b::c` at an identifier.
+fn parse_path(p: mref(Parser)) -> Name {
+    let first = p.pos;
+    advance(p);
+    let n: usize = 1;
+    while accept(p, T_COLONCOLON) {
+        expect_ident(p);
+        n += 1;
+    }
+    return Name { tok: first, n: n };
+}
+
+/// `[a, b, c]` or `[v; N]` at the `[`.
+fn parse_array_literal(p: mref(Parser), start: usize) -> usize {
+    advance(p);
+    if check(p, T_RBRACKET) {
+        fail(p);
+        return 0;
+    }
+    let first = parse_expr(p);
+    if accept(p, T_SEMI) {
+        let count = parse_const_expr(p);
+        consume(p, T_RBRACKET);
+        let m1 = mark(p);
+        push_s(p, first);
+        let one = finish(p, m1);
+        return add_expr(p, ExprKind_ArrayLit(one, count, true), start, prev_end(p));
+    }
+    let m = mark(p);
+    push_s(p, first);
+    while accept(p, T_COMMA) {
+        if check(p, T_RBRACKET) {
+            break;
+        }
+        push_s(p, parse_expr(p));
+    }
+    let elems = finish(p, m);
+    consume(p, T_RBRACKET);
+    return add_expr(p, ExprKind_ArrayLit(elems, 0, false), start, prev_end(p));
+}
+
+/// `forall(i in lo..hi, body)` at the keyword.
+fn parse_quantifier(p: mref(Parser), start: usize) -> usize {
+    let exists = cur_is(p, bytes("exists"));
+    advance(p);
+    consume(p, T_LPAREN);
+    let var = expect_ident(p);
+    advance(p); // `in`
+    let lo = parse_expr(p);
+    consume(p, T_DOTDOT);
+    let hi = parse_expr(p);
+    consume(p, T_COMMA);
+    let body = parse_expr(p);
+    consume(p, T_RPAREN);
+    return add_expr(p, ExprKind_Quant(exists, var, lo, hi, body), start, prev_end(p));
+}
+
+/// `name: T` (a parameter): its index in `Ast.params`.
+fn parse_param(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let name = expect_ident(p);
+    consume(p, T_COLON);
+    let ty = parse_type(p);
+    let i = vec::len(addr(p.ast.params));
+    let param = Param { name: name, ty: ty, start: start, end: prev_end(p) };
+    vec::push(addrm(p.ast.params), param);
+    return i;
+}
+
+/// `|x: T, ...| -> R { body }` or `|| -> R { body }`.
+fn parse_closure(p: mref(Parser), start: usize) -> usize {
+    let m = mark(p);
+    if !accept(p, T_OROR) {
+        consume(p, T_OR);
+        if !check(p, T_OR) {
+            while !at_end(p) {
+                push_s(p, parse_param(p));
+                if !accept(p, T_COMMA) {
+                    break;
+                }
+                if check(p, T_OR) {
+                    break;
+                }
+            }
+        }
+        consume(p, T_OR);
+    }
+    let params = finish(p, m);
+    let ret: usize = 0;
+    if check(p, T_LBRACE) {
+        ret = add_type(p, Type_Void);
+    } else {
+        consume(p, T_ARROW);
+        ret = parse_type(p);
+    }
+    let body = parse_block(p);
+    return add_expr(p, ExprKind_Closure(params, ret, body), start, prev_end(p));
+}
+
+// ---- statements ---------------------------------------------------------
+
+/// Annotations that belong above a `fn` line, never in a body.
+fn is_declaration_annotation(k: u8) -> bool {
+    if (k == T_AT_ASSERT) || (k == T_AT_INVARIANT) || (k == T_AT_DECREASES) {
+        return false;
+    }
+    return (k >= ANN_FIRST) && (k <= ANN_LAST);
+}
+
+pub fn parse_block(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_LBRACE);
+    let m = mark(p);
+    while !check(p, T_RBRACE) && !at_end(p) {
+        if p.in_fn && is_declaration_annotation(cur(p)) {
+            // A misplaced contract: an error (the Rust parser reports it
+            // once the file is parsed).
+            fail(p);
+            break;
+        }
+        push_s(p, parse_stmt(p));
+    }
+    let stmts = finish(p, m);
+    consume(p, T_RBRACE);
+    let i = vec::len(addr(p.ast.blocks));
+    vec::push(addrm(p.ast.blocks), Block { stmts: stmts, start: start, end: prev_end(p) });
+    return i;
+}
+
+fn parse_stmt(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let k = cur(p);
+    if cur_is(p, bytes("int")) && (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_EQ) {
+        // A C-style declaration.
+        fail(p);
+        return 0;
+    }
+    if k == T_LET {
+        return parse_let(p, false, start);
+    }
+    if k == T_IF {
+        return parse_if(p);
+    }
+    if k == T_WHILE {
+        return parse_while(p, start, empty_list(), none(usize));
+    }
+    if k == T_FOR {
+        return parse_for(p, start, empty_list(), none(usize));
+    }
+    if k == T_SWITCH {
+        return parse_switch(p);
+    }
+    if (k == T_RETURN) || (k == T_BECOME) {
+        return parse_return(p, k == T_BECOME);
+    }
+    if (k == T_BREAK) || (k == T_CONTINUE) {
+        advance(p);
+        consume(p, T_SEMI);
+        if k == T_BREAK {
+            return add_stmt(p, StmtKind_Break, start, prev_end(p));
+        }
+        return add_stmt(p, StmtKind_Continue, start, prev_end(p));
+    }
+    if (k == T_DEFER) || (k == T_UNSAFE) {
+        advance(p);
+        let body = parse_block(p);
+        if k == T_DEFER {
+            return add_stmt(p, StmtKind_Defer(body), start, prev_end(p));
+        }
+        return add_stmt(p, StmtKind_Unsafe(body), start, prev_end(p));
+    }
+    if k == T_DISCARD {
+        let e = paren_expr(p);
+        consume(p, T_SEMI);
+        return add_stmt(p, StmtKind_Discard(e), start, prev_end(p));
+    }
+    if k == T_LBRACE {
+        let b = parse_block(p);
+        return add_stmt(p, StmtKind_BlockStmt(b), start, prev_end(p));
+    }
+    if k == T_AT_ASSERT {
+        advance(p);
+        consume(p, T_LPAREN);
+        let cond = parse_spec_expr(p);
+        consume(p, T_RPAREN);
+        consume(p, T_SEMI);
+        return add_stmt(p, StmtKind_Assert(cond), start, prev_end(p));
+    }
+    if (k == T_AT_INVARIANT) || (k == T_AT_DECREASES) {
+        return parse_invariant_loop(p);
+    }
+    if cur_is(p, bytes("ghost")) && (peek(p, 1) == T_LET) {
+        advance(p);
+        return parse_let(p, true, start);
+    }
+    if cur_is(p, bytes("match")) {
+        if let some(s) = try_parse_match(p) {
+            return s;
+        }
+    }
+    return parse_expr_or_assign(p);
+}
+
+/// `let name[: T] = e;` (`ghost let` when `ghost`, which needs a type).
+fn parse_let(p: mref(Parser), ghost: bool, start: usize) -> usize {
+    consume(p, T_LET);
+    let name = expect_ident(p);
+    if tok_is(p, name, bytes("mut")) && check(p, T_IDENT) {
+        fail(p);
+        return 0;
+    }
+    let ty: usize = 0;
+    if check(p, T_EQ) {
+        if ghost {
+            fail(p);
+            return 0;
+        }
+        ty = add_type(p, Type_Infer);
+    } else if accept(p, T_COLON) {
+        ty = parse_type(p);
+    } else {
+        fail(p);
+        return 0;
+    }
+    consume(p, T_EQ);
+    let init = parse_expr(p);
+    consume(p, T_SEMI);
+    if ghost {
+        return add_stmt(p, StmtKind_GhostLet(name, ty, init), start, prev_end(p));
+    }
+    return add_stmt(p, StmtKind_Let(name, ty, init), start, prev_end(p));
+}
+
+/// `@decreases(e, ...)`: its index in `Ast.decs`.
+fn parse_decreases(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_AT_DECREASES);
+    consume(p, T_LPAREN);
+    if check(p, T_RPAREN) {
+        fail(p);
+        return 0;
+    }
+    let m = mark(p);
+    push_s(p, parse_spec_expr(p));
+    while accept(p, T_COMMA) {
+        push_s(p, parse_spec_expr(p));
+    }
+    let exprs = finish(p, m);
+    consume(p, T_RPAREN);
+    let i = vec::len(addr(p.ast.decs));
+    vec::push(addrm(p.ast.decs), Decreases { exprs: exprs, start: start, end: prev_end(p) });
+    return i;
+}
+
+/// `@invariant(e)` clauses and at most one `@decreases`, then their loop,
+/// whose span starts at the first clause.
+fn parse_invariant_loop(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let m = mark(p);
+    let dec = none(usize);
+    while !at_end(p) {
+        if accept(p, T_AT_INVARIANT) {
+            consume(p, T_LPAREN);
+            push_s(p, parse_spec_expr(p));
+            consume(p, T_RPAREN);
+        } else if check(p, T_AT_DECREASES) {
+            let d = parse_decreases(p);
+            if is_some(dec) {
+                fail(p);
+            }
+            dec = some(d);
+        } else {
+            break;
+        }
+    }
+    let invariants = finish(p, m);
+    if check(p, T_WHILE) {
+        return parse_while(p, start, invariants, dec);
+    }
+    if check(p, T_FOR) {
+        return parse_for(p, start, invariants, dec);
+    }
+    fail(p);
+    return 0;
+}
+
+fn parse_while(p: mref(Parser), start: usize, invariants: List, dec: opt(usize)) -> usize {
+    consume(p, T_WHILE);
+    let cond = parse_condition(p);
+    let body = parse_block(p);
+    return add_stmt(p, StmtKind_While(cond, body, invariants, dec), start, prev_end(p));
+}
+
+/// The rest of `lhs = e`, `lhs op= e` or a call, after `lhs`, in a `for`.
+fn for_part(p: mref(Parser), lhs: usize) -> ForPart {
+    if accept(p, T_EQ) {
+        let rhs = parse_expr(p);
+        return ForPart_AssignPart(lhs, rhs);
+    }
+    let op = compound_op(cur(p));
+    if op != 0 {
+        let rhs = parse_compound_rhs(p, lhs, op);
+        return ForPart_AssignPart(lhs, rhs);
+    }
+    return ForPart_CallPart(lhs);
+}
+
+fn parse_for(p: mref(Parser), start: usize, invariants: List, dec: opt(usize)) -> usize {
+    consume(p, T_FOR);
+    consume(p, T_LPAREN);
+    let init = ForPart_Nothing;
+    if accept(p, T_LET) {
+        let name = expect_ident(p);
+        let ty: usize = 0;
+        if check(p, T_EQ) {
+            ty = add_type(p, Type_Infer);
+        } else {
+            consume(p, T_COLON);
+            ty = parse_type(p);
+        }
+        consume(p, T_EQ);
+        let e = parse_expr(p);
+        init = ForPart_LetPart(name, ty, e);
+    } else if !check(p, T_SEMI) {
+        let lhs = parse_expr(p);
+        init = for_part(p, lhs);
+    }
+    consume(p, T_SEMI);
+    let cond = none(usize);
+    if !check(p, T_SEMI) {
+        cond = some(parse_expr(p));
+    }
+    consume(p, T_SEMI);
+    let step = ForPart_Nothing;
+    if !check(p, T_RPAREN) {
+        let lhs = parse_expr(p);
+        step = for_part(p, lhs);
+    }
+    consume(p, T_RPAREN);
+    let body = parse_block(p);
+    return add_stmt(p, StmtKind_For(init, cond, step, body, invariants, dec), start, prev_end(p));
+}
+
+fn parse_switch(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_SWITCH);
+    let e = parse_condition(p);
+    consume(p, T_LBRACE);
+    let m = mark(p);
+    let dflt = none(List);
+    while !check(p, T_RBRACE) && !at_end(p) {
+        if check(p, T_CASE) {
+            let cstart = cur_start(p);
+            advance(p);
+            let value = parse_const_expr(p);
+            consume(p, T_COLON);
+            let stmts = case_body(p);
+            // Cases don't fall through, so an empty one does nothing.
+            if stmts.len == 0 {
+                fail(p);
+            }
+            let ci = vec::len(addr(p.ast.cases));
+            let c = Case { value: value, stmts: stmts, start: cstart, end: prev_end(p) };
+            vec::push(addrm(p.ast.cases), c);
+            push_s(p, ci);
+        } else if accept(p, T_DEFAULT) {
+            consume(p, T_COLON);
+            dflt = some(case_body(p));
+        } else {
+            fail(p);
+        }
+    }
+    let cases = finish(p, m);
+    consume(p, T_RBRACE);
+    return add_stmt(p, StmtKind_Switch(e, cases, dflt), start, prev_end(p));
+}
+
+/// The statements of a `case` or the `default`, up to the next label or
+/// the closing brace.
+fn case_body(p: mref(Parser)) -> List {
+    let m = mark(p);
+    while !check(p, T_CASE) && !check(p, T_DEFAULT) && !check(p, T_RBRACE) && !at_end(p) {
+        push_s(p, parse_stmt(p));
+    }
+    return finish(p, m);
+}
+
+fn parse_return(p: mref(Parser), tail: bool) -> usize {
+    let start = cur_start(p);
+    advance(p);
+    let value = none(usize);
+    if tail && check(p, T_SEMI) {
+        fail(p);
+        return 0;
+    }
+    if !check(p, T_SEMI) {
+        value = some(parse_expr(p));
+    }
+    consume(p, T_SEMI);
+    return add_stmt(p, StmtKind_Return(value, tail), start, prev_end(p));
+}
+
+/// The operator of a compound assignment token (`+=` is `+`), or 0.
+fn compound_op(k: u8) -> u8 {
+    if k == T_PLUSEQ {
+        return T_PLUS;
+    }
+    if k == T_MINUSEQ {
+        return T_MINUS;
+    }
+    if k == T_STAREQ {
+        return T_STAR;
+    }
+    if k == T_SLASHEQ {
+        return T_SLASH;
+    }
+    if k == T_PERCENTEQ {
+        return T_PERCENT;
+    }
+    if k == T_ANDEQ {
+        return T_AND;
+    }
+    if k == T_OREQ {
+        return T_OR;
+    }
+    if k == T_CARETEQ {
+        return T_CARET;
+    }
+    if k == T_SHLEQ {
+        return T_SHL;
+    }
+    if k == T_SHREQ {
+        return T_SHR;
+    }
+    return 0;
+}
+
+/// Does expression `e` contain a call or a closure?
+fn contains_call(p: ref(Parser), e: usize) -> bool {
+    match get_expr(p, e).kind {
+        ExprKind_Call(c, args) => {
+            return true;
+        }
+        ExprKind_Closure(ps, r, b) => {
+            return true;
+        }
+        ExprKind_Binary(op, l, r) => {
+            return contains_call(p, l) || contains_call(p, r);
+        }
+        ExprKind_Unary(op, x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_Paren(x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_Field(x, f) => {
+            return contains_call(p, x);
+        }
+        ExprKind_Addr(x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_AddrM(x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_Deref(x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_At(x, i) => {
+            return contains_call(p, x) || contains_call(p, i);
+        }
+        ExprKind_SubSlice(x, lo, hi) => {
+            return contains_call(p, x) || contains_call(p, lo) || contains_call(p, hi);
+        }
+        ExprKind_Cast(t, x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_SomeOf(x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_OkOf(x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_ErrOf(x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_Is(t, x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_FloatFn(t, x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_UnwrapOr(x, d) => {
+            return contains_call(p, x) || contains_call(p, d);
+        }
+        ExprKind_BitCast(t, x) => {
+            return contains_call(p, x);
+        }
+        ExprKind_MulHi(a, b) => {
+            return contains_call(p, a) || contains_call(p, b);
+        }
+        ExprKind_StructLit(n, fields) => {
+            for (let i: usize = 0; i < fields.len; i += 1) {
+                let fi = vec::get(addr(p.ast.inits), list_at(addr(p.ast), fields, i));
+                if contains_call(p, fi.value) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        ExprKind_ArrayLit(elems, c, has) => {
+            for (let i: usize = 0; i < elems.len; i += 1) {
+                if contains_call(p, list_at(addr(p.ast), elems, i)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        ExprKind_Quant(x, v, lo, hi, body) => {
+            return contains_call(p, lo) || contains_call(p, hi) || contains_call(p, body);
+        }
+        _ => {
+            return false;
+        }
+    }
+}
+
+/// The right-hand side of `lhs op= e` (at the `op=` token): the tree of
+/// `lhs = (lhs op e)`, with `e` parenthesised when it is a binary
+/// expression; both parentheses take their contents' span.
+fn parse_compound_rhs(p: mref(Parser), lhs: usize, op: u8) -> usize {
+    if contains_call(p, lhs) {
+        fail(p);
+        return 0;
+    }
+    advance(p);
+    if check(p, T_SEMI) || check(p, T_RPAREN) {
+        fail(p);
+        return 0;
+    }
+    let value = parse_expr(p);
+    let v = get_expr(p, value);
+    if let ExprKind_Binary(o, a, b) = v.kind {
+        value = add_expr(p, ExprKind_Paren(value), v.start, v.end);
+    }
+    let start = get_expr(p, lhs).start;
+    let bin = add_expr(p, ExprKind_Binary(op, lhs, value), start, v.end);
+    return add_expr(p, ExprKind_Paren(bin), start, v.end);
+}
+
+fn parse_expr_or_assign(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let e = parse_expr(p);
+    if accept(p, T_EQ) {
+        let rhs = parse_expr(p);
+        consume(p, T_SEMI);
+        return add_stmt(p, StmtKind_Assign(e, rhs), start, prev_end(p));
+    }
+    let op = compound_op(cur(p));
+    if op != 0 {
+        let rhs = parse_compound_rhs(p, e, op);
+        consume(p, T_SEMI);
+        return add_stmt(p, StmtKind_Assign(e, rhs), start, prev_end(p));
+    }
+    consume(p, T_SEMI);
+    return add_stmt(p, StmtKind_ExprStmt(e), start, prev_end(p));
+}
+
+fn parse_if(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_IF);
+    if accept(p, T_LET) {
+        return parse_if_let(p, start);
+    }
+    let cond = parse_condition(p);
+    let then_block = parse_block(p);
+    let els = Else_NoElse;
+    if accept(p, T_ELSE) {
+        if check(p, T_IF) {
+            els = Else_ElseIf(parse_if(p));
+        } else {
+            els = Else_ElseBlock(parse_block(p));
+        }
+    }
+    return add_stmt(p, StmtKind_If(cond, then_block, els), start, prev_end(p));
+}
+
+/// After `if let`: a variant pattern (a `match`), `some(x)` / `ok(x)` /
+/// `err(x)`, or `x = unwrap_checked(e)`.
+fn parse_if_let(p: mref(Parser), start: usize) -> usize {
+    if check(p, T_IDENT) {
+        let n1 = peek(p, 1);
+        let variant = (n1 == T_LPAREN) || (n1 == T_COLONCOLON) || ((n1 == T_EQ) && (peek(p, 2) != T_UNWRAP_CHECKED));
+        if variant {
+            return parse_if_let_variant(p, start);
+        }
+    }
+    let pat = cur(p);
+    let name: usize = 0;
+    let e: usize = 0;
+    if (pat == T_SOME) || (pat == T_OK) || (pat == T_ERR) {
+        advance(p);
+        consume(p, T_LPAREN);
+        name = expect_ident(p);
+        consume(p, T_RPAREN);
+        consume(p, T_EQ);
+        e = parse_expr_before_block(p);
+    } else {
+        pat = T_UNWRAP_CHECKED;
+        name = expect_ident(p);
+        consume(p, T_EQ);
+        consume(p, T_UNWRAP_CHECKED);
+        consume(p, T_LPAREN);
+        e = parse_expr(p);
+        consume(p, T_RPAREN);
+    }
+    let then_block = parse_block(p);
+    let else_name = none(usize);
+    let else_block = none(usize);
+    if accept(p, T_ELSE) {
+        if check(p, T_OK) || check(p, T_ERR) {
+            // `else err(e)` after `if let ok(v)`, `else ok(v)` after
+            // `if let err(e)`.
+            let other: u8 = 0;
+            if pat == T_OK {
+                other = T_ERR;
+            } else if pat == T_ERR {
+                other = T_OK;
+            }
+            if (other == 0) || !check(p, other) {
+                fail(p);
+                return 0;
+            }
+            advance(p);
+            consume(p, T_LPAREN);
+            else_name = some(expect_ident(p));
+            consume(p, T_RPAREN);
+        }
+        else_block = some(parse_block(p));
+    }
+    return add_stmt(
+        p,
+        StmtKind_IfLet(pat, name, e, then_block, else_name, else_block),
+        start,
+        prev_end(p),
+    );
+}
+
+fn add_arm(p: mref(Parser), pattern: usize, body: usize, start: usize, end: usize) -> usize {
+    let i = vec::len(addr(p.ast.arms));
+    vec::push(addrm(p.ast.arms), Arm { pattern: pattern, body: body, start: start, end: end });
+    return i;
+}
+
+fn block_end(p: ref(Parser), b: usize) -> usize {
+    return vec::get(addr(p.ast.blocks), b).end;
+}
+
+fn get_pat(p: ref(Parser), i: usize) -> Pattern {
+    return vec::get(addr(p.ast.pats), i);
+}
+
+/// `if let E_V(x) = e { } [else { }]`: a match with `if_let` set whose
+/// else block is a final `_` arm.
+fn parse_if_let_variant(p: mref(Parser), start: usize) -> usize {
+    let pat = parse_pattern(p);
+    if is(get_pat(p, pat).kind, PatKind_Wild) {
+        fail(p);
+        return 0;
+    }
+    consume(p, T_EQ);
+    let scrutinee = parse_expr_before_block(p);
+    let then_block = parse_block(p);
+    let m = mark(p);
+    push_s(p, add_arm(p, pat, then_block, get_pat(p, pat).start, block_end(p, then_block)));
+    if check(p, T_ELSE) {
+        let else_start = cur_start(p);
+        advance(p);
+        if check(p, T_IF) {
+            fail(p);
+            return 0;
+        }
+        let body = parse_block(p);
+        let wi = vec::len(addr(p.ast.pats));
+        vec::push(addrm(p.ast.pats), Pattern {
+            kind: PatKind_Wild,
+            start: else_start,
+            end: else_start,
+        });
+        push_s(p, add_arm(p, wi, body, else_start, block_end(p, body)));
+    }
+    let arms = finish(p, m);
+    return add_stmt(p, StmtKind_Match(scrutinee, arms, true), start, prev_end(p));
+}
+
+/// At `match` at the start of a statement: a match statement if an
+/// expression and `{` follow, else `none` with the position unchanged
+/// (`match` is an ordinary name there).
+fn try_parse_match(p: mref(Parser)) -> opt(usize) {
+    let saved = p.pos;
+    let start = cur_start(p);
+    advance(p);
+    let n = cur(p);
+    if (n == T_EQ) || (n == T_SEMI) || (n == T_DOT) || (n == T_COLONCOLON) || (n == T_LBRACE) {
+        p.pos = saved;
+        return none(usize);
+    }
+    // Parse the scrutinee once to see whether a `{` follows; the nodes
+    // built are left unused.
+    let after_keyword = p.pos;
+    let sm = mark(p);
+    parse_expr_before_block(p);
+    let is_match = !p.failed && check(p, T_LBRACE);
+    p.failed = false;
+    drop_to(p, sm);
+    if !is_match {
+        p.pos = saved;
+        return none(usize);
+    }
+    p.pos = after_keyword;
+    let scrutinee = parse_condition(p);
+    consume(p, T_LBRACE);
+    let m = mark(p);
+    while !check(p, T_RBRACE) && !at_end(p) {
+        let pat = parse_pattern(p);
+        consume(p, T_FATARROW);
+        if !check(p, T_LBRACE) {
+            fail(p);
+        }
+        let body = parse_block(p);
+        accept(p, T_COMMA);
+        push_s(p, add_arm(p, pat, body, get_pat(p, pat).start, block_end(p, body)));
+    }
+    let arms = finish(p, m);
+    consume(p, T_RBRACE);
+    if arms.len == 0 {
+        fail(p);
+    }
+    check_tag_arms(p, arms);
+    return some(add_stmt(p, StmtKind_Match(scrutinee, arms, false), start, prev_end(p)));
+}
+
+/// A binder in a pattern: a name or `_`, its token.
+fn parse_binder(p: mref(Parser)) -> usize {
+    if check(p, T_IDENT) {
+        let i = p.pos;
+        advance(p);
+        if check(p, T_LPAREN) || check(p, T_COLONCOLON) {
+            fail(p);
+        }
+        return i;
+    }
+    fail(p);
+    return 0;
+}
+
+/// `_`, a variant `E_V(x, _)` / `E_W`, or `some(x)` / `none` / `ok(v)` /
+/// `err(e)`: its index in `Ast.pats`.
+fn parse_pattern(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let k = cur(p);
+    let kind = PatKind_Wild;
+    if (k == T_SOME) || (k == T_OK) || (k == T_ERR) {
+        advance(p);
+        consume(p, T_LPAREN);
+        let b = parse_binder(p);
+        consume(p, T_RPAREN);
+        kind = PatKind_Tag(k, some(b));
+    } else if k == T_NONE {
+        advance(p);
+        if check(p, T_LPAREN) {
+            fail(p);
+        }
+        kind = PatKind_Tag(k, none(usize));
+    } else if k == T_IDENT {
+        if cur_is(p, bytes("_")) && (peek(p, 1) != T_COLONCOLON) {
+            advance(p);
+        } else {
+            let name = parse_path(p);
+            let has = false;
+            let m = mark(p);
+            if accept(p, T_LPAREN) {
+                has = true;
+                if check(p, T_RPAREN) {
+                    fail(p);
+                }
+                push_s(p, parse_binder(p));
+                while accept(p, T_COMMA) {
+                    if check(p, T_RPAREN) {
+                        break;
+                    }
+                    push_s(p, parse_binder(p));
+                }
+                consume(p, T_RPAREN);
+            }
+            let binders = finish(p, m);
+            kind = PatKind_Variant(name, has, binders);
+        }
+    } else {
+        fail(p);
+    }
+    let i = vec::len(addr(p.ast.pats));
+    vec::push(addrm(p.ast.pats), Pattern { kind: kind, start: start, end: prev_end(p) });
+    return i;
+}
+
+/// The `opt` / `res` side of a `some` / `none` / `ok` / `err` kind.
+fn tag_is_opt(k: u8) -> bool {
+    return (k == T_SOME) || (k == T_NONE);
+}
+
+/// A match over `some(x)` / `none` / `ok(v)` / `err(e)` patterns: one
+/// family, each tag at most once, `_` last and only if a tag is missing,
+/// and both tags covered.
+fn check_tag_arms(p: mref(Parser), arms: List) {
+    let first: u8 = 0;
+    for (let i: usize = 0; i < arms.len; i += 1) {
+        let arm = vec::get(addr(p.ast.arms), list_at(addr(p.ast), arms, i));
+        if let PatKind_Tag(t, b) = get_pat(p, arm.pattern).kind {
+            if first == 0 {
+                first = t;
+            }
+        }
+    }
+    if first == 0 {
+        return;
+    }
+    let is_opt = tag_is_opt(first);
+    let seen_pos = false;
+    let seen_neg = false;
+    let wildcard = false;
+    for (let i: usize = 0; i < arms.len; i += 1) {
+        let arm = vec::get(addr(p.ast.arms), list_at(addr(p.ast), arms, i));
+        if wildcard {
+            fail(p);
+            return;
+        }
+        match get_pat(p, arm.pattern).kind {
+            PatKind_Wild => {
+                wildcard = true;
+            }
+            PatKind_Variant(n, h, bs) => {
+                fail(p);
+                return;
+            }
+            PatKind_Tag(t, b) => {
+                if tag_is_opt(t) != is_opt {
+                    fail(p);
+                    return;
+                }
+                let positive = (t == T_SOME) || (t == T_OK);
+                if (positive && seen_pos) || (!positive && seen_neg) {
+                    fail(p);
+                    return;
+                }
+                if positive {
+                    seen_pos = true;
+                } else {
+                    seen_neg = true;
+                }
+            }
+        }
+    }
+    let covered = seen_pos && seen_neg;
+    if wildcard == covered {
+        fail(p);
+    }
+}
+
+// ---- items --------------------------------------------------------------
+
+/// Is the `///` / `//!` comment token `i` a `///` doc comment?
+fn is_doc(p: ref(Parser), i: usize) -> bool {
+    let t = tok(p, i);
+    return lexer::starts_with_at(p.src, t.start, bytes("///")) && !lexer::starts_with_at(
+        p.src,
+        t.start,
+        bytes("////"),
+    );
+}
+
+/// Consume the comment tokens here, keeping the `///` ones.
+fn collect_docs(p: mref(Parser)) -> List {
+    let m = mark(p);
+    while check(p, T_LINE_COMMENT) {
+        if is_doc(p, p.pos) {
+            push_s(p, p.pos);
+        }
+        advance(p);
+    }
+    return finish(p, m);
+}
+
+/// `///` lines before a closing `}` document nothing: an error.
+fn dangling_docs(p: mref(Parser), docs: List) {
+    if (docs.len > 0) && check(p, T_RBRACE) {
+        fail(p);
+    }
+}
+
+/// `@repr(C | i8 | u8 | ...)`.
+fn parse_repr(p: mref(Parser)) -> u8 {
+    consume(p, T_AT_REPR);
+    consume(p, T_LPAREN);
+    let k = cur(p);
+    let r: u8 = 0;
+    if cur_is(p, bytes("C")) {
+        r = REPR_C;
+    } else if (k == T_I8) || (k == T_U8) || (k == T_I16) || (k == T_U16) || (k == T_I32) || (k == T_U32) || (k == T_I64) || (k == T_U64) {
+        r = k;
+    } else {
+        fail(p);
+        return 0;
+    }
+    advance(p);
+    consume(p, T_RPAREN);
+    return r;
+}
+
+fn validate_tokens(p: mref(Parser)) {
+    let n = vec::len(addr(p.toks));
+    for (let i: usize = 0; i < n; i += 1) {
+        let k = vec::get(addr(p.toks), i).kind;
+        if (k == T_INVALID_STRING) || (k == T_INVALID_CHAR) {
+            fail(p);
+        }
+    }
+}
+
+/// Parse every item up to the end of the file. The file's items end up
+/// in `p.ast.root`; `p.failed` says whether it parses.
+pub fn parse_file(p: mref(Parser)) {
+    validate_tokens(p);
+    let m = mark(p);
+    while !at_end(p) {
+        if cur_is(p, bytes("test")) {
+            let saved = p.pos;
+            let start = cur_start(p);
+            advance(p);
+            let after = peek(p, 1);
+            if check(p, T_STRING) && ((after == T_LBRACE) || (after == T_LPAREN)) {
+                let name = p.pos;
+                advance(p);
+                push_s(p, parse_test_block(p, name, start));
+                continue;
+            }
+            if accept(p, T_LBRACE) {
+                while !check(p, T_RBRACE) && !at_end(p) {
+                    let it = parse_item(p);
+                    if let Item_FnItem(f) = vec::get(addr(p.ast.items), it) {
+                        let d = vec::get(addr(p.ast.fns), f);
+                        d.is_test = true;
+                        vec::set(addrm(p.ast.fns), f, d);
+                        push_s(p, it);
+                    } else {
+                        fail(p);
+                    }
+                }
+                consume(p, T_RBRACE);
+                continue;
+            }
+            p.pos = saved;
+        }
+        push_s(p, parse_item(p));
+    }
+    p.ast.root = finish(p, m);
+}
+
+/// A test domain bound: an optionally negative decimal `i32` literal.
+fn domain_bound(p: mref(Parser)) -> i64 {
+    let negative = accept(p, T_MINUS);
+    if !check(p, T_INT) {
+        fail(p);
+        return 0;
+    }
+    let lit = int_value(p.src, tok(p, p.pos));
+    if lit > 2147483648 {
+        fail(p);
+        return 0;
+    }
+    let v = cast(i64, lit);
+    if negative {
+        v = -v;
+    }
+    if v > 2147483647 {
+        fail(p);
+    }
+    advance(p);
+    return v;
+}
+
+/// `test "name" [(x in lo..hi, ...)] { ... }` after the name: a test
+/// function, `__fc_test_<n>`.
+fn parse_test_block(p: mref(Parser), name: usize, start: usize) -> usize {
+    let f = empty_fn();
+    let pm = mark(p);
+    let d0 = vec::len(addr(p.ast.doms));
+    if accept(p, T_LPAREN) {
+        let count: u64 = 1;
+        while !at_end(p) {
+            let ps = cur_start(p);
+            let pe = cur_end(p);
+            let pname = expect_ident(p);
+            for (let i: usize = pm; i < vec::len(addr(p.scratch)); i += 1) {
+                let other = vec::get(addr(p.ast.params), vec::get(addr(p.scratch), i));
+                if same_text(p, other.name, pname) {
+                    fail(p);
+                }
+            }
+            if !cur_is(p, bytes("in")) {
+                fail(p);
+            }
+            advance(p);
+            let lo = domain_bound(p);
+            consume(p, T_DOTDOT);
+            let hi = domain_bound(p);
+            if lo >= hi {
+                fail(p);
+                return 0;
+            }
+            count = count * cast(u64, hi - lo);
+            if (count > 65536) || ((vec::len(addr(p.scratch)) - pm) == 16) {
+                fail(p);
+                return 0;
+            }
+            let ty = add_type(p, Type_Prim(T_I32));
+            let pi = vec::len(addr(p.ast.params));
+            vec::push(addrm(p.ast.params), Param { name: pname, ty: ty, start: ps, end: pe });
+            push_s(p, pi);
+            vec::push(addrm(p.ast.doms), Domain { lo: lo, hi: hi });
+            if !accept(p, T_COMMA) {
+                break;
+            }
+        }
+        consume(p, T_RPAREN);
+    }
+    f.params = finish(p, pm);
+    let dm = mark(p);
+    for (let d: usize = d0; d < vec::len(addr(p.ast.doms)); d += 1) {
+        push_s(p, d);
+    }
+    f.test_domains = finish(p, dm);
+    let outer = p.in_fn;
+    p.in_fn = true;
+    f.body = parse_block(p);
+    p.in_fn = outer;
+    f.name = NO_TOK;
+    f.test_no = p.test_blocks;
+    p.test_blocks += 1;
+    f.ret = add_type(p, Type_Void);
+    f.start = start;
+    f.end = prev_end(p);
+    f.is_test = true;
+    f.test_name = some(name);
+    return add_item(p, Item_FnItem(add_fn(p, f)));
+}
+
+/// Set the docs of the item `it`, for the kinds that keep them.
+fn attach_docs(p: mref(Parser), it: usize, docs: List) {
+    if docs.len == 0 {
+        return;
+    }
+    match vec::get(addr(p.ast.items), it) {
+        Item_FnItem(i) => {
+            let d = vec::get(addr(p.ast.fns), i);
+            d.docs = docs;
+            vec::set(addrm(p.ast.fns), i, d);
+        }
+        Item_StructItem(i) => {
+            let d = vec::get(addr(p.ast.structs), i);
+            d.docs = docs;
+            vec::set(addrm(p.ast.structs), i, d);
+        }
+        Item_EnumItem(i) => {
+            let d = vec::get(addr(p.ast.enums), i);
+            d.docs = docs;
+            vec::set(addrm(p.ast.enums), i, d);
+        }
+        Item_ConstItem(i) => {
+            let d = vec::get(addr(p.ast.consts), i);
+            d.docs = docs;
+            vec::set(addrm(p.ast.consts), i, d);
+        }
+        Item_TraitItem(i) => {
+            let d = vec::get(addr(p.ast.traits), i);
+            d.docs = docs;
+            vec::set(addrm(p.ast.traits), i, d);
+        }
+        Item_ImplItem(i) => {
+            let d = vec::get(addr(p.ast.impls), i);
+            d.docs = docs;
+            vec::set(addrm(p.ast.impls), i, d);
+        }
+        Item_AliasItem(i) => {
+            let d = vec::get(addr(p.ast.aliases), i);
+            d.docs = docs;
+            vec::set(addrm(p.ast.aliases), i, d);
+        }
+        Item_OpaqueItem(i) => {
+            let d = vec::get(addr(p.ast.opaques), i);
+            d.docs = docs;
+            vec::set(addrm(p.ast.opaques), i, d);
+        }
+        _ => {}
+    }
+}
+
+/// A top-level item (or one inside a `mod` body): its index in
+/// `Ast.items`.
+pub fn parse_item(p: mref(Parser)) -> usize {
+    let docs = collect_docs(p);
+    let repr: u8 = 0;
+    if check(p, T_AT_REPR) {
+        repr = parse_repr(p);
+    }
+    let outer = parse_attrs(p);
+    let is_pub = accept(p, T_PUB);
+    if outer.has_stack && !check(p, T_FN) && !check(p, T_UNSAFE) {
+        fail(p);
+    }
+    let k = cur(p);
+    let it: usize = 0;
+    if (k == T_FN) || (k == T_UNSAFE) {
+        let is_unsafe = accept(p, T_UNSAFE);
+        if !check(p, T_FN) {
+            fail(p);
+            return 0;
+        }
+        let f = parse_fn_decl(p, is_unsafe);
+        f.is_pub = is_pub;
+        f = merge_outer_attrs(p, f, outer);
+        it = add_item(p, Item_FnItem(add_fn(p, f)));
+    } else if (k == T_STRUCT) || (k == T_ENUM) {
+        it = parse_struct_or_enum(p, repr);
+    } else if k == T_CONST {
+        it = parse_const_decl(p);
+    } else if k == T_OPAQUE {
+        it = parse_opaque(p);
+    } else if k == T_EXTERN {
+        it = parse_extern(p);
+    } else if k == T_USE {
+        it = parse_use(p);
+    } else if k == T_MOD {
+        it = parse_mod(p, is_pub);
+    } else if k == T_IMPL {
+        it = parse_impl(p);
+    } else if k == T_TRAIT {
+        it = parse_trait(p);
+    } else if cur_is(p, bytes("pred")) && (peek(p, 1) == T_IDENT) && ((peek(p, 2) == T_LPAREN) || (peek(
+        p,
+        2,
+    ) == T_LBRACKET)) {
+        if !attrs_empty(p, outer) {
+            fail(p);
+            return 0;
+        }
+        it = parse_pred(p, is_pub);
+    } else if cur_is(p, bytes("type")) && ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(
+        p,
+        2,
+    ) == T_EQ) {
+        it = parse_type_alias(p);
+    } else {
+        fail(p);
+        return 0;
+    }
+    drop_to(p, outer.mark);
+    attach_docs(p, it, docs);
+    return it;
+}
+
+// ---- functions and their annotations ------------------------------------
+
+/// What a function's annotation block holds. The list-valued clauses
+/// (annotations, `@requires`, `@ensures`, `@example`) can come in any
+/// order, so they are pushed on the scratch stack as (tag, value) pairs
+/// from `mark` and sorted into lists at the end (`attr_list`).
+struct Attrs {
+    mark: usize,
+    has_stack: bool,
+    mem: opt(usize),
+    panics: Panics,
+    purity: u8,
+    complexity: BigO,
+    is_test: bool,
+    verify: u8,
+    implements: opt(Implements),
+    decreases: opt(usize),
+}
+
+const TAG_ANN: usize = 1;
+const TAG_REQUIRES: usize = 2;
+const TAG_ENSURES: usize = 3;
+const TAG_EXAMPLE: usize = 4;
+
+/// Was no clause written? (The pairs are still on the scratch stack.)
+fn attrs_empty(p: ref(Parser), a: Attrs) -> bool {
+    let simple = is(a.panics, Panics_NoPanics) && is(a.complexity, BigO_NoBigO) && (a.purity == PURITY_NONE);
+    let pairs = mark(p) > a.mark;
+    return !pairs && is_none(a.mem) && simple && !a.is_test && (a.verify == 0) && is_none(a.implements) && is_none(a.decreases);
+}
+
+/// Push a (tag, value) pair of an annotation block.
+fn push_pair(p: mref(Parser), tag: usize, value: usize) {
+    push_s(p, tag);
+    push_s(p, value);
+}
+
+/// The values tagged `tag` among the pairs from `a.mark`, as a list.
+fn attr_list(p: mref(Parser), a: Attrs, tag: usize) -> List {
+    let m = mark(p);
+    let k = a.mark;
+    while (k + 1) < m {
+        if vec::get(addr(p.scratch), k) == tag {
+            push_s(p, vec::get(addr(p.scratch), k + 1));
+        }
+        k += 2;
+    }
+    return finish(p, m);
+}
+
+/// The entries of `a` then those of `b`, each value once: how the
+/// annotations written before `pub` join the function's own.
+fn merge_dedup(p: mref(Parser), a: List, b: List) -> List {
+    let m = mark(p);
+    for (let i: usize = 0; i < (a.len + b.len); i += 1) {
+        let v: usize = 0;
+        if i < a.len {
+            v = list_at(addr(p.ast), a, i);
+        } else {
+            v = list_at(addr(p.ast), b, i - a.len);
+        }
+        let dup = false;
+        for (let j: usize = m; j < vec::len(addr(p.scratch)); j += 1) {
+            if vec::get(addr(p.scratch), j) == v {
+                dup = true;
+            }
+        }
+        if !dup {
+            push_s(p, v);
+        }
+    }
+    return finish(p, m);
+}
+
+/// The flag annotations here (`@noalloc`, `@pure`, `@alloc(none)`, ...).
+fn parse_flags(p: mref(Parser)) -> bool {
+    let any = false;
+    let wraps = false;
+    while !at_end(p) {
+        let k = cur(p);
+        let code: usize = 0;
+        if k == T_AT_NOALLOC {
+            code = ANN_NOALLOC;
+        } else if k == T_AT_NODIVERG {
+            code = ANN_NODIVERG;
+        } else if k == T_AT_TERMINATES {
+            code = ANN_TERMINATES;
+        } else if k == T_AT_PURE {
+            code = ANN_PURE;
+        } else if k == T_AT_STUB {
+            code = ANN_STUB;
+        } else if k == T_AT_VALIDATOR {
+            code = ANN_VALIDATOR;
+        } else if k == T_AT_EXPORT_CHECKED {
+            code = ANN_EXPORT_CHECKED;
+        } else if (k == T_AT_ALLOC) || (k == T_AT_OVERFLOW) {
+            if (peek(p, 1) != T_LPAREN) || (peek(p, 3) != T_RPAREN) {
+                break;
+            }
+            if k == T_AT_OVERFLOW {
+                if peek_is(p, 2, bytes("wrap")) {
+                    code = ANN_OVERFLOW_WRAP;
+                }
+            } else if peek(p, 2) == T_NONE {
+                code = ANN_ALLOC_NONE;
+            } else if peek_is(p, 2, bytes("bounded")) {
+                code = ANN_ALLOC_BOUNDED;
+            }
+            if code != 0 {
+                advance(p);
+                advance(p);
+                advance(p);
+            }
+        }
+        if code == 0 {
+            break;
+        }
+        advance(p);
+        if code == ANN_OVERFLOW_WRAP {
+            if wraps {
+                continue;
+            }
+            wraps = true;
+        }
+        push_pair(p, TAG_ANN, code);
+        any = true;
+    }
+    return any;
+}
+
+/// `@tag(e)` clauses with the same tag here, each pushed with `tag`.
+fn parse_clauses(p: mref(Parser), k: u8, tag: usize) -> bool {
+    let any = false;
+    while accept(p, k) {
+        consume(p, T_LPAREN);
+        let e = parse_spec_expr(p);
+        consume(p, T_RPAREN);
+        push_pair(p, tag, e);
+        any = true;
+    }
+    return any;
+}
+
+/// `@stack(<= N)`.
+fn parse_stack(p: mref(Parser)) {
+    advance(p);
+    consume(p, T_LPAREN);
+    consume(p, T_LTEQ);
+    if !check(p, T_INT) {
+        fail(p);
+        return;
+    }
+    let t = p.pos;
+    advance(p);
+    consume(p, T_RPAREN);
+    push_pair(p, TAG_ANN, ANN_STACK + t);
+}
+
+/// `@mem(arena = name)`.
+fn parse_mem(p: mref(Parser)) -> usize {
+    advance(p);
+    consume(p, T_LPAREN);
+    let key = expect_ident(p);
+    if !tok_is(p, key, bytes("arena")) {
+        fail(p);
+    }
+    consume(p, T_EQ);
+    let arena = expect_ident(p);
+    consume(p, T_RPAREN);
+    return arena;
+}
+
+/// `@panics(never | no_explicit | always | on = e)`.
+fn parse_panics(p: mref(Parser)) -> Panics {
+    advance(p);
+    consume(p, T_LPAREN);
+    let kind = expect_ident(p);
+    let r = Panics_NoPanics;
+    if tok_is(p, kind, bytes("never")) {
+        r = Panics_Never;
+    } else if tok_is(p, kind, bytes("no_explicit")) {
+        r = Panics_NoExplicit;
+    } else if tok_is(p, kind, bytes("always")) {
+        r = Panics_Always;
+    } else if tok_is(p, kind, bytes("on")) {
+        consume(p, T_EQ);
+        r = Panics_On(parse_spec_expr(p));
+    } else {
+        fail(p);
+    }
+    consume(p, T_RPAREN);
+    return r;
+}
+
+/// `@purity(pure | effect | io)`.
+fn parse_purity(p: mref(Parser)) -> u8 {
+    advance(p);
+    consume(p, T_LPAREN);
+    let kind = expect_ident(p);
+    let r = PURITY_NONE;
+    if tok_is(p, kind, bytes("pure")) {
+        r = PURITY_PURE;
+    } else if tok_is(p, kind, bytes("effect")) {
+        r = PURITY_EFFECT;
+    } else if tok_is(p, kind, bytes("io")) {
+        r = PURITY_IO;
+    } else {
+        fail(p);
+    }
+    consume(p, T_RPAREN);
+    return r;
+}
+
+/// `@complexity(O(shape))`: `1`, `n`, `log n`, `n log n`, `n^k`, `2^n`.
+fn parse_complexity(p: mref(Parser)) -> BigO {
+    advance(p);
+    consume(p, T_LPAREN);
+    let head = expect_ident(p);
+    if !tok_is(p, head, bytes("O")) {
+        fail(p);
+    }
+    consume(p, T_LPAREN);
+    let r = BigO_NoBigO;
+    let k = cur(p);
+    let v = int_value(p.src, tok(p, p.pos));
+    if (k == T_INT) && (v == 1) {
+        advance(p);
+        r = BigO_Const;
+    } else if (k == T_INT) && (v == 2) {
+        advance(p);
+        r = BigO_Two;
+        if accept(p, T_CARET) {
+            if !cur_is(p, bytes("n")) {
+                fail(p);
+            }
+            advance(p);
+            r = BigO_Exp;
+        }
+    } else if cur_is(p, bytes("log")) {
+        advance(p);
+        if !cur_is(p, bytes("n")) {
+            fail(p);
+        }
+        advance(p);
+        r = BigO_Log;
+    } else if cur_is(p, bytes("n")) {
+        advance(p);
+        r = BigO_N;
+        if cur_is(p, bytes("log")) {
+            advance(p);
+            if !cur_is(p, bytes("n")) {
+                fail(p);
+            }
+            advance(p);
+            r = BigO_NLogN;
+        } else if accept(p, T_CARET) {
+            if !check(p, T_INT) {
+                fail(p);
+            }
+            let kv = int_value(p.src, tok(p, p.pos));
+            advance(p);
+            if (kv < 2) || (kv > 32) {
+                fail(p);
+            }
+            r = BigO_NPow(kv);
+        }
+    } else if k == T_IDENT {
+        r = BigO_Other(p.pos);
+        advance(p);
+    } else {
+        fail(p);
+    }
+    consume(p, T_RPAREN);
+    consume(p, T_RPAREN);
+    return r;
+}
+
+/// `@verify(V0..V3)`: 1 + the level.
+fn parse_verify(p: mref(Parser)) -> u8 {
+    advance(p);
+    consume(p, T_LPAREN);
+    let r: u8 = 0;
+    if check(p, T_IDENT) {
+        let t = tok(p, p.pos);
+        // `V0`..`V3`, either case, surrounded by nothing.
+        if (t.end - t.start) == 2 {
+            let c0 = at(p.src, t.start);
+            let c1 = at(p.src, t.start + 1);
+            if ((c0 == 'V') || (c0 == 'v')) && (c1 >= '0') && (c1 <= '3') {
+                r = (c1 - '0') + 1;
+            }
+        }
+    }
+    if r == 0 {
+        fail(p);
+        return 0;
+    }
+    advance(p);
+    consume(p, T_RPAREN);
+    return r;
+}
+
+/// `@implements(a::b)`, at least two segments.
+fn parse_implements(p: mref(Parser)) -> Implements {
+    let start = cur_start(p);
+    advance(p);
+    consume(p, T_LPAREN);
+    let first = p.pos;
+    let n: usize = 0;
+    while !at_end(p) {
+        expect_ident(p);
+        n += 1;
+        if !accept(p, T_COLONCOLON) {
+            break;
+        }
+    }
+    if n < 2 {
+        fail(p);
+    }
+    consume(p, T_RPAREN);
+    return Implements { path: Name { tok: first, n: n }, start: start, end: prev_end(p) };
+}
+
+/// A function's annotation block: clauses in any order; `@requires`,
+/// `@ensures` and `@example` accumulate, the others come at most once.
+fn parse_attrs(p: mref(Parser)) -> Attrs {
+    let a = Attrs {
+        mark: mark(p),
+        has_stack: false,
+        mem: none(usize),
+        panics: Panics_NoPanics,
+        purity: PURITY_NONE,
+        complexity: BigO_NoBigO,
+        is_test: false,
+        verify: 0,
+        implements: none(Implements),
+        decreases: none(usize),
+    };
+    while !at_end(p) {
+        let before = p.pos;
+        if check(p, T_AT_STACK) {
+            if a.has_stack {
+                fail(p);
+            }
+            parse_stack(p);
+            a.has_stack = true;
+            continue;
+        }
+        discard(parse_flags(p));
+        discard(parse_clauses(p, T_AT_REQUIRES, TAG_REQUIRES));
+        discard(parse_clauses(p, T_AT_ENSURES, TAG_ENSURES));
+        a = parse_single_attrs(p, a);
+        discard(parse_clauses(p, T_AT_EXAMPLE, TAG_EXAMPLE));
+        if check(p, T_AT_DECREASES) {
+            if is_some(a.decreases) {
+                fail(p);
+            }
+            a.decreases = some(parse_decreases(p));
+        }
+        if p.pos == before {
+            // An unrecognized mode for `@alloc` or `@overflow`.
+            if check(p, T_AT_ALLOC) || check(p, T_AT_OVERFLOW) {
+                fail(p);
+            }
+            break;
+        }
+    }
+    return a;
+}
+
+/// The clauses that come at most once, between `@ensures` and
+/// `@example` in each round of `parse_attrs`: `a` with them added.
+fn parse_single_attrs(p: mref(Parser), a: Attrs) -> Attrs {
+    if check(p, T_AT_MEM) {
+        if is_some(a.mem) {
+            fail(p);
+        }
+        a.mem = some(parse_mem(p));
+    }
+    if check(p, T_AT_PANICS) {
+        if !is(a.panics, Panics_NoPanics) {
+            fail(p);
+        }
+        a.panics = parse_panics(p);
+    }
+    if check(p, T_AT_PURITY) {
+        if a.purity != PURITY_NONE {
+            fail(p);
+        }
+        a.purity = parse_purity(p);
+    }
+    if check(p, T_AT_COMPLEXITY) {
+        if !is(a.complexity, BigO_NoBigO) {
+            fail(p);
+        }
+        a.complexity = parse_complexity(p);
+    }
+    if accept(p, T_AT_TEST) {
+        a.is_test = true;
+    }
+    if check(p, T_AT_VERIFY) {
+        if a.verify != 0 {
+            fail(p);
+        }
+        a.verify = parse_verify(p);
+    }
+    if check(p, T_AT_IMPLEMENTS) {
+        if is_some(a.implements) {
+            fail(p);
+        }
+        a.implements = some(parse_implements(p));
+    }
+    return a;
+}
+
+/// `[T, U: A + B]` after a name, or nothing.
+fn parse_type_params(p: mref(Parser)) -> List {
+    let m = mark(p);
+    if !accept(p, T_LBRACKET) {
+        return finish(p, m);
+    }
+    if !check(p, T_RBRACKET) {
+        while !at_end(p) {
+            let start = cur_start(p);
+            let name = expect_type_binding(p);
+            let bm = mark(p);
+            if accept(p, T_COLON) {
+                while !at_end(p) {
+                    push_s(p, expect_ident(p));
+                    if !accept(p, T_PLUS) {
+                        break;
+                    }
+                }
+            }
+            let bounds = finish(p, bm);
+            let i = vec::len(addr(p.ast.tparams));
+            let tp = TypeParam { name: name, bounds: bounds, start: start, end: prev_end(p) };
+            vec::push(addrm(p.ast.tparams), tp);
+            push_s(p, i);
+            if !accept(p, T_COMMA) {
+                break;
+            }
+            if check(p, T_RBRACKET) {
+                break;
+            }
+        }
+    }
+    let params = finish(p, m);
+    consume(p, T_RBRACKET);
+    return params;
+}
+
+/// A parameter list and whether it ends in `...`.
+struct Params {
+    list: List,
+    variadic: bool,
+}
+
+/// A parameter list up to `)`; with `allow_variadic`, a final `...` is
+/// allowed (after at least one parameter).
+fn parse_params(p: mref(Parser), allow_variadic: bool) -> Params {
+    let m = mark(p);
+    let variadic = false;
+    if check(p, T_ELLIPSIS) {
+        fail(p);
+    }
+    if !check(p, T_RPAREN) {
+        while !at_end(p) {
+            if accept(p, T_ELLIPSIS) {
+                if !check(p, T_RPAREN) || !allow_variadic {
+                    fail(p);
+                }
+                variadic = true;
+                break;
+            }
+            push_s(p, parse_param(p));
+            if !accept(p, T_COMMA) {
+                break;
+            }
+            if check(p, T_RPAREN) {
+                break;
+            }
+        }
+    }
+    return Params { list: finish(p, m), variadic: variadic };
+}
+
+/// `fn name[...](params) [-> T] { body }`, after any `unsafe`; the
+/// annotation block before `fn` is parsed here too.
+fn parse_fn_decl(p: mref(Parser), is_unsafe: bool) -> FnDecl {
+    let f = empty_fn();
+    f.start = cur_start(p);
+    f.is_unsafe = is_unsafe;
+    let a = parse_attrs(p);
+    consume(p, T_FN);
+    f.name = expect_ident(p);
+    f.generics = parse_type_params(p);
+    consume(p, T_LPAREN);
+    f.params = parse_params(p, false).list;
+    consume(p, T_RPAREN);
+    if check(p, T_LBRACE) {
+        f.ret = add_type(p, Type_Void);
+    } else {
+        consume(p, T_ARROW);
+        f.ret = parse_type(p);
+    }
+    let outer = p.in_fn;
+    p.in_fn = true;
+    f.body = parse_block(p);
+    p.in_fn = outer;
+    f.end = prev_end(p);
+    f.annotations = attr_list(p, a, TAG_ANN);
+    f.requires = attr_list(p, a, TAG_REQUIRES);
+    f.ensures = attr_list(p, a, TAG_ENSURES);
+    f.examples = attr_list(p, a, TAG_EXAMPLE);
+    f.mem = a.mem;
+    f.panics = a.panics;
+    f.purity = a.purity;
+    f.complexity = a.complexity;
+    f.is_test = a.is_test;
+    f.verify = a.verify;
+    f.implements = a.implements;
+    f.decreases = a.decreases;
+    drop_to(p, a.mark);
+    return f;
+}
+
+/// `f` with the annotations written before `pub` (or `unsafe`) added.
+fn merge_outer_attrs(p: mref(Parser), f: FnDecl, outer: Attrs) -> FnDecl {
+    // Outer clauses come first.
+    let outer_ann = attr_list(p, outer, TAG_ANN);
+    f.annotations = merge_dedup(p, outer_ann, f.annotations);
+    let outer_req = attr_list(p, outer, TAG_REQUIRES);
+    f.requires = concat_lists(p, outer_req, f.requires);
+    let outer_ens = attr_list(p, outer, TAG_ENSURES);
+    f.ensures = concat_lists(p, outer_ens, f.ensures);
+    let outer_ex = attr_list(p, outer, TAG_EXAMPLE);
+    f.examples = concat_lists(p, outer_ex, f.examples);
+    if is_none(f.mem) {
+        f.mem = outer.mem;
+    }
+    if is(f.panics, Panics_NoPanics) {
+        f.panics = outer.panics;
+    }
+    if f.purity == PURITY_NONE {
+        f.purity = outer.purity;
+    }
+    if is(f.complexity, BigO_NoBigO) {
+        f.complexity = outer.complexity;
+    }
+    if outer.is_test {
+        f.is_test = true;
+    }
+    if outer.verify != 0 {
+        if f.verify != 0 {
+            fail(p);
+        }
+        f.verify = outer.verify;
+    }
+    if is_some(outer.decreases) {
+        if is_some(f.decreases) {
+            fail(p);
+        }
+        f.decreases = outer.decreases;
+    }
+    if is_some(outer.implements) {
+        if is_some(f.implements) {
+            fail(p);
+        }
+        f.implements = outer.implements;
+    }
+    return f;
+}
+
+/// The entries of `a` then those of `b`, as one list.
+fn concat_lists(p: mref(Parser), a: List, b: List) -> List {
+    if b.len == 0 {
+        return a;
+    }
+    if a.len == 0 {
+        return b;
+    }
+    let m = mark(p);
+    for (let i: usize = 0; i < a.len; i += 1) {
+        push_s(p, list_at(addr(p.ast), a, i));
+    }
+    for (let i: usize = 0; i < b.len; i += 1) {
+        push_s(p, list_at(addr(p.ast), b, i));
+    }
+    return finish(p, m);
+}
+
+/// `pred name(params) = e;`: a pure function returning `bool` whose body
+/// is `return e;`, both spanning `e`.
+fn parse_pred(p: mref(Parser), is_pub: bool) -> usize {
+    let f = empty_fn();
+    f.start = cur_start(p);
+    advance(p);
+    f.name = expect_ident(p);
+    if check(p, T_LBRACKET) {
+        fail(p);
+        return 0;
+    }
+    consume(p, T_LPAREN);
+    f.params = parse_params(p, false).list;
+    consume(p, T_RPAREN);
+    if check(p, T_ARROW) || check(p, T_LBRACE) {
+        fail(p);
+        return 0;
+    }
+    consume(p, T_EQ);
+    let value = parse_expr(p);
+    consume(p, T_SEMI);
+    f.end = prev_end(p);
+    let v = get_expr(p, value);
+    let ret = add_stmt(p, StmtKind_Return(some(value), false), v.start, v.end);
+    let m = mark(p);
+    push_s(p, ret);
+    let stmts = finish(p, m);
+    let b = vec::len(addr(p.ast.blocks));
+    vec::push(addrm(p.ast.blocks), Block { stmts: stmts, start: v.start, end: v.end });
+    f.body = b;
+    f.ret = add_type(p, Type_Prim(T_BOOL));
+    let am = mark(p);
+    push_s(p, ANN_PRED);
+    f.annotations = finish(p, am);
+    f.purity = PURITY_PURE;
+    f.is_pub = is_pub;
+    return add_item(p, Item_FnItem(add_fn(p, f)));
+}
+
+/// `fn name[...](params) [-> T];`: a prototype, its index in
+/// `Ast.protos`.
+fn parse_proto(p: mref(Parser), is_unsafe: bool, allow_variadic: bool) -> usize {
+    let start = cur_start(p);
+    consume(p, T_FN);
+    let name = expect_ident(p);
+    let generics = parse_type_params(p);
+    consume(p, T_LPAREN);
+    let ps = parse_params(p, allow_variadic);
+    consume(p, T_RPAREN);
+    let ret: usize = 0;
+    if check(p, T_SEMI) {
+        ret = add_type(p, Type_Void);
+    } else {
+        consume(p, T_ARROW);
+        ret = parse_type(p);
+    }
+    consume(p, T_SEMI);
+    let i = vec::len(addr(p.ast.protos));
+    let proto = FnProto {
+        is_unsafe: is_unsafe,
+        name: name,
+        generics: generics,
+        params: ps.list,
+        variadic: ps.variadic,
+        ret: ret,
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    };
+    vec::push(addrm(p.ast.protos), proto);
+    return i;
+}
+
+fn set_proto_docs(p: mref(Parser), i: usize, docs: List) {
+    let d = vec::get(addr(p.ast.protos), i);
+    d.docs = docs;
+    vec::set(addrm(p.ast.protos), i, d);
+}
+
+// ---- other items --------------------------------------------------------
+
+/// `struct` or `enum` (with its `@repr`): its item index.
+fn parse_struct_or_enum(p: mref(Parser), repr: u8) -> usize {
+    if check(p, T_STRUCT) {
+        return add_item(p, Item_StructItem(parse_struct(p, repr)));
+    }
+    return add_item(p, Item_EnumItem(parse_enum(p, repr)));
+}
+
+fn parse_struct(p: mref(Parser), repr: u8) -> usize {
+    let start = cur_start(p);
+    consume(p, T_STRUCT);
+    let name = expect_type_binding(p);
+    let generics = parse_type_params(p);
+    consume(p, T_LBRACE);
+    let m = mark(p);
+    while !check(p, T_RBRACE) && !at_end(p) {
+        let docs = collect_docs(p);
+        dangling_docs(p, docs);
+        let fstart = cur_start(p);
+        let fname = expect_ident(p);
+        consume(p, T_COLON);
+        let ty = parse_type(p);
+        let fi = vec::len(addr(p.ast.fields));
+        let field = Field { name: fname, ty: ty, start: fstart, end: prev_end(p), docs: docs };
+        vec::push(addrm(p.ast.fields), field);
+        push_s(p, fi);
+        if !accept(p, T_COMMA) {
+            break;
+        }
+    }
+    let fields = finish(p, m);
+    consume(p, T_RBRACE);
+    let i = vec::len(addr(p.ast.structs));
+    let s = StructDecl {
+        repr: repr,
+        name: name,
+        generics: generics,
+        fields: fields,
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    };
+    vec::push(addrm(p.ast.structs), s);
+    return i;
+}
+
+fn parse_enum(p: mref(Parser), repr: u8) -> usize {
+    let start = cur_start(p);
+    consume(p, T_ENUM);
+    let name = expect_type_binding(p);
+    let generics = parse_type_params(p);
+    consume(p, T_LBRACE);
+    let m = mark(p);
+    while !check(p, T_RBRACE) && !at_end(p) {
+        let docs = collect_docs(p);
+        dangling_docs(p, docs);
+        let vstart = cur_start(p);
+        let vname = expect_ident(p);
+        let has = accept(p, T_LPAREN);
+        let fields = empty_list();
+        if has {
+            fields = type_list(p, T_RPAREN);
+            consume(p, T_RPAREN);
+        }
+        let vi = vec::len(addr(p.ast.variants));
+        let v = Variant {
+            name: vname,
+            has_fields: has,
+            fields: fields,
+            start: vstart,
+            end: prev_end(p),
+            docs: docs,
+        };
+        vec::push(addrm(p.ast.variants), v);
+        push_s(p, vi);
+        if !accept(p, T_COMMA) {
+            break;
+        }
+    }
+    let variants = finish(p, m);
+    consume(p, T_RBRACE);
+    let i = vec::len(addr(p.ast.enums));
+    let e = EnumDecl {
+        repr: repr,
+        name: name,
+        generics: generics,
+        variants: variants,
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    };
+    vec::push(addrm(p.ast.enums), e);
+    return i;
+}
+
+/// A specification owns signatures and contracts, never executable bodies.
+pub fn parse_spec_file(p: mref(Parser)) {
+    validate_tokens(p);
+    let m = mark(p);
+    while !at_end(p) {
+        let docs = collect_docs(p);
+        if at_end(p) {
+            break;
+        }
+        let a = parse_attrs(p);
+        let it: usize = 0;
+        if cur_is(p, bytes("spec")) && (peek(p, 1) == T_FN) {
+            it = parse_spec_fn(p, a);
+        } else if !attrs_empty(p, a) {
+            fail(p);
+        } else if check(p, T_CONST) {
+            it = parse_const_decl(p);
+        } else if cur_is(p, bytes("pred")) {
+            it = parse_pred(p, true);
+        } else if cur_is(p, bytes("type")) {
+            if (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_SEMI) {
+                it = parse_spec_opaque(p);
+            } else if ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(p, 2) == T_EQ) {
+                it = parse_type_alias(p);
+            } else {
+                fail(p);
+            }
+        } else {
+            fail(p);
+        }
+        drop_to(p, a.mark);
+        if !p.failed {
+            attach_docs(p, it, docs);
+            push_s(p, it);
+        }
+    }
+    p.ast.root = finish(p, m);
+}
+
+fn parse_spec_opaque(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    advance(p);
+    let name = expect_ident(p);
+    consume(p, T_SEMI);
+    let ty = add_type(p, Type_Infer);
+    let i = vec::len(addr(p.ast.aliases));
+    let a = TypeAlias {
+        name: name,
+        ty: ty,
+        refinement: none(usize),
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    };
+    vec::push(addrm(p.ast.aliases), a);
+    return add_item(p, Item_AliasItem(i));
+}
+
+fn parse_spec_fn(p: mref(Parser), a: Attrs) -> usize {
+    let f = empty_fn();
+    f.start = cur_start(p);
+    f.is_pub = true;
+    advance(p);
+    consume(p, T_FN);
+    f.name = expect_ident(p);
+    if parse_type_params(p).len != 0 {
+        fail(p);
+        return 0;
+    }
+    consume(p, T_LPAREN);
+    f.params = parse_params(p, false).list;
+    consume(p, T_RPAREN);
+    consume(p, T_ARROW);
+    f.ret = parse_type(p);
+    consume(p, T_SEMI);
+    f.end = prev_end(p);
+    f.body = vec::len(addr(p.ast.blocks));
+    vec::push(addrm(p.ast.blocks), Block { stmts: empty_list(), start: f.end, end: f.end });
+    f = merge_outer_attrs(p, f, a);
+    if is_some(f.implements) || is_some(f.mem) || f.is_test || (f.purity != PURITY_NONE) {
+        fail(p);
+    }
+    if !is(f.complexity, BigO_NoBigO) || (!is(f.panics, Panics_NoPanics) && !is(
+        f.panics,
+        Panics_Never,
+    )) {
+        fail(p);
+    }
+    for (let i: usize = 0; i < f.annotations.len; i += 1) {
+        if list_at(addr(p.ast), f.annotations, i) != ANN_VALIDATOR {
+            fail(p);
+        }
+    }
+    return add_item(p, Item_FnItem(add_fn(p, f)));
+}
+
+/// `type Name = T [where e];`.
+fn parse_type_alias(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    advance(p);
+    let name = expect_type_binding(p);
+    consume(p, T_EQ);
+    let ty = parse_type(p);
+    let refinement = none(usize);
+    if cur_is(p, bytes("where")) {
+        advance(p);
+        refinement = some(parse_spec_expr(p));
+    }
+    consume(p, T_SEMI);
+    let i = vec::len(addr(p.ast.aliases));
+    let a = TypeAlias {
+        name: name,
+        ty: ty,
+        refinement: refinement,
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    };
+    vec::push(addrm(p.ast.aliases), a);
+    return add_item(p, Item_AliasItem(i));
+}
+
+fn parse_const_decl(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_CONST);
+    let name = expect_ident(p);
+    consume(p, T_COLON);
+    let ty = parse_type(p);
+    consume(p, T_EQ);
+    let value = parse_const_expr(p);
+    consume(p, T_SEMI);
+    let i = vec::len(addr(p.ast.consts));
+    let c = ConstDecl {
+        name: name,
+        ty: ty,
+        value: value,
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    };
+    vec::push(addrm(p.ast.consts), c);
+    return add_item(p, Item_ConstItem(i));
+}
+
+/// `opaque Name;`: its index in `Ast.opaques`.
+fn parse_opaque_decl(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_OPAQUE);
+    let name = expect_type_binding(p);
+    consume(p, T_SEMI);
+    let i = vec::len(addr(p.ast.opaques));
+    vec::push(addrm(p.ast.opaques), OpaqueDecl {
+        name: name,
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    });
+    return i;
+}
+
+fn parse_opaque(p: mref(Parser)) -> usize {
+    return add_item(p, Item_OpaqueItem(parse_opaque_decl(p)));
+}
+
+fn set_struct_docs(p: mref(Parser), i: usize, docs: List) {
+    let d = vec::get(addr(p.ast.structs), i);
+    d.docs = docs;
+    vec::set(addrm(p.ast.structs), i, d);
+}
+
+fn set_enum_docs(p: mref(Parser), i: usize, docs: List) {
+    let d = vec::get(addr(p.ast.enums), i);
+    d.docs = docs;
+    vec::set(addrm(p.ast.enums), i, d);
+}
+
+fn set_opaque_docs(p: mref(Parser), i: usize, docs: List) {
+    let d = vec::get(addr(p.ast.opaques), i);
+    d.docs = docs;
+    vec::set(addrm(p.ast.opaques), i, d);
+}
+
+/// `extern "ABI" { items }`.
+fn parse_extern(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_EXTERN);
+    let abi = p.pos;
+    consume(p, T_STRING);
+    consume(p, T_LBRACE);
+    let m = mark(p);
+    while !check(p, T_RBRACE) && !at_end(p) {
+        let docs = collect_docs(p);
+        dangling_docs(p, docs);
+        let repr: u8 = 0;
+        if check(p, T_AT_REPR) {
+            repr = parse_repr(p);
+        }
+        let k = cur(p);
+        if (k == T_FN) || (k == T_UNSAFE) {
+            let is_unsafe = accept(p, T_UNSAFE);
+            let pi = parse_proto(p, is_unsafe, true);
+            set_proto_docs(p, pi, docs);
+            push_s(p, add_item(p, Item_ProtoItem(pi)));
+        } else if k == T_STRUCT {
+            let si = parse_struct(p, repr);
+            set_struct_docs(p, si, docs);
+            push_s(p, add_item(p, Item_StructItem(si)));
+        } else if k == T_ENUM {
+            let ei = parse_enum(p, repr);
+            set_enum_docs(p, ei, docs);
+            push_s(p, add_item(p, Item_EnumItem(ei)));
+        } else if k == T_OPAQUE {
+            let oi = parse_opaque_decl(p);
+            set_opaque_docs(p, oi, docs);
+            push_s(p, add_item(p, Item_OpaqueItem(oi)));
+        } else {
+            fail(p);
+        }
+    }
+    let items = finish(p, m);
+    consume(p, T_RBRACE);
+    let i = vec::len(addr(p.ast.externs));
+    vec::push(addrm(p.ast.externs), ExternBlock {
+        abi: abi,
+        items: items,
+        start: start,
+        end: prev_end(p),
+    });
+    return add_item(p, Item_ExternItem(i));
+}
+
+/// `use a::b;`, `use a::{b, c};`, `use a::*;` or `use a;`.
+fn parse_use(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_USE);
+    let first = p.pos;
+    expect_ident(p);
+    let n: usize = 1;
+    let kind = UseKind_Module;
+    let done = false;
+    while !done && accept(p, T_COLONCOLON) {
+        if accept(p, T_STAR) {
+            kind = UseKind_Glob;
+            done = true;
+        } else if accept(p, T_LBRACE) {
+            let m = mark(p);
+            if !check(p, T_RBRACE) {
+                push_s(p, expect_ident(p));
+                while accept(p, T_COMMA) {
+                    if check(p, T_RBRACE) {
+                        break;
+                    }
+                    push_s(p, expect_ident(p));
+                }
+            }
+            kind = UseKind_Multiple(finish(p, m));
+            consume(p, T_RBRACE);
+            done = true;
+        } else {
+            expect_ident(p);
+            n += 1;
+        }
+    }
+    consume(p, T_SEMI);
+    if !done && (n > 1) {
+        // The last segment is the imported item.
+        n -= 1;
+        kind = UseKind_Single(first + (2 * n));
+    }
+    let i = vec::len(addr(p.ast.uses));
+    vec::push(addrm(p.ast.uses), UseDecl {
+        path: Name { tok: first, n: n },
+        kind: kind,
+        start: start,
+        end: prev_end(p),
+    });
+    return add_item(p, Item_UseItem(i));
+}
+
+/// Is token `i` a `//!` inner doc comment?
+fn is_inner_doc(p: ref(Parser), i: usize) -> bool {
+    let t = tok(p, i);
+    return (t.kind == T_LINE_COMMENT) && lexer::starts_with_at(p.src, t.start, bytes("//!"));
+}
+
+/// `mod name;` or `mod name { [header] items }`.
+fn parse_mod(p: mref(Parser), is_pub: bool) -> usize {
+    let start = cur_start(p);
+    consume(p, T_MOD);
+    let name = expect_ident(p);
+    let inline = false;
+    let items = empty_list();
+    let header = none(usize);
+    if accept(p, T_LBRACE) {
+        inline = true;
+        if check(p, T_LINE_COMMENT) && is_inner_doc(p, p.pos) {
+            header = some(parse_header(p));
+        }
+        let m = mark(p);
+        while !check(p, T_RBRACE) && !at_end(p) {
+            push_s(p, parse_item(p));
+        }
+        items = finish(p, m);
+        consume(p, T_RBRACE);
+    } else {
+        consume(p, T_SEMI);
+    }
+    let i = vec::len(addr(p.ast.mods));
+    let md = ModDecl {
+        is_pub: is_pub,
+        name: name,
+        inline: inline,
+        items: items,
+        header: header,
+        start: start,
+        end: prev_end(p),
+    };
+    vec::push(addrm(p.ast.mods), md);
+    return add_item(p, Item_ModItem(i));
+}
+
+/// `impl Type { methods }` or `impl Trait for Type { methods }`.
+fn parse_impl(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_IMPL);
+    let first = expect_type_name(p);
+    let target = first;
+    let trait_name = none(usize);
+    if accept(p, T_FOR) {
+        target = expect_type_name(p);
+        trait_name = some(first);
+    }
+    consume(p, T_LBRACE);
+    let m = mark(p);
+    while !check(p, T_RBRACE) && !at_end(p) {
+        let is_unsafe = accept(p, T_UNSAFE);
+        let docs = empty_list();
+        if !is_unsafe {
+            docs = collect_docs(p);
+        }
+        dangling_docs(p, docs);
+        if (docs.len > 0) && accept(p, T_UNSAFE) {
+            is_unsafe = true;
+        }
+        let k = cur(p);
+        if !((k == T_FN) || ((k >= ANN_FIRST) && (k <= ANN_LAST) && is_method_annotation(k))) {
+            fail(p);
+            break;
+        }
+        let f = parse_fn_decl(p, is_unsafe);
+        f.docs = docs;
+        push_s(p, add_item(p, Item_FnItem(add_fn(p, f))));
+    }
+    let methods = finish(p, m);
+    consume(p, T_RBRACE);
+    let i = vec::len(addr(p.ast.impls));
+    let b = ImplBlock {
+        target: target,
+        trait_name: trait_name,
+        methods: methods,
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    };
+    vec::push(addrm(p.ast.impls), b);
+    return add_item(p, Item_ImplItem(i));
+}
+
+/// The annotations that may start a method in an `impl` block: all but
+/// `@repr`, `@assert` and `@invariant`.
+fn is_method_annotation(k: u8) -> bool {
+    return (k != T_AT_REPR) && (k != T_AT_ASSERT) && (k != T_AT_INVARIANT);
+}
+
+/// `trait Name { prototypes }`.
+fn parse_trait(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    consume(p, T_TRAIT);
+    let name = expect_type_binding(p);
+    consume(p, T_LBRACE);
+    let m = mark(p);
+    while !check(p, T_RBRACE) && !at_end(p) {
+        let docs = collect_docs(p);
+        dangling_docs(p, docs);
+        let is_unsafe = accept(p, T_UNSAFE);
+        if !check(p, T_FN) {
+            fail(p);
+            break;
+        }
+        let pi = parse_proto(p, is_unsafe, false);
+        set_proto_docs(p, pi, docs);
+        push_s(p, add_item(p, Item_ProtoItem(pi)));
+    }
+    let methods = finish(p, m);
+    consume(p, T_RBRACE);
+    let i = vec::len(addr(p.ast.traits));
+    vec::push(addrm(p.ast.traits), TraitDecl {
+        name: name,
+        methods: methods,
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    });
+    return add_item(p, Item_TraitItem(i));
+}
+
+// ---- module headers -----------------------------------------------------
+
+fn is_blank(c: u8) -> bool {
+    return (c == ' ') || (c == '\t') || (c == '\n') || (c == '\r') || (c == 12);
+}
+
+/// `start..end` without its leading and trailing whitespace.
+fn trim(src: slice(u8), start: usize, end: usize) -> Span {
+    let s = start;
+    let e = end;
+    while (s < e) && is_blank(at(src, s)) {
+        s += 1;
+    }
+    while (e > s) && is_blank(at(src, e - 1)) {
+        e -= 1;
+    }
+    return Span { start: s, end: e };
+}
+
+/// The text of a `//!` line: after `//!` and one optional space.
+pub fn inner_doc_text(src: slice(u8), t: Token) -> Span {
+    let s = t.start + 3;
+    if (s < t.end) && (at(src, s) == ' ') {
+        s += 1;
+    }
+    return Span { start: s, end: t.end };
+}
+
+fn add_span(p: mref(Parser), s: Span) -> usize {
+    let i = vec::len(addr(p.ast.spans));
+    vec::push(addrm(p.ast.spans), s);
+    return i;
+}
+
+/// The comma-separated parts of `v`, trimmed, empty ones dropped.
+fn split_csv(p: mref(Parser), v: Span) -> List {
+    let m = mark(p);
+    let s = v.start;
+    for (let i: usize = v.start; i <= v.end; i += 1) {
+        if (i == v.end) || (at(p.src, i) == ',') {
+            let part = trim(p.src, s, i);
+            if part.end > part.start {
+                push_s(p, add_span(p, part));
+            }
+            s = i + 1;
+        }
+    }
+    return finish(p, m);
+}
+
+fn span_is(p: ref(Parser), s: Span, word: slice(u8)) -> bool {
+    return lexer::text_is(p.src, s.start, s.end, word);
+}
+
+/// The `//!` lines at the top of a `mod` body, and the `@key = "value"`
+/// ones among them: its index in `Ast.headers`.
+fn parse_header(p: mref(Parser)) -> usize {
+    let lm = mark(p);
+    let h = empty_header();
+    let first = p.pos;
+    while check(p, T_LINE_COMMENT) && is_inner_doc(p, p.pos) {
+        push_s(p, p.pos);
+        advance(p);
+    }
+    h.lines = finish(p, lm);
+    // `@invariants` accumulate, in order, on the scratch stack.
+    let im = mark(p);
+    for (let li: usize = first; li < p.pos; li += 1) {
+        h = header_line(p, h, li);
+        if p.failed {
+            break;
+        }
+    }
+    h.invariants = finish(p, im);
+    let i = vec::len(addr(p.ast.headers));
+    vec::push(addrm(p.ast.headers), h);
+    return i;
+}
+
+/// `h` with the header line `li` read: free text is skipped, an
+/// `@key = "value"` line sets its key (an `@invariants` value is pushed
+/// on the scratch stack), anything else is an error.
+fn header_line(p: mref(Parser), h: Header, li: usize) -> Header {
+    let body = inner_doc_text(p.src, tok(p, li));
+    let line = trim(p.src, body.start, body.end);
+    if (line.end == line.start) || (at(p.src, line.start) != '@') {
+        return h;
+    }
+    let eq = line.start + 1;
+    while (eq < line.end) && (at(p.src, eq) != '=') {
+        eq += 1;
+    }
+    let key = trim(p.src, line.start + 1, eq);
+    let rest = trim(p.src, eq + 1, line.end);
+    if (eq == line.end) || (rest.end == rest.start) || (at(p.src, rest.start) != '"') {
+        fail(p);
+        return h;
+    }
+    let close = rest.start + 1;
+    while (close < rest.end) && (at(p.src, close) != '"') {
+        close += 1;
+    }
+    let trailing = trim(p.src, close + 1, rest.end);
+    if (close == rest.end) || (trailing.end > trailing.start) {
+        fail(p);
+        return h;
+    }
+    let value = Span { start: rest.start + 1, end: close };
+    if span_is(p, key, bytes("module")) {
+        h.module_name = some(add_span(p, value));
+    } else if span_is(p, key, bytes("owns")) {
+        h.owns = split_csv(p, value);
+    } else if span_is(p, key, bytes("arch")) {
+        h.arch = some(add_span(p, value));
+    } else if span_is(p, key, bytes("depends")) {
+        h.depends = split_csv(p, value);
+    } else if span_is(p, key, bytes("threading")) {
+        h.threading = some(add_span(p, value));
+    } else if span_is(p, key, bytes("invariants")) {
+        push_s(p, add_span(p, value));
+    } else {
+        fail(p);
+    }
+    return h;
+}

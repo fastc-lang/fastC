@@ -1,0 +1,9 @@
+attack = "Call a transparent procedure whose writes depend on each other (`swap_xy`), so that applying them one after the other gives `p.y` the new `p.x` and a division by `p.y - 1` (really by zero) passes V3."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#285"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--level", "V3", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "main", kind = "div_by_zero", removed = false }]

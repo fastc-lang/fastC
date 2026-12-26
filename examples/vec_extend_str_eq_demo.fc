@@ -14,12 +14,18 @@ use vec::new;
 use vec::push;
 use vec::extend;
 use vec::get;
-use vec::len;
 use vec::release;
 use str::make;
 use str::push_byte;
 use str::eq;
 use str::dispose;
+
+fn ends_in_five(values: ref(Vec[i32])) -> bool {
+    if (deref(values).len != cast(usize, 5)) {
+        return false;
+    }
+    return get(values, cast(usize, 4)) == 5;
+}
 
 fn main() -> i32 {
     // Build a -> [1,2,3], b -> [4,5], then extend(a, b) -> [1,2,3,4,5].
@@ -32,8 +38,7 @@ fn main() -> i32 {
     push(addrm(b), 5);
 
     extend(addrm(a), addr(b));
-    let n: i32 = cast(i32, len(addr(a)));    // 5
-    let last: i32 = get(addr(a), cast(usize, 4));   // 5
+    let extended: bool = ends_in_five(addr(a));
 
     release(addrm(a));
     release(addrm(b));
@@ -68,12 +73,13 @@ fn main() -> i32 {
     dispose(addrm(s3));
     dispose(addrm(s4));
 
-    // n (5) + last (5) = 10
+    // Expected length and last element = 10 points
     // (same ? 100 : 0)        = 100
     // (diff_byte ? 50 : 0)    = 0
     // (diff_len  ? 25 : 0)    = 0
     // total = 110
-    let total: i32 = (n + last);
+    let total: i32 = 0;
+    if (extended) { total = 10; }
     if (same) { total = (total + 100); }
     if (diff_byte) { total = (total + 50); }
     if (diff_len) { total = (total + 25); }

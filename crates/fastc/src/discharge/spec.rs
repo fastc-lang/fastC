@@ -256,25 +256,16 @@ pub(super) fn run_fn(
             }
         }
     }
+    if let Some(backend) = smt {
+        explain_assert_casts(lw, &mut out, cfg, backend);
+    }
     out
 }
 
-fn explain_cast(
-    lw: &Lowered<'_>,
-    ob: &mut ContractObligation,
-    cfg: &DischargeConfig,
-    backend: &SmtBackend,
-) {
+fn narrowing_casts(lw: &Lowered<'_>, expr: &Expr) -> Vec<(String, String)> {
     use crate::vir::Ty;
-    let preserved = ob.kind == ObligationKind::InvariantPreserved;
-    let reason = match &mut ob.status {
-        Status::Runtime { reason }
-        | Status::Unknown { reason, .. }
-        | Status::Disproved { reason, .. } => reason,
-        Status::Proven { .. } => return,
-    };
     let mut casts = Vec::new();
-    crate::vir::lower::visit(&ob.expr, &mut |e| {
+    crate::vir::lower::visit(expr, &mut |e| {
         if let Expr::Cast { ty, expr, .. } = e
             && let Some(Ty::Int(to)) = Ty::of(ty)
             && let Some(Ty::Int(from)) = lw.types.and_then(|types| types.get(expr)).and_then(Ty::of)
@@ -287,6 +278,114 @@ fn explain_cast(
             ));
         }
     });
+    casts
+}
+
+/// A point VC can fail on a path that never reaches the point (#420).
+/// Replay with assertion casts guarded. If that still fails, show that
+/// witness. Otherwise re-enable one clause at a time to isolate a cast
+/// witness. Neither replay can prove an obligation or remove a check.
+fn explain_assert_casts(
+    lw: &Lowered<'_>,
+    obs: &mut [ContractObligation],
+    cfg: &DischargeConfig,
+    backend: &SmtBackend,
+) {
+    use super::smt::SmtResult;
+    let failed = |ob: &ContractObligation| {
+        ob.kind == ObligationKind::Assert && matches!(ob.status, Status::Disproved { .. })
+    };
+    if !obs.iter().any(failed) {
+        return;
+    }
+    let candidates: Vec<_> = obs
+        .iter()
+        .enumerate()
+        .filter(|(_, ob)| ob.kind == ObligationKind::Assert)
+        .filter_map(|(i, ob)| {
+            let casts = narrowing_casts(lw, &ob.expr);
+            (!casts.is_empty()).then_some((i, ob.span.clone(), casts))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let mut findings = Vec::new();
+    for (i, ob) in obs.iter_mut().enumerate().filter(|(_, ob)| failed(ob)) {
+        let site = Site {
+            kind: SiteKind::Assert,
+            span: ob.span.clone(),
+        };
+        let probe = |keep| {
+            let q = crate::vir::vc::assert_cast_probe(&lw.vir, &site, keep).ok()?;
+            Some(backend.try_query(&q, cfg.smt_budget_ms, cfg.cache_root.as_deref()))
+        };
+        match probe(None) {
+            Some(SmtResult::Failed { model, .. }) => {
+                if let Status::Disproved { model: witness, .. } = &mut ob.status {
+                    *witness = model;
+                }
+                continue;
+            }
+            Some(SmtResult::Proven) => {}
+            _ => continue,
+        }
+        if let [(j, _, casts)] = candidates.as_slice()
+            && let Status::Disproved { model, .. } = &ob.status
+        {
+            findings.push((i, *j, casts, model.clone()));
+            continue;
+        }
+        for (j, span, casts) in candidates
+            .iter()
+            .filter(|c| c.0 == i)
+            .chain(candidates.iter().filter(|c| c.0 != i))
+        {
+            if let Some(SmtResult::Failed { model, .. }) = probe(Some(span)) {
+                findings.push((i, *j, casts, model));
+                break;
+            }
+        }
+    }
+    for (i, j, casts, model) in findings {
+        let owner = &obs[j];
+        let cast = casts
+            .iter()
+            .map(|(c, _)| c.as_str())
+            .collect::<Vec<_>>()
+            .join(" or ");
+        let reason = format!(
+            "{}{}: the {cast} in @assert({}) may not fit",
+            super::CAST_RANGE,
+            owner.id,
+            crate::fmt::expr_to_source(&owner.expr)
+        );
+        let shared = i != j && failed(owner);
+        let ob = &mut obs[i];
+        ob.suggestion = None;
+        ob.status = if shared {
+            ob.runtime_model = model;
+            Status::Runtime { reason }
+        } else {
+            Status::Disproved { reason, model }
+        };
+    }
+}
+
+fn explain_cast(
+    lw: &Lowered<'_>,
+    ob: &mut ContractObligation,
+    cfg: &DischargeConfig,
+    backend: &SmtBackend,
+) {
+    let preserved = ob.kind == ObligationKind::InvariantPreserved;
+    let reason = match &mut ob.status {
+        Status::Runtime { reason }
+        | Status::Unknown { reason, .. }
+        | Status::Disproved { reason, .. } => reason,
+        Status::Proven { .. } => return,
+    };
+    let casts = narrowing_casts(lw, &ob.expr);
     if casts.is_empty()
         || invariant_vc(&lw.vir, &ob.span, preserved, InvariantMode::Definedness).is_ok_and(|q| {
             matches!(

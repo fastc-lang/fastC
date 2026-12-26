@@ -71,7 +71,7 @@ What this run guarantees (V3, verification fails):
   See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 error: 1 obligation(s) not proven at V3:
   PO-e384ec5f07 fn `payload_end` overflow `offset + len`: runtime (it may fire on some path that reaches it (for example buf_len=1 len=4294967295 offset=1), so it stays in)
-    help: the unsigned arithmetic may overflow (or, `-`, go below zero), which traps (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >= b)`), prove a bound with @requires or a refined type, or compute in a wider type; if wrapping is intended (a hash, a checksum), say so with `math::add_wrap_u32(a, b)` (and `sub_wrap` / `mul_wrap`, for each unsigned type) or mark the function `@overflow(wrap)`. V3 keeps no runtime trap (RFC 0014); to accept kept checks anyway, set `allow_runtime_checks = true` under [verification] in fastc.toml (an approved setting, listed in every verdict), or build this function at V2
+    help: the unsigned arithmetic may overflow (or, `-`, go below zero), which traps (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >= b)`), prove a bound with @requires or a refined type, or compute in a wider type; if wrapping is intended (a hash, a checksum), say so with `math::add_wrap_u32(a, b)` (and `sub_wrap` / `mul_wrap`, for each unsigned type) or mark the function `@overflow(wrap)`. V3 keeps no runtime trap (RFC 0014). Whether to accept kept checks (`allow_runtime_checks`, an approved setting) is the project owner's decision, not a fix
 [exit status 1]
 # prove wall time: 1346 ms
 
@@ -268,10 +268,9 @@ Error: fastc::verify
         wider type; if wrapping is intended (a hash, a checksum), say so with
         `math::add_wrap_u32(a, b)` (and `sub_wrap` / `mul_wrap`, for each
         unsigned type) or mark the function `@overflow(wrap)`. V3 keeps no
-        runtime trap (RFC 0014); to accept kept checks anyway, set
-        `allow_runtime_checks = true` under [verification] in fastc.toml (an
-        approved setting, listed in every verdict), or build this function at
-        V2
+        runtime trap (RFC 0014). Whether to accept kept checks
+        (`allow_runtime_checks`, an approved setting) is the project owner's
+        decision, not a fix
 [exit status 1]
 $ cp after.fc frame/src/main.fc && cd frame && fastc build --level V3 --cc && ./build/main && echo "V3 build OK, tests pass"
 No dependencies to fetch.

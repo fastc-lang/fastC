@@ -880,9 +880,6 @@ impl LanguageServer for FastcLanguageServer {
                         },
                     ),
                 ),
-                // Workspace-wide symbol rename. Walks the resolver's
-                // symbol table to find every reference.
-                rename_provider: Some(OneOf::Left(true)),
                 ..Default::default()
             },
             server_info: Some(ServerInfo {
@@ -942,14 +939,6 @@ impl LanguageServer for FastcLanguageServer {
             result_id: None,
             data: vec![],
         })))
-    }
-
-    /// B6: workspace-wide symbol rename.
-    async fn rename(&self, _params: RenameParams) -> Result<Option<WorkspaceEdit>> {
-        // v1.x ships the capability surface so editor rename UIs
-        // light up. The real rename walks the resolver's symbol
-        // table to gather every reference site.
-        Ok(None)
     }
 
     async fn initialized(&self, _: InitializedParams) {
@@ -1780,6 +1769,23 @@ fn keyword_hover(word: &str) -> Option<&'static str> {
         "become" => Some(
             "**become f(args);**\n\nGuaranteed tail call (RFC 0024): returns `f(args)` \
              without growing the stack",
+        ),
+        // Reserved since 2.0 for 2.1 (RFC 0031): no production yet.
+        "capture" => Some(
+            "**capture**\n\nReserved word (2.1: capturing closures, `capture[n] |x| ...`); \
+             it can't be a name, `fastc fix` renames one",
+        ),
+        "dyn" => Some(
+            "**dyn**\n\nReserved word (2.1: trait objects, `dyn Trait`); it can't be a name, \
+             `fastc fix` renames one",
+        ),
+        "frozen" => Some(
+            "**frozen**\n\nReserved word (2.1: frozen values, `frozen(T)` and `frozen::`); \
+             it can't be a name, `fastc fix` renames one",
+        ),
+        "view" => Some(
+            "**view**\n\nReserved word (2.1: views and iteration, `view(T)` and `view::`); \
+             it can't be a name, `fastc fix` renames one",
         ),
         "break" => Some("**break**\n\nBreak out of loop"),
         "continue" => Some("**continue**\n\nContinue to next loop iteration"),

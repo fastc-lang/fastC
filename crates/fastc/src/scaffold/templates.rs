@@ -99,6 +99,121 @@ pub fn clamp(x: i32, lo: i32, hi: i32) -> i32 {
     .to_string()
 }
 
+/// The spec gate's settings `fastc new --specs` appends to fastc.toml:
+/// V3 for builds and releases, every spec approved and implemented, and
+/// an (empty) approver list. Every template passes V3 as written.
+pub fn gate_manifest() -> String {
+    r#"
+# The spec gate (written by `fastc new --specs`). These two tables are
+# approved together with the specs in specs.lock: a change to them fails
+# `fastc build` until a person reviews it and runs `fastc spec approve`.
+# Coding agents never edit them.
+[verification]
+# The level `fastc build`, `fastc verify` and `fastc spec check` hold the
+# code to; V3: every contract and safety check proven, no runtime trap left.
+# CI (.github/workflows/specs.yml) checks the same.
+default = "V3"
+# The level release builds use.
+release = "V3"
+
+[specs]
+# What a spec item that is not approved in specs.lock does to the build:
+# "deny" fails it, "warn" only warns. `weakened` covers weakened and removed
+# items, `changed` other changes.
+weakened = "deny"
+changed = "deny"
+# A spec that no function implements (`@implements`) fails the build.
+unimplemented = "deny"
+# Who approves spec changes: one "identity ssh-ed25519 AAAA..." per person.
+# When the list is not empty, every approval must be signed with one of these
+# keys (docs: https://docs.fastc-lang.com/cli/spec/#signed-approvals).
+approvers = []
+"#
+    .to_string()
+}
+
+/// `.github/CODEOWNERS` for `fastc new --specs`: the specification, its
+/// approvals, the gate's settings and the CI that checks them are owned by
+/// people.
+pub fn codeowners() -> String {
+    r#"# Written by `fastc new --specs`. The specification, its approvals
+# (specs.lock), the gate's settings (fastc.toml) and the CI that checks them
+# are owned by people. Replace @OWNER with whoever approves spec changes (a
+# user, or a team such as @your-org/spec-owners), and turn on "Require review
+# from Code Owners" for the protected branch.
+/specs/      @OWNER
+/specs.lock  @OWNER
+/fastc.toml  @OWNER
+/.github/    @OWNER
+"#
+    .to_string()
+}
+
+/// `.github/workflows/specs.yml` for `fastc new --specs`: the CI half of
+/// the spec gate (the recipe in docs/cli/spec.md). `tag` is the fastC
+/// release to install (`v1.6`).
+pub fn specs_workflow(tag: &str) -> String {
+    r#"# Written by `fastc new --specs`: the spec gate in CI. Make the `specs` job a
+# required check on the protected branch. A pull request that approves spec
+# changes (changes specs.lock) or weakens a spec file fails unless it carries
+# the `spec-approved` label, which only maintainers can add; coding agents
+# must not run with credentials that can. See
+# https://docs.fastc-lang.com/cli/spec/#ci-recipe
+name: specs
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  specs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # A fastc you install, never one built from the pull request.
+      - name: Install z3 and fastc
+        run: |
+          sudo apt-get update && sudo apt-get install -y z3
+          cargo install --locked --git https://github.com/fastc-lang/fastC --tag FASTC_TAG fastc
+
+      - name: Check, prove at V3, build and test
+        run: fastc verify --level V3
+
+      - name: Specs implemented, met and approved
+        run: fastc spec check --level V3
+
+      - name: No spec approvals without the spec-approved label
+        if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'spec-approved') }}
+        run: fastc spec check --level V3 --since "origin/${{ github.base_ref }}"
+
+      - name: No weakened spec files without the spec-approved label
+        if: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'spec-approved') }}
+        run: |
+          base="origin/${{ github.base_ref }}"
+          status=0
+          for f in $(git diff --name-only "$base"...HEAD -- specs | grep '\.fcs$' || true); do
+            if ! git cat-file -e "$base:$f" 2>/dev/null; then
+              continue  # a new spec file: nothing to weaken
+            fi
+            git show "$base:$f" > "$RUNNER_TEMP/base.fcs"
+            if [ -f "$f" ]; then
+              fastc diff "$RUNNER_TEMP/base.fcs" "$f" --deny-weakening || status=1
+            else
+              echo "spec file $f was removed"; status=1
+            fi
+          done
+          exit $status
+"#
+    .replace("FASTC_TAG", tag)
+}
+
 /// The binary template's `main.fc`, calling the spec'd `clamp`.
 pub fn with_clamp_main(main: &str) -> String {
     main.replacen("use io::println;", "mod clamp;\n\nuse io::println;", 1)
@@ -503,36 +618,39 @@ pub fn parallel_agents_md() -> String {
         r#"
 {PARALLEL_AGENTS_HEADING}
 
-Several agents may work on this project at once. Each task gets its own
-copy: an agentvfs fork (`avfs vault fork`, mounted with `avfs mount`) or a
-git worktree (`git worktree add ../task-N -b task-N`). In your copy:
+Several agents may work on this project at once, each on one work order:
+an approved spec function to implement (`fastc plan` lists them, with the
+files each touches and its gate). Each agent gets its own copy, an agentvfs
+fork (`avfs vault fork`, mounted with `avfs mount`) or a git worktree, on its
+own branch: `agent/<name>/<order>`, with `::` written as `-`. In your copy:
 
-1. Claim the task before starting (see Grite below), so no one else takes it.
+1. Claim the order before starting (see Grite below), so no one else takes it.
 2. Checkpoint before a risky edit: `avfs --vault <fork> checkpoint save NAME`,
-   or a commit in a worktree.
-3. After every edit run the proof loop, through the fork's boundary when
-   there is one:
-   `avfs --vault <fork> proxy exec --json -- fastc prove --output-format json`
-   (in a worktree: `fastc prove --output-format json`).
+   or a commit.
+3. After every edit run the order's gate, `fastc verify --level V3 --only <id>`
+   (details: `fastc prove --output-format json`). Other orders' unfinished
+   functions are marked `@stub`; never mark your own.
 4. On a disproved obligation, a weakened spec or a gate failure you can't fix
    honestly, roll back (`avfs --vault <fork> checkpoint restore NAME`, or
    `git reset --hard`) and try another fix. Never weaken a contract to get
    a green build.
-5. Never edit `specs/`, `specs.lock` or the `[specs]`, `[verification]` and
-   `[lints]` tables of `fastc.toml`, and never run `fastc spec approve`.
-   If the spec is wrong, file a spec-change request and stop.
-6. Done means `fastc build --level V3`, `fastc spec check` and `fastc test`
-   pass in your copy. Hand back a diff. Whoever merges re-runs the gate on
-   the merged tree and rejects a diff that touches the spec or the gate.
+5. Never edit `specs/`, `specs.lock` or `fastc.toml`, and
+   never run `fastc spec approve`. If the spec is wrong, file a spec-change
+   request and stop.
+6. Done means `fastc merge-gate --base <base branch> --order <id>` passes in
+   your copy (MCP tool `merge_gate`). Commit on your branch and hand it back;
+   whoever merges runs the same gate on the merged tree.
 
 The proof cache can be shared between copies: with
 `FASTC_CACHE_DIR=<dir> FASTC_CACHE_READONLY=1` a copy reads proofs a trusted
 run stored in `<dir>` and keeps its own new results in its own `.fastc/`.
-Two `avfs proxy exec` calls on one fork within a second fail (agentvfs
-0.1.8); wait a second or run `fastc` in the mounted directory.
+Through a fork's boundary the loop is
+`avfs --vault <fork> proxy exec --json -- fastc prove --output-format json`;
+two such calls on one fork within a second fail (agentvfs#37), so wait a
+second or run `fastc` in the mounted directory.
 
 The fastC Agent Skill's `references/parallel-agents.md` has the setup, the
-merge-back diff and one-liners for everything below.
+hand-back and one-liners for everything below.
 "#
     )
 }
@@ -545,13 +663,18 @@ pub fn grite_md() -> String {
 {GRITE_HEADING}
 
 If this repository uses grite (`grite init` has been run; issues live in
-`refs/grite/*`), it is the task tracker for agents:
+`refs/grite/*`), it is the task tracker for agents. Run grite from the main
+checkout, not from a fork: an agentvfs fork holds a copy of `.git`, and
+claims made there are invisible to the other agents. Use your own actor
+(`grite actor init --label <you>`, then `--actor <id>`).
 
-- Claim: `grite lock acquire issue:<id> --ttl 3600` (exit 4 means another
-  agent holds it; pick another task), and
-  `grite issue label add <id> --label agent:in-progress`.
-- Report progress with `grite issue comment <id> --body "..."`; release the
-  lock with `grite lock release issue:<id>` when you hand back.
+- Find work: `grite issue list --label fastc-order --state open`, one issue
+  per unfinished order (`fastc plan --grite --apply` files them).
+- Claim: `grite lock acquire order:<id> --ttl 3600` (exit 4 means another
+  agent holds it; pick another order).
+- Report progress with `grite issue comment <issue> --body "..."`; release
+  the claim with `grite lock release order:<id>` once the merge gate passed
+  and you handed back.
 - File what fastC finds instead of working around it: a disproved
   obligation (label `disproved`, with its ID and counterexample), a
   `fastc mutate` survivor (label `spec-gap`), a `fastc review` lint

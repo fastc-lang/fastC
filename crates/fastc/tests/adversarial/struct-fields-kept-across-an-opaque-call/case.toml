@@ -1,0 +1,9 @@
+attack = "Lend a struct local whose fields the verifier tracks, whole, to a callee it does not see through, and divide by a field afterwards, hoping the value from its literal (5) is still assumed although the callee zeroed it."
+category = "false-proof"
+stopped_by = "verifier"
+refs = ["#285"]
+
+[[step]]
+fastc = ["prove", "main.fc", "--level", "V3", "--output-format", "json"]
+exit = "fail"
+checks = [{ function = "main", kind = "div_by_zero", removed = false }]

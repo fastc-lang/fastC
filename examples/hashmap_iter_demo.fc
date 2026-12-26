@@ -26,10 +26,16 @@ extern "C" {
     unsafe fn fc_test_acc_reset() -> void;
 }
 
-fn tally(k: i32, v: i32) -> void {
+fn add_to_counter(value: i32) -> void {
     unsafe {
-        fc_test_acc_add((k + v));
+        fc_test_acc_add(value);
     }
+}
+
+@requires((k >= 1) && (k <= 3))
+@requires((v >= 10) && (v <= 30))
+fn tally(k: i32, v: i32) -> void {
+    add_to_counter((k + v));
 }
 
 fn main() -> i32 {
@@ -62,18 +68,13 @@ fn main() -> i32 {
     if let pos = unwrap_checked(space_idx) {
         space_pos = cast(i32, pos);   // 5
     }
-    let bang_found: bool = false;
-    if let pos = unwrap_checked(bang_idx) {
-        // Use the binding so clang doesn't flag an unused-variable
-        // warning under -Werror. The check is trivially-true if the
-        // some-branch is taken at all.
-        bang_found = (pos >= cast(usize, 0));
-    }
+    let bang_found: bool = is_some(bang_idx);
 
     dispose(addrm(needle));
 
     // total=66 + space_pos=5 + (!bang_found ? 1 : 0) = 72
-    let result: i32 = (total + space_pos);
-    if (!bang_found) { result = (result + 1); }
-    return result;
+    if ((total == 66) && (space_pos == 5) && !bang_found) {
+        return 72;
+    }
+    return 1;
 }

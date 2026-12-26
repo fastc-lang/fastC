@@ -18,10 +18,11 @@ Checks, in order:
    `<!-- expect-prove: disproved -->` must give that `fastc prove` result;
    this needs `z3` on PATH and is skipped with a notice otherwise.
 5. Shell. Every ```bash / ```sh / ```shell block parses (`bash -n`). When
-   `avfs` (agentvfs) is on PATH, every `avfs [global flags] <subcommand>
-   [<subcommand>] [--flag ...]` names real subcommands and flags, as for
-   `fastc` (flags after `--` belong to the proxied command and are not
-   checked); otherwise this is skipped with a notice.
+   `avfs` (agentvfs) or `grite` is on PATH, every `avfs [global flags]
+   <subcommand> [<subcommand>] [--flag ...]` (and the same for `grite`,
+   since 2.0) names real subcommands and flags, as for `fastc` (flags after
+   `--` belong to the proxied command and are not checked); otherwise this
+   is skipped with a notice.
 6. Guide (since 1.6 (unreleased)). Every `<!-- guide:NAME -->` ... `<!-- /guide -->`
    section is printed verbatim (minus HTML comment lines) by `fastc guide
    NAME`, so the guide can't drift from the skill; every `fastc guide X`
@@ -59,10 +60,13 @@ FENCE_RE = re.compile(r"^```([A-Za-z0-9_+-]*)\n(.*?)^```", re.DOTALL | re.MULTIL
 INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 EXPECT_RE = re.compile(r"<!--\s*expect-prove:\s*(pass|disproved)\s*-->\s*\n*\Z")
 COMMAND_RE = re.compile(r"(?<![\w/.-])fastc\s+([a-z][a-z0-9-]*)([^\n#`|;&]*)")
-AVFS_RE = re.compile(r"(?<![\w/.-])avfs\s+([^\n#`|;&)]*)")
 SHELL_LANGS = ("bash", "sh", "shell")
-# `avfs` flags that take a value, before the subcommand.
-AVFS_GLOBAL_VALUE_FLAGS = ("--vault",)
+# Other tools whose commands the skill shows: the regex finding a command,
+# and the flags that take a value before the subcommand.
+TOOLS = {
+    "avfs": (re.compile(r"(?<![\w/.-])avfs\s+([^\n#`|;&)]*)"), ("--vault",)),
+    "grite": (re.compile(r"(?<![\w/.-])grite\s+([^\n#`|;&)]*)"), ("--actor", "--data-dir")),
+}
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, str], list[str]]:
@@ -193,9 +197,9 @@ def check_shell(md: Path, text: str, verbose: bool) -> list[str]:
     return errors
 
 
-def avfs_help(avfs: str, words: tuple[str, ...], cache: dict) -> str | None:
+def tool_help(exe: str, words: tuple[str, ...], cache: dict) -> str | None:
     if words not in cache:
-        r = subprocess.run([avfs, *words, "--help"], capture_output=True, text=True)
+        r = subprocess.run([exe, *words, "--help"], capture_output=True, text=True)
         cache[words] = r.stdout if r.returncode == 0 else None
     return cache[words]
 
@@ -215,13 +219,14 @@ def subcommands(help_out: str) -> set[str]:
     return names
 
 
-def check_avfs(avfs: str, md: Path, text: str, verbose: bool) -> list[str]:
-    """`avfs` commands in code name real subcommands and flags."""
+def check_tool(name: str, exe: str, md: Path, text: str, verbose: bool) -> list[str]:
+    """`avfs` or `grite` commands in code name real subcommands and flags."""
     errors = []
     cache: dict = {}
     seen = set()
+    regex, value_flags = TOOLS[name]
     for seg in code_segments(text):
-        for m in AVFS_RE.finditer(seg):
+        for m in regex.finditer(seg):
             tokens = m.group(1).split()
             if "--" in tokens:
                 tokens = tokens[: tokens.index("--")]
@@ -231,10 +236,10 @@ def check_avfs(avfs: str, md: Path, text: str, verbose: bool) -> list[str]:
                 t = tokens[i]
                 if t.startswith("-"):
                     flags.append(t.split("=", 1)[0])
-                    if t in AVFS_GLOBAL_VALUE_FLAGS and not words:
+                    if t in value_flags and not words:
                         i += 1
                 elif not words or (len(words) == 1 and t in subcommands(
-                        avfs_help(avfs, (words[0],), cache) or "")):
+                        tool_help(exe, (words[0],), cache) or "")):
                     if re.fullmatch(r"[a-z][a-z-]*", t) and len(words) < 2:
                         words.append(t)
                 i += 1
@@ -242,15 +247,15 @@ def check_avfs(avfs: str, md: Path, text: str, verbose: bool) -> list[str]:
             if not words or key in seen:
                 continue
             seen.add(key)
-            help_out = avfs_help(avfs, tuple(words), cache)
+            help_out = tool_help(exe, tuple(words), cache)
             if help_out is None:
-                errors.append(f"{md.name}: `avfs {' '.join(words)}` is not an avfs command")
+                errors.append(f"{md.name}: `{name} {' '.join(words)}` is not a {name} command")
                 continue
             for flag in flags:
                 if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_out):
-                    errors.append(f"{md.name}: `avfs {' '.join(words)}` has no flag {flag}")
+                    errors.append(f"{md.name}: `{name} {' '.join(words)}` has no flag {flag}")
             if verbose:
-                print(f"  ok  avfs {' '.join(words)} {' '.join(flags)}".rstrip())
+                print(f"  ok  {name} {' '.join(words)} {' '.join(flags)}".rstrip())
     return errors
 
 
@@ -379,9 +384,10 @@ def main() -> int:
     have_z3 = shutil.which("z3") is not None
     if not have_z3:
         print("note: z3 not on PATH; skipping expect-prove checks")
-    avfs = shutil.which("avfs")
-    if avfs is None:
-        print("note: avfs not on PATH; skipping avfs command checks")
+    tools = {name: shutil.which(name) for name in TOOLS}
+    for name, exe in tools.items():
+        if exe is None:
+            print(f"note: {name} not on PATH; skipping {name} command checks")
 
     docs = [skill_md] + sorted((args.skill / "references").glob("*.md"))
     errors = check_frontmatter(args.skill, skill_md.read_text())
@@ -391,8 +397,9 @@ def main() -> int:
         errors += check_links(md, text)
         errors += check_commands(args.fastc, md, text, args.verbose)
         errors += check_shell(md, text, args.verbose)
-        if avfs is not None:
-            errors += check_avfs(avfs, md, text, args.verbose)
+        for name, exe in tools.items():
+            if exe is not None:
+                errors += check_tool(name, exe, md, text, args.verbose)
         errs, n = check_code(args.fastc, md, text, have_z3, args.verbose)
         errors += errs
         blocks += n

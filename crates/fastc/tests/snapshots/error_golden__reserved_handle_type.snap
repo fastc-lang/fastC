@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "`Handle` is reserved for a later release (checked handles, `Handle[T]`): a program can't define a type with this name", span: 90..96, src: "// `Handle` is reserved for the prelude's `Handle[T]` (RFC 0031).\nextern \"C\" {\n    opaque Handle;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n", hint: Some("rename it, for example to `Handle_2`, and its uses with it"), file: None }

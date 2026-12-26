@@ -240,8 +240,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Resolve names in a file
-    pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
+    fn declarations_and_imports(&mut self, file: &File) {
         collect_module_members(
             &file.items,
             None,
@@ -259,7 +258,41 @@ impl<'a> Resolver<'a> {
         for item in &file.items {
             self.resolve_uses(item);
         }
+    }
 
+    /// Refinement expansion runs before reference resolution. Reuse the
+    /// ordinary import rules when a bare type has multiple declarations.
+    pub(crate) fn alias_scopes(source: &'a str, file: &File) -> Self {
+        let mut resolver = Self::new(source);
+        resolver.declarations_and_imports(file);
+        resolver
+    }
+
+    pub(crate) fn visible_type(&self, path: &[String], name: &str) -> Option<&str> {
+        let mut scope = 0;
+        let mut binding = self.symbols.lookup_in_scope(scope, name).map(|_| scope);
+        for segment in path {
+            let SymbolKind::Module { scope_id } =
+                self.symbols.lookup_in_scope(scope, segment)?.kind
+            else {
+                return None;
+            };
+            scope = scope_id;
+            if self.symbols.lookup_in_scope(scope, name).is_some() {
+                binding = Some(scope);
+            }
+        }
+        let owner = binding?;
+        if self.ambiguous.contains_key(&(owner, name.to_string())) {
+            // Leave the reference intact for the ordinary ambiguity diagnostic.
+            return None;
+        }
+        self.canonical_of(owner, name).map(String::as_str)
+    }
+
+    /// Resolve names in a file
+    pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
+        self.declarations_and_imports(file);
         // Second pass: resolve all references
         for item in &file.items {
             self.resolve_item(item);
@@ -2042,6 +2075,12 @@ impl<'a> Resolver<'a> {
     }
 
     fn resolve_type(&mut self, ty: &TypeExpr) {
+        if let TypeExpr::Named(name) | TypeExpr::NamedGeneric(name, _) = ty
+            && let Some((scope, sym)) = self.symbols.lookup_with_scope(name)
+            && self.check_ambiguous(scope, name, &sym.span.clone())
+        {
+            return;
+        }
         match ty {
             TypeExpr::Primitive(_) | TypeExpr::Void | TypeExpr::Infer => {}
 

@@ -25,6 +25,14 @@ the convention). The verdict listings come from `fastc compile --prove`.
 `type Name = Type;` gives a type a second name. It is the same type:
 values pass between `Count` and `i32` freely.
 
+Different modules can use the same type name. For example, a tokenizer
+can declare its own `struct CodePoint` while a decoder imports
+`use unicode::CodePoint;`. The decoder still checks the Unicode scalar
+predicate. If two glob imports supply the same name, select the intended
+type with an explicit `use`. A unique alias remains available by its
+bare name for compatibility; importing it explicitly avoids depending
+on that shorthand.
+
 ```fastc
 type Count = i32;
 type Total = Count;
@@ -39,8 +47,8 @@ fn main() -> i32 {
 }
 ```
 
-Alias names are visible in the whole program (no `use` needed) and must
-be unique. `type`, `where` and `ghost` are not reserved words: they only
+Alias names must be unique within a module.
+`type`, `where` and `ghost` are not reserved words: they only
 mean something in these positions.
 
 ## Refinement types
@@ -65,19 +73,19 @@ argument. Each flow is an obligation. If the verifier proves it, nothing
 is emitted; otherwise the C checks the predicate there and stops the
 program if it fails.
 
-Here the branch in `average` guarantees the argument is not zero, so the
+Here the branch in `average` guarantees the argument is positive, so the
 flow is proven and costs nothing:
 
 <!-- doc-test: verdicts -->
 ```fastc
-type NonZero = i64 where self != 0;
+type Positive = i64 where self > 0;
 
-fn div(a: i64, b: NonZero) -> i64 {
+fn div(a: i64, b: Positive) -> i64 {
     return (a / b);
 }
 
 fn average(total: i64, count: i64) -> i64 {
-    if (count == cast(i64, 0)) {
+    if (count <= cast(i64, 0)) {
         return cast(i64, 0);
     }
     return div(total, count);
@@ -89,17 +97,20 @@ fn main() -> i32 {
 ```
 
 ```text
-average refinement[0] proven smt
+average refinement[0] proven interval
 ```
 
 `div` itself has no checks at all: not even C's division-by-zero check,
-because `b` can't be zero. (`i64::MIN / -1` is a separate case: it is
-still undefined, and any proof about `a / b` must show it can't happen.)
+because `b` can't be zero, nor the overflow check of `i64::MIN / -1`,
+because `b` can't be `-1`. (That is why the divisor is `Positive` rather
+than `NonZero`: with `b: NonZero` the overflow check would stay, since
+`i64::MIN / -1` is undefined too and any proof about `a / b` must show
+it can't happen.)
 
 A flow the verifier can show is wrong is reported as **disproved**, and
 its check stays:
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 type NonZero = i64 where self != 0;
 
@@ -165,7 +176,7 @@ A struct field may have a refined type. Struct literals and field
 assignments are flows. Fields are not modelled by the verifier, so a
 field assignment usually keeps its check:
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 type Percent = i32 where (self >= 0) && (self <= 100);
 
@@ -315,7 +326,7 @@ usually proves them, but may need a larger `--prove-rlimit`.
 An invariant that is not proven is checked at the head of every
 iteration, before the condition. This one is wrong (`steps` grows by 2):
 
-<!-- doc-test: verdicts run-stderr -->
+<!-- doc-test: verdicts run-stderr traps -->
 ```fastc
 fn count_up(n: i32) -> i32 {
     let i: i32 = 0;

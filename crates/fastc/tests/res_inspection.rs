@@ -725,6 +725,18 @@ fn trusts_nothing() -> res(i32, E) {
     return no_contract(5);
 }
 
+fn with_loop(x: i32) -> res(i32, E) {
+    let i: i32 = 0;
+    while (i < 3) { i = i + 1; }
+    if (x < 0) { return err(E_Bad); }
+    return ok(x);
+}
+
+@ensures(is_ok(result))
+fn trusts_a_loop() -> res(i32, E) {
+    return with_loop(5);
+}
+
 @ensures(result >= 0)
 fn payload_unknown(r: res(i32, E)) -> i32 {
     return unwrap_or(r, 0);
@@ -761,17 +773,22 @@ fn the_variant_is_verified() {
 fn what_is_not_modelled_is_not_proven() {
     need_z3!();
     let obs = obligations(VERIFY);
-    // Calls are not inlined: without an `@ensures`, the variant of
-    // `no_contract(5)` is unknown.
+    // `no_contract` is a transparent helper (#285: short, loop-free, no
+    // `@ensures`): `no_contract(5)` is its body's value, `ok(5)`.
     let t = find(&obs, "trusts_nothing", ObligationKind::Ensures);
+    assert!(proven(t), "{:?}", t.status);
+    // A callee whose body is not modelled at its call (a loop) leaves the
+    // variant unknown without an `@ensures`.
+    let t = find(&obs, "trusts_a_loop", ObligationKind::Ensures);
     assert!(!proven(t), "{:?}", t.status);
     // With one, it is assumed after the call (#87): `sometimes` checks
     // `is_ok(result)` at its every `return`.
     let t = find(&obs, "trusts_a_call", ObligationKind::Ensures);
     assert!(proven(t), "{:?}", t.status);
-    // Payloads are not modelled.
+    // A payload is modelled (#285), but a parameter's is any value: the
+    // clause is disproved.
     let p = find(&obs, "payload_unknown", ObligationKind::Ensures);
-    assert!(!proven(p), "{:?}", p.status);
+    assert!(disproved(p), "{:?}", p.status);
 }
 
 #[test]
@@ -839,11 +856,14 @@ fn main() -> i32 { return 0; }
         // The parameter's variant, named for the reader.
         assert_eq!(model.get("o is some/ok").map(String::as_str), Some("false"));
     }
-    // The payload `v` is not modelled, so it may be anything: a model
-    // that picks it is inconclusive (#93), not a counterexample.
-    match &site("payload::call0->pos").status {
-        Status::Runtime { reason } => assert!(reason.contains("unconstrained"), "{}", reason),
-        other => panic!("{:?}", other),
+    // The payload `v` is the parameter's (#285): an input, so a model
+    // with `some(0)` is a counterexample.
+    let s = site("payload::call0->pos");
+    assert!(disproved(s), "{:?}", s.status);
+    if let Status::Disproved { model, .. } = &s.status {
+        assert_eq!(model.get("o is some/ok").map(String::as_str), Some("true"));
+        let v: i64 = model["payload of o"].parse().unwrap();
+        assert!(v <= 0, "{:?}", model);
     }
     assert!(matches!(
         site("nested::call0->pos").status,

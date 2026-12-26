@@ -435,12 +435,38 @@ fn prove_step_json(opts: &Options) -> (Step, Option<Value>) {
             continue; // listed above
         }
         let id = b.get("id").and_then(Value::as_str).unwrap_or("");
-        items.push(by_id(id).map(obligation_item).unwrap_or_else(|| b.clone()));
+        let mut item = by_id(id).map(obligation_item).unwrap_or_else(|| b.clone());
+        // A contract obligation's entry has no help; the verdict's does.
+        if item.get("help").is_none()
+            && let Some(help) = b.get("help")
+        {
+            item["help"] = help.clone();
+        }
+        items.push(item);
     }
-    for p in list("panics_blocking") {
-        items.push(json!({ "panics_never": p }));
+    // The obligation IDs listed above: a `@panics(never)` site that is
+    // one of them points back instead of repeating it.
+    let listed: Vec<String> = items
+        .iter()
+        .filter_map(|i| i.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let mut panics = list("panics_blocking");
+    for p in &mut panics {
+        if let Some(sites) = p.get_mut("blocking").and_then(Value::as_array_mut) {
+            for site in sites {
+                if site
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| listed.iter().any(|l| l == id))
+                {
+                    site["listed_above"] = true.into();
+                }
+            }
+        }
+        items.push(json!({ "panics_never": p.clone() }));
     }
-    for e in list("examples_blocking") {
+    let examples = list("examples_blocking");
+    for e in &examples {
         items.push(json!({ "example": e }));
     }
     // #285: clauses Z3 confirmed unblock V3.
@@ -460,7 +486,7 @@ fn prove_step_json(opts: &Options) -> (Step, Option<Value>) {
     let gate = if passes {
         format!("{level} passes")
     } else {
-        format!("{level} blocked by {}", blocking.len())
+        blocked_summary(&level, &blocking, &panics, &examples, &list)
     };
     let mut summary = format!(
         "{proven} proven, {runtime} runtime, {unknown} unknown, {disproved} disproved; {gate}"
@@ -472,6 +498,83 @@ fn prove_step_json(opts: &Options) -> (Step, Option<Value>) {
         ));
     }
     (step("prove", out.code == Some(0), summary, items), Some(v))
+}
+
+/// `V3 blocked by N`, counting everything that blocks the level: the
+/// obligations, and the `@panics(never)` claims, `@example`s, `@stub`s,
+/// `@alloc` and termination claims the verdict lists apart, which are
+/// named (a summary of "blocked by 0" next to a failure hid them).
+fn blocked_summary(
+    level: &str,
+    blocking: &[Value],
+    panics: &[Value],
+    examples: &[Value],
+    list: &dyn Fn(&str) -> Vec<Value>,
+) -> String {
+    let names = |v: &[Value]| -> String {
+        v.iter()
+            .map(|x| {
+                let f = x
+                    .get("function")
+                    .and_then(Value::as_str)
+                    .or_else(|| x.as_str())
+                    .unwrap_or("?");
+                format!("`{}`", crate::prove::display_name(f))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let stubs = list("stubs_blocking");
+    let alloc = list("alloc_blocking");
+    let termination = list("termination_blocking");
+    // A claim whose every site is an obligation listed above fails with
+    // it: named, not counted again.
+    let (covered, own): (Vec<Value>, Vec<Value>) = panics.iter().cloned().partition(|p| {
+        p.get("blocking")
+            .and_then(Value::as_array)
+            .is_some_and(|sites| {
+                !sites.is_empty()
+                    && sites
+                        .iter()
+                        .all(|s| s.get("listed_above").and_then(Value::as_bool) == Some(true))
+            })
+    });
+    let mut parts: Vec<String> = Vec::new();
+    if !own.is_empty() {
+        parts.push(format!("@panics(never) of {}", names(&own)));
+    }
+    if !examples.is_empty() {
+        parts.push(format!(
+            "{} @example(s) of {}",
+            examples.len(),
+            names(examples)
+        ));
+    }
+    if !stubs.is_empty() {
+        parts.push(format!("@stub {}", names(&stubs)));
+    }
+    if !alloc.is_empty() {
+        parts.push(format!("@alloc of {}", names(&alloc)));
+    }
+    if !termination.is_empty() {
+        parts.push(format!("termination of {}", names(&termination)));
+    }
+    let total =
+        blocking.len() + own.len() + examples.len() + stubs.len() + alloc.len() + termination.len();
+    let mut out = format!("{level} blocked by {total}");
+    if !parts.is_empty() {
+        if !blocking.is_empty() {
+            parts.insert(0, format!("{} obligation(s)", blocking.len()));
+        }
+        out.push_str(&format!(": {}", parts.join("; ")));
+    }
+    if !covered.is_empty() {
+        out.push_str(&format!(
+            "; @panics(never) of {} fails on the obligation(s) listed",
+            names(&covered)
+        ));
+    }
+    out
 }
 
 /// An obligation, reduced to what a fix needs.
@@ -740,6 +843,9 @@ pub fn render_text(r: &Report) -> String {
         } else {
             "verify: failed for the selected spec\n"
         });
+        if r.ok {
+            s.push_str(&format!("{}\n", crate::plan::MERGE_REMINDER));
+        }
         return s;
     }
     if r.ok {
@@ -782,7 +888,11 @@ fn item_text(it: &Value) -> Vec<String> {
             _ => String::new(),
         };
         let what = str_of("test").map_or(String::new(), |t| format!("test `{t}`: "));
-        out.push(format!("{what}{loc}{msg}"));
+        // A message of several lines (one per diagnostic) keeps each
+        // under the step, indented like the first.
+        let mut lines = msg.lines();
+        out.push(format!("{what}{loc}{}", lines.next().unwrap_or("")));
+        out.extend(lines.map(str::to_string));
         if let Some(h) = str_of("hint") {
             out.push(format!("  help: {h}"));
         }
@@ -843,6 +953,19 @@ fn item_text(it: &Value) -> Vec<String> {
             s.get("function").and_then(Value::as_str).unwrap_or(""),
             unblocks.join(", ")
         ));
+    } else if let Some(p) = it.get("panics_never") {
+        out.extend(panics_text(p));
+    } else if let Some(e) = it.get("example") {
+        let mut line = format!(
+            "@example of `{}` `{}`: {}",
+            crate::prove::display_name(e.get("function").and_then(Value::as_str).unwrap_or("")),
+            e.get("example").and_then(Value::as_str).unwrap_or(""),
+            e.get("status").and_then(Value::as_str).unwrap_or("")
+        );
+        if let Some(r) = e.get("reason").and_then(Value::as_str) {
+            line.push_str(&format!(" ({r})"));
+        }
+        out.push(line);
     } else if let Some(w) = it.get("warning") {
         out.push(format!(
             "warning: {}",
@@ -861,6 +984,48 @@ fn item_text(it: &Value) -> Vec<String> {
                 _ => out.push(format!("{k}: {v}")),
             }
         }
+    }
+    out
+}
+
+/// A `@panics(never)` verdict as text: the claim, then one line per site
+/// that may trap (an obligation listed above only by its ID), then the
+/// help for the first site not listed above.
+fn panics_text(p: &Value) -> Vec<String> {
+    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut out = vec![format!(
+        "@panics(never) of `{}` is not proven; what may trap:",
+        crate::prove::display_name(&s(p, "function"))
+    )];
+    let sites = p
+        .get("blocking")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut help = None;
+    for site in &sites {
+        let id = s(site, "id");
+        let head = if id.is_empty() {
+            format!("{} `{}`", s(site, "kind"), s(site, "goal"))
+        } else {
+            format!("{id} {} `{}`", s(site, "kind"), s(site, "goal"))
+        };
+        if site.get("listed_above").and_then(Value::as_bool) == Some(true) {
+            out.push(format!("  {head}: {} (listed above)", s(site, "status")));
+            continue;
+        }
+        let mut line = format!("  {head}: {}", s(site, "detail"));
+        if let Some(cx) = site.get("counterexample").and_then(Value::as_object) {
+            let parts: Vec<String> = cx.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            line.push_str(&format!(" (counterexample {})", parts.join(" ")));
+        }
+        out.push(line);
+        if help.is_none() {
+            help = site.get("help").and_then(Value::as_str).map(str::to_string);
+        }
+    }
+    if let Some(h) = help {
+        out.push(format!("  help: {h}"));
     }
     out
 }
@@ -940,6 +1105,80 @@ mod tests {
             "PO-1 fn `f` ensures `result > 0`: disproved (counterexample x=0)"
         );
         assert_eq!(text[1], "  suggestion: @requires(x > 0)");
+    }
+
+    /// A `@panics(never)` claim blocks V3 too: counted and named (the 1.6
+    /// transcript's "V3 blocked by 0" then "failed at prove").
+    #[test]
+    fn the_blocked_count_includes_panics_never() {
+        let none = |_: &str| Vec::new();
+        let callee = json!({"function": "port__parse_port", "status": "not_proven",
+            "blocking": [{"kind": "callee", "goal": "str::byte_at", "status": "may_trap",
+                          "detail": "it calls `str::byte_at`, which may trap",
+                          "help": "avoid the call"}]});
+        assert_eq!(
+            blocked_summary("V3", &[], std::slice::from_ref(&callee), &[], &none),
+            "V3 blocked by 1: @panics(never) of `port::parse_port`"
+        );
+        let ob = json!({"id": "PO-1"});
+        assert_eq!(
+            blocked_summary(
+                "V3",
+                std::slice::from_ref(&ob),
+                std::slice::from_ref(&callee),
+                &[],
+                &none
+            ),
+            "V3 blocked by 2: 1 obligation(s); @panics(never) of `port::parse_port`"
+        );
+        // A claim that fails only on a listed obligation is not counted twice.
+        let covered = json!({"function": "port__worker_port", "blocking": [
+            {"kind": "overflow", "id": "PO-1", "goal": "a + b", "status": "runtime",
+             "listed_above": true}]});
+        assert_eq!(
+            blocked_summary("V3", std::slice::from_ref(&ob), &[covered], &[], &none),
+            "V3 blocked by 1; @panics(never) of `port::worker_port` fails on the obligation(s) listed"
+        );
+        assert_eq!(
+            blocked_summary("V3", &[ob], &[], &[], &none),
+            "V3 blocked by 1"
+        );
+        let stubs = |k: &str| {
+            if k == "stubs_blocking" {
+                vec![json!("m::f")]
+            } else {
+                Vec::new()
+            }
+        };
+        assert_eq!(
+            blocked_summary("V3", &[], &[], &[], &stubs),
+            "V3 blocked by 1: @stub `m::f`"
+        );
+    }
+
+    #[test]
+    fn panics_never_items_are_text() {
+        let item = json!({"panics_never": {"function": "port__parse_port",
+            "status": "not_proven", "assumes": ["unsafe: vec::get[u8]"],
+            "blocking": [
+                {"kind": "ensures", "id": "PO-41", "goal": "s.len <= 5", "status": "runtime",
+                 "detail": "not proven", "listed_above": true, "help": "x"},
+                {"kind": "callee", "goal": "str::byte_at", "status": "may_trap",
+                 "detail": "it calls `str::byte_at`, which may trap", "help": "avoid the call"}]}});
+        let text = item_text(&item);
+        assert_eq!(
+            text,
+            vec![
+                "@panics(never) of `port::parse_port` is not proven; what may trap:",
+                "  PO-41 ensures `s.len <= 5`: runtime (listed above)",
+                "  callee `str::byte_at`: it calls `str::byte_at`, which may trap",
+                "  help: avoid the call",
+            ]
+        );
+        assert!(!text.iter().any(|l| l.contains('{')));
+        // A message of several diagnostics keeps one per line.
+        let lines = item_text(&json!({"message": "a.fc:1: one\nb.fc:2: two"}));
+        assert_eq!(lines, vec!["a.fc:1: one", "b.fc:2: two"]);
     }
 
     #[test]

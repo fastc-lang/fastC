@@ -4,6 +4,7 @@ Top-level harness scripts for fastC contributors and CI.
 
 | Script | Purpose | When to use |
 |---|---|---|
+| `check_parser_parity.py` | Compare the compiler and Tree-sitter on declarations, expressions and syntax errors | Grammar changes (RFC 0031) |
 | `test.sh` | Run the test suite | Local development |
 | `test.sh quick` | Just the unit + integration tests | Fast feedback while iterating |
 | `test.sh ci` | What CI runs (fmt + clippy + tests) | Mirror CI locally |
@@ -14,6 +15,25 @@ Top-level harness scripts for fastC contributors and CI.
 | `install_cvc5.sh DIR [VERSION]` | Download the official cvc5 static release for Linux x86_64 (#90), check it against the sha256 digest GitHub publishes for it, unpack it under DIR and print the `bin` directory | CI; a local cvc5 for `--solver` |
 | `solver_cross_check.py [--fastc PATH] [DIR ...]` | `fastc prove --solver cross-check` on every `.fc` under DIR (default `examples/`): tallies what Z3 and cvc5 answered and fails on any disagreement (#90) | After a verifier or encoding change; CI |
 | `check_docs_urls.py SITE_DIR` | Every `https://docs.fastc-lang.com/...` link in the repository names a page (with the trailing slash) and anchor of the site built into SITE_DIR by `mkdocs build` | After moving or renaming a docs page; CI (Documentation site) |
+
+## Parser agreement
+
+Build the compiler with `cargo build --locked -p fastc`. In a separate
+checkout of `tree-sitter-fastc`, run `npm ci --ignore-scripts`,
+`npm rebuild tree-sitter-cli` and `npx tree-sitter generate`. Then run
+from the fastC workspace:
+
+```sh
+python3 scripts/check_parser_parity.py --fastc target/debug/fastc --grammar ../tree-sitter-fastc
+```
+
+The default suite includes compact syntax, generic enums, literals and
+all seven supported operator chains. `--core` selects the older common
+subset for diagnosis. Each positive must parse without recovery and
+match selected declaration, binding and grouping byte ranges. Each
+negative must fail both parsers. The suite currently uses single-line
+ASCII `.fc` files. It does not cover `.fcs`, token inventories, or every
+production in the reference grammar.
 
 ## Quick start
 

@@ -41,7 +41,10 @@ fn main() -> i32 {
     unsafe {
         let n: usize = strlen(cstr("hello"));
         discard(puts(cstr("hello from C")));
-        return cast(i32, (n - cast(usize, 5)));
+        if (n == cast(usize, 5)) {
+            return 0;
+        }
+        return 1;
     }
 }
 ```
@@ -269,7 +272,10 @@ fn main() -> i32 {
         // NULL for an out-parameter C lets you skip.
         n = strtol(cstr("42"), null(rawm(rawm(u8))), 10);
     }
-    return cast(i32, n - cast(i64, 42));
+    if (n == cast(i64, 42)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -398,7 +404,10 @@ pub fn abs_i32(x: i32) -> i32 {
 }
 
 fn main() -> i32 {
-    return (abs_i32(-3) - 3);
+    if (abs_i32(-3) == 3) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

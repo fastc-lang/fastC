@@ -86,6 +86,7 @@ pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 mod tests;
 
 pub use entry::plan_entry_checks;
+pub(crate) use entry::{direct_callees, review_callers_proven};
 pub use implication::{Implication, check_implication, run_implication};
 pub use lint::{LINTS, Lint};
 
@@ -266,6 +267,8 @@ pub const DISAGREEMENT: &str = "solver disagreement";
 /// obligation it would otherwise be, blocks V3 whatever `allow_unknown`
 /// and `allow_runtime_checks` say ([`Status::is_unencoded_assumption`]).
 pub const UNENCODED_ASSUMPTION: &str = "not disproved";
+
+pub(crate) const CAST_RANGE: &str = "cast range: ";
 
 impl Status {
     /// Did the solvers disagree on this obligation (#90)?
@@ -764,7 +767,13 @@ pub struct DischargeReport {
     /// them. Listed on each of its unproven obligations as
     /// `unencoded_assumptions`.
     pub unencoded_requires: std::collections::BTreeMap<String, Vec<UnencodedRequires>>,
-    /// The run proved those functions too ([`DischargeConfig::prove_prelude`]):
+    /// Functions that implement a spec (`@implements`), by mangled name:
+    /// their `@requires` / `@ensures` / `@panics(never)` are the spec's,
+    /// which an implementation can't weaken or extend with a `@requires`,
+    /// so the help on their failures suggests fixing the body or reporting
+    /// to the spec's owner ([`crate::verify::suggestion`]).
+    pub spec_bound: std::collections::BTreeSet<String>,
+    /// The run proved prelude functions too ([`DischargeConfig::prove_prelude`]):
     /// their obligations are in this report, and their `@panics(never)`
     /// claims are checked like a user function's.
     pub prelude_proved: bool,
@@ -1204,7 +1213,11 @@ impl DischargeReport {
             if let Status::Unknown { reason, .. } | Status::Runtime { reason } = &o.status {
                 s.push_str(&format!(
                     ", \"help\": \"{}\"",
-                    json_escape(&crate::verify::suggestion(o, true))
+                    json_escape(&crate::verify::suggestion(
+                        o,
+                        true,
+                        crate::verify::is_spec_bound(self, o)
+                    ))
                 ));
                 s.push_str(&format!(", \"reason\": \"{}\"", json_escape(reason)));
             }
@@ -1316,6 +1329,10 @@ pub struct ReportIndex {
     call_sites: HashMap<String, Vec<usize>>,
     /// `entry_checks_removed`, ascending, by function.
     entries_removed: HashMap<String, Vec<usize>>,
+    /// Positions of every obligation (`false`) and check (`true`) a
+    /// function's lowering reads, by that function: its own obligations
+    /// and checks, and the call sites in its body.
+    owned: HashMap<String, Vec<(bool, usize)>>,
 }
 
 impl ReportIndex {
@@ -1341,11 +1358,22 @@ impl ReportIndex {
         for (f, idx) in &report.entry_checks_removed {
             entries_removed.entry(f.clone()).or_default().push(*idx);
         }
+        let mut owned: HashMap<String, Vec<(bool, usize)>> = HashMap::new();
+        for (i, o) in report.obligations.iter().enumerate() {
+            owned
+                .entry(crate::verify::owner(o))
+                .or_default()
+                .push((false, i));
+        }
+        for (i, o) in report.checks.iter().enumerate() {
+            owned.entry(o.function.clone()).or_default().push((true, i));
+        }
         ReportIndex {
             obligations: by_fn(&report.obligations),
             checks: by_fn(&report.checks),
             call_sites,
             entries_removed,
+            owned,
         }
     }
 
@@ -1530,6 +1558,28 @@ impl IndexedReport {
         span: &crate::ast::Span,
     ) -> bool {
         self.index.is_proven_at(&self.report, function, kind, span)
+    }
+
+    /// The report, without its index.
+    pub fn into_report(self) -> DischargeReport {
+        self.report
+    }
+
+    /// Every obligation and check whose verdict lowering `function` reads,
+    /// in report order: its own, and the call sites in its body.
+    pub fn owned_by(&self, function: &str) -> impl Iterator<Item = &ContractObligation> {
+        self.index
+            .owned
+            .get(function)
+            .into_iter()
+            .flatten()
+            .map(|&(check, i)| {
+                if check {
+                    &self.report.checks[i]
+                } else {
+                    &self.report.obligations[i]
+                }
+            })
     }
 
     /// The ID of the first obligation of `kind` at `span` in `function`.
@@ -1816,12 +1866,15 @@ fn discharge_program_for(
     // Every function in VIR, once, by mangled name. Impl methods need no
     // separate walk: desugar has already lifted them to free
     // `Type_method` functions by the time we run.
+    let t_collect = crate::timing::scope("d_collect");
     let mut ctx = crate::vir::Ctx::new(file, types, refinements);
     let mut program = Program {
         prelude: ctx.prelude.clone(),
         ..Program::default()
     };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
+    drop(t_collect);
+    let t_table = crate::timing::scope("d_ensures_table");
     // A proof that elides unchanged modules (RFC 0015 phase 2): whether
     // an elided function keeps its parameters comes from its record (its
     // body is blank here), and every other function's is noted.
@@ -1849,7 +1902,7 @@ fn discharge_program_for(
     // Calls in specifications (RFC 0023) are inlined: the clauses are
     // lowered again with the inlined callees before the callee `@ensures`
     // table is built from them.
-    let inlined = inline_table(file, &program, &mut ctx, &level_of);
+    let inlined = inline_table(file, &program, &mut ctx, &level_of, true);
     if inlined {
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
@@ -1876,6 +1929,8 @@ fn discharge_program_for(
         stable_from_records(&mut program, false);
     }
 
+    drop(t_table);
+    let t_index = crate::timing::scope("d_index");
     let callees = callsite::callee_table(file);
     let by_name = cfg.cache_root.as_ref().map(|_| {
         let named: Vec<(String, &FnDecl)> = program
@@ -1914,6 +1969,14 @@ fn discharge_program_for(
                 )
             })
         })
+        .collect();
+    // Functions implementing a spec: help on their failures never
+    // suggests weakening what the spec fixes.
+    let spec_bound: std::collections::BTreeSet<String> = program
+        .order
+        .iter()
+        .filter(|n| !skip(n) && program.fns[*n].decl.implements.is_some())
+        .cloned()
         .collect();
     // Each function is proven on its own (its callees are read, never
     // written), so they are proven in parallel (#231) and the results
@@ -2110,6 +2173,8 @@ fn discharge_program_for(
         .copied()
         .filter(|n| !recorded.contains_key(n))
         .collect();
+    drop(t_index);
+    let t_fns = crate::timing::scope("d_fns");
     let mut proven = par_map(&to_prove, |name| one(name)).into_iter();
     let outcomes: Vec<FnOutcome> = names
         .iter()
@@ -2167,12 +2232,16 @@ fn discharge_program_for(
         "duplicate obligation IDs in a discharge report: {:?}",
         own.iter().map(|o| o.id.as_str()).collect::<Vec<_>>()
     );
+    drop(t_fns);
     // Termination (#294): a whole-program pass, over the call graph.
+    let t_term = crate::timing::scope("d_termination");
     let (termination, terminates) = if lints_only {
         (Vec::new(), Vec::new())
     } else {
         termination::run(file, &program, cfg, smt.as_ref(), base, skip)
     };
+    drop(t_term);
+    let _t_lints = crate::timing::scope("d_lints");
     let lints = {
         let fns: Vec<&Lowered<'_>> = program
             .order
@@ -2233,6 +2302,7 @@ fn discharge_program_for(
             .map(SolverReport::of),
         stubs,
         unencoded_requires,
+        spec_bound,
     }
 }
 
@@ -2257,12 +2327,15 @@ fn names_for_ranges<'p>(program: &'p Program<'_>) -> Vec<(&'p String, usize)> {
 /// Build `ctx.inline` (RFC 0023): every function a specification may call,
 /// as the verifier inlines it, callees first. A function at V1 or above
 /// checks its `@requires` on entry, so the inlined call traps unless they
-/// hold. Whether any function was inlined.
+/// hold. Then `ctx.transparent` (#285): the transparent functions, whose
+/// bodies model their calls in function bodies. Whether any function was
+/// inlined.
 fn inline_table(
     file: &File,
     program: &Program<'_>,
     ctx: &mut crate::vir::Ctx<'_>,
     level_of: &dyn Fn(&FnDecl) -> crate::verify::VerifyLevel,
+    exact_calls: bool,
 ) -> bool {
     let order = crate::spec_calls::SpecFns::new(&file.items).inline_order();
     for name in order {
@@ -2280,7 +2353,34 @@ fn inline_table(
             }
         }
     }
-    !ctx.inline.is_empty()
+    // Transparent functions (#285): short helpers a call in a body is
+    // modelled by, each after the transparent functions it calls. For
+    // proofs only (see `Ctx::exact_calls`).
+    ctx.exact_calls = exact_calls;
+    if !exact_calls {
+        return !ctx.inline.is_empty();
+    }
+    for name in crate::spec_calls::SpecFns::transparent(&file.items).inline_order() {
+        if ctx.inline.contains_key(&name) {
+            continue;
+        }
+        let Some(lw) = program.fns.get(&name) else {
+            continue;
+        };
+        let guarded = level_of(lw.decl).checks_contracts();
+        let r = crate::vir::lower::inline_def_within(
+            lw.decl,
+            &name,
+            lw.types,
+            ctx,
+            guarded,
+            crate::vir::lower::MAX_TRANSPARENT_SIZE,
+        );
+        if let Ok(def) = r {
+            ctx.transparent.insert(name, (def, lw.decl.span.start));
+        }
+    }
+    !ctx.inline.is_empty() || !ctx.transparent.is_empty()
 }
 
 /// Every function of `file` in VIR as [`discharge_program`] proves it:
@@ -2309,7 +2409,7 @@ pub fn vir_functions(
     };
     program.collect(&file.items, types, &ctx, &mut Vec::new());
     let level_of = |f: &FnDecl| f.verify.map_or(base, |v| base.max(v));
-    if inline_table(file, &program, &mut ctx, &level_of) {
+    if inline_table(file, &program, &mut ctx, &level_of, false) {
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
             lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
@@ -2746,10 +2846,12 @@ fn hint_for_counterexample(ob: &ContractObligation, base: &str) -> String {
             };
             format!(
                 "{} (in {}). Given the declared @requires and {}, Z3 found \
-                inputs for which @ensures does not hold. Two ways to fix: \
-                (a) strengthen @requires to exclude the counterexample, \
-                or (b) weaken @ensures to match what the body actually \
-                computes. The runtime check stays in until then.",
+                inputs for which @ensures does not hold. Fix the body for \
+                those inputs, or exclude them with a @requires if the \
+                function should not accept them (an implementation of a \
+                spec can't add one). If the @ensures itself is wrong, \
+                changing it is a contract change: ask first. The runtime \
+                check stays in until then.",
                 base, ob.function, body_note
             )
         }

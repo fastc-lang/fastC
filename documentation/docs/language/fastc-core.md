@@ -403,14 +403,24 @@ use caps::init;
 fn main() -> i32 {
     let bundle: Caps = init();
     let start: u64 = time::monotonic_ns(addr(bundle.time_read));
-    let stamp: Str = time::format_iso8601(time::now(addr(bundle.time_read)));
+    let now: i64 = time::now(addr(bundle.time_read));
+    if ((now < cast(i64, -62167219200)) || (now > cast(i64, 253402300799))) {
+        return 1;
+    }
+    let stamp: Str = time::format_iso8601(now);
     str::write_line(addr(stamp));                 // e.g. 2026-12-19T10:00:00Z
+    str::dispose(addrm(stamp));
 
     let s: Str = str::from_cstr(cstr("2000-02-29T05:30:00+05:30"));
     if let t = unwrap_checked(time::parse_iso8601(addr(s))) {
         io::print_i64(t);                         // 951782400
     }
-    let elapsed: u64 = (time::monotonic_ns(addr(bundle.time_read)) - start);
+    str::dispose(addrm(s));
+    let end: u64 = time::monotonic_ns(addr(bundle.time_read));
+    if (end < start) {
+        return 1;
+    }
+    let elapsed: u64 = (end - start);
     discard(elapsed);
     return 0;
 }
@@ -477,14 +487,40 @@ them with `use` and call the other qualified, as below.
 use base64::encode;
 use base64::decode;
 
+fn print_hex(data: ref(Vec[u8])) -> i32 {
+    if (deref(data).len > cast(usize, 2147483647)) {
+        return 1;
+    }
+    let h: Str = hex::encode(data);     // "66617374432076312e30"
+    str::write_line(addr(h));
+    str::dispose(addrm(h));
+    return 0;
+}
+
+fn decode_hex(s: ref(Str)) -> i32 {
+    if let back = unwrap_checked(decode(s)) {
+        let status: i32 = print_hex(addr(back));
+        vec::release(addrm(back));
+        return status;
+    }
+    return 1;
+}
+
+fn round_trip(data: ref(Vec[u8])) -> i32 {
+    if (deref(data).len > cast(usize, 3221225469)) {
+        return 1;
+    }
+    let s: Str = encode(data);         // "ZmFzdEMgdjEuMA=="
+    let status: i32 = decode_hex(addr(s));
+    str::dispose(addrm(s));
+    return status;
+}
+
 fn main() -> i32 {
     let text: Str = str::from_cstr(cstr("fastC v1.0"));
-    let s: Str = encode(addr(text.data));         // "ZmFzdEMgdjEuMA=="
-    if let back = unwrap_checked(decode(addr(s))) {
-        let h: Str = hex::encode(addr(back));     // "66617374432076312e30"
-        str::write_line(addr(h));
-    }
-    return 0;
+    let status: i32 = round_trip(addr(text.data));
+    str::dispose(addrm(text));
+    return status;
 }
 ```
 
@@ -816,6 +852,17 @@ use csv::error_message;  // (k: CsvErrorKind) -> raw(u8)
 
 <!-- doc-test: run-stdout -->
 ```fastc
+fn write_row(out: mref(Str), rec: ref(Vec[Str])) -> void {
+    if (deref(rec).len == cast(usize, 0)) {
+        return;
+    }
+    // Clone the last field before disposing of the copy (#217).
+    let note: Str = vec::get_clone(rec, (deref(rec).len - cast(usize, 1)));
+    str::write_line(addr(note));
+    str::dispose(addrm(note));
+    csv::write_record(out, rec, cast(u8, 59));
+}
+
 fn main() -> i32 {
     let text: Str = str::from_cstr(cstr("name,note\r\nada,\"likes \"\"x, y\"\"\"\r\n"));
     let r: CsvReader = csv::reader(addr(text), cast(u8, 44));
@@ -824,11 +871,7 @@ fn main() -> i32 {
     while (going) {
         if let some(next) = csv::next_record(addrm(r)) {
             if let ok(rec) = next {
-                // A copy: `vec::get` can't copy a `Str` out (#217).
-                let note: Str = vec::get_clone(addr(rec), (rec.len - cast(usize, 1)));
-                str::write_line(addr(note));
-                str::dispose(addrm(note));
-                csv::write_record(addrm(out), addr(rec), cast(u8, 59));
+                write_row(addrm(out), addr(rec));
                 csv::release_record(addrm(rec));
             } else err(e) {
                 io::eprintln(csv::error_message(e.kind));
@@ -1265,17 +1308,19 @@ at runtime. The verifier does not infer membership from these calls.
 
 <!-- doc-test: run-stdout -->
 ```fastc
+// The map calls these through a function pointer, so no @requires can
+// bound what they get: they saturate instead of overflowing.
 fn add_to(old_value: mref(i32), spare: Str, delta: i32) -> void {
     str::dispose(addrm(spare));
-    deref(old_value) = (deref(old_value) + delta);
+    deref(old_value) = math::add_sat_i32(deref(old_value), delta);
 }
 
 fn bump(value: mref(i32)) -> void {
-    deref(value) = (deref(value) + 1);
+    deref(value) = math::add_sat_i32(deref(value), 1);
 }
 
 fn sum(total: mref(i32), key: ref(Str), value: ref(i32)) -> void {
-    deref(total) = (deref(total) + deref(value));
+    deref(total) = math::add_sat_i32(deref(total), deref(value));
 }
 
 fn dispose_pair(key: Str, value: i32) -> void {
@@ -1540,6 +1585,20 @@ use caps::init;
 use io::print_int;
 use io::put_char;
 
+fn print_encodings(data: ref(Vec[u8])) -> bool {
+    // Hex has the smaller input limit of the two encoders.
+    if (deref(data).len > cast(usize, 2147483647)) {
+        return false;
+    }
+    let h: Str = hex::encode(data);
+    str::write_line(addr(h));
+    let b: Str = base32::encode(data);
+    str::write_line(addr(b));
+    str::dispose(addrm(h));
+    str::dispose(addrm(b));
+    return true;
+}
+
 fn main() -> i32 {
     print_int(math::clamp(150, 0, 100));
     put_char(10);
@@ -1549,10 +1608,11 @@ fn main() -> i32 {
     let data: Vec[u8] = vec::new(cast(u8, 0));
     vec::push(addrm(data), cast(u8, 0xCA));
     vec::push(addrm(data), cast(u8, 0xFE));
-    let h: Str = hex::encode(addr(data));
-    str::write_line(addr(h));
-    let b: Str = base32::encode(addr(data));
-    str::write_line(addr(b));
+    let printed: bool = print_encodings(addr(data));
+    vec::release(addrm(data));
+    if (!printed) {
+        return 1;
+    }
 
     let c: Caps = init();
     let home: raw(u8) = env::get(addr(c.env_read), cstr("HOME"));
@@ -1563,9 +1623,6 @@ fn main() -> i32 {
         mem::free_bytes(p);
     }
 
-    str::dispose(addrm(h));
-    str::dispose(addrm(b));
-    vec::release(addrm(data));
     return 0;
 }
 ```

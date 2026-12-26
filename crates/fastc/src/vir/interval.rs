@@ -853,8 +853,14 @@ impl An<'_> {
         for s in stmts {
             match s {
                 Stmt::Assign { var, value } => {
-                    let Some(v) = self.ran(value, &env)? else {
-                        return Ok(None);
+                    let v = match self.ran(value, &env) {
+                        Ok(Some(v)) => v,
+                        Ok(None) => return Ok(None),
+                        // The value of an inlined call (#285) this tier
+                        // can't decide: any value of its type, as a call's
+                        // result (the callee's own checks are its own).
+                        Err(()) if has_inlined(value) => top(var.ty, self.w32),
+                        Err(()) => return Err(()),
                     };
                     set(&mut env, &var.name, v);
                 }
@@ -864,8 +870,14 @@ impl An<'_> {
                     }
                 }
                 Stmt::Assume(e) => {
-                    if self.ran(e, &env)?.is_none() {
-                        return Ok(None);
+                    match self.ran(e, &env) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => return Ok(None),
+                        // The value of an inlined call (RFC 0023, #285)
+                        // this tier can't decide: a fact it can't use,
+                        // dropped (it then knows less, never more).
+                        Err(()) if has_inlined(e) => continue,
+                        Err(()) => return Err(()),
                     }
                     match self.refine(&env, e, true) {
                         Some(n) => env = n,
@@ -1592,6 +1604,16 @@ pub fn call_at_entry(caller: &Function, params: &[(Var, Expr)], requires: &Expr)
         cond: goal,
     });
     prove(caller, &stmts, Goal::Point(&site), &[]).is_ok()
+}
+
+/// Does `e` hold an inlined call's parts (RFC 0023): a `let`, an `ite` or
+/// a guard?
+fn has_inlined(e: &Expr) -> bool {
+    let mut found = false;
+    super::walk(e, &mut |x| {
+        found |= matches!(x, Expr::Let { .. } | Expr::Ite { .. } | Expr::Guard { .. });
+    });
+    found
 }
 
 #[cfg(test)]

@@ -40,7 +40,10 @@ fn main() -> i32 {
     let units = str16::unit_count(addr(s));
     str16::dispose(addrm(s));
     // "hé" is three bytes of UTF-8 and two code points.
-    return (cast(i32, units) - 3) + (cast(i32, code_points(bytes("hé"))) - 2);
+    if (units == 3) && (code_points(bytes("hé")) == 2) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -151,7 +154,7 @@ The codecs (`unicode::is_*`, `utf8::`, `utf16::`) are the first such functions. 
 
 ## Compatibility
 
-Additive, for 1.6. New prelude modules `unicode`, `utf8`, `utf16`, `str16`, `latin1`: a program with a top-level module of one of those names gets a redefinition error and must rename it. Type alias names are global in fastC, so a program that declares its own `type CodePoint` must rename it (or use this one); `Str16` and `Latin1` are module structs and add no top-level name.
+Additive, for 1.6. New prelude modules `unicode`, `utf8`, `utf16`, `str16`, `latin1`: a program with a top-level module of one of those names gets a redefinition error and must rename it. A local type named `CodePoint` can coexist with `unicode::CodePoint`. Import the latter explicitly in modules that use the Unicode refinement. `Str16` and `Latin1` are module structs and add no top-level name.
 
 ## Cost
 

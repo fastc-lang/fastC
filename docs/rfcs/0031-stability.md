@@ -2,7 +2,7 @@
 
 - Author(s): fastC maintainers
 - Discussion: [#244](https://github.com/fastc-lang/fastC/issues/244), [#326](https://github.com/fastc-lang/fastC/issues/326)
-- Status: draft
+- Status: accepted. The 2.0 reservations are implemented on `feat/2.0-reservations` (for 2.0, after the v1.6 tag); the owner decisions are listed under [Decided](#decided) and the rest under [Open decisions for the owner](#open-decisions-for-the-owner).
 
 ## Summary
 
@@ -47,6 +47,8 @@ bounded quantifiers of RFC 0012. Some other 1.6 work is on separate branches.
   reserved. Keep them out of the accepted grammar until their minor ships.
 
 CI must run one corpus through the compiler parser and tree-sitter.
+The [parser agreement probes](../../scripts/README.md#parser-agreement)
+cover the first set of `.fc` cases, including grouping and binding spans.
 Include positive and negative fixtures for every production and ambiguous
 prefix. Require complete consumption without recovery, missing nodes or
 error nodes for positives. Compare normalized trees, including grouping
@@ -123,7 +125,7 @@ type binding only. It gives no authority to a program.
 - Preserve contextual `type`, `where`, `ghost`, `test`, `spec`, `self`, `Self`, `null`, `forall`, `exists` and `in`. Keep `match` contextual. Keep `pred` special only at item start and `embed("name")` only in its initializer context. Include `@validator` from RFC 0025.
 - Reserve type heads `labelled(T, L)`, `secret(T)`, `perm(T, p)`, `caged(T)`. Reserve item heads `machine Name {` and `session Name {`. Reserve `ascii "…"` in patterns.
 - Reserve `spec pred`, `spec const`, `spec type`, `use spec path::{…}` and `use spec(pkg) path::{…}`. Reserve unqualified `old(expr)` in postconditions. Reserve `in`, `..=` and `==>` in contracts and `in` after the binder in `for x in`. Reserve postfix `?` and `?[path]`. Keep names legal elsewhere.
-- Reserve `@private`, `@packed`, `@align`, `@bits`, `@depends`, `@globals`, `@declassify`, `@always`, `@eventually`, `@realtime`, `@draft`, `@step`, `@steps`. These are 13 distinct additions. Reject unknown and unimplemented annotations.
+- Reserve `@private`, `@packed`, `@align`, `@bits`, `@depends`, `@globals`, `@declassify`, `@always`, `@eventually`, `@realtime`, `@draft`, `@step`, `@steps`. These are 13 distinct additions (#326 counted 12). Reject unknown and unimplemented annotations. The module header key `//! @depends = "..."` is a comment and keeps its meaning.
 - Reserve `CapThread` (`thread`), `CapAlloc` (`alloc`), `CapMemoryPressure` (`memory.pressure`), `CapLocalIpc` (`ipc.local`), `CapHandleTransfer` (`ipc.transfer`), `CapSignalWatch` (`signal.watch`) and `CapExecMemory` (`Caps.exec_memory`). Reserve one prelude type `Handle[T]` shared by #330 and #338.
 - Reserve manifest `manifest_version`, Git `version` and `subdir`, `[trust]`, `[package.assurance]`, root `link_dirs` and `[isolation]`. Reserve contextual `extern "C" isolated(policy = name)`. Reserve bare package names for verified index expansion only. Freeze `[embed]` and embedded hashes in lock v1.
 - Leave `async`, `await`, `spawn`, `join`, `atomic`, `par_for`, `try`, `share`, `freeze`, `next` and `priv` ordinary. Use qualified library names for arenas and vector types. No global `Arena` or SIMD names. Defer `@stack_map` under the unknown-annotation rule. These choices follow the consolidated #366 list.
@@ -178,7 +180,7 @@ comments by substitution. Recheck the result. A second run must do nothing.
 | Remove `if let x = unwrap_checked(e)` | Use `if let some(x) = e` for `opt` and `if let ok(x) = e` for `res`. Preserve both blocks and evaluate once. Request a type if resolution fails. |
 | Deprecate `@panics(no_explicit)` but keep it valid through 2.x | Offer `@panics(never)` only after proving the stronger claim including all callees. Otherwise keep the explicit trap ban and report the remaining obligations. Never delete the annotation. |
 | Canonical formatting | Run the compact pass after semantic edits. Keep long declarations, parentheses, explicit casts, assignments and `-> void` legal. No other long form is removed. |
-| Release builds default to V3 | Run discharge and list failures by obligation ID. Offer reviewed project or function level changes such as `@verify(V2)` where permitted. Never silently add an exception or approve a spec diff. |
+| Release builds default to V3 | Run discharge and list failures by obligation ID. Offer reviewed project or function level changes such as `@verify(V2)` where permitted. Never silently add an exception or approve a spec diff. Implemented on the 2.0 branch ([#50](https://github.com/fastc-lang/fastC/issues/50)): `[verification] release` defaults to `"V3"`; a failing release build lists every unproven obligation by ID, then how many remain and the migration path (`fastc fix --v3`, which adds only proven clauses and never weakens a contract; or the explicit project opt-outs `release = "V2"` and `allow_runtime_checks = true`). There is no per-function downgrade yet (see the open decisions). |
 | Manifest collisions and missing pins | Rename conflicting import keys and their uses together. Show the exact graph and hashes for review via `fastc lock --migrate`. Never choose a new revision or trust local bytes automatically. |
 
 `untrusted` is a hard keyword (owner decision). Keep the current return types of `net::recv`,
@@ -232,7 +234,10 @@ a root policy. It cannot grant itself access.
 Keep the [threat model](../../THREAT_MODEL.md) explicit. V0 skips user
 contracts but keeps safety checks. V1 checks every clause at runtime.
 V2 stays the development default. V3 becomes the release default per
-[DIRECTION.md](../../DIRECTION.md) and [RFC 0014](0014-v3-no-runtime-traps.md).
+[DIRECTION.md](../../DIRECTION.md) and [RFC 0014](0014-v3-no-runtime-traps.md)
+(implemented on the 2.0 branch, #50; adoption on the repository's own
+programs is measured by `benchmarks/v3-adoption`, #285, and is still
+below the 90% target there).
 
 Elaborate equivalent spellings to the same typed operations. Generate the
 same VIR paths and obligations. Model integers at target width in SMT.
@@ -309,8 +314,22 @@ break existing constructors. Explicit privacy leaves those intact.
 ## Decided
 
 - `become` and `untrusted` are hard keywords from 1.6, with `fastc fix`
-  renames and release notes.
-- An absent Git pin is an error at 2.0. The migration is `fastc lock`.
+  renames and release notes (owner decision, 2026-12-23, #326).
+- An absent Git pin is an error at 2.0. The migration is `fastc lock`
+  (owner decision, 2026-12-23, #326; implemented in #385).
+- The 2.0 reservations above. `capture`, `dyn`, `frozen` and `view` are
+  hard keywords with no production: any use is the error "`view` is
+  reserved for 2.1 (views and iteration); rename it — `fastc fix` can",
+  and `fastc fix` renames an identifier to `view_2` (the first free
+  suffix) one file at a time, like `untrusted`. Each of the 13 reserved
+  annotations is the error "`@packed` is reserved for a later release
+  (engine data types)". A struct, enum, opaque type, alias, trait or
+  type parameter named after one of the 7 reserved capabilities or
+  `Handle` is an error with a rename hint; such names have no automatic
+  fix, because the rename must follow the symbol across files. Every
+  contextual form is rejected by the 1.6 parser and stays rejected; its
+  words stay names elsewhere. The [grammar](../../documentation/docs/reference/grammar.md#reserved-for-later-releases)
+  lists them all.
 
 ## Open decisions for the owner
 

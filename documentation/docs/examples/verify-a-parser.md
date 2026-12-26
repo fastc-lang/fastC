@@ -36,6 +36,7 @@ The first version has no contracts. The input is a byte slice `s` and
 `n`, the number of its bytes to read. `main` runs a few inputs and
 prints each result to stderr.
 
+<!-- doc-test: traps -->
 ```fastc
 // Step 1: the parser as first written. No contracts: fastC's runtime
 // checks (signed overflow, bounds) are the only safety net.

@@ -71,7 +71,7 @@ error messages carry the fix for the common mistakes.
 - I/O takes the narrowest cap as a parameter, `fs_read: ref(CapFsRead)`;
   `main` does `let caps: Caps = caps::init();` and passes
   `addr(caps.fs_read)`. Never name a variable after a module (`fs`, `vec`)
-  or a reserved word (`ok`, `err`, `some`, `none`, `ref`, `at`, `slice`).
+  or a reserved word (`ok`, `err`, `some`, `none`, `ref`, `at`, `slice`, `view`).
 - Peer data (`net::recv_untrusted`) is `untrusted(T)`: only a
   `@validator` decides on it. Call the one the error names.
 - A loop in a function with an `@ensures` needs `@invariant(...)` lines
@@ -154,6 +154,8 @@ More (types, structs, `res`, refinement types, ghost code):
 `fastc guide contracts` (also `untrusted`, [references/contracts.md](references/contracts.md));
 `fastc guide tests`, `specs` ([references/workflow.md](references/workflow.md));
 `fastc guide errors` ([references/errors.md](references/errors.md)); several
-agents at once: [references/parallel-agents.md](references/parallel-agents.md).
+agents at once (claim one `fastc plan` order, work in your own fork or
+worktree, `fastc merge-gate` before handing back, never edit specs):
+[references/parallel-agents.md](references/parallel-agents.md).
 Report outcomes, never "verified" alone: what each proof gives is in
 [references/outcomes.md](references/outcomes.md).

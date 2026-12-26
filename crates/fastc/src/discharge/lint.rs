@@ -381,7 +381,12 @@ fn function(
         })
         .collect();
     let param_decls = decls.clone();
-    for r in vir.result.iter().chain(&vir.result_elems) {
+    for r in vir
+        .result
+        .iter()
+        .chain(&vir.result_elems)
+        .chain(&vir.result_payload)
+    {
         decls.push(Decl {
             symbol: r.name.clone(),
             source: Some("result".to_string()),

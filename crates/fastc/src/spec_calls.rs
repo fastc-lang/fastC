@@ -304,12 +304,169 @@ enum State {
     Done(Result<(), String>),
 }
 
+/// The most statements a transparent function's body may have (#285):
+/// small helpers only, so inlining their results stays cheap to prove.
+const MAX_TRANSPARENT_STMTS: usize = 24;
+
+/// May `f` be *transparent* (#285, since 2.0): may a direct call to it
+/// in a function body be modelled by its body, so the caller knows the
+/// value it returns without an `@ensures`? The shape it must have on its
+/// own: a free, non-generic, safe function with no `@ensures` and no
+/// `@implements` (a function with a postcondition is known to its callers
+/// by it, and only by it: its body can change without them noticing),
+/// that is not a test, a stub or `main`, returns an integer or `bool` (or
+/// an `opt` / `res` of one, whose payload is modelled too),
+/// only reads its arguments (no
+/// parameter is or holds an `mref`, a raw pointer, an `own` or a function
+/// pointer), and whose body is short and has no loop, no `unsafe` block
+/// and no store through an index, a field or a pointer. Or (a
+/// *transparent procedure*, #285) it returns nothing and stores only
+/// through its `mref` parameters to scalars or structs (`deref(x) = e`,
+/// `p.f = e`): a call then gives the caller's places the values the body
+/// leaves there ([`procedure_shape`]). Its calls are
+/// checked by [`SpecFns::transparent`] (only to other transparent
+/// functions, no recursion); the verifier then inlines it as it inlines a
+/// specification function (`crate::vir::lower::inline_def`), which also
+/// refuses anything else it can't state exactly.
+///
+/// Such a body is part of its module's function interface
+/// (`crate::db::units`): a caller's proof may depend on it, so editing it
+/// re-checks the modules that may call it.
+pub fn transparent_shape(f: &FnDecl, enums: &HashMap<String, EnumDecl>) -> bool {
+    let procedure = procedure_shape(f);
+    if !f.generics.is_empty()
+        || !f.ensures.is_empty()
+        || f.implements.is_some()
+        || f.is_unsafe
+        || f.is_test
+        || f.is_stub()
+        || f.name == "main"
+        || !(procedure || transparent_return(&f.return_type))
+        || f.params
+            .iter()
+            .any(|p| !value_only(&p.ty, enums, 0) && !(procedure && out_param(&p.ty)))
+    {
+        return false;
+    }
+    let outs: Vec<&str> = f
+        .params
+        .iter()
+        .filter(|p| procedure && out_param(&p.ty))
+        .map(|p| p.name.as_str())
+        .collect();
+    let mut ok = true;
+    let mut count = 0usize;
+    crate::vir::lower::for_each_stmt_in_block(&f.body, &mut |s| {
+        count += 1;
+        match s {
+            Stmt::While { .. } | Stmt::For { .. } | Stmt::Unsafe { .. } => ok = false,
+            Stmt::Assign { lhs, .. }
+                if !matches!(lhs, Expr::Ident { .. })
+                    && !out_root(lhs).is_some_and(|r| outs.contains(&r)) =>
+            {
+                ok = false
+            }
+            _ => {}
+        }
+    });
+    ok && count <= MAX_TRANSPARENT_STMTS
+}
+
+/// Is `f` shaped as a transparent procedure (#285): it returns nothing
+/// and takes at least one `mref` of a scalar or a struct (`out_param`)?
+pub fn procedure_shape(f: &FnDecl) -> bool {
+    matches!(f.return_type, TypeExpr::Void) && f.params.iter().any(|p| out_param(&p.ty))
+}
+
+/// `mref(T)` for an integer or `bool` `T`, or a named type (a struct whose
+/// scalar fields VIR tracks as places; anything else it can't state keeps
+/// the procedure from being inlined).
+fn out_param(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Mref(t) => match t.as_ref() {
+            TypeExpr::Primitive(p) => !p.is_float(),
+            TypeExpr::Named(_) => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The parameter a store `deref(x) = e`, `p.f = e` or `deref(p).f = e`
+/// writes through, if it has that shape.
+fn out_root(lhs: &Expr) -> Option<&str> {
+    fn strip(e: &Expr) -> &Expr {
+        match e {
+            Expr::Paren { inner, .. } => strip(inner),
+            other => other,
+        }
+    }
+    fn name(e: &Expr) -> Option<&str> {
+        match strip(e) {
+            Expr::Ident { name, .. } => Some(name.as_str()),
+            _ => None,
+        }
+    }
+    match strip(lhs) {
+        Expr::Deref { operand, .. } => name(operand),
+        Expr::Field { base, .. } => match strip(base) {
+            Expr::Deref { operand, .. } => name(operand),
+            b => name(b),
+        },
+        _ => None,
+    }
+}
+
+/// Is a value of type `ty` plain data that can't be used to write memory
+/// ([`writable`] says no), or an `opt` / `res` / enum of such data (#285:
+/// an enum whose payloads are all plain data holds no pointer, so a
+/// function that takes it by value still only reads its arguments)? An
+/// enum the table doesn't know counts as writable.
+fn value_only(ty: &TypeExpr, enums: &HashMap<String, EnumDecl>, depth: usize) -> bool {
+    if !writable(ty) {
+        return true;
+    }
+    if depth > 4 {
+        return false;
+    }
+    match ty {
+        TypeExpr::Opt(t) | TypeExpr::Untrusted(t) | TypeExpr::Arr(t, _) => {
+            value_only(t, enums, depth + 1)
+        }
+        TypeExpr::Res(a, b) => value_only(a, enums, depth + 1) && value_only(b, enums, depth + 1),
+        TypeExpr::Named(n) => enums.get(n).is_some_and(|e| {
+            e.generics.is_empty()
+                && e.variants.iter().all(|v| {
+                    v.fields
+                        .iter()
+                        .flatten()
+                        .all(|t| value_only(t, enums, depth + 1))
+                })
+        }),
+        _ => false,
+    }
+}
+
+/// May a transparent function return a value of type `ty` (#285)? An
+/// integer or `bool`, or an `opt` / `res` of one (its variant and payload
+/// are modelled, `crate::vir::payload_ty`; an error type is never read).
+fn transparent_return(ty: &TypeExpr) -> bool {
+    let scalar = |t: &TypeExpr| matches!(t, TypeExpr::Primitive(p) if !p.is_float());
+    match ty {
+        TypeExpr::Opt(t) | TypeExpr::Res(t, _) => scalar(t),
+        t => scalar(t),
+    }
+}
+
 /// Which functions of a program a specification may call, by canonical
-/// name (`m::f`), each with why not.
+/// name (`m::f`), each with why not. With `transparent`, which functions'
+/// bodies a call in a function body may be modelled by instead (#285, see
+/// [`transparent_shape`]).
 pub struct SpecFns<'a> {
     decls: HashMap<String, (&'a FnDecl, Vec<String>)>,
     enums: HashMap<String, EnumDecl>,
     memo: HashMap<String, State>,
+    transparent: bool,
 }
 
 impl<'a> SpecFns<'a> {
@@ -323,6 +480,18 @@ impl<'a> SpecFns<'a> {
             decls,
             enums,
             memo: HashMap::new(),
+            transparent: false,
+        }
+    }
+
+    /// The transparent functions of `items` (#285): those of
+    /// [`transparent_shape`] whose calls all go to transparent functions,
+    /// with no recursion. They need not be `@purity(pure)`: their result is
+    /// modelled in their callers' bodies only, never in a specification.
+    pub fn transparent(items: &'a [Item]) -> Self {
+        SpecFns {
+            transparent: true,
+            ..Self::new(items)
         }
     }
 
@@ -435,7 +604,15 @@ impl<'a> SpecFns<'a> {
                     .to_string(),
             );
         };
-        if !matches!(f.purity, Some(crate::ast::PurityLevel::Pure)) {
+        if self.transparent {
+            if !transparent_shape(f, &self.enums) {
+                return Err(
+                    "it is not a short, loop-free helper that returns an integer or \
+                            `bool` (or an opt / res of one) and only reads its arguments"
+                        .to_string(),
+                );
+            }
+        } else if !matches!(f.purity, Some(crate::ast::PurityLevel::Pure)) {
             return Err("it is not `@purity(pure)`".to_string());
         }
         if !f.generics.is_empty() {
@@ -447,10 +624,22 @@ impl<'a> SpecFns<'a> {
         if f.is_test {
             return Err("it is a test".to_string());
         }
-        if matches!(f.return_type, TypeExpr::Void) {
+        // A transparent procedure (#285) returns nothing and writes through
+        // its out-parameters; `transparent_shape` checked its stores.
+        let procedure = self.transparent && procedure_shape(f);
+        if matches!(f.return_type, TypeExpr::Void) && !procedure {
             return Err("it returns nothing".to_string());
         }
-        if let Some(p) = f.params.iter().find(|p| writable(&p.ty)) {
+        // A transparent function may also take plain-data enums by value
+        // (#285); a specification function only what `writable` allows.
+        let reads_only = |t: &TypeExpr| {
+            if self.transparent {
+                value_only(t, &self.enums, 0) || (procedure && out_param(t))
+            } else {
+                !writable(t)
+            }
+        };
+        if let Some(p) = f.params.iter().find(|p| !reads_only(&p.ty)) {
             return Err(format!(
                 "its parameter `{}` is `{}`: a function a specification calls can only read \
                  its arguments",
@@ -476,8 +665,15 @@ impl<'a> SpecFns<'a> {
                 }
                 Stmt::Unsafe { .. } => why = Some("it has an `unsafe` block".to_string()),
                 // Only its own locals may change: no store through an
-                // index, a field or a pointer.
-                Stmt::Assign { lhs, .. } if !matches!(lhs, Expr::Ident { .. }) => {
+                // index, a field or a pointer (a transparent procedure's
+                // stores through its out-parameters aside, #285).
+                Stmt::Assign { lhs, .. }
+                    if !matches!(lhs, Expr::Ident { .. })
+                        && !(procedure
+                            && out_root(lhs).is_some_and(|r| {
+                                f.params.iter().any(|p| p.name == r && out_param(&p.ty))
+                            })) =>
+                {
                     why = Some(format!(
                         "it writes memory (`{} = ...`)",
                         crate::fmt::expr_to_source(lhs)

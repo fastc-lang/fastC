@@ -1,0 +1,318 @@
+//! Every syntax form the parser knows, for the self-hosted front end's
+//! differential test (crates/fastc/tests/selfhost.rs). It parses; it is
+//! not meant to type-check.
+
+/* a block comment, with * and / inside */
+/** doc-ish */
+/// A documented constant.
+const LIMIT: i64 = -0x7FFF_FFFF;
+const TABLE: arr(u8, 4) = ['a', '\n', '\u{7F}', 0b1010];
+const ZEROS: arr(i32, 8) = [0; 8];
+const RATIO: f64 = 1.5e-3;
+const NAME: slice(u8) = bytes("q\"uo\\te\t\0");
+const GREETING: raw(u8) = cstr("hi");
+const SHIFTED: u32 = (1 << 4) | cast(u32, LIMIT);
+const DATA: slice(u8) = embed("table");
+const NEG: bool = !true;
+
+@repr(C)
+struct Pair[T, U: Eq + Ord] {
+    /// The first.
+    /// Two lines.
+    a: T,
+    b: U,
+}
+
+@repr(u8)
+enum Small {
+    One,
+    Two,
+}
+
+enum Tree[T] {
+    /// A leaf.
+    Leaf(T),
+    Node(usize, usize),
+    Empty(),
+    Nil,
+}
+
+opaque FileHandle;
+
+type Port = u16 where self > 0;
+type Raw = untrusted(slice(u8));
+type Callback = unsafe fn(ref(FileHandle), mref(i32)) -> void;
+type untrusted_alias = i32;
+
+extern "C" {
+    /// printf.
+    fn printf(fmt: raw(u8), ...) -> i32;
+    unsafe fn free(p: rawm(u8));
+    fn tick();
+    @repr(C)
+    struct Timeval {
+        sec: i64,
+    }
+    enum Mode {
+        A,
+    }
+    /// An opaque C type.
+    opaque FILE;
+}
+
+use std::io;
+use geo::{Shape, Shape_Circle};
+use geo::*;
+use a::b::c;
+
+mod external;
+
+pub mod inner {
+    //! @module = "inner"
+    //! @owns = "inner, more ,, last"
+    //! @arch = "core"
+    //! @depends = ""
+    //! @threading = "single"
+    //! @invariants = "first"
+    //! @invariants = "second"
+    //! free text
+    //!
+
+    pub fn helper(x: i32) -> i32 {
+        return x;
+    }
+}
+
+trait Show {
+    /// Show it.
+    fn show(self: ref(Self)) -> i32;
+    unsafe fn raw_show(self: ref(Self));
+}
+
+impl Show for Pair {
+    /// Shows.
+    fn show(self: ref(Self)) -> i32 {
+        return 0;
+    }
+
+    @requires(true)
+    @pure
+    fn other(self: ref(Self)) {}
+
+    unsafe @noalloc
+    fn raw_show(self: ref(Self)) {}
+}
+
+impl i32 {
+    fn zero() -> i32 {
+        return 0;
+    }
+}
+
+pred is_small(x: i32) = (x >= 0) && (x < 10);
+pub pred is_big(x: i32, y: i32) = x > y;
+
+/// Documented, annotated, generic.
+@noalloc
+@nodiverg
+@terminates
+@stub
+@validator
+@export_checked
+@alloc(none)
+@stack(<= 4096)
+@requires(n > 0)
+@requires(forall(i in 0..n, at(s, i) >= 0) && exists(j in 0..n, at(s, j) == 0))
+@ensures(result >= 0)
+@mem(arena = scratch)
+@panics(on = n > 100)
+@purity(io)
+@complexity(O(n log n))
+@test
+@verify(V3)
+@implements(math::sum)
+@example(sum(1) == 1)
+@decreases(n, 0)
+pub unsafe fn sum[T: Add, U](s: slice(T), n: usize, f: fn(i32) -> bool) -> res(opt(T), Pair[T, U]) {
+    let a = 1 + 2 + 3;
+    let b: u64 = ((a * 2) * 3) & 0xFF;
+    let c: bool = (a == 1) || (b != 2) || !(a <= 3);
+    let d = -a;
+    let e = ~b;
+    let s2 = at(s, 1..n);
+    let x = at(s, 0);
+    let arr2 = [1, 2, 3];
+    let rep = [x; 16];
+    let p = Pair { a: 1, b: 2 };
+    let q = geo::Point { x: 0 };
+    let r = deref(addr(p)).a;
+    let m = addrm(p);
+    let z = sizeof(Pair[i32, u8]);
+    let o = none(i32);
+    let n2 = null(raw(u8));
+    let n3 = null(rawm(Pair[i32, i32]));
+    let w = some(1);
+    let k = ok(1);
+    let g = err(2);
+    let t = is_some(w) && is_none(o) && is_ok(k) && is_err(g);
+    let u = unwrap_or(w, 0);
+    let fl = is_nan(1.0) || is_finite(2.5e10) || signbit(3E+3);
+    let bc = bit_cast(u64, 1.0);
+    let mh = mul_hi(a, b);
+    let cl = |x: i32, y: i32| -> i32 {
+        return x + y;
+    };
+    let cl2 = || {
+        return;
+    };
+    let call = f(1, 2)(3).field.other;
+    let path = a::b::c(d);
+    let ch = 'é';
+    let ch2 = '\'';
+    let ch3 = '€';
+    let big = 18446744073709551615;
+    let oct = 0o17;
+    let float2 = 1_000.000_5;
+    a += 1;
+    b -= 2;
+    b *= a + 1;
+    b /= 2;
+    b %= 3;
+    b &= 1;
+    b |= 2;
+    b ^= 3;
+    b <<= 1;
+    b >>= 1;
+    at(s, 0) = 1;
+    deref(m).a = 2;
+    ghost let gh: i32 = 0;
+    @assert(a > 0);
+    if a > 0 {
+        return ok(none(T));
+    } else if (b > 0) {
+        discard(a);
+    } else {
+        unsafe {
+            free(p);
+        }
+    }
+    if ((a)) {}
+    if let some(v) = w {} else {}
+    if let ok(v) = k {} else err(e) {}
+    if let err(e) = k {} else ok(v) {}
+    if let v = unwrap_checked(w) {}
+    if let Tree_Leaf(v) = tr {} else {}
+    if let Tree_Nil = tr {}
+    if let geo::Shape_Circle(r) = sh {}
+    match tr {
+        Tree_Leaf(v) => {}
+        Tree_Node(l, _) => {}
+        geo::Tree_Empty => {}
+        _ => {}
+    }
+    match (w) {
+        some(x) => {}
+        none => {}
+    }
+    match k {
+        ok(_) => {}
+        _ => {}
+    }
+    match = 1;
+    match(x);
+    match.field = 2;
+    while i < n {
+        break;
+    }
+    @invariant(i <= n)
+    @invariant(true)
+    @decreases(n - i)
+    while (i < n) {
+        continue;
+    }
+    for (let i: usize = 0; i < n; i += 1) {}
+    for (i = 0; ; i = i + 1) {}
+    for (init(); cond(); step()) {}
+    for (; ; ) {
+        break;
+    }
+    @decreases(n)
+    for (let j = 0; j < 3; j += 1) {}
+    switch a {
+        case 1:
+            a = 2;
+        case -1:
+            {}
+        case LIMIT:
+            return err(1);
+        default:
+            break;
+    }
+    switch (a) {
+        default:
+    }
+    defer {
+        tick();
+    }
+    {
+        let inner = 1;
+    }
+    become sum(s, n - 1, f);
+}
+
+test "named" {
+    let x = 1;
+}
+
+test "domains"(x in -3..3, y in 0..10) {
+    @assert(x < 3);
+}
+
+test {
+    fn t1() {}
+
+    @pure
+    fn t2() -> i32 {
+        return 0;
+    }
+}
+
+fn test() {}
+
+fn complexities() {}
+
+@complexity(O(1))
+fn c1() {}
+
+@complexity(O(n))
+fn c2() {}
+
+@complexity(O(log n))
+fn c3() {}
+
+@complexity(O(n^2))
+fn c4() {}
+
+@complexity(O(2^n))
+fn c5() {}
+
+@complexity(O(2))
+fn c6() {}
+
+@complexity(O(other))
+fn c7() {}
+
+@panics(never)
+@purity(pure)
+@alloc(bounded)
+@verify(V1)
+fn p1() {}
+
+@panics(no_explicit)
+@purity(effect)
+fn p2() {}
+
+@panics(always)
+@pure
+@noalloc
+pub fn p3() {}

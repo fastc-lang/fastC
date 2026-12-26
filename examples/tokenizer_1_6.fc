@@ -68,12 +68,20 @@ fn run_end(s: slice(u8), start: usize, name: bool) -> usize {
     return i;
 }
 
-/// The next token at or after `from`, or none at the end of `s`.
-fn next_token(s: slice(u8), from: usize) -> opt(Token) {
+fn skip_spaces(s: slice(u8), from: usize) -> usize {
     let i = from;
-    while (i < s.len) && (at(s, i) == ' ') {
+    while i < s.len {
+        if at(s, i) != ' ' {
+            return i;
+        }
         i += 1;
     }
+    return i;
+}
+
+/// The next token at or after `from`, or none at the end of `s`.
+fn next_token(s: slice(u8), from: usize) -> opt(Token) {
+    let i = skip_spaces(s, from);
     if i >= s.len {
         return none(Token);
     }
@@ -117,20 +125,24 @@ fn main() -> i32 {
     let input: arr(u8, 18) = [
         'l', 'e', 't', ' ', 'x', '1', ' ', '=', ' ', '(', '4', '0', ' ', '+', ' ', '2', ')', ';',
     ];
-    let count: i32 = 0;
+    let count: usize = 0;
     let pos: usize = 0;
+    @invariant((count <= pos) && (pos <= 18))
     while pos < 18 {
         if let some(t) = next_token(at(input, 0..18), pos) {
-            if (t.start < t.end) && (t.end <= 18) {
-                io::put_char(kind_letter(t.kind));
-                io::put_char(' ');
-                print_bytes(at(input, t.start..t.end));
+            let start = t.start;
+            let end = t.end;
+            if (start < pos) || (start >= end) || (end > 18) {
+                return -1;
             }
+            io::put_char(kind_letter(t.kind));
+            io::put_char(' ');
+            print_bytes(at(input, start..end));
             count += 1;
-            pos = t.end;
+            pos = end;
         } else {
             pos = 18;
         }
     }
-    return count;
+    return cast(i32, count);
 }

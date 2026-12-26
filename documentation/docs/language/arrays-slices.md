@@ -36,8 +36,8 @@ array of `N` copies of `v` (evaluated once; `N` is a constant, at least
 
 <!-- doc-test: run-stdout -->
 ```fastc
-fn total(a: arr(i32, 4)) -> i32 {
-    return at(a, 0) + at(a, 1) + at(a, 2) + at(a, 3);
+fn total(a: arr(i32, 4)) -> i64 {
+    return cast(i64, at(a, 0)) + cast(i64, at(a, 1)) + cast(i64, at(a, 2)) + cast(i64, at(a, 3));
 }
 
 fn main() -> i32 {
@@ -45,11 +45,12 @@ fn main() -> i32 {
     let buf: arr(u8, 256) = [0; 256];
     let grid = [[1, 2], [3, 4]];
     at(buf, 0) = 'h';
-    io::print_i64(cast(i64, total(primes)));
+    io::print_i64(total(primes));
     io::put_char(' ');
-    io::print_i64(cast(i64, total([1, 1, 1, 1])));
+    io::print_i64(total([1, 1, 1, 1]));
     io::put_char(' ');
-    io::print_i64(cast(i64, at(at(grid, 1), 0)));
+    let row = at(grid, 1);
+    io::print_i64(cast(i64, at(row, 0)));
     io::put_char('\n');
     return cast(i32, at(buf, 1));
 }
@@ -210,9 +211,13 @@ length of the result is `hi - lo`. It is how an array becomes a slice:
 
 <!-- doc-test: run-stdout -->
 ```fastc
+// 16843009 bytes of value 255 fit exactly in u32.
+@requires(s.len <= 16843009)
 fn sum(s: slice(u8)) -> u32 {
     let total: u32 = 0;
     let i: usize = 0;
+    @invariant(i <= s.len)
+    @invariant(total <= (cast(u32, i) * 255))
     while i < s.len {
         total += cast(u32, at(s, i));
         i += 1;
@@ -370,6 +375,7 @@ fn sum(data: slice(i32)) -> i64 {
 `at()` checks the index at runtime in safe code. An index past the
 end stops the program:
 
+<!-- doc-test: traps -->
 ```fastc
 fn get(data: slice(u8), i: usize) -> u8 {
     return at(data, i);

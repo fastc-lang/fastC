@@ -27,3 +27,21 @@ The fixtures come from `fastc bench --write-fixture` (see
 are deterministic and identical to the ones the budget gate uses.
 `run.py` redirects the global build cache (`XDG_CACHE_HOME`) into
 `--work`; it never touches the user's cache.
+
+For a Windows smoke run of the edit matrix with Z3 on `PATH` (PowerShell):
+
+```powershell
+python benchmarks/scale/matrix.py --fastc dev=target/release/fastc.exe `
+  --work "$env:TEMP/fastc-matrix" --sizes 10k --runs 1 --commands check,prove |
+  Out-File -Encoding utf8 matrix.json
+python benchmarks/scale/matrix.py --report matrix.json
+python benchmarks/scale/test_matrix.py
+```
+
+Windows reports wall time only. Unavailable CPU, RSS and load measurements
+are `null` in JSON. Each matrix run uses a temporary directory inside
+`--work`; compiler labels identify report columns and must be unique.
+The runner removes its fixtures and caches when the run exits.
+Build and daemon runs require Linux for isolated build
+caches and `/proc` accounting. A failed measurement still writes the JSON
+and exits nonzero. Check `$LASTEXITCODE` before comparing reports.

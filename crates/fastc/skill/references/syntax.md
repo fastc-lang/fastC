@@ -520,6 +520,9 @@ fn main() -> i32 {
 ❌  fn sum(arr: ref(Vec[i32])) -> i64  // `arr` is reserved
 ✓   fn sum(nums: ref(Vec[i32])) -> i64
 
+❌  let view = at(s, 0..4);             // reserved for 2.1, like `capture`, `dyn`, `frozen`
+✓   let window = at(s, 0..4);           // (`fastc fix` renames them)
+
 ❌  vec::extend(addrm(v), addr(v))      // an `mref` is exclusive: not beside a `ref` to `v`
 ✓   let c = vec::clone(addr(v)); vec::extend(addrm(v), addr(c));
 

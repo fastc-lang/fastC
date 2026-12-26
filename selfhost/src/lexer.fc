@@ -1,0 +1,495 @@
+//! The lexer: fastC source bytes to tokens, exactly as the Rust lexer
+//! (`crates/fastc/src/lexer`) produces them, comments included.
+//!
+//! A token is its kind and its byte span; its text and value are read
+//! back from the source when needed. The rules follow the Rust lexer's
+//! regular expressions: the longest match wins, and a keyword or
+//! annotation beats an identifier of the same length.
+
+use tokens::*;
+
+/// A token: a kind from `tokens.fc` and the bytes `start..end`.
+pub struct Token {
+    kind: u8,
+    start: usize,
+    end: usize,
+}
+
+// ---- bytes --------------------------------------------------------------
+
+pub fn is_digit(b: u8) -> bool {
+    return (b >= '0') && (b <= '9');
+}
+
+/// `[a-zA-Z_]`: a byte that can start an identifier.
+pub fn is_alpha(b: u8) -> bool {
+    return ((b >= 'a') && (b <= 'z')) || ((b >= 'A') && (b <= 'Z')) || (b == '_');
+}
+
+pub fn is_hex(b: u8) -> bool {
+    return is_digit(b) || ((b >= 'a') && (b <= 'f')) || ((b >= 'A') && (b <= 'F'));
+}
+
+/// The whitespace the lexer skips: space, tab, newline, carriage return
+/// and form feed.
+fn is_space(b: u8) -> bool {
+    return (b == ' ') || (b == '\t') || (b == '\n') || (b == '\r') || (b == 12);
+}
+
+/// The byte at `i`, or 0 past the end.
+pub fn byte(src: slice(u8), i: usize) -> u8 {
+    if i < src.len {
+        return at(src, i);
+    }
+    return 0;
+}
+
+/// The number of bytes of the UTF-8 sequence whose first byte is `b`.
+pub fn utf8_len(b: u8) -> usize {
+    if b < 0x80 {
+        return 1;
+    }
+    if b >= 0xF0 {
+        return 4;
+    }
+    if b >= 0xE0 {
+        return 3;
+    }
+    if b >= 0xC0 {
+        return 2;
+    }
+    return 1;
+}
+
+// ---- tables -------------------------------------------------------------
+
+/// Do the bytes of `word` start at `pos` in `src`?
+pub fn starts_with_at(src: slice(u8), pos: usize, word: slice(u8)) -> bool {
+    if (pos > src.len) || (word.len > (src.len - pos)) {
+        return false;
+    }
+    @invariant(word.len <= (src.len - pos))
+    for (let k: usize = 0; k < word.len; k += 1) {
+        if at(src, pos + k) != at(word, k) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Are the bytes `start..end` of `src` exactly `word`?
+pub fn text_is(src: slice(u8), start: usize, end: usize, word: slice(u8)) -> bool {
+    return (start <= end) && ((end - start) == word.len) && starts_with_at(src, start, word);
+}
+
+/// The keyword spelled by `src[start..end]`, or `T_IDENT`.
+fn keyword(src: slice(u8), start: usize, end: usize) -> u8 {
+    for (let k: u8 = KW_FIRST; k <= KW_LAST; k += 1) {
+        if text_is(src, start, end, at(TOKEN_TEXT, cast(usize, k))) {
+            return k;
+        }
+    }
+    return T_IDENT;
+}
+
+/// The longest annotation or punctuation token (kinds `first` to `last`)
+/// at `pos`, or a token of length 0.
+@requires(pos < src.len)
+@requires(last < 255)
+@requires(cast(usize, last) < TOKEN_KINDS)
+fn longest(src: slice(u8), pos: usize, first: u8, last: u8) -> Token {
+    let best = Token { kind: T_EOF, start: pos, end: pos };
+    let width: usize = 0;
+    for (let k: u8 = first; k <= last; k += 1) {
+        let text = at(TOKEN_TEXT, cast(usize, k));
+        if (text.len > width) && (text.len <= (src.len - pos)) && starts_with_at(src, pos, text) {
+            best = Token { kind: k, start: pos, end: pos + text.len };
+            width = text.len;
+        }
+    }
+    return best;
+}
+
+// ---- scanners -----------------------------------------------------------
+
+/// `[0-9_]*` from `i`: where it ends.
+fn digits(src: slice(u8), i: usize) -> usize {
+    let j = i;
+    while (j < src.len) && (is_digit(at(src, j)) || (at(src, j) == '_')) {
+        j += 1;
+    }
+    return j;
+}
+
+/// Is `c` a digit of `radix` (2, 8 or 16)?
+fn radix_digit(c: u8, radix: u32) -> bool {
+    if radix == 16 {
+        return is_hex(c);
+    }
+    if radix == 2 {
+        return (c == '0') || (c == '1');
+    }
+    return (c >= '0') && (c <= '7');
+}
+
+/// A number at `pos` (a digit): the longest of a decimal integer, a
+/// `0x` / `0b` / `0o` integer and a float.
+@requires(pos < src.len)
+fn number(src: slice(u8), pos: usize) -> Token {
+    if byte(src, pos) == '0' {
+        let p = byte(src, pos + 1);
+        let radix: u32 = 0;
+        let kind = T_INT;
+        if p == 'x' {
+            radix = 16;
+            kind = T_HEX;
+        } else if p == 'b' {
+            radix = 2;
+            kind = T_BIN;
+        } else if p == 'o' {
+            radix = 8;
+            kind = T_OCT;
+        }
+        if (radix != 0) && ((src.len - pos) >= 3) && radix_digit(byte(src, pos + 2), radix) {
+            let j = pos + 3;
+            while (j < src.len) && (radix_digit(at(src, j), radix) || (at(src, j) == '_')) {
+                j += 1;
+            }
+            return Token { kind: kind, start: pos, end: j };
+        }
+    }
+    return decimal(src, pos, digits(src, pos + 1));
+}
+
+/// Extend a decimal integer with a fraction or exponent, if present.
+fn decimal(src: slice(u8), pos: usize, int_end: usize) -> Token {
+    let j = int_end;
+    let is_float = false;
+    if (j < src.len) && ((src.len - j) >= 2) && (byte(src, j) == '.') && is_digit(byte(src, j + 1)) {
+        j = digits(src, j + 2);
+        is_float = true;
+    }
+    let e = byte(src, j);
+    if (j < src.len) && ((e == 'e') || (e == 'E')) {
+        let k = j + 1;
+        let sign = byte(src, k);
+        if (k < src.len) && ((sign == '+') || (sign == '-')) {
+            k += 1;
+        }
+        if is_digit(byte(src, k)) {
+            while (k < src.len) && is_digit(byte(src, k)) {
+                k += 1;
+            }
+            j = k;
+            is_float = true;
+        }
+    }
+    if is_float {
+        return Token { kind: T_FLOAT, start: pos, end: j };
+    }
+    return Token { kind: T_INT, start: pos, end: int_end };
+}
+
+/// One token of the bytes at `pos`: an identifier, which is what the Rust
+/// lexer makes of a byte no rule matches.
+@requires(pos < src.len)
+fn stray(src: slice(u8), pos: usize) -> Token {
+    let n = utf8_len(at(src, pos));
+    let end = src.len;
+    if n <= (src.len - pos) {
+        end = pos + n;
+    }
+    return Token { kind: T_IDENT, start: pos, end: end };
+}
+
+/// A string literal at `pos` (a `"`): `"([^"\\]|\\.)*"`. With an escape
+/// fastC does not support it is an `invalid_string`. Where the pattern
+/// fails (a `\` before a line break or the end, no closing quote) the
+/// Rust lexer makes an identifier of what it matched so far, up to the
+/// `\` or the end of the input, and goes on from there.
+@requires(pos < src.len)
+fn string(src: slice(u8), pos: usize) -> Token {
+    let j = pos + 1;
+    let valid = true;
+    while j < src.len {
+        let c = at(src, j);
+        if c == '"' {
+            if valid {
+                return Token { kind: T_STRING, start: pos, end: j + 1 };
+            }
+            return Token { kind: T_INVALID_STRING, start: pos, end: j + 1 };
+        }
+        if c == '\\' {
+            if ((j + 1) >= src.len) || (at(src, j + 1) == '\n') {
+                return Token { kind: T_IDENT, start: pos, end: j };
+            }
+            let e = at(src, j + 1);
+            let known = (e == 'n') || (e == 'r') || (e == 't') || (e == '0');
+            if !(known || (e == '\\') || (e == '"')) {
+                valid = false;
+            }
+            j += 1;
+        }
+        j += 1;
+    }
+    return Token { kind: T_IDENT, start: pos, end: src.len };
+}
+
+/// The code point of the UTF-8 sequence at `i` (assumed valid).
+@requires(i < src.len)
+pub fn utf8_value(src: slice(u8), i: usize) -> u32 {
+    let b = cast(u32, at(src, i));
+    let n = utf8_len(at(src, i));
+    if (n == 1) || (n > (src.len - i)) {
+        return b;
+    }
+    let v: u32 = 0;
+    if n == 2 {
+        v = b & 0x1F;
+    } else if n == 3 {
+        v = b & 0x0F;
+    } else {
+        v = b & 0x07;
+    }
+    @invariant(n <= (src.len - i))
+    for (let k: usize = 1; k < n; k += 1) {
+        v = (v << 6) | (cast(u32, at(src, i + k)) & 0x3F);
+    }
+    return v;
+}
+
+/// The value of the hex digit `c`.
+pub fn hex_value(c: u8) -> u32 {
+    if (c >= '0') && (c <= '9') {
+        return cast(u32, c - '0');
+    }
+    if (c >= 'a') && (c <= 'f') {
+        return cast(u32, c - 'a') + 10;
+    }
+    if (c >= 'A') && (c <= 'F') {
+        return cast(u32, c - 'A') + 10;
+    }
+    return 0;
+}
+
+/// The code point a character literal `src[start..end]` (quotes
+/// included) spells, or `none` if it spells none: one character, or one
+/// escape (`\n \r \t \0 \\ \' \"`, `\u{...}` with 1 to 6 hex digits, a
+/// Unicode scalar value).
+@requires(start < end)
+@requires(end <= src.len)
+pub fn char_value(src: slice(u8), start: usize, end: usize) -> opt(u32) {
+    let lo = start + 1;
+    let hi = end - 1;
+    if lo >= hi {
+        return none(u32);
+    }
+    let c = at(src, lo);
+    if c != '\\' {
+        if utf8_len(c) != (hi - lo) {
+            return none(u32);
+        }
+        return some(utf8_value(src, lo));
+    }
+    let e = byte(src, lo + 1);
+    if e == 'u' {
+        // `\u{` hex{1,6} `}`, and nothing after it.
+        if ((hi - lo) < 5) || (byte(src, lo + 2) != '{') || (at(src, hi - 1) != '}') {
+            return none(u32);
+        }
+        let d0 = lo + 3;
+        let d1 = hi - 1;
+        if (d1 <= d0) || ((d1 - d0) > 6) {
+            return none(u32);
+        }
+        let v: u32 = 0;
+        for (let k: usize = d0; k < d1; k += 1) {
+            if !is_hex(at(src, k)) {
+                return none(u32);
+            }
+            v = (v << 4) | hex_value(at(src, k));
+        }
+        if ((v >= 0xD800) && (v <= 0xDFFF)) || (v > 0x10FFFF) {
+            return none(u32);
+        }
+        return some(v);
+    }
+    if (hi - lo) != 2 {
+        return none(u32);
+    }
+    if e == 'n' {
+        return some(cast(u32, 10));
+    }
+    if e == 'r' {
+        return some(cast(u32, 13));
+    }
+    if e == 't' {
+        return some(cast(u32, 9));
+    }
+    if e == '0' {
+        return some(cast(u32, 0));
+    }
+    if (e == '\\') || (e == '\'') || (e == '"') {
+        return some(cast(u32, e));
+    }
+    return none(u32);
+}
+
+/// A character literal at `pos` (a `'`): `'` then one or more of a
+/// character other than `'`, `\` and a newline, or `\` and a character
+/// other than a newline, then `'`. One that spells no code point, and
+/// whatever the pattern matched before it failed (up to a line break, a
+/// `\` before one, or the end of the input), is an `invalid_char`.
+@requires(pos < src.len)
+fn char_lit(src: slice(u8), pos: usize) -> Token {
+    let j = pos + 1;
+    let empty = true;
+    @invariant(j > pos)
+    while j < src.len {
+        let c = at(src, j);
+        if c == '\'' {
+            if empty {
+                // `''`: the Rust lexer reports it over both quotes.
+                return Token { kind: T_INVALID_CHAR, start: pos, end: j + 1 };
+            }
+            let end = j + 1;
+            if let some(v) = char_value(src, pos, end) {
+                return Token { kind: T_CHAR, start: pos, end: end };
+            }
+            return Token { kind: T_INVALID_CHAR, start: pos, end: end };
+        }
+        if c == '\n' {
+            return Token { kind: T_INVALID_CHAR, start: pos, end: j };
+        }
+        if c == '\\' {
+            if ((j + 1) >= src.len) || (at(src, j + 1) == '\n') {
+                return Token { kind: T_INVALID_CHAR, start: pos, end: j };
+            }
+            j += 1;
+        }
+        j += 1;
+        empty = false;
+    }
+    return Token { kind: T_INVALID_CHAR, start: pos, end: src.len };
+}
+
+/// A comment at `pos` (a `/`), or a token of length 0 if none starts
+/// there.
+@requires(pos < src.len)
+fn comment(src: slice(u8), pos: usize) -> Token {
+    let next = byte(src, pos + 1);
+    if next == '/' {
+        let j = pos;
+        @invariant(j <= src.len)
+        while j < src.len {
+            if at(src, j) == '\n' {
+                break;
+            }
+            j += 1;
+        }
+        return Token { kind: T_LINE_COMMENT, start: pos, end: j };
+    }
+    if (next == '*') && ((pos + 1) < src.len) {
+        let j = pos + 2;
+        while j < src.len {
+            if (at(src, j) == '*') && ((j + 1) < src.len) && (at(src, j + 1) == '/') {
+                return Token { kind: T_BLOCK_COMMENT, start: pos, end: j + 2 };
+            }
+            j += 1;
+        }
+        // An unterminated block comment: an identifier to the end.
+        return Token { kind: T_IDENT, start: pos, end: src.len };
+    }
+    return Token { kind: T_EOF, start: pos, end: pos };
+}
+
+/// The token at `pos`, which is not whitespace.
+@requires(pos < src.len)
+fn next_token(src: slice(u8), pos: usize) -> Token {
+    let b = at(src, pos);
+    if is_alpha(b) {
+        let j = pos + 1;
+        @invariant(j <= src.len)
+        while j < src.len {
+            if !(is_alpha(at(src, j)) || is_digit(at(src, j))) {
+                break;
+            }
+            j += 1;
+        }
+        return Token { kind: keyword(src, pos, j), start: pos, end: j };
+    }
+    if is_digit(b) {
+        return number(src, pos);
+    }
+    if b == '"' {
+        return string(src, pos);
+    }
+    if b == '\'' {
+        return char_lit(src, pos);
+    }
+    if b == '/' {
+        let c = comment(src, pos);
+        if c.end > pos {
+            return c;
+        }
+    }
+    if b == '@' {
+        let a = longest(src, pos, ANN_FIRST, ANN_LAST);
+        if a.end > pos {
+            return a;
+        }
+    }
+    let p = longest(src, pos, PUNCT_FIRST, PUNCT_LAST);
+    if p.end > pos {
+        return p;
+    }
+    return stray(src, pos);
+}
+
+/// Every token of `src`, comments included, ending with `eof`.
+pub fn lex(src: slice(u8)) -> Vec[Token] {
+    let toks = vec::new(Token { kind: T_EOF, start: 0, end: 0 });
+    let pos: usize = 0;
+    while pos < src.len {
+        if is_space(at(src, pos)) {
+            pos += 1;
+            continue;
+        }
+        let t = next_token(src, pos);
+        pos = t.end;
+        vec::push(addrm(toks), t);
+    }
+    vec::push(addrm(toks), Token { kind: T_EOF, start: src.len, end: src.len });
+    return toks;
+}
+
+/// Is the comment token `t` kept for the parser: a `///` doc comment (not
+/// `////`) or a `//!` inner doc comment?
+pub fn is_doc_or_inner(src: slice(u8), t: Token) -> bool {
+    if t.kind != T_LINE_COMMENT {
+        return false;
+    }
+    if starts_with_at(src, t.start, bytes("//!")) {
+        return true;
+    }
+    return starts_with_at(src, t.start, bytes("///")) && !starts_with_at(
+        src,
+        t.start,
+        bytes("////"),
+    );
+}
+
+/// The tokens the parser reads: block comments and plain `//` comments
+/// dropped, `///` and `//!` kept.
+pub fn strip_comments(src: slice(u8), toks: ref(Vec[Token])) -> Vec[Token] {
+    let out = vec::new(Token { kind: T_EOF, start: 0, end: 0 });
+    let n = vec::len(toks);
+    for (let i: usize = 0; i < n; i += 1) {
+        let t = vec::get(toks, i);
+        let comment = (t.kind == T_LINE_COMMENT) || (t.kind == T_BLOCK_COMMENT);
+        if !comment || is_doc_or_inner(src, t) {
+            vec::push(addrm(out), t);
+        }
+    }
+    return out;
+}

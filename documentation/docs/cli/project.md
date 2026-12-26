@@ -13,7 +13,7 @@ fastc new my_project
 cd my_project
 ```
 
-With `--specs` (since 1.4), the project also gets `specs/clamp.fcs` (an example [spec file](../language/spec-files.md)), `src/clamp.fc` implementing it, `mod clamp;` in the entry file, and a `specs.lock` approving the example:
+With `--specs` (since 1.4), the project also gets `specs/clamp.fcs` (an example [spec file](../language/spec-files.md)), `src/clamp.fc` implementing it, `mod clamp;` in the entry file, and a `specs.lock` approving the example. Since 1.6 it also gets the gate around the specs: commented `[verification]` (V3) and `[specs]` tables in `fastc.toml`, approved in `specs.lock`; a CI workflow, `.github/workflows/specs.yml`, that runs `fastc verify --level V3` and the spec checks and rejects spec approvals without a maintainer's `spec-approved` label; and `.github/CODEOWNERS` for `specs/`, `specs.lock`, `fastc.toml` and `.github/` (replace its `@OWNER`). See [fastc new --specs](spec.md#fastc-new-specs):
 
 ```bash
 fastc new my_project --specs
@@ -142,7 +142,7 @@ link_libs = ["pthread", "ssl"]
 
 [verification]
 default = "V2"          # level for `fastc build`
-release = "V2"          # level for `fastc build --release` ("V3" to require proofs)
+release = "V3"          # level for `fastc build --release` (V3 by default since 2.0; "V2" opts out)
 allow_unknown = false   # at V3, accept `unknown` obligations (check stays in)
 allow_runtime_checks = false # at V3, accept unproven safety checks (since 1.6)
 prove_rlimit = 10000000 # Z3 resource limit per query: decides proofs, deterministically
@@ -197,11 +197,11 @@ Sets the [verification level](prove.md#verification-levels) for project builds. 
 | Field | Description | Default |
 |-------|-------------|---------|
 | `default` | Level for `fastc build` and `fastc run`: `"V0"`, `"V1"`, `"V2"` or `"V3"` | `"V2"` |
-| `release` | Level for `fastc build --release` and `fastc run --release` | `"V2"` |
+| `release` | Level for `fastc build --release` and `fastc run --release` | `"V3"` (since 2.0; `"V2"` in 1.x) |
 | `allow_unknown` | At V3, let an obligation the solver gave up on (`unknown`) pass. Its runtime check stays in | `false` |
 | `allow_runtime_checks` | Since 1.6 ([RFC 0014](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0014-v3-no-runtime-traps.md)). At V3, let unproven safety checks (overflow, division, shift, bounds), unproven calls into the standard library and functions whose C keeps a trap pass, with their runtime checks: the 1.5 rule. The verdict lists each under `runtime_checks_allowed` | `false` |
 
-`fastc build --level <LEVEL>` overrides both `default` and `release` for one build. Set `release = "V3"` to make release builds fail on any `@ensures` or call-site obligation that is not proven. Path-sensitive verification (#20) already models branches in loop-free functions. V3 remains opt-in for 1.x builds. Unknown keys and invalid levels are rejected:
+`fastc build --level <LEVEL>` overrides both `default` and `release` for one build. Since 2.0 (unreleased, [#50](https://github.com/fastc-lang/fastC/issues/50)) `release` defaults to `"V3"`: a release build fails on any `@ensures`, call-site obligation or safety check that is not proven, and the error ends with how many remain and the migration path (`fastc fix --v3`, or `release = "V2"` / `allow_runtime_checks = true` to opt out). In 1.x it defaulted to `"V2"`; set `release = "V2"` to keep that behaviour. Unknown keys and invalid levels are rejected:
 
 ```text
 manifest error: failed to parse fastc.toml: TOML parse error at line 6, column 11

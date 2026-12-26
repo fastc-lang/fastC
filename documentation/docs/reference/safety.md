@@ -65,9 +65,11 @@ unsafe fn read_raw(p: raw(i32)) -> i32 {
     return deref(p);  // allowed: inside an unsafe fn
 }
 
-fn read_twice(p: raw(i32)) -> i32 {
+fn read_twice(p: raw(i32)) -> bool {
     unsafe {
-        return (read_raw(p) + deref(p));
+        let first: i32 = read_raw(p);
+        let second: i32 = deref(p);
+        return ((first == 21) && (second == first));
     }
 }
 
@@ -77,7 +79,10 @@ fn main() -> i32 {
     unsafe {
         p = cast(raw(i32), addr(x));
     }
-    return (read_twice(p) - 42);
+    if (read_twice(p)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -253,7 +258,10 @@ fn larger(p: ref(Pair)) -> ref(i32) {
 
 fn main() -> i32 {
     let p: Pair = Pair { a: 3, b: 5 };
-    return (deref(larger(addr(p))) - 5);
+    if (deref(larger(addr(p))) == 5) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -456,12 +464,18 @@ the vec with `vec::release_with(addrm(v), str::dispose)`:
 fn main() -> i32 {
     let s: Str = str::from_cstr(cstr("alpha beta"));
     let words: Vec[Str] = str::split(addr(s), cast(u8, 32));
-    let second: Str = vec::get_clone(addr(words), cast(usize, 1));
-    str::write_line(addr(second));
-    str::dispose(addrm(second));
+    print_second(addr(words));
     vec::release_with(addrm(words), str::dispose);
     str::dispose(addrm(s));
     return 0;
+}
+
+fn print_second(words: ref(Vec[Str])) -> void {
+    if (deref(words).len > cast(usize, 1)) {
+        let second: Str = vec::get_clone(words, cast(usize, 1));
+        str::write_line(addr(second));
+        str::dispose(addrm(second));
+    }
 }
 ```
 
@@ -501,7 +515,10 @@ fn magnitude(x: i32) -> i32 {
 }
 
 fn main() -> i32 {
-    return (magnitude(-3) - 3);
+    if (magnitude(-3) == 3) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

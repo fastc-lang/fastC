@@ -104,6 +104,7 @@ pub fn monomorphize_with_instances(
             }
         }
     }
+    let t_collect = crate::timing::scope("m_collect");
     let elision = crate::db::units::elision().filter(|e| e.proving());
     collect_recursive(&mut ctx, &file.items, elision.as_deref());
 
@@ -119,6 +120,8 @@ pub fn monomorphize_with_instances(
         }
     }
 
+    drop(t_collect);
+    let t_rewrite = crate::timing::scope("m_rewrite");
     // Pass 2: emit a new File. Non-generic items pass through with call
     // sites rewritten. Generic declarations are dropped; their
     // instantiations are appended in deterministic order. Mod bodies are
@@ -202,6 +205,8 @@ pub fn monomorphize_with_instances(
     // variants (`Opt2_Some2(x)` -> `Opt2_i32_Some2(x)`, in patterns and
     // `is` too), drop the original generic declarations, and emit one
     // specialized declaration per instantiation.
+    drop(t_rewrite);
+    let _t = crate::timing::scope("m_struct");
     let generic_enums = collect_generic_enums(&file.items);
     run_struct_mono(
         File { items: new_items },
@@ -621,19 +626,114 @@ fn item_name(item: &Item) -> &str {
     }
 }
 
+/// What the type of a name is, for [`approx_expr_type`].
+trait TyEnv {
+    fn ty(&self, name: &str) -> Option<&TypeExpr>;
+}
+
+impl TyEnv for HashMap<String, TypeExpr> {
+    fn ty(&self, name: &str) -> Option<&TypeExpr> {
+        self.get(name)
+    }
+}
+
+/// The names in scope in the struct pass: the program's constants and
+/// unit variants (shared, never copied), overlaid with the function's
+/// parameters and locals (`None`: a local that hides a constant, of a
+/// type not known). A scope saves and restores only the overlay, so a
+/// function costs nothing per constant (#231: the pass visits every
+/// function of the program on every build).
+#[derive(Clone)]
+struct ScopeEnv<'a> {
+    consts: &'a HashMap<String, TypeExpr>,
+    local: HashMap<String, Option<TypeExpr>>,
+}
+
+impl ScopeEnv<'_> {
+    fn get(&self, name: &str) -> Option<&TypeExpr> {
+        match self.local.get(name) {
+            Some(t) => t.as_ref(),
+            None => self.consts.get(name),
+        }
+    }
+
+    fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    fn insert(&mut self, name: String, ty: TypeExpr) {
+        self.local.insert(name, Some(ty));
+    }
+
+    fn remove(&mut self, name: &str) {
+        self.local.insert(name.to_string(), None);
+    }
+}
+
+impl TyEnv for ScopeEnv<'_> {
+    fn ty(&self, name: &str) -> Option<&TypeExpr> {
+        self.get(name)
+    }
+}
+
+thread_local! {
+    /// The generic struct and enum instances named while it is `Some`: by
+    /// the function whose instances a build records (RFC 0015, #231).
+    static TYPE_USES: std::cell::RefCell<Option<std::collections::BTreeSet<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// [`rewrite_fn_struct_refs_in`], and for a build that elides unchanged
+/// modules (RFC 0015, #231): a blank body names no instance, so the
+/// instances an elided body names come from its record, and those of a
+/// body collected for a record are noted.
+fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
+    let start = f.span.start;
+    let elision = crate::db::units::elision();
+    let noting = elision
+        .as_ref()
+        .filter(|e| e.collects_lowering(start))
+        .cloned();
+    if noting.is_some() {
+        TYPE_USES.with(|u| *u.borrow_mut() = Some(Default::default()));
+    }
+    let out = rewrite_fn_struct_refs_in(f, cx);
+    if let Some(e) = noting {
+        let uses = TYPE_USES
+            .with(|u| u.borrow_mut().take())
+            .unwrap_or_default();
+        let types = uses
+            .into_iter()
+            .filter_map(|m| cx.struct_insts.get(&m).map(|v| (m, v.clone())))
+            .collect();
+        e.note_types(start, types);
+    }
+    if let Some(l) = elision.and_then(|e| e.lowered(start)) {
+        for (mangled, inst) in &l.types {
+            match cx.struct_insts.get(mangled) {
+                None => {
+                    cx.struct_insts.insert(mangled.clone(), inst.clone());
+                }
+                Some(other) if other != inst => crate::db::units::mark_stale(),
+                Some(_) => {}
+            }
+        }
+    }
+    out
+}
+
 /// Walk an FnDecl's type-bearing positions (params, return type, body type
 /// annotations, and cast/struct-lit expressions) and mangle every generic
 /// struct reference.
-fn rewrite_fn_struct_refs(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
-    let env: HashMap<String, TypeExpr> = f
-        .params
-        .iter()
-        .map(|p| (p.name.clone(), p.ty.clone()))
-        .collect();
-    let mut env = env;
-    for (k, v) in cx.consts {
-        env.entry(k.clone()).or_insert_with(|| v.clone());
-    }
+fn rewrite_fn_struct_refs_in(f: FnDecl, cx: &mut StructCx<'_>) -> FnDecl {
+    let env = ScopeEnv {
+        consts: cx.consts,
+        local: f
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), Some(p.ty.clone())))
+            .collect(),
+    };
     let mut pass = StructPass {
         generics: cx.generics,
         struct_insts: &mut *cx.struct_insts,
@@ -786,7 +886,7 @@ struct StructPass<'a> {
     errors: &'a mut Vec<CompileError>,
     source: &'a str,
     /// Locals in scope, with their declared (unmangled) types.
-    env: HashMap<String, TypeExpr>,
+    env: ScopeEnv<'a>,
     /// The enclosing fn's declared return type.
     ret: TypeExpr,
 }
@@ -1714,6 +1814,11 @@ fn mangle_type_refs(
                 .collect();
             if generics.contains(name) {
                 let mangled = mangled_name(name, &new_args);
+                TYPE_USES.with(|u| {
+                    if let Some(uses) = u.borrow_mut().as_mut() {
+                        uses.insert(mangled.clone());
+                    }
+                });
                 match struct_insts.get(&mangled) {
                     Some(first) if *first != (name.clone(), new_args.clone()) => {
                         let shown = |n: &str, a: &[TypeExpr]| {
@@ -2429,12 +2534,12 @@ impl<'a> MonoCtx<'a> {
 }
 
 /// Infer the concrete type arguments for a generic call.
-fn infer_type_args(
+fn infer_type_args<E: TyEnv>(
     generic_fn: &FnDecl,
     args: &[Expr],
     type_params: &[String],
     subst: &HashMap<String, TypeExpr>,
-    env: &HashMap<String, TypeExpr>,
+    env: &E,
     structs: &HashMap<String, StructDecl>,
     fns: &HashMap<String, FnDecl>,
 ) -> Vec<TypeExpr> {
@@ -2459,10 +2564,10 @@ fn infer_type_args(
 /// per-function `env` populated by walking `let` statements; everything
 /// else is determined structurally. Enough for v1 inference, which only
 /// needs literal and variable types at call sites.
-fn approx_expr_type(
+fn approx_expr_type<E: TyEnv>(
     expr: &Expr,
     subst: &HashMap<String, TypeExpr>,
-    env: &HashMap<String, TypeExpr>,
+    env: &E,
     structs: &HashMap<String, StructDecl>,
     fns: &HashMap<String, FnDecl>,
 ) -> TypeExpr {
@@ -2534,7 +2639,7 @@ fn approx_expr_type(
                 return from_subst;
             }
             // Then the local env — variable `b` declared `: bool`.
-            if let Some(local_ty) = env.get(name) {
+            if let Some(local_ty) = env.ty(name) {
                 return local_ty.clone();
             }
             // Finally fall back to a top-level fn: a bare identifier that
@@ -2674,11 +2779,11 @@ fn is_numeric_literal(e: &Expr) -> bool {
 /// for `unwrap_checked` / `some(x)` / `ok(x)`, the payload of `expr`'s
 /// `opt(T)` / `res(T, E)` and (for `res`) the error; for `err(e)`, the
 /// other way round. `Void` when unknown.
-fn if_let_binding_types(
+fn if_let_binding_types<E: TyEnv>(
     pattern: crate::ast::LetPattern,
     expr: &Expr,
     subst: &HashMap<String, TypeExpr>,
-    env: &HashMap<String, TypeExpr>,
+    env: &E,
     structs: &HashMap<String, StructDecl>,
     fns: &HashMap<String, FnDecl>,
 ) -> (TypeExpr, TypeExpr) {
@@ -2938,9 +3043,17 @@ fn specialize_fn(
 
 /// Pass-through for a non-generic FnDecl with rewritten call sites.
 fn rewrite_fn(f: &FnDecl, subst: &HashMap<String, TypeExpr>, ctx: &MonoCtx) -> FnDecl {
-    let mut env: HashMap<String, TypeExpr> = ctx.consts.clone();
-    for p in &f.params {
-        env.insert(p.name.clone(), substitute(&p.ty, subst));
+    // An empty body (one a build elides, RFC 0015) has nothing to
+    // rewrite: no scope is set up for it.
+    let mut env: HashMap<String, TypeExpr> = if f.body.stmts.is_empty() {
+        HashMap::new()
+    } else {
+        ctx.consts.clone()
+    };
+    if !f.body.stmts.is_empty() {
+        for p in &f.params {
+            env.insert(p.name.clone(), substitute(&p.ty, subst));
+        }
     }
     let mut drop_stack: Vec<Vec<DropEntry>> = Vec::new();
     FnDecl {

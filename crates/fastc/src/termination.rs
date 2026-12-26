@@ -255,11 +255,7 @@ fn display(mangled: &str) -> String {
 }
 
 fn clamp(span: &Span, source: &str) -> Span {
-    if span.end <= source.len() && span.start <= span.end {
-        span.clone()
-    } else {
-        0..0
-    }
+    crate::diag::files::clamp_span(span, source)
 }
 
 fn hint(b: &Blocker) -> &'static str {

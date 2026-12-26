@@ -108,7 +108,7 @@ fastC aims for the most practical correctness per millisecond, per megabyte and 
 | Bit-precise integer reasoning | Proofs that hold for the C the compiler actually emits | **1.1** |
 | Counterexamples and Z3-verified repair suggestions | Concrete inputs that break a contract, plus a checked fix | **1.1** |
 | Path-sensitive verification (`if`/`else`, multiple returns, guarded calls) and an interval tier | Ordinary branching code proves without hand-holding | **1.1** |
-| Verification levels V0–V3 (`[verification]`, `@verify(V3)`) | A build policy: `release = "V3"` means every contract obligation is proven or the build fails (since 1.6, every safety check too: no runtime trap left, RFC 0014) | **1.1** |
+| Verification levels V0–V3 (`[verification]`, `@verify(V3)`) | A build policy: `release = "V3"` means every contract obligation is proven or the build fails (since 1.6, every safety check too: no runtime trap left, RFC 0014). The release default from 2.0 (unreleased, #50) | **1.1** |
 | Function-level proof cache; `fastc diff --deny-weakening` | Fast re-proving; weakened contracts are caught in review | **1.1** |
 | MCP `prove` tool and an Agent Skill (`skills/fastc`) | The prove → counterexample → fix loop, for agents | **1.1** |
 | Refinement types, `@assert`, loop invariants, ghost code | `type Port = u16 where self > 0`, at zero runtime cost when proven | **1.2** |

@@ -125,6 +125,7 @@ fn stmt_reads(stmt: &CStmt, name: &str) -> bool {
         CStmt::Return(None)
         | CStmt::Goto(_)
         | CStmt::Label(_)
+        | CStmt::Verbatim(_)
         | CStmt::Break
         | CStmt::Continue
         | CStmt::SourceMark { .. } => false,

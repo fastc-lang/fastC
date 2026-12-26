@@ -6,16 +6,20 @@
 //! from the source:
 //!
 //! - **`@invariant`** for the loop around it: bounds of the loop index
-//!   (`i <= n` for a `for` / `while` over `i < n`, `i >= start`) and
+//!   (`i <= n` for a `for` / `while` over `i < n`, `i >= start`),
 //!   counters bounded by it (`count <= i` for a `count` that only grows by
-//!   one);
+//!   one, through a cast when their types differ), and accumulators of
+//!   literals or narrower values bounded by the index times the terms'
+//!   range (#285);
 //! - **`@ensures`** for a function whose result the check reads: the exact
 //!   result of a loop-free, call-free body (`result == (value * 2)`, one
-//!   implication per return path);
+//!   implication per return path; for an `opt` / `res`, its variant and
+//!   `unwrap_or(result, 0)`);
 //! - **`@requires`** for a function with no contract at all: exactly the
 //!   condition under which the check does not fire, over the parameters
 //!   (`(cast(i64, a) + cast(i64, b)) <= 2147483647 && ...`, or the callee's
-//!   precondition with the arguments substituted). Its body would trap on
+//!   precondition with the arguments substituted; a payload an `if let`
+//!   binds is `unwrap_or(o, 0)`). Its body would trap on
 //!   exactly the inputs the clause rejects, so no input that used to run
 //!   now fails; callers are held to it at their call sites.
 //!
@@ -118,8 +122,18 @@ pub fn apply(source: &str, suggestions: &[Suggestion]) -> String {
     sorted.sort_by_key(|s| std::cmp::Reverse(s.offset));
     let mut out = source.to_string();
     for s in sorted {
-        if s.offset <= out.len() {
-            out.insert_str(s.offset, &s.text());
+        if let Some(rest) = source.get(s.offset..) {
+            let text = s.text();
+            // Follow the line being annotated, or its predecessor at EOF.
+            let crlf = rest.split_once('\n').map_or_else(
+                || source[..s.offset].ends_with("\r\n"),
+                |(line, _)| line.ends_with('\r'),
+            );
+            if crlf {
+                out.insert_str(s.offset, &text.replace('\n', "\r\n"));
+            } else {
+                out.insert_str(s.offset, &text);
+            }
         }
     }
     out
@@ -236,6 +250,10 @@ pub fn suggest(
 /// What `fastc fix --v3` did.
 #[derive(Debug, Clone)]
 pub struct FixOutcome {
+    /// Full V3 verdicts, including failures outside the clause search.
+    pub before: serde_json::Value,
+    /// Verdict of the proposed source, even for a dry run.
+    pub after: serde_json::Value,
     /// The source with every accepted suggestion added.
     pub source: String,
     /// The suggestions added, in order; offsets refer to the source as it
@@ -267,6 +285,10 @@ pub fn fix_v3(
         .map(|f| contracted(&f))
         .unwrap_or_default();
     let mut base = blocking(&report, &policy);
+    let verdict = |report: &DischargeReport| {
+        crate::verify::verdict_json(report, VerifyLevel::V3, "argument", &policy)
+    };
+    let before = verdict(&report);
     let mut report = report;
     let blocking_before = base.len();
     let mut src = source.to_string();
@@ -311,6 +333,8 @@ pub fn fix_v3(
         break;
     }
     Ok(FixOutcome {
+        before,
+        after: verdict(&report),
         source: src,
         applied,
         blocking_before,
@@ -753,6 +777,122 @@ fn init_before(f: &FnDecl, l: &Stmt, name: &str) -> Option<i128> {
     found
 }
 
+/// The declared type of the parameter or local `name` of `f` (the first
+/// one, if the name is declared more than once), when written.
+fn local_ty(f: &FnDecl, name: &str) -> Option<crate::ast::TypeExpr> {
+    if let Some(p) = f.params.iter().find(|p| p.name == name) {
+        return Some(p.ty.clone());
+    }
+    let mut found = None;
+    crate::vir::lower::for_each_stmt_in_block(&f.body, &mut |s| {
+        if found.is_some() {
+            return;
+        }
+        match s {
+            Stmt::Let { name: n, ty, .. } if n == name => found = Some(ty.clone()),
+            Stmt::For {
+                init: Some(ForInit::Let { name: n, ty, .. }),
+                ..
+            } if n == name => found = Some(ty.clone()),
+            _ => {}
+        }
+    });
+    found.filter(|t| !matches!(t, crate::ast::TypeExpr::Infer))
+}
+
+/// `i32`, `usize`, ... for an integer type.
+fn int_name(ty: &crate::ast::TypeExpr) -> Option<&'static str> {
+    use crate::ast::PrimitiveType as P;
+    let crate::ast::TypeExpr::Primitive(p) = ty else {
+        return None;
+    };
+    Some(match p {
+        P::I8 => "i8",
+        P::I16 => "i16",
+        P::I32 => "i32",
+        P::I64 => "i64",
+        P::U8 => "u8",
+        P::U16 => "u16",
+        P::U32 => "u32",
+        P::U64 => "u64",
+        P::Usize => "usize",
+        _ => return None,
+    })
+}
+
+/// The range of the term `t` of `acc = acc + t` (#285): a literal, or a
+/// value of an integer type narrower than `acc`'s cast to it (`cast(i64,
+/// x)` for an `i32` `x`, which the declared type of a local or the element
+/// type of `at(s, i)` / `vec::get(v, i)` says).
+fn accumulated(st: &Stmt, acc: &str, f: &FnDecl) -> Option<(i128, i128)> {
+    let Stmt::Assign { lhs, rhs, .. } = st else {
+        return None;
+    };
+    if ident(lhs) != Some(acc) {
+        return None;
+    }
+    let Expr::Binary {
+        op: BinOp::Add,
+        lhs: a,
+        rhs: t,
+        ..
+    } = strip(rhs)
+    else {
+        return None;
+    };
+    if ident(a) != Some(acc) {
+        return None;
+    }
+    if let Some(c) = int_lit(t) {
+        return Some((c, c));
+    }
+    let Expr::Cast { ty, expr, .. } = strip(t) else {
+        return None;
+    };
+    let to = signed_range(int_name(ty)?)?;
+    let from = match strip(expr) {
+        Expr::Ident { name, .. } => {
+            local_ty(f, name).and_then(|t| int_name(&t).map(str::to_string))
+        }
+        // An element of a slice or vector parameter or local.
+        Expr::At { base, .. } => elem_ty(f, base),
+        Expr::Call { callee, args, .. }
+            if callee_name(callee).is_some_and(|c| c == "vec::get" || c == "get") =>
+        {
+            elem_ty(f, args.first()?)
+        }
+        _ => None,
+    }?;
+    let range = signed_range(&from).or(match from.as_str() {
+        "u8" => Some((0, u8::MAX as i128)),
+        "u16" => Some((0, u16::MAX as i128)),
+        "u32" => Some((0, u32::MAX as i128)),
+        _ => None,
+    })?;
+    (range.0 >= to.0 && range.1 <= to.1 && range != to).then_some(range)
+}
+
+/// The element type name of the slice or `Vec` `base` (a parameter or
+/// local, through `deref` / `addr`).
+fn elem_ty(f: &FnDecl, base: &Expr) -> Option<String> {
+    let name = base_name(base)?;
+    let mut t = local_ty(f, &name)?;
+    loop {
+        t = match t {
+            crate::ast::TypeExpr::Ref(i) | crate::ast::TypeExpr::Mref(i) => *i,
+            crate::ast::TypeExpr::Slice(e) | crate::ast::TypeExpr::Arr(e, _) => {
+                return int_name(&e).map(str::to_string);
+            }
+            other => {
+                return int_name(&crate::ast::container_elem(&crate::ast::TypeExpr::Ref(
+                    Box::new(other),
+                ))?)
+                .map(str::to_string);
+            }
+        }
+    }
+}
+
 /// Invariant candidates for loop `l` of `f`: the index's bounds, and
 /// counters that grow by one bounded by the index. Each on its own, then
 /// all of them together.
@@ -818,11 +958,20 @@ fn loop_candidates(source: &str, owner: &str, l: &Stmt, f: &FnDecl) -> Vec<Sugge
             clauses.push(format!("{} >= {}", i, a));
         }
         // Counters: assigned only by `c = c + 1` in the body, starting at
-        // 0, bounded by how far the index went.
+        // 0, bounded by how far the index went. A counter of another
+        // integer type than the index is compared through a cast (#285):
+        // `c >= 0` and `cast(usize, c) <= i` for an `i32` count of a
+        // `usize` index.
         let mut names: Vec<&str> = steps.iter().map(|(n, _)| n.as_str()).collect();
         names.sort_unstable();
         names.dedup();
-        for c in names {
+        let ty_i = local_ty(f, i);
+        let went = match start(i) {
+            Some(0) => Some(i.to_string()),
+            Some(a) => Some(format!("({} - {})", i, a)),
+            None => None,
+        };
+        for c in names.iter().copied() {
             if c == i {
                 continue;
             }
@@ -833,10 +982,73 @@ fn loop_candidates(source: &str, owner: &str, l: &Stmt, f: &FnDecl) -> Vec<Sugge
             if !all_inc || start(c) != Some(0) {
                 continue;
             }
-            match start(i) {
-                Some(0) => clauses.push(format!("{} <= {}", c, i)),
-                Some(a) => clauses.push(format!("{} <= ({} - {})", c, i, a)),
-                None => {}
+            let Some(went) = &went else { continue };
+            match (&ty_i, local_ty(f, c)) {
+                (Some(ti), Some(tc)) if *ti != tc => {
+                    let (Some(si), Some(sc)) = (int_name(ti), int_name(&tc)) else {
+                        continue;
+                    };
+                    if signed_range(sc).is_some() {
+                        clauses.push(format!("{} >= 0", c));
+                        clauses.push(format!("cast({}, {}) <= {}", si, c, went));
+                    } else if start(i).is_some_and(|a| a >= 0) {
+                        clauses.push(format!("{} <= cast({}, {})", c, sc, went));
+                    }
+                }
+                _ => clauses.push(format!("{} <= {}", c, went)),
+            }
+        }
+        // Accumulators (#285): assigned only by `acc = acc + t` with `t` a
+        // literal or a value of a narrower integer type (`cast(i64,
+        // at(s, i))`), starting at a literal: bounded by the index times
+        // the term's range. Z3 checks the clause like any other.
+        for acc in names {
+            if acc == i {
+                continue;
+            }
+            let Some(s0) = start(acc) else { continue };
+            let terms: Option<Vec<(i128, i128)>> = steps
+                .iter()
+                .filter(|(n, _)| n == acc)
+                .map(|(_, st)| accumulated(st, acc, f))
+                .collect();
+            let Some(terms) = terms.filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            if terms.iter().all(|&(lo, hi)| lo == 1 && hi == 1) {
+                continue; // a counter, above
+            }
+            let lo = terms.iter().map(|t| t.0).min().unwrap_or(0).min(0);
+            let hi = terms.iter().map(|t| t.1).max().unwrap_or(0).max(0);
+            let (Some(went), Some(ta)) = (&went, local_ty(f, acc)) else {
+                continue;
+            };
+            let (Some(sa), Some(ti)) = (int_name(&ta), ty_i.as_ref().and_then(int_name)) else {
+                continue;
+            };
+            if signed_range(sa).is_none() {
+                continue;
+            }
+            // The index's distance as the accumulator's type.
+            let k = if sa == ti {
+                went.clone()
+            } else {
+                format!("cast({}, {})", sa, went)
+            };
+            let bound = |c: i128| {
+                if s0 == 0 {
+                    format!("({} * {})", k, lit(c))
+                } else {
+                    format!("({} + ({} * {}))", lit(s0), k, lit(c))
+                }
+            };
+            if hi > 0 {
+                clauses.push(format!("{} <= {}", acc, bound(hi)));
+            }
+            if lo < 0 {
+                clauses.push(format!("{} >= {}", acc, bound(lo)));
+            } else {
+                clauses.push(format!("{} >= {}", acc, lit(s0)));
             }
         }
     }
@@ -913,6 +1125,21 @@ fn called_functions(f: &FnDecl, site: &Span) -> Vec<String> {
                 Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::Block(body) => {
                     walk(&body.stmts, out)
                 }
+                // `if let some(x) = f(..)` (#285): `x` is the payload of
+                // `f`'s result.
+                Stmt::IfLet {
+                    name,
+                    expr,
+                    then_block,
+                    else_block,
+                    ..
+                } => {
+                    out.push((name.clone(), expr));
+                    walk(&then_block.stmts, out);
+                    if let Some(b) = else_block {
+                        walk(&b.stmts, out);
+                    }
+                }
                 _ => {}
             }
         }
@@ -959,9 +1186,19 @@ fn exact_ensures(source: &str, mangled: &str, g: &FnDecl) -> Option<Suggestion> 
         return None;
     }
     let params: HashSet<&str> = g.params.iter().map(|p| p.name.as_str()).collect();
+    let tagged = matches!(
+        g.return_type,
+        crate::ast::TypeExpr::Opt(_) | crate::ast::TypeExpr::Res(..)
+    );
     let mut clauses = Vec::new();
     for (conds, value, _) in paths {
-        let eq = suggest::binary(BinOp::Eq, ident_expr("result"), value);
+        // An `opt` / `res` (#285): the variant, and the payload of `some` /
+        // `ok` as `unwrap_or(result, 0)`.
+        let eq = if tagged {
+            tagged_result(&g.return_type, value)?
+        } else {
+            suggest::binary(BinOp::Eq, ident_expr("result"), value)
+        };
         let clause = suggest::fold_variants(suggest::implication(&conds, eq));
         let text = crate::fmt::expr_to_source(&clause);
         if !only_names(&clause, &params, true) {
@@ -982,6 +1219,54 @@ fn exact_ensures(source: &str, mangled: &str, g: &FnDecl) -> Option<Suggestion> 
         clauses,
         place,
     ))
+}
+
+/// What `return value` says of an `opt` / `res` `result` (#285):
+/// `is_some(result) && (unwrap_or(result, 0) == v)` for `some(v)` (`ok`
+/// alike, for an integer payload), `is_none(result)` for `none`
+/// (`is_err(result)` for `err(e)`); `None` for anything else.
+fn tagged_result(ty: &crate::ast::TypeExpr, value: Expr) -> Option<Expr> {
+    use crate::ast::{Tag, TypeExpr};
+    let is_opt = matches!(ty, TypeExpr::Opt(_));
+    let payload_int = match ty {
+        TypeExpr::Opt(t) | TypeExpr::Res(t, _) => matches!(
+            &**t,
+            TypeExpr::Primitive(p) if !p.is_float() && *p != crate::ast::PrimitiveType::Bool
+        ),
+        _ => false,
+    };
+    let is = |tag| Expr::Is {
+        tag,
+        value: Box::new(ident_expr("result")),
+        span: 0..0,
+    };
+    let (some, none) = if is_opt {
+        (Tag::Some, Tag::None)
+    } else {
+        (Tag::Ok, Tag::Err)
+    };
+    match strip(&value) {
+        Expr::Some { value: v, .. } | Expr::Ok { value: v, .. } => {
+            if !payload_int {
+                return Some(is(some));
+            }
+            let payload = Expr::UnwrapOr {
+                value: Box::new(ident_expr("result")),
+                default: Box::new(Expr::IntLit {
+                    value: 0,
+                    span: 0..0,
+                }),
+                span: 0..0,
+            };
+            Some(suggest::binary(
+                BinOp::And,
+                is(some),
+                suggest::binary(BinOp::Eq, payload, (**v).clone()),
+            ))
+        }
+        Expr::None { .. } | Expr::Err { .. } => Some(is(none)),
+        _ => None,
+    }
 }
 
 /// `stmts` without `@assert` and `ghost let` statements, in nested
@@ -1074,7 +1359,12 @@ fn only_names(e: &Expr, names: &HashSet<&str>, result: bool) -> bool {
         | Expr::Unary { .. }
         | Expr::Paren { .. }
         | Expr::Cast { .. }
-        | Expr::Field { .. } => {}
+        | Expr::Field { .. }
+        // `is_some(o)`, `unwrap_or(o, 0)`, and `deref(x)` of a reference
+        // parameter: a place a clause reads (#271, #285).
+        | Expr::Is { .. }
+        | Expr::UnwrapOr { .. }
+        | Expr::Deref { .. } => {}
         _ => ok = false,
     });
     ok
@@ -1089,6 +1379,9 @@ struct Walk {
     state: HashMap<String, Expr>,
     /// Names whose value at the site is not known.
     unknown: HashSet<String>,
+    /// The `opt` / `res` values an enclosing `if let` matched (#285): in
+    /// `conds` as `is_some(o)` / `is_ok(o)`, and read as `unwrap_or(o, 0)`.
+    payloads: Vec<(crate::ast::Tag, Expr)>,
 }
 
 enum Found {
@@ -1202,6 +1495,47 @@ impl Walk {
                         }
                     }
                     Stmt::Block(b) => self.find(&b.stmts, site),
+                    // `if let some(x) = o` (#285): in the branch, `o` is
+                    // `some` and `x` its payload, `unwrap_or(o, 0)`.
+                    Stmt::IfLet {
+                        pattern,
+                        name,
+                        expr,
+                        then_block,
+                        ..
+                    } if contains(&then_block.span, site)
+                        && !matches!(pattern, crate::ast::LetPattern::Err) =>
+                    {
+                        let Some(o) = suggest::value(expr, &self.state) else {
+                            return Found::GiveUp;
+                        };
+                        if !matches!(strip(&o), Expr::Ident { .. }) {
+                            return Found::GiveUp;
+                        }
+                        let tag = match pattern {
+                            crate::ast::LetPattern::Ok => crate::ast::Tag::Ok,
+                            _ => crate::ast::Tag::Some,
+                        };
+                        self.conds.push(Expr::Is {
+                            tag,
+                            value: Box::new(o.clone()),
+                            span: 0..0,
+                        });
+                        self.payloads.push((tag, o.clone()));
+                        self.state.insert(
+                            name.clone(),
+                            Expr::UnwrapOr {
+                                value: Box::new(o),
+                                default: Box::new(Expr::IntLit {
+                                    value: 0,
+                                    span: 0..0,
+                                }),
+                                span: 0..0,
+                            },
+                        );
+                        self.unknown.remove(name.as_str());
+                        self.find(&then_block.stmts, site)
+                    }
                     Stmt::Let { .. }
                     | Stmt::Assign { .. }
                     | Stmt::Return { .. }
@@ -1215,6 +1549,11 @@ impl Walk {
                 Stmt::Let { name, init, .. } => self.assign(name, init),
                 Stmt::Assign { lhs, rhs, .. } => match ident(lhs) {
                     Some(x) => self.assign(x, rhs),
+                    // A field of a reference parameter (`p.x`, `deref(p).x`,
+                    // #285): only that place is no longer its entry value.
+                    None if field_place(lhs).is_some() => {
+                        self.unknown.insert(field_place(lhs).expect("checked"));
+                    }
                     None => {
                         if let Some(base) = base_name(lhs) {
                             self.forget(&base);
@@ -1254,6 +1593,7 @@ impl Walk {
                             conds: Vec::new(),
                             state: self.state.clone(),
                             unknown: self.unknown.clone(),
+                            payloads: Vec::new(),
                         };
                         if !matches!(walk.find(&else_stmts, &(usize::MAX..usize::MAX)), Found::No) {
                             return Found::GiveUp;
@@ -1266,6 +1606,7 @@ impl Walk {
                             conds: Vec::new(),
                             state: self.state.clone(),
                             unknown: self.unknown.clone(),
+                            payloads: Vec::new(),
                         };
                         if !matches!(
                             walk.find(&then_block.stmts, &(usize::MAX..usize::MAX)),
@@ -1342,8 +1683,28 @@ fn reads_any(e: &Expr, names: &HashSet<String>) -> bool {
         if let Expr::Ident { name, .. } = x {
             hit |= names.contains(name);
         }
+        // A field place written before the site (`p.x`, #285).
+        if let Some(key) = field_place(x) {
+            hit |= names.contains(&key);
+        }
     });
     hit
+}
+
+/// `p.f` for the field place `p.f` / `deref(p).f` of a variable `p` (a
+/// key no identifier can be: it has a `.`).
+fn field_place(e: &Expr) -> Option<String> {
+    let Expr::Field { base, field, .. } = strip(e) else {
+        return None;
+    };
+    let root = match strip(base) {
+        Expr::Deref { operand, .. } => strip(operand),
+        b => b,
+    };
+    match root {
+        Expr::Ident { name, .. } => Some(format!("{}.{}", name, field)),
+        _ => None,
+    }
 }
 
 fn base_name(e: &Expr) -> Option<String> {
@@ -1438,13 +1799,12 @@ fn range_clause(x: &str, lo: i128, hi: i128, ty: (i128, i128)) -> Option<String>
     }
     match parts.len() {
         0 => None,
-        1 => Some(
-            parts
-                .remove(0)
-                .trim_start_matches('(')
-                .trim_end_matches(')')
-                .to_string(),
-        ),
+        // The one part without its own outer parentheses (only those: the
+        // subject may be parenthesized itself, `(deref(x)) <= 9`).
+        1 => {
+            let p = parts.remove(0);
+            Some(p[1..p.len() - 1].to_string())
+        }
         _ => Some(parts.join(" && ")),
     }
 }
@@ -1511,7 +1871,12 @@ fn no_overflow(op: BinOp, a: &Expr, b: &Expr, ty: &str) -> Option<String> {
 fn paren_src(e: &Expr) -> String {
     let s = crate::fmt::expr_to_source(e);
     match strip(e) {
-        Expr::Ident { .. } | Expr::IntLit { .. } | Expr::Call { .. } | Expr::Field { .. } => s,
+        Expr::Ident { .. }
+        | Expr::IntLit { .. }
+        | Expr::Call { .. }
+        | Expr::Field { .. }
+        | Expr::Deref { .. }
+        | Expr::UnwrapOr { .. } => s,
         _ if s.starts_with('(') && s.ends_with(')') => s,
         _ => format!("({})", s),
     }
@@ -1529,6 +1894,7 @@ fn exact_requires(
         conds: Vec::new(),
         state: HashMap::new(),
         unknown: HashSet::new(),
+        payloads: Vec::new(),
     };
     if !matches!(walk.find(&f.body.stmts, &o.span), Found::Here) {
         return None;
@@ -1607,7 +1973,22 @@ fn exact_requires(
         _ => return None,
     };
     let goal_expr = drop_known(parse_clause(&goal)?, &walk.conds)?;
-    let clause = suggest::fold_variants(suggest::implication(&walk.conds, goal_expr));
+    // `is_some(o) -> g` is `g` alone when `g` holds of `unwrap_or(o, 0)`
+    // for `none` (that is, of 0): exact, and easier to read (#285).
+    let conds: Vec<Expr> = walk
+        .conds
+        .iter()
+        .filter(|c| {
+            !walk.payloads.iter().any(|(tag, o)| {
+                matches!(c, Expr::Is { tag: t, value, .. } if t == tag && same(value, o))
+                    && holds_at_zero(&goal_expr, o)
+            })
+        })
+        .cloned()
+        .collect();
+    let clause = unparen_payloads(suggest::fold_variants(suggest::implication(
+        &conds, goal_expr,
+    )));
     let params: HashSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     if !only_params(&clause, &params) {
         return None;
@@ -1620,6 +2001,88 @@ fn exact_requires(
         vec![crate::fmt::expr_to_source(&clause)],
         place,
     ))
+}
+
+/// `e` without the parentheses substitution put around `unwrap_or(o, 0)`
+/// (#285): it reads like a call.
+fn unparen_payloads(e: Expr) -> Expr {
+    let go = |b: Box<Expr>| Box::new(unparen_payloads(*b));
+    match e {
+        Expr::Paren { inner, span } => match *inner {
+            u @ Expr::UnwrapOr { .. } => u,
+            other => Expr::Paren {
+                inner: go(Box::new(other)),
+                span,
+            },
+        },
+        Expr::Binary { op, lhs, rhs, span } => Expr::Binary {
+            op,
+            lhs: go(lhs),
+            rhs: go(rhs),
+            span,
+        },
+        Expr::Unary { op, operand, span } => Expr::Unary {
+            op,
+            operand: go(operand),
+            span,
+        },
+        Expr::Cast { ty, expr, span } => Expr::Cast {
+            ty,
+            expr: go(expr),
+            span,
+        },
+        other => other,
+    }
+}
+
+/// Are `a` and `b` the same expression (as source)?
+fn same(a: &Expr, b: &Expr) -> bool {
+    crate::fmt::expr_to_source(a) == crate::fmt::expr_to_source(b)
+}
+
+/// Does `g` hold when every `unwrap_or(o, _)` in it is 0 (#285)? Only for
+/// a goal built from integer literals, arithmetic, comparisons and `&&` /
+/// `||` / `!` once those are replaced; anything else is "no".
+fn holds_at_zero(g: &Expr, o: &Expr) -> bool {
+    #[derive(Clone, Copy)]
+    enum V {
+        I(i128),
+        B(bool),
+    }
+    fn eval(e: &Expr, o: &Expr) -> Option<V> {
+        use crate::ast::UnaryOp;
+        Some(match e {
+            Expr::IntLit { value, .. } => V::I(*value),
+            Expr::BoolLit { value, .. } => V::B(*value),
+            Expr::Paren { inner, .. } => eval(inner, o)?,
+            Expr::Cast { expr, .. } => eval(expr, o)?,
+            Expr::UnwrapOr { value, .. } if same(value, o) => V::I(0),
+            Expr::Unary { op, operand, .. } => match (op, eval(operand, o)?) {
+                (UnaryOp::Not, V::B(b)) => V::B(!b),
+                (UnaryOp::Neg, V::I(i)) => V::I(-i),
+                _ => return None,
+            },
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let (a, b) = (eval(lhs, o)?, eval(rhs, o)?);
+                match (op, a, b) {
+                    (BinOp::Add, V::I(a), V::I(b)) => V::I(a.checked_add(b)?),
+                    (BinOp::Sub, V::I(a), V::I(b)) => V::I(a.checked_sub(b)?),
+                    (BinOp::Mul, V::I(a), V::I(b)) => V::I(a.checked_mul(b)?),
+                    (BinOp::Lt, V::I(a), V::I(b)) => V::B(a < b),
+                    (BinOp::Le, V::I(a), V::I(b)) => V::B(a <= b),
+                    (BinOp::Gt, V::I(a), V::I(b)) => V::B(a > b),
+                    (BinOp::Ge, V::I(a), V::I(b)) => V::B(a >= b),
+                    (BinOp::Eq, V::I(a), V::I(b)) => V::B(a == b),
+                    (BinOp::Ne, V::I(a), V::I(b)) => V::B(a != b),
+                    (BinOp::And, V::B(a), V::B(b)) => V::B(a && b),
+                    (BinOp::Or, V::B(a), V::B(b)) => V::B(a || b),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+    matches!(eval(g, o), Some(V::B(true)))
 }
 
 /// Does `e` read only `params` (a cast or a parameter's `.len` is fine)?

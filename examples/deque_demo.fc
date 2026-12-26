@@ -10,6 +10,10 @@ fn bfs_order(limit: i32) -> Vec[i32] {
     while (!deque::is_empty(addr(queue))) {
         if let some(n) = deque::pop_front(addrm(queue)) {
             vec::push(addrm(order), n);
+            // At larger nodes neither child fits in an i32.
+            if ((n < 1) || (n > 1073741823)) {
+                continue;
+            }
             if ((n * 2) <= limit) {
                 deque::push_back(addrm(queue), (n * 2));
             }
@@ -22,17 +26,27 @@ fn bfs_order(limit: i32) -> Vec[i32] {
     return order;
 }
 
-fn main() -> i32 {
-    let order: Vec[i32] = bfs_order(10);
+fn print_order(order: ref(Vec[i32])) -> void {
     let line: Str = str::make();
     let i: usize = cast(usize, 0);
-    while (i < vec::len(addr(order))) {
-        str::push_i64(addrm(line), cast(i64, vec::get(addr(order), i)));
+    while (i < deref(order).len) {
+        str::push_i64(addrm(line), cast(i64, vec::get(order, i)));
         str::push_byte(addrm(line), cast(u8, 32));
         i = (i + cast(usize, 1));
     }
     str::write_line(addr(line));
     str::dispose(addrm(line));
+}
+
+fn print_first(history: ref(Deque[i32])) -> void {
+    if (deref(history).len > cast(usize, 0)) {
+        io::print_int(deque::get(history, cast(usize, 0)));
+    }
+}
+
+fn main() -> i32 {
+    let order: Vec[i32] = bfs_order(10);
+    print_order(addr(order));
     vec::release(addrm(order));
     // Both ends: an undo history capped at three entries.
     let history: Deque[i32] = deque::new(0);
@@ -45,7 +59,7 @@ fn main() -> i32 {
         step = (step + 1);
     }
     deque::push_front(addrm(history), 0);
-    io::print_int(deque::get(addr(history), cast(usize, 0)));
+    print_first(addr(history));
     io::print_int(unwrap_or(deque::front(addr(history)), -1));
     io::print_int(unwrap_or(deque::back(addr(history)), -1));
     io::print_int(unwrap_or(deque::pop_back(addrm(history)), -1));

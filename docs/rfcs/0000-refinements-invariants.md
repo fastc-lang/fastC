@@ -44,7 +44,9 @@ The formatter prints aliases grouped like `const`s, each `@invariant` on its own
 
 ### Aliases
 
-Aliases are transparent and program-wide: a new pass (`crate::refine::prepare`, after desugar, before resolve) replaces every use of an alias by its base type, so resolve, typecheck, mono and lowering only see base types. An alias may name another alias; a chain of refined aliases conjoins their predicates (`type Small = Port where self < 100;` is `self > 0 && self < 100`). Alias names must be unique in the program and must not collide with a struct, enum, opaque type or trait; cycles are rejected.
+Aliases are transparent: `crate::refine::prepare` replaces uses of an alias by its base type before reference resolution. An alias may name another alias; a chain of refined aliases conjoins their predicates (`type Small = Port where self < 100;` is `self > 0 && self < 100`). Cycles are rejected.
+
+**Module amendment (#323).** Alias names must be unique within their module, including against structs, enums, opaque types and traits. When a name occurs in more than one module, expansion uses the resolver's declarations and imports to identify the binding. Each alias chain resolves in its declaration scope. The legacy bare spelling remains available for globally unique aliases.
 
 A refined alias must refine an integer or `bool` type. Its predicate is a contract expression over `self` and constants: no calls, typechecked like `@requires` (literals take the type of the operand they meet), with its own type-table entry (`type#Name`).
 

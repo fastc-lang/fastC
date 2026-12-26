@@ -217,6 +217,7 @@ impl CFacts {
             }
             CStmt::Goto(_)
             | CStmt::Label(_)
+            | CStmt::Verbatim(_)
             | CStmt::Break
             | CStmt::Continue
             | CStmt::SourceMark { .. } => {}
@@ -374,6 +375,10 @@ pub struct FnPanics {
     /// for each library function with `unsafe` code (whose checks are
     /// left out) it reaches.
     pub assumes: Vec<String>,
+    /// The function implements a spec (`@implements`): its
+    /// `@panics(never)` is the spec's, so the help on a blocking site never
+    /// suggests dropping it or adding a `@requires` ([`TrapSite::hint`]).
+    pub spec_bound: bool,
 }
 
 impl FnPanics {
@@ -388,9 +393,10 @@ impl FnPanics {
     }
 
     /// `{"function", "status": "proven" | "not_proven" | "deferred",
-    /// "blocking", "assumes"}`.
+    /// "blocking", "assumes"}`; each blocking site has a `help` (since
+    /// 1.6), and `spec_bound` is true for a function implementing a spec.
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "function": self.function,
             "status": if self.proven {
                 "proven"
@@ -399,9 +405,21 @@ impl FnPanics {
             } else {
                 "not_proven"
             },
-            "blocking": self.blocking.iter().map(TrapSite::to_json).collect::<Vec<_>>(),
+            "blocking": self
+                .blocking
+                .iter()
+                .map(|b| {
+                    let mut j = b.to_json();
+                    j["help"] = b.hint(self.spec_bound).into();
+                    j
+                })
+                .collect::<Vec<_>>(),
             "assumes": self.assumes,
-        })
+        });
+        if self.spec_bound {
+            v["spec_bound"] = true.into();
+        }
+        v
     }
 }
 
@@ -650,6 +668,7 @@ pub fn analyze(
                     span: f.span.clone(),
                 }],
                 assumes: Vec::new(),
+                spec_bound: report.spec_bound.contains(name),
             });
             continue;
         }
@@ -808,6 +827,7 @@ pub fn analyze(
             proven: blocking.is_empty(),
             blocking,
             assumes,
+            spec_bound: report.spec_bound.contains(name),
         });
     }
     // A claim rests on its `@panics(never)` callees' claims: one whose
@@ -906,11 +926,7 @@ pub fn gate(verdicts: &[FnPanics], source: &str) -> Result<(), CompileError> {
     for v in verdicts.iter().filter(|v| !v.proven && !v.deferred()) {
         // Its sites that only wait for a stub are not why it fails.
         for b in v.blocking.iter().filter(|b| b.status != STUB_STATUS) {
-            let span = if b.span.end <= source.len() && b.span.start <= b.span.end {
-                b.span.clone()
-            } else {
-                0..0
-            };
+            let span = crate::diag::files::clamp_span(&b.span, source);
             errors.push(CompileError::verification(
                 format!(
                     "`{}` is @panics(never), but a trap may be reachable: {}",
@@ -919,7 +935,7 @@ pub fn gate(verdicts: &[FnPanics], source: &str) -> Result<(), CompileError> {
                 ),
                 span,
                 source,
-                hint(b),
+                b.hint(v.spec_bound),
             ));
         }
     }
@@ -930,45 +946,123 @@ pub fn gate(verdicts: &[FnPanics], source: &str) -> Result<(), CompileError> {
     }
 }
 
-fn hint(b: &TrapSite) -> String {
-    match b.kind {
-        "callee" if b.status == "not_proven" => {
-            "make the callee's @panics(never) hold first (its own errors say how)".to_string()
-        }
-        "callee" if b.status == "not_never" => {
-            "mark the callee @panics(never) (it is then proven too), or drop the claim here"
-                .to_string()
-        }
-        "callee" => "avoid the call, or drop @panics(never); library functions keep their \
-                     runtime checks, so they can trap"
-            .to_string(),
-        "unmodelled_body" => "simplify the body to what the verifier models (see docs/vir.md: \
-                              loops need @invariant), or drop @panics(never)"
-            .to_string(),
-        "indirect_call" => "call the function directly, or drop @panics(never)".to_string(),
-        "missing_return" => "end every path through the body with a `return` (give the \
-                             last `if` an `else`), or drop @panics(never)"
-            .to_string(),
-        "generated_c" => "report this as a bug: every trap in a @panics(never) function \
-                          should have an obligation"
-            .to_string(),
-        "call_site" => "strengthen this function's @requires so the callee's precondition \
-                        holds, or guard the call"
-            .to_string(),
-        _ if !b.counterexample.is_empty() => {
-            "add a @requires that excludes the counterexample, or guard the operation; \
-             or drop @panics(never)"
-                .to_string()
-        }
-        _ => "strengthen @requires so the verifier can prove the trap unreachable, install z3 \
-              if it is missing, or drop @panics(never)"
-            .to_string(),
+impl TrapSite {
+    /// What to do about this site. With `spec_bound` (the function
+    /// implements a spec, whose `@panics(never)` and `@requires` it can't
+    /// change) only body changes are suggested, and otherwise reporting to
+    /// the spec's owner; elsewhere, dropping `@panics(never)` is named only
+    /// as a contract change to ask about.
+    pub fn hint(&self, spec_bound: bool) -> String {
+        let last = if spec_bound {
+            "@panics(never) comes from the spec: if no body avoids the trap, stop and report \
+             it to the spec's owner"
+        } else {
+            "dropping @panics(never) is a contract change: ask before you do"
+        };
+        let what = match self.kind {
+            "callee" if self.status == "not_proven" => {
+                return "make the callee's @panics(never) hold first (its own errors say how)"
+                    .to_string();
+            }
+            "callee" if self.status == "not_never" => {
+                "mark the callee @panics(never) (it is then proven too)"
+            }
+            "callee" => {
+                "avoid the call: library functions keep their runtime checks, so they can \
+                 trap. Read the data another way (a `slice(u8)` and `at(s, i)` under a bound \
+                 the verifier proves, for example)"
+            }
+            "unmodelled_body" => {
+                "simplify the body to what the verifier models (see docs/vir.md: loops need \
+                 @invariant)"
+            }
+            "indirect_call" => "call the function directly",
+            "missing_return" => {
+                "end every path through the body with a `return` (give the last `if` an \
+                 `else`)"
+            }
+            "generated_c" => {
+                return "report this as a bug: every trap in a @panics(never) function should \
+                        have an obligation"
+                    .to_string();
+            }
+            "call_site" if spec_bound => "guard the call so the callee's precondition holds",
+            "call_site" => {
+                "strengthen this function's @requires so the callee's precondition holds, or \
+                 guard the call"
+            }
+            _ if spec_bound && !self.counterexample.is_empty() => {
+                "guard the operation so the counterexample's inputs can't reach it"
+            }
+            _ if !self.counterexample.is_empty() => {
+                "guard the operation, or add a @requires that excludes the counterexample"
+            }
+            _ if spec_bound => {
+                "guard the operation, or add loop @invariant clauses, so the verifier can prove \
+                 the trap unreachable (install z3 if it is missing)"
+            }
+            _ => {
+                "guard the operation or strengthen @requires so the verifier can prove the trap \
+                 unreachable (install z3 if it is missing)"
+            }
+        };
+        format!("{}; {}", what, last)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A site's help never suggests dropping the claim as the fix, and for
+    /// a spec implementation never a `@requires` either.
+    #[test]
+    fn site_help_is_spec_aware() {
+        let site = |kind: &'static str, status: &'static str, cx: bool| TrapSite {
+            kind,
+            id: None,
+            goal: "g".into(),
+            status,
+            detail: String::new(),
+            counterexample: if cx {
+                BTreeMap::from([("a".to_string(), "1".to_string())])
+            } else {
+                BTreeMap::new()
+            },
+            span: 0..0,
+        };
+        for s in [
+            site("callee", "may_trap", false),
+            site("call_site", "runtime", false),
+            site("overflow", "runtime", true),
+            site("overflow", "runtime", false),
+            site("unmodelled_body", "not_modelled", false),
+            site("indirect_call", "may_trap", false),
+        ] {
+            let own = s.hint(false);
+            assert!(!own.contains("or drop @panics(never)"), "{own}");
+            assert!(own.contains("ask before"), "{own}");
+            let spec = s.hint(true);
+            assert!(!spec.contains("@requires"), "{spec}");
+            assert!(spec.contains("spec's owner"), "{spec}");
+        }
+        let v = FnPanics {
+            function: "f".into(),
+            span: 0..0,
+            proven: false,
+            blocking: vec![site("callee", "may_trap", false)],
+            assumes: Vec::new(),
+            spec_bound: true,
+        };
+        let j = v.to_json();
+        assert_eq!(j["spec_bound"], true);
+        assert!(
+            j["blocking"][0]["help"]
+                .as_str()
+                .unwrap()
+                .contains("avoid the call")
+        );
+    }
 
     /// Every runtime helper that can trap is in [`TRAP_CALLS`]: a helper
     /// missing from it would be taken for a trap-free C function.

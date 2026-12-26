@@ -425,6 +425,23 @@ enum Commands {
         fail_on_violation: bool,
     },
 
+    /// Print the token stream or the syntax tree of a file in the stable
+    /// format the self-hosted front end is tested against (#233, RFC
+    /// 0034; see `fastc::syntax_dump`). Internal: the format may change.
+    #[command(hide = true)]
+    DumpSyntax {
+        /// Source file (`-` for stdin)
+        input: String,
+
+        /// Dump the token stream instead of the syntax tree
+        #[arg(long)]
+        tokens: bool,
+
+        /// Leave the `@start:end` spans out of the syntax tree
+        #[arg(long)]
+        no_spans: bool,
+    },
+
     /// Format FastC source files
     ///
     /// Formats each file in place, or with `--check` lists the files that
@@ -900,7 +917,8 @@ enum Commands {
         fixture_dir: Option<PathBuf>,
 
         /// With --write-fixture: apply edit number --edit-n of this kind
-        /// (`body`, `contract`, or `reset` to undo) to the fixture.
+        /// (`body`, `contract`, `signature`, `newfn`, or `reset` to undo)
+        /// to the fixture.
         #[arg(long, value_name = "KIND", hide = true, requires = "write_fixture")]
         edit: Option<String>,
 
@@ -950,6 +968,26 @@ enum Commands {
         #[command(flatten)]
         budget: ProveBudgetArgs,
         /// Output format (with --v3)
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
+    /// Preview migration to V3. Exit 1 if the source on disk still fails.
+    ///
+    /// Prove the project entry point or one file. Report the original
+    /// verdict, proposed annotations and remaining blockers. Only --write
+    /// edits the file. Project verification allowances remain visible.
+    Migrate {
+        /// Source file (defaults to the project entry point)
+        input: Option<PathBuf>,
+        /// Apply proven annotations to the entry file
+        #[arg(long)]
+        write: bool,
+        /// Maximum candidate proofs (zero for a report without suggestions)
+        #[arg(long, default_value_t = 64)]
+        trials: usize,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
         #[arg(long, value_enum, default_value = "text")]
         output_format: CliCheckFormat,
     },
@@ -1086,9 +1124,11 @@ enum Commands {
     /// survivor with its diff and a mutation score per function, killed /
     /// (killed + survived). Needs Z3 on PATH.
     Mutate {
-        /// Source file. Defaults to the project's src/main.fc or src/lib.fc.
+        /// Source file (only its own functions). Default: the whole
+        /// project, src/main.fc or src/lib.fc and the module files it loads
         input: Option<PathBuf>,
-        /// Only this function (`f` or `mod::f`)
+        /// Only this function (`f` or `mod::f`; a bare name finds the one
+        /// `mod::f` it names). An error when nothing matches
         #[arg(long, value_name = "NAME")]
         function: Option<String>,
         /// At most N mutants per function (the first N in source order)
@@ -1165,9 +1205,47 @@ enum Commands {
         /// Print issue-create commands for unfinished orders
         #[arg(long, conflicts_with = "json")]
         grite: bool,
+        /// With --grite: run grite (since 2.0): create the missing issues,
+        /// close those of finished orders and of superseded spec versions.
+        /// Verifies finished orders with their tests first. Run it in the
+        /// main checkout, not in a fork
+        #[arg(long, requires = "grite", conflicts_with = "since")]
+        apply: bool,
         /// Only approvals changed since this git revision and affected callers
         #[arg(long, value_name = "REF")]
         since: Option<String>,
+    },
+
+    /// Decide whether a change may be merged (since 2.0)
+    ///
+    /// For parallel agent work (#232): compares the working tree with the
+    /// merge base of --base and fails when an approval or gate setting
+    /// changed without a sign-off, `specs/`, `specs.lock` or `fastc.toml`
+    /// changed (unless --allow-spec-changes), a contract in a changed
+    /// source file got weaker or a check was switched off, or a finished
+    /// work order fails `fastc verify --level V3 --only ID`. Runs project
+    /// tests. Exits 1 when the change must not be merged.
+    MergeGate {
+        /// The branch or commit the change will be merged into
+        #[arg(long, value_name = "REF")]
+        base: String,
+        /// A work order the change finishes; it must pass (repeatable)
+        #[arg(long = "order", value_name = "ID")]
+        orders: Vec<String>,
+        /// Allow changes to specs/, specs.lock and fastc.toml (a person's
+        /// spec change); approvals must still be signed off
+        #[arg(long)]
+        allow_spec_changes: bool,
+        /// Also run `fastc verify --level V3 --no-run` on the whole
+        /// project (the last merge, when no order is unfinished)
+        #[arg(long)]
+        full: bool,
+        /// Build the tests with ASan and UBSan
+        #[arg(long)]
+        sanitize: bool,
+        /// Print JSON (schema `fastc.merge_gate.v1`)
+        #[arg(long)]
+        json: bool,
     },
 
     /// Spec files (specs/*.fcs): check implementations, approve spec changes
@@ -1192,6 +1270,21 @@ enum Commands {
     /// `claude mcp add fastc -- fastc mcp`. Other clients:
     /// https://docs.fastc-lang.com/cli/mcp/
     Mcp {},
+
+    /// Serve `fastc build` for this project from a long-lived process
+    /// (experimental, Unix)
+    ///
+    /// Runs in the foreground until stopped. A `fastc build` run with
+    /// `FASTC_DAEMON=1` in the project is built by the daemon, which keeps
+    /// the unchanged modules' records and parsed files in memory between
+    /// builds (RFC 0015, #231, #31). The build and its output are the same
+    /// as without it.
+    #[command(hide = true)]
+    Daemon {
+        /// Stop the project's daemon instead
+        #[arg(long)]
+        stop: bool,
+    },
 
     /// Show or clean fastC's build, proof and dependency caches
     ///
@@ -1486,6 +1579,12 @@ enum TargetAction {
 const MAIN_STACK_BYTES: usize = 64 << 20;
 
 fn main() -> Result<()> {
+    // `FASTC_DAEMON=1 fastc build` in a project whose daemon is running:
+    // the daemon builds it (RFC 0015 phase 4).
+    #[cfg(unix)]
+    if let Some(code) = fastc::daemon::forward(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let worker = std::thread::Builder::new()
         .name("fastc".to_string())
         .stack_size(MAIN_STACK_BYTES)
@@ -1521,8 +1620,47 @@ fn needs_guide(d: &dyn miette::Diagnostic) -> bool {
     }
 }
 
+/// Run the command line `args` in this process on a fresh thread, as
+/// `main` does, and return its exit code: how `fastc daemon` serves a
+/// request.
+#[cfg(unix)]
+fn run_for_daemon(args: Vec<String>) -> i32 {
+    let worker = std::thread::Builder::new()
+        .name("fastc".to_string())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(move || {
+            let cli = match Cli::try_parse_from(&args) {
+                Ok(cli) => cli,
+                Err(e) => {
+                    let _ = e.print();
+                    return e.exit_code();
+                }
+            };
+            match real_main_with(cli) {
+                Ok(()) => 0,
+                Err(report) if is_compile_error(&report) => {
+                    let text = format!("{report:?}");
+                    eprintln!("Error: {text}");
+                    eprintln!("hint: {}", fastc::guide::hint_for(&text));
+                    1
+                }
+                Err(report) => {
+                    eprintln!("Error: {report:?}");
+                    1
+                }
+            }
+        });
+    match worker.map(|w| w.join()) {
+        Ok(Ok(code)) => code,
+        _ => 101,
+    }
+}
+
 fn real_main() -> Result<()> {
-    let cli = Cli::parse();
+    real_main_with(Cli::parse())
+}
+
+fn real_main_with(cli: Cli) -> Result<()> {
     if let Some(dir) = &cli.cache_dir {
         fastc::cache_admin::set_proof_cache_dir(dir);
     }
@@ -1540,6 +1678,7 @@ fn real_main() -> Result<()> {
             | Commands::Test { .. }
             | Commands::Bench { .. }
             | Commands::Prove { .. }
+            | Commands::Migrate { .. }
             | Commands::Obligations { .. }
             | Commands::Mutate { .. }
             | Commands::Review { .. }
@@ -2048,6 +2187,28 @@ fn real_main() -> Result<()> {
             }
         }
 
+        Commands::DumpSyntax {
+            input,
+            tokens,
+            no_spans,
+        } => {
+            let source = if input == "-" {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                    .into_diagnostic()?;
+                text
+            } else {
+                std::fs::read_to_string(&input).into_diagnostic()?
+            };
+            if tokens {
+                print!("{}", fastc::syntax_dump::dump_tokens(&source));
+            } else if input.ends_with(".fcs") {
+                print!("{}", fastc::syntax_dump::dump_spec_ast(&source, !no_spans));
+            } else {
+                print!("{}", fastc::syntax_dump::dump_ast(&source, !no_spans));
+            }
+        }
+
         Commands::Fmt {
             inputs,
             output,
@@ -2213,12 +2374,36 @@ fn real_main() -> Result<()> {
             }
         }
 
-        Commands::Plan { json, grite, since } => {
+        Commands::Plan {
+            json,
+            grite,
+            apply,
+            since,
+        } => {
             let root = current_project_root()
                 .ok_or_else(|| miette::miette!("no fastc.toml here or above"))?;
-            let orders = fastc::plan::orders(&root, since.as_deref())
-                .map_err(|e| miette::miette!("{}", e))?;
-            if json {
+            let orders = if apply {
+                fastc::plan::verified_orders(&root)
+            } else {
+                fastc::plan::orders(&root, since.as_deref())
+            }
+            .map_err(|e| miette::miette!("{}", e))?;
+            if apply {
+                let actions = fastc::plan::grite::sync(&root, &orders)
+                    .map_err(|e| miette::miette!("{}", e))?;
+                // Kept issues may predate the current file layout.
+                for order in &orders {
+                    if let Some(warning) = order.overlap_warning() {
+                        eprintln!("{}: {warning}", order.id());
+                    }
+                }
+                for a in &actions {
+                    println!("{:10} {}  {}", a.action, a.issue_id, a.order);
+                }
+                if actions.is_empty() {
+                    eprintln!("grite issues are up to date");
+                }
+            } else if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(
@@ -2230,6 +2415,44 @@ fn real_main() -> Result<()> {
                 for order in orders.iter().filter(|o| !grite || !o.done()) {
                     println!("{}", order.line(grite))
                 }
+                if !grite && !orders.is_empty() {
+                    eprintln!("{}", fastc::plan::MERGE_REMINDER);
+                }
+            }
+        }
+        Commands::MergeGate {
+            base,
+            orders,
+            allow_spec_changes,
+            full,
+            sanitize,
+            json,
+        } => {
+            let root = current_project_root()
+                .ok_or_else(|| miette::miette!("no fastc.toml here or above"))?;
+            let opts = fastc::merge_gate::Options {
+                base,
+                orders,
+                allow_spec_changes,
+                full: if full {
+                    Some(std::env::current_exe().into_diagnostic()?)
+                } else {
+                    None
+                },
+                sanitize,
+            };
+            let report =
+                fastc::merge_gate::run(&root, &opts).map_err(|e| miette::miette!("{}", e))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                );
+            } else {
+                print!("{}", fastc::merge_gate::render_text(&report));
+            }
+            if !report.passes {
+                std::process::exit(1);
             }
         }
         Commands::Report { log, output_format } => {
@@ -2683,19 +2906,11 @@ fn real_main() -> Result<()> {
                     None => fixture::write_project(&name, &dir),
                     Some(kind) => {
                         let main = dir.join(&name).join("src").join("main.fc");
-                        match kind {
-                            "body" => {
-                                fixture::write_edit(&name, &main, fixture::EditKind::Body, edit_n)
-                            }
-                            "contract" => fixture::write_edit(
-                                &name,
-                                &main,
-                                fixture::EditKind::Contract,
-                                edit_n,
-                            ),
-                            "reset" => fixture::reset_edit(&name, &main),
-                            other => Err(format!(
-                                "unknown --edit '{}' (body, contract or reset)",
+                        match (kind, fixture::EditKind::parse(kind)) {
+                            ("reset", _) => fixture::reset_edit(&name, &main),
+                            (_, Some(k)) => fixture::write_edit(&name, &main, k, edit_n),
+                            (other, None) => Err(format!(
+                                "unknown --edit '{}' (body, contract, signature, newfn or reset)",
                                 other
                             )),
                         }
@@ -2823,7 +3038,14 @@ fn real_main() -> Result<()> {
                         continue;
                     }
                     eprintln!("  {}", fastc::verify::describe(ob));
-                    eprintln!("    help: {}", fastc::verify::suggestion(ob, true));
+                    eprintln!(
+                        "    help: {}",
+                        fastc::verify::suggestion(
+                            ob,
+                            true,
+                            fastc::verify::is_spec_bound(&report, ob)
+                        )
+                    );
                 }
             }
             // #182: with `[lints] misleading_contracts = "deny"`, a
@@ -2925,6 +3147,8 @@ fn real_main() -> Result<()> {
                 budget: budget.into(),
                 level,
                 cache_root: fastc::prove::cache_root_for(&path),
+                // No input: the whole project, module files included.
+                modules: input.is_none(),
                 ..Default::default()
             };
             if let Some(j) = jobs {
@@ -3004,6 +3228,70 @@ fn real_main() -> Result<()> {
             print_explain_json(&file);
         }
 
+        Commands::Migrate {
+            input,
+            write,
+            trials,
+            budget,
+            output_format,
+        } => {
+            let path = fastc::prove::resolve_input(input.as_deref()).ok_or_else(|| {
+                miette::miette!("supply a source file or run inside a fastC project")
+            })?;
+            // Refuse a broken project policy before proposing any edits.
+            let absolute = std::path::absolute(&path).into_diagnostic()?;
+            if let Some(manifest) = absolute.parent().and_then(fastc::deps::Manifest::find) {
+                fastc::deps::Manifest::load(&manifest)
+                    .map_err(|e| miette::miette!("{}: {e}", manifest.display()))?;
+            }
+            let outcome = edit_v3_file(&path, write, trials, budget.into(), output_format)?;
+            let current = if write {
+                &outcome.after
+            } else {
+                &outcome.before
+            };
+            if matches!(output_format, CliCheckFormat::Json) {
+                let mut report = fix_v3_report(&path.display().to_string(), &outcome, write);
+                report["passes"] = current["passes"].clone();
+                report["before"] = outcome.before.clone();
+                report["after"] = outcome.after.clone();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                );
+            } else {
+                println!(
+                    "{}: V3 on disk: {}; with proposed clauses: {}",
+                    path.display(),
+                    current["passes"],
+                    outcome.after["passes"]
+                );
+                for item in &outcome.applied {
+                    println!(
+                        "{} line {}: {}",
+                        if write { "Added at" } else { "Proposed at" },
+                        item.line,
+                        item.text().trim_end()
+                    );
+                }
+                for (key, value) in current.as_object().into_iter().flatten() {
+                    if key == "blocking" || key.ends_with("_blocking") {
+                        for row in value.as_array().into_iter().flatten() {
+                            println!("{key}: {row}");
+                        }
+                    }
+                }
+                if current["allow_unknown"] == true || current["allow_runtime_checks"] == true {
+                    println!(
+                        "Project allowances: allow_unknown={}, allow_runtime_checks={}",
+                        current["allow_unknown"], current["allow_runtime_checks"]
+                    );
+                }
+            }
+            if current["passes"] != true {
+                std::process::exit(1);
+            }
+        }
         Commands::Fix {
             input,
             v3: true,
@@ -3116,6 +3404,30 @@ fn real_main() -> Result<()> {
             println!("{record}");
         }
         Commands::Cache { action } => run_cache(action)?,
+        Commands::Daemon { stop } => {
+            #[cfg(unix)]
+            {
+                let cwd = std::env::current_dir().into_diagnostic()?;
+                let root = cwd
+                    .ancestors()
+                    .find(|d| d.join("fastc.toml").is_file())
+                    .map(std::path::Path::to_path_buf)
+                    .ok_or_else(|| miette::miette!("not in a fastC project (no fastc.toml)"))?;
+                if stop {
+                    if !fastc::daemon::stop(&root) {
+                        return Err(miette::miette!("no daemon is serving {}", root.display()));
+                    }
+                    eprintln!("fastc daemon: stopped");
+                } else {
+                    fastc::daemon::serve(&root, &run_for_daemon).into_diagnostic()?;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = stop;
+                return Err(miette::miette!("`fastc daemon` needs a Unix system"));
+            }
+        }
 
         Commands::Sbom {
             format,
@@ -3461,6 +3773,19 @@ fn run_spec(action: SpecAction) -> Result<()> {
             key,
             identity,
         } => {
+            // Approval is a human step. Without a terminal (and without
+            // `--yes`, for a script a person runs) refuse before anything
+            // else, so the refusal names no flag that would get a
+            // non-interactive caller further.
+            use std::io::IsTerminal;
+            let interactive = std::io::stdin().is_terminal();
+            if !yes && !interactive {
+                return Err(miette::miette!(
+                    help = SPEC_APPROVE_HUMAN_HELP,
+                    "spec approval is a human step: run it in a terminal (refusing to \
+                     approve spec changes without one; nothing was approved)"
+                ));
+            }
             let specs = fastc::specfile::SpecSet::load_detached(&root)
                 .map_err(|e| miette::miette!("{}", fastc::specgate::render_error(&e)))?;
             let lock = fastc::specgate::Lock::read(&root).map_err(|e| miette::miette!("{}", e))?;
@@ -3487,13 +3812,22 @@ fn run_spec(action: SpecAction) -> Result<()> {
                         })?;
                     Some((key, who))
                 }
-                None if !approvers.is_empty() => {
+                // A person at a terminal is told how to sign; a script is
+                // not (it was written by a person who read the docs).
+                None if !approvers.is_empty() && interactive => {
                     return Err(miette::miette!(
                         help = "pass --key with your SSH key (and --as with the identity \
                                 `[specs] approvers` lists for it), or configure git's SSH \
                                 signing key (gpg.format = ssh, user.signingkey)",
                         "this project requires signed spec approvals (`[specs] approvers` in \
                          fastc.toml); nothing was approved"
+                    ));
+                }
+                None if !approvers.is_empty() => {
+                    return Err(miette::miette!(
+                        help = SPEC_APPROVE_HUMAN_HELP,
+                        "this project requires spec approvals signed by a listed approver \
+                         (`[specs] approvers` in fastc.toml); nothing was approved"
                     ));
                 }
                 None => None,
@@ -3516,15 +3850,6 @@ fn run_spec(action: SpecAction) -> Result<()> {
             }
             print!("{}", report.to_markdown(&cfg));
             if !yes {
-                use std::io::IsTerminal;
-                if !std::io::stdin().is_terminal() {
-                    return Err(miette::miette!(
-                        help = "approving a spec change is a human decision. Run \
-                                `fastc spec approve` yourself in a terminal after reviewing \
-                                `fastc spec check`; coding agents must never run it",
-                        "refusing to approve spec changes without a terminal"
-                    ));
-                }
                 eprint!(
                     "\nApprove {} spec change(s) as this project's specification? \
                      Type `approve` to confirm: ",
@@ -3691,6 +4016,12 @@ fn verify_json(report: &fastc::verify_all::Report) -> serde_json::Value {
     }
     value
 }
+
+/// The help of every `fastc spec approve` refusal a non-interactive
+/// caller sees: it names no flag, since approving is a person's decision.
+const SPEC_APPROVE_HUMAN_HELP: &str = "approving a spec change is a human decision: a person \
+     reviews `fastc spec check` and runs `fastc spec approve` in a terminal. Coding agents \
+     must never run it: if a spec needs to change, stop and report which clause and why";
 
 fn source_inputs(mut inputs: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     if !inputs.is_empty() {
@@ -4306,6 +4637,30 @@ fn mcp_tool_list() -> serde_json::Value {
             }
         },
         {
+            "name": "plan",
+            "description": "List the project's work orders (`fastc plan --json`, schema fastc.plan.v1, since 1.6): one per approved spec function, with its approved hash, implementation files, dependencies, status (unimplemented | stub | failing | done; static, no tests run), the gate to run before handing work back (`fastc verify --level V3 --only ID`) and, since 2.0, `claim`: the lock resource to claim it with (`grite lock acquire order:ID`, run in the main checkout). Read-only. Implement only an order you were assigned or claimed; never edit specs/ or specs.lock.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": { "type": "string", "description": "Only orders whose approved spec changed since this git ref, and their callers." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "merge_gate",
+            "description": "`fastc merge-gate --base BASE` (since 2.0, #232): may the current working tree be merged into BASE? Fails when specs.lock approvals or gate settings changed without a sign-off, specs/, specs.lock or fastc.toml changed, a contract in a changed source file got weaker or a check was switched off (@verify lowered, @stub or unsafe added, @implements removed, extern added), or a finished work order fails its V3 gate with its tests. Executes project tests. Returns JSON (schema fastc.merge_gate.v1) with `passes`, `checks`, `orders` and `remaining`. Run it before handing work back; fix failures in the implementation, never by editing specs or weakening contracts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base": { "type": "string", "description": "The branch or commit the work will be merged into (e.g. main)." },
+                    "orders": { "type": "array", "items": { "type": "string" }, "description": "Work order IDs this change finishes; each must pass." }
+                },
+                "required": ["base"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "guide",
             "description": "Read a fastC guide topic as text (default overview).",
             "inputSchema": {
@@ -4891,6 +5246,58 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
                 Err(e) => mcp_tool_error(id, mcp_diagnostics_text(&e, &path)),
             }
         }
+        "plan" => {
+            let Some(root) = current_project_root() else {
+                return mcp_tool_error(id, "No fastc.toml here or in a parent directory".into());
+            };
+            let since = match args.get("since") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(s)) => Some(s.clone()),
+                _ => return mcp_error_response(id, -32602, "Expected a string 'since'"),
+            };
+            match fastc::plan::orders(&root, since.as_deref()) {
+                Ok(orders) => mcp_tool_text(
+                    id,
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"schema":"fastc.plan.v1","orders":orders}),
+                    )
+                    .unwrap_or_default(),
+                ),
+                Err(e) => mcp_tool_error(id, e),
+            }
+        }
+        "merge_gate" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct GateArgs {
+                base: String,
+                #[serde(default)]
+                orders: Vec<String>,
+            }
+            let params = match serde_json::from_value::<GateArgs>(args) {
+                Ok(v) => v,
+                Err(e) => return mcp_error_response(id, -32602, &e.to_string()),
+            };
+            let Some(root) = current_project_root() else {
+                return mcp_tool_error(id, "No fastc.toml here or in a parent directory".into());
+            };
+            let opts = fastc::merge_gate::Options {
+                base: params.base,
+                orders: params.orders,
+                ..Default::default()
+            };
+            match fastc::merge_gate::run(&root, &opts) {
+                Ok(r) => {
+                    let text = serde_json::to_string_pretty(&r).unwrap_or_default();
+                    if r.passes {
+                        mcp_tool_text(id, text)
+                    } else {
+                        mcp_tool_error(id, text)
+                    }
+                }
+                Err(e) => mcp_tool_error(id, e),
+            }
+        }
         "spec_check" => {
             let start = args
                 .get("path")
@@ -4948,7 +5355,7 @@ fn handle_tools_call(req: serde_json::Value, id: serde_json::Value) -> serde_jso
             id,
             -32602,
             &format!(
-                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check, test, fix_v3",
+                "Unknown tool: '{}'. Available: check, prove, mutate, review, explain, context, diff, caps_summary, stdlib, spec_check, test, fix_v3, verify, guide, plan, merge_gate",
                 name
             ),
         ),
@@ -5663,18 +6070,18 @@ enum ProveMode {
     Stats,
 }
 
-/// `fastc fix --v3` (#285): add proven clauses until none unblocks more.
-fn run_fix_v3(
+/// Shared file handling for `migrate` and `fix --v3`.
+fn edit_v3_file(
     input: &std::path::Path,
     write: bool,
     trials: usize,
     budget: fastc::verify::ProveBudget,
     format: CliCheckFormat,
-) -> miette::Result<Option<serde_json::Value>> {
+) -> miette::Result<fastc::adopt::FixOutcome> {
     let json = matches!(format, CliCheckFormat::Json);
     if !fastc::discharge::SmtBackend::detect().is_available() {
         return Err(miette::miette!(
-            "fastc fix --v3 proves each clause before adding it, and needs Z3: install z3 \
+            "V3 migration proves each clause before adding it, and needs Z3: install z3 \
              or set FASTC_Z3"
         ));
     }
@@ -5686,10 +6093,28 @@ fn run_fix_v3(
         Err(e) => return Err(e.into()),
     };
     if write && !out.applied.is_empty() {
+        if std::fs::read_to_string(input).into_diagnostic()? != source {
+            return Err(miette::miette!(
+                "{} changed during verification; retry",
+                input.display()
+            ));
+        }
         std::fs::write(input, &out.source).into_diagnostic()?;
     }
-    if json {
-        let v = fix_v3_report(&filename, &out, write);
+    Ok(out)
+}
+
+/// `fastc fix --v3` (#285): add proven clauses until none unblocks more.
+fn run_fix_v3(
+    input: &std::path::Path,
+    write: bool,
+    trials: usize,
+    budget: fastc::verify::ProveBudget,
+    format: CliCheckFormat,
+) -> miette::Result<Option<serde_json::Value>> {
+    let out = edit_v3_file(input, write, trials, budget, format)?;
+    if matches!(format, CliCheckFormat::Json) {
+        let v = fix_v3_report(&input.display().to_string(), &out, write);
         return Ok(Some(v));
     }
     for s in &out.applied {
@@ -5755,7 +6180,7 @@ fn fix_v3_report(filename: &str, out: &fastc::adopt::FixOutcome, write: bool) ->
         "added": out.applied.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
         "blocking_before": out.blocking_before,
         "blocking_after": out.blocking_after,
-        "passes": out.blocking_after == 0,
+        "passes": out.after["passes"],
         "trials": out.trials,
     })
 }
@@ -5917,13 +6342,23 @@ fn run_prove_command(
         (false, ProveMode::List) => print!("{}", fastc::prove::render_text(&report)),
         (false, ProveMode::Prove { .. }) => {
             print!("{}", fastc::prove::render_text(&report));
+            // Module files are named by their own path and line (#408).
+            let files = std::cell::OnceCell::new();
             for ob in fastc::verify::unproven(&report, &policy) {
                 if ob.kind.is_safety_check() || ob.kind.is_invariant() {
-                    let location = fastc::diag::json::line_col(&source, ob.span.start)
-                        .map(|(line, column)| format!("{filename}:{line}:{column}: "))
+                    let files = files.get_or_init(|| fastc::source_files(&source, &filename));
+                    let location = fastc::locate(files, &filename, &source, ob.span.start)
+                        .map(|(file, line, column)| format!("{file}:{line}:{column}: "))
                         .unwrap_or_default();
                     println!("{location}{}", fastc::verify::describe(ob));
-                    println!("    help: {}", fastc::verify::suggestion(ob, true));
+                    println!(
+                        "    help: {}",
+                        fastc::verify::suggestion(
+                            ob,
+                            true,
+                            fastc::verify::is_spec_bound(&report, ob)
+                        )
+                    );
                 }
             }
             // #183: what the verdict rests on.

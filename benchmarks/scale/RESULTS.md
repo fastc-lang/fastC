@@ -1,5 +1,37 @@
 # Incremental builds at scale: results
 
+## Windows release compiler (`f5e30629`)
+
+`cargo build --locked --release -p fastc --bin fastc`, Windows x64,
+12 logical CPUs, Z3 4.13.3. Wall seconds from `matrix.py --report`,
+one cold check and the minimum of three runs for each warm edit:
+
+| Lines | Cold | No change | Body | Signature | Contract | New function |
+|---|---:|---:|---:|---:|---:|---:|
+| 10K | 1.59 | 0.23 | 0.36 | 0.39 | 0.41 | 0.32 |
+| 50K | 5.25 | 0.70 | 0.76 | 0.90 | 0.85 | 0.84 |
+| 100K | 10.31 | 1.42 | 1.57 | 1.53 | 1.43 | 1.55 |
+| 250K | 24.89 | 3.18 | 3.60 | 3.40 | 2.81 | 3.21 |
+
+These are local `check` measurements. Warm checks still grow with
+project size. The run excludes proof time, C compilation, daemon reuse
+and peak memory. Release CI budgets require separate measurements.
+
+## Windows runner smoke test (2026-12-26)
+
+One run per edit, debug compiler `26057be3`, Windows x64, Z3 4.13.3,
+with concurrent local builds and tests. Wall seconds for `check` only:
+
+| Lines | Cold | No change | Body | Signature | Contract | New function |
+|---|---:|---:|---:|---:|---:|---:|
+| 50K | 25.15 | 9.19 | 6.93 | 5.58 | 5.54 | 4.47 |
+| 100K | 48.45 | 10.74 | 7.30 | 3.98 | 5.50 | 6.62 |
+
+These timings exercise the runner. Assess #231's targets separately
+using repeated runs of a release compiler on CI hardware.
+
+## Earlier measurements
+
 Question (#231): **are we capable of incremental builds at scale?**
 
 Short answer: **not yet, and the gap is now measured.** At 100K lines,
@@ -17,6 +49,17 @@ identical verdicts.
 [RFC 0015](../../docs/rfcs/0015-incremental-builds-at-scale.md) lays out
 the remaining work against #231's targets.
 
+**Phase 4 (builds from records and a compiler service,
+[below](#phase-4-builds-from-records-and-a-compiler-service))**: a `fastc
+build --level V3 --cc` after a one-function body edit at 100K lines takes
+1.7 s (2.3 s of CPU, the C compiler and the link included) instead of
+3.7 s (4.8 s of CPU), and 1.5 s through the experimental `fastc daemon`;
+after a signature edit or a new function, 1.7 to 1.9 s instead of 5.7 to
+6.3 s (2.2 to 2.3 s of CPU instead of 32 to 36 s: one or two translation
+units are compiled again instead of all 202). At 1M lines, 23 s instead
+of 59 s. The build's C, report and program are identical to a clean
+build's after every edit.
+
 **Phase 1 (per-module check, [below](#phase-1-per-module-check))**:
 `fastc check` after an edit at 100K lines takes 0.31 s instead of 1.5 s
 (4.7x, interleaved, load 33 to 55) and 0.8 s instead of 3.9 s at 250K,
@@ -28,6 +71,222 @@ edit at 100K takes about 2.5 s instead of 11 s on a heavily loaded machine
 (translation units, [below](#phase-3-translation-units))**: a no-op
 `fastc build --cc` at 100K takes 0.13 s of CPU instead of 8.3 s, and a
 build after a body edit 4.9 s instead of 21 s.
+
+## Phase 4: builds from records and a compiler service
+
+A build (`fastc build`, at every level, V3 included) now elides unchanged
+modules as `fastc check` and `fastc prove` do (RFC 0015 phase 4,
+`crates/fastc/src/db/units.rs`, `crates/fastc/src/lower/mod.rs`): an
+unchanged module's obligations **and its C** come from its record, and only
+the edited module, and the modules whose view of it changed, are checked,
+proven and lowered. Measured interleaved (each round runs the three
+compilers in turn on their own copies of the fixture), minimum of 3 rounds,
+`benchmarks/scale/matrix.py`; "before" is `main` at 3a82fd1 (phases 1 to 3),
+"daemon" is this branch through `fastc daemon`. CPU is user + system time
+of fastc and its children (Z3, the C compiler; for the daemon, the
+daemon's and its children's), so it includes the C compiler and the link:
+
+| 100K lines (`scale_100k_nospec`, 200 modules), load 5 to 26 | before | after | after, daemon | CPU before → after → daemon |
+|---|---:|---:|---:|---:|
+| `fastc build --level V3 --cc` after a body edit | 3.70 s | **1.72 s** | **1.51 s** | 4.76 → 2.25 → 1.49 s |
+| after a signature edit (a parameter renamed) | 6.26 s | **1.85 s** | **1.61 s** | 35.5 → 2.33 → 1.62 s |
+| after a contract edit | 3.69 s | **1.77 s** | **1.63 s** | 4.88 → 2.31 → 1.57 s |
+| after a new function | 5.67 s | **1.73 s** | **1.44 s** | 32.0 → 2.17 → 1.44 s |
+| no-op | 0.10 s | 0.10 s | 0.08 s | |
+| cold (empty caches) | 16.4 s | 9.42 s | 9.18 s | 52.3 → 49.8 → 38.0 s |
+| `fastc build --level V2 --cc` after a body edit (rerun, below) | 4.47 s | 2.07 s | 2.19 s | 5.76 → 2.56 → 1.96 s |
+| V2, after a signature edit | 7.44 s | 2.28 s | 2.09 s | 31.0 → 2.67 → 1.87 s |
+| V2, after a contract edit | 4.45 s | 2.46 s | 2.22 s | 5.70 → 2.66 → 1.83 s |
+| V2, after a new function | 7.56 s | 2.42 s | 1.92 s | 38.9 → 2.36 → 1.71 s |
+| peak RSS after an edit | 694 MB | 650 MB | 470 MB (the daemon) | |
+
+(The disk stalled during all three compilers' runs of V2 after a body
+edit, 5 to 26 s of wall time for 2 to 6 s of CPU; that row is from a
+rerun of the step alone, two rounds.) `fastc check` and `fastc prove`, which phases 1 and 2 already made
+incremental, gain from the cheaper passes (load 11 to 26):
+
+| 100K lines | before | after | CPU before → after |
+|---|---:|---:|---:|
+| `fastc check` after a body edit | 0.74 s | 0.54 s | 0.74 → 0.56 s |
+| `fastc check` after a signature edit / contract edit / new function | 0.75 / 0.66 / 0.72 s | 0.50 / 0.48 / 0.50 s | |
+| `fastc prove` after a body edit | 2.10 s | 1.61 s | 2.05 → 2.23 s |
+| `fastc prove` after a signature edit / contract edit / new function | 2.25 / 1.84 / 1.75 s | 1.88 / 1.43 / 1.32 s | |
+| `fastc prove`, no-op | 1.62 s | 1.24 s | 1.63 → 1.72 s |
+
+(`prove` takes more CPU and less wall time after: the records are read
+and decoded on several threads.)
+
+| 10K lines (20 modules), load 7 to 21 | before | after | CPU before → after |
+|---|---:|---:|---:|
+| `fastc check` after a body edit | 0.12 s | 0.09 s | |
+| `fastc prove` after a body edit | 0.26 s | 0.24 s | |
+| `fastc build --level V3 --cc` after a body edit | 0.61 s | 0.47 s | 0.74 → 0.47 s |
+| after a signature edit | 0.85 s | 0.56 s | 2.84 → 0.63 s |
+| after a contract edit | 0.68 s | 0.53 s | 0.79 → 0.53 s |
+| after a new function | 0.69 s | 0.44 s | 2.61 → 0.45 s |
+
+At 1M lines (`scale_1000k_nospec`, 2,000 modules, one run each, load 6
+to 27; "before" from an earlier run of the same compilers on the same
+fixture):
+
+| 1M lines | before | after | after, daemon | CPU before → after → daemon |
+|---|---:|---:|---:|---:|
+| `fastc build --level V3 --cc` after a body edit | 59.3 s | 22.7 s | 21.6 s | 65.8 → 24.3 → 24.2 s |
+| after a signature edit | 164 s | 26.6 s | 28.8 s | 1,796 → 23.9 → 16.5 s |
+| after a new function | 203 s | 24.0 s | 31.1 s | 2,154 → 24.7 → 22.6 s |
+| cold | 389 s | 109 s | 128 s | 2,541 → 446 → 482 s |
+| no-op | | 2.5 s | 3.0 s | |
+| `fastc check` after a body edit | 9.7 s | 7.3 s | | |
+| peak RSS after an edit | 6.4 GB | 6.0 GB | 4.0 GB (the daemon) | |
+
+From 100K to 1M lines (10x) an edit-build costs 13x: the passes over
+every function are linear, and the rest is writing the files (the 80 MB
+single C file and the project cache's copy of it and of the units, which
+the disk of this machine made 2 to 10 s of some runs). A cold build peaks
+at 7.8 GB (6.8 GB before): the records being made hold every function's
+C until they are written.
+
+The profile at 1M also found **a second quadratic pass**: the no-alias
+analysis (`vir::collect_alias_covered`, run by every proof and build)
+copied the set of covered type names once per struct, 6 s of a build at
+1M lines (0.1 s at 100K); it now looks the struct's type parameters up
+beside the set.
+
+**Where the time goes now.** A V3 build after a body edit at 100K lines,
+CPU time of the compiler's thread per pass (`fastc build --timing`, which
+now reports `cpu_ms`), minimum of 3 runs at load 20 to 30, against the
+same passes before:
+
+| pass | before | after |
+|---|---:|---:|
+| read the records of 199 modules and decode them (on 8 threads; on the daemon, kept decoded) | | 0.11 s wall |
+| load and parse the module files (blanked when unchanged) | 0.11 s | 0.07 s |
+| desugar, refine, resolve | 0.15 s | 0.10 s |
+| type check (every declaration and contract; the edited module's bodies) | 0.65 s | 0.28 s |
+| monomorphization | 0.56 s | 0.13 s |
+| proofs and the whole-program passes over obligations (with Z3 for the edited functions) | 1.26 s | 0.60 s |
+| the trust surface, the assumptions ledger and provenance | (not timed) | 0.30 s |
+| lowering to C (the edited module; the others' C replayed) | 0.35 s | 0.17 s |
+| emission of the single file and the 202 units | 0.20 s | 0.14 s |
+| one unit compiled and 202 objects linked | 0.17 s | 0.14 s wall |
+
+No pass dominates: what is left is linear in the number of functions
+(each of the 8,600 functions' declaration and contracts goes through
+about a dozen whole-program passes), and in the size of the records.
+
+### What changed
+
+- **The residual-trap check (RFC 0014) was quadratic**: for each function
+  with a trap left in its C it scanned every obligation of the program.
+  On the fixture before it was made V3-clean (below), it was 19.6 s of a
+  25.7 s build after a body edit at 100K lines; now 10 ms.
+- **A build takes an unchanged module's C from its record.** A build's
+  per-module record carries, for each function, the C body the emitter
+  wrote, what each whole-file pass reads of it (the names prelude pruning
+  follows, the identifiers the emitter keeps constants and buffers for,
+  the `slice`/`opt`/`res` instances and function-pointer types it names),
+  its trap facts (the residual-trap check reads them, so a V3 build elides
+  too), its `bytes("...")` buffers, whether it lowered a tail call, the
+  generic struct and enum instances its body names (monomorphization
+  reads them), the names it uses as values (a function whose address is
+  taken checks its refined parameters on entry) and its *lowering
+  context*: a fingerprint of what its C depends on beyond its own text and
+  the interfaces it sees (its obligations as the program-wide passes left
+  them, the entry checks every caller proves (#87), whether it can be
+  entered other than by a direct call). An elided function is lowered from
+  its signature, with its body replayed (`CStmt::Verbatim`); when its
+  context is not the recorded one, the build runs again without records.
+  A function that uses an `embed(...)` table is never replayed, nor a
+  module whose functions are not all recorded.
+- **Temporaries, labels and `bytes("...")` buffers are numbered per
+  function** (`__tmp0` restarts in every function; buffers are named
+  `fc_bytes_<function>_<k>`), so a function's C no longer depends on how
+  many temporaries the functions lowered before it used. Before, a new
+  temporary in one module renumbered every later module's, and their
+  units were all compiled again.
+- **Each translation unit declares what it uses** (the buffers and
+  constants its functions use, and every function it defines or calls);
+  the shared header holds the types. A signature edit compiles the units
+  that define or call the function again (2 of 202 at 100K, instead of
+  all 202: the header used to declare every function), a new function its
+  own module's unit.
+- **Whole-program passes cost less for an elided function**: the struct
+  pass of monomorphization no longer copies the program's constants into
+  every function's scope (an overlay instead), an empty body is not
+  rewritten, an elided function is lowered from its signature only, the
+  proof-cache interfaces of callees are computed when a key needs them,
+  the call-site table borrows contracts, and the report is moved into the
+  lowerer and back rather than copied.
+- **Records are read and decoded on up to 8 threads.**
+- **Module files get base offsets in power-of-two slots**, so an edit
+  that changes one file's length rarely moves the spans of the files after
+  it (what lets a compiler service keep their parses and decoded records).
+- **`fastc build --timing` reports each pass's CPU time** (`cpu_ms`) next
+  to its wall time, and times the passes that were not timed before (the
+  trust surface, the residual-trap check, gates, the assumptions ledger,
+  provenance).
+
+### The compiler service (`fastc daemon`, experimental)
+
+`fastc daemon` (hidden, Unix) serves `fastc build` for one project from a
+long-lived process: a `fastc build` run with `FASTC_DAEMON=1` in the
+project is built by the daemon (`crates/fastc/src/daemon.rs`). The build
+is the same code, run the same way: the client passes its command line,
+working directory, environment and its standard streams (as descriptors,
+`SCM_RIGHTS`) over `.fastc/daemon.sock`; the daemon runs the command on a
+fresh thread with them installed, one build at a time, and the client
+exits with its exit code. What the daemon keeps between builds is what a
+fresh process reads and decodes before any pass runs
+(`crates/fastc/src/db/memo.rs`): the module records (decoded, by key; a
+record's file is a function of its key), the module files parsed with
+their bodies blanked (by text, file and base offset), and each record
+decoded into obligations (by key, while the files its spans are in stay
+where they are). That saves about 0.7 s of CPU and 0.1 to 0.3 s of wall
+time per build at 100K (the CLI reads the records on several threads, so
+it waits less than it computes), and 180 MB of peak memory; the rest of
+the build is the passes above.
+
+It is a prototype: only `fastc build` goes to it (not with
+`--cache-dir`), requests are served one at a time, terminal colour
+detection is the first client's, and it is started and stopped by hand
+(`fastc daemon`, `fastc daemon --stop`). The CLI meets the 2 s target on
+its own at low load; the service's next step is the language server
+(phase 4 of the RFC), which is a long-lived process already.
+
+### Equality
+
+`benchmarks/scale/equiv.py --steps check,prove,build,build_v3` (CI runs
+it at 10K) compares, after every edit of the sequence (now with a
+signature edit and a new function), each incremental run against a clean
+one: the check and proof reports, and for V2 and V3 builds the program's
+exit code and output and every file the build writes (the single C file,
+its header, every unit, the assumptions), and fails when a build after an
+edit took no module from its record. `--daemon` runs the incremental
+builds through `fastc daemon` and checks that it served every one. It
+passes at 10K and 100K (with the daemon, at 10K). `crates/fastc/tests/build_records.rs` runs a
+sequence of edits on a small project with a generic struct instance only
+an elided body names, buffers, a function whose address another module
+takes (with and without a C header: without one, entry checks every
+caller proves are removed, #87), a module with a closure (never elided),
+a signature edit and a new function, and compares every build from
+records with a clean one at V1, V2 and V3, and the builds through the
+daemon with fresh processes'. Turning the lowering-context check off, or
+the replay of recorded value names, makes it fail.
+`crates/fastc/tests/units_build.rs` checks that a signature edit compiles
+2 units and a new function 1.
+
+### The fixture
+
+The scale fixtures are now **V3-clean** (every obligation proven at V3):
+before, a V3 build of them failed (7,615 obligations not proven at 100K:
+unbounded sums, struct-field arithmetic, calls without `@ensures`), so
+the `incremental_build_100k` and `noop_build_100k` budgets were skipped
+on CI ("fastc build failed"). The loop in `gN_sum` is guarded, `gN_acc`
+bounds its fields, and `gN_grow`, `gN_scale`, `gN_combine`, `tally` and
+`chain` gained `@ensures`. A module has 5 function groups instead of 6, to
+stay at about 500 lines. `fastc bench --write-fixture` has two more edits,
+`signature` (rename `g0_grow`'s parameter) and `newfn` (add a function),
+and a 1M-line size, `scale_1000k`.
 
 ## Phase 1: per-module check
 
@@ -428,6 +687,14 @@ another module, root) is re-proven and matches an uncached run.
    checks module by module (0.2 s at 100K, #253 fixed).*
 5. **Memory**: peak RSS is about 1.4 to 1.7 GB at 250K lines (about 6.5 KB
    per line), slightly more with parallel proofs.
+6. **Builds re-ran the whole program** (phase 3's gap). *Phase 4: a build
+   takes unchanged modules' obligations and C from their records (1.7 s
+   after a body edit at 100K, the C compiler included); `fastc daemon`
+   keeps the records decoded between builds (1.6 s). What is left is
+   linear in the number of functions: every declaration and contract still
+   goes through about a dozen whole-program passes on every build, which a
+   query database in a live process (the language server first) would
+   keep.*
 
 ## Methodology
 
@@ -440,10 +707,18 @@ another module, root) is re-proven and matches an uncached run.
   about 39K obligations at 100K, 10K of them reach Z3 on a cold run.
   `fastc build` uses the `_nospec` variant: the spec gate refuses specs no
   person approved in `specs.lock`, and the generator must not approve.
+  Since phase 4 the fixtures are proven at V3 throughout and have five
+  function groups per module (98K lines and 200 modules at 100K, about
+  36K obligations); `scale_1000k` has 2,000 modules. The tables of the
+  earlier phases were measured on the earlier fixture.
 - **Edits**: body: `g0_grow`'s `return (x + k)` becomes
   `return ((x + n) + k)` in the middle module; contract: its
   `@requires(x <= 1000)` becomes `@requires(x <= 1000 + n)`, which changes
-  the proofs of its callers in two modules. Each run uses a new `n`.
+  the proofs of its callers in two modules; signature (phase 4): its
+  parameter `x` is renamed `pN` throughout, which changes its interface
+  (the modules that may call it are checked again) but no proof; new
+  function (phase 4): a function with a contract is added at the end of
+  the module. Each run uses a new `n`.
 - **Commands**: `fastc check src/main.fc`, `fastc prove src/main.fc`,
   `fastc build --level V3`, and the C compiler command `fastc build --cc`
   runs (`cc build/main.c -o build/main -g -O0 -lm`; `-O2` for release).
@@ -451,7 +726,10 @@ another module, root) is re-proven and matches an uncached run.
   and the global build cache first.
 - **Timing**: wall clock per process, and user + sys CPU time from
   `wait4`; peak RSS from `wait4`. Scripts: `run.py` (all sizes), `ab.py`
-  (interleaved), `lsp_latency.py` (LSP), `report.py` (tables).
+  (interleaved), `matrix.py` (phase 4: every command after every kind of
+  edit for several compilers, interleaved, also through `fastc daemon`;
+  `matrix.py --report` makes the tables), `lsp_latency.py` (LSP),
+  `report.py` (tables).
 - **Machine**: 12th Gen Intel i9-12950HX (24 threads), 62 GB, Pop!_OS 24.04,
   gcc 13.3, Z3 (`z3 --version`: 5.5.0), Rust 1.95 release build. **Shared with
   other agents' builds**: load average ranged from 5 to 165 during the

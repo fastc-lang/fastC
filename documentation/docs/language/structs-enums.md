@@ -67,12 +67,15 @@ fn main() -> i32 {
 
     // Field access
     let x_coord: i32 = p.x;
-    let area: i32 = rect.width * rect.height;
+    let area: i64 = cast(i64, rect.width) * cast(i64, rect.height);
 
     // Modifying fields
     p.x = 10;
     rect.origin.y = 20;
-    return (area - 5000) + (x_coord - 10);
+    if ((area == cast(i64, 5000)) && (x_coord == 10) && (rect.origin.y == 20)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -137,19 +140,41 @@ arena, as for [recursive enums](#recursive-data-arenas)) and linking them
 by index is the usual way; a `Vec[List]` field, a `ref(List)` or a
 `raw(List)` also has a finite size:
 
+<!-- doc-test: run-stdout -->
 ```fastc
 struct Node {
     value: i32,
     next: opt(usize),
 }
 
-fn main() -> i32 {
-    let nodes: Vec[Node] = vec::new(Node { value: 1, next: none(usize) });
-    vec::push(addrm(nodes), Node { value: 2, next: some(cast(usize, 0)) });
-    let second: Node = vec::get(addr(nodes), cast(usize, 1));
-    vec::release(addrm(nodes));
-    return second.value - 2;
+fn linked(nodes: mref(Vec[Node])) -> bool {
+    if let second = unwrap_checked(vec::pop(nodes)) {
+        if let index = unwrap_checked(second.next) {
+            if let first = unwrap_checked(vec::pop(nodes)) {
+                return ((index == cast(usize, 0)) && (second.value == 2) && (first.value == 1));
+            }
+        }
+    }
+    return false;
 }
+
+fn main() -> i32 {
+    // The seed sets the element type. The vector starts empty.
+    let nodes: Vec[Node] = vec::new(Node { value: 0, next: none(usize) });
+    vec::push(addrm(nodes), Node { value: 1, next: none(usize) });
+    vec::push(addrm(nodes), Node { value: 2, next: some(cast(usize, 0)) });
+    let valid: bool = linked(addrm(nodes));
+    vec::release(addrm(nodes));
+    if (valid) {
+        io::println(cstr("2 -> 1"));
+        return 0;
+    }
+    return 1;
+}
+```
+
+```text
+2 -> 1
 ```
 
 ### C-Compatible Layout
@@ -272,10 +297,18 @@ enum Shape {
 fn area(s: Shape) -> i32 {
     match s {
         Shape_Circle(r) => {
+            // Negative dimensions and areas outside i32 return -1.
+            if ((r < 0) || (r > 26754)) {
+                return -1;
+            }
             return (3 * (r * r));
         }
         Shape_Rect(w, h) => {
-            return (w * h);
+            let product: i64 = cast(i64, w) * cast(i64, h);
+            if ((w < 0) || (h < 0) || (product > cast(i64, 2147483647))) {
+                return -1;
+            }
+            return cast(i32, product);
         }
         Shape_Empty => {
             return 0;
@@ -286,7 +319,10 @@ fn area(s: Shape) -> i32 {
 fn main() -> i32 {
     let a: i32 = area(Shape_Rect(2, 3));
     let b: i32 = area(Shape_Empty);
-    return (a + b) - 6;
+    if ((a == 6) && (b == 0)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -362,7 +398,10 @@ fn main() -> i32 {
     vec::push(addrm(nodes), Expr_Add(cast(usize, 0), cast(usize, 1)));
     let v: i64 = eval(addr(nodes), cast(usize, 2), 0);
     vec::release(addrm(nodes));
-    return cast(i32, v - cast(i64, 42));
+    if (v == cast(i64, 42)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -487,7 +526,10 @@ fn width(s: Shape) -> i32 {
 }
 
 fn main() -> i32 {
-    return width(Shape_Rect(4, 2)) - 4;
+    if (width(Shape_Rect(4, 2)) == 4) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -556,7 +598,9 @@ fn main() -> i32 {
     let c = Maybe_Just(true);
     let e: Either[i32, bool] = Either_Left(2);
     if (is(c, Maybe_Just) && is(e, Either_Left)) {
-        return cast(i32, or_else(a, cast(i64, 0)) + or_else(b, cast(i64, 0))) - 5;
+        if ((or_else(a, cast(i64, 0)) == cast(i64, 5)) && (or_else(b, cast(i64, 0)) == cast(i64, 0))) {
+            return 0;
+        }
     }
     return 1;
 }
@@ -629,7 +673,10 @@ fn count(e: Event) -> i32 {
 }
 
 fn main() -> i32 {
-    return count(Event_Added(4)) - 4;
+    if (count(Event_Added(4)) == 4) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

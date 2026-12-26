@@ -25,6 +25,13 @@ use vec::len;
 use vec::release;
 use io::put_char;
 
+fn check_doubles(v: ref(Vec[i32])) -> bool {
+    if (deref(v).len != cast(usize, 4)) {
+        return false;
+    }
+    return ((get(v, cast(usize, 0)) == 2) && (get(v, cast(usize, 3)) == 8));
+}
+
 fn main() -> i32 {
     let v: Vec[i32] = new(0);
     push(addrm(v), 1);
@@ -33,23 +40,35 @@ fn main() -> i32 {
     push(addrm(v), 4);
 
     // Inline closure replaces the `double` fn helper.
-    let doubled: Vec[i32] = map(addr(v), |x: i32| -> i32 { return (x + x); });
-    let d0: i32 = get(addr(doubled), cast(usize, 0));    // 2
-    let d3: i32 = get(addr(doubled), cast(usize, 3));    // 8
+    let doubled: Vec[i32] = map(addr(v), |x: i32| -> i32 {
+        if ((x < -1073741824) || (x > 1073741823)) {
+            return -1;  // No valid double is odd.
+        }
+        return (x + x);
+    });
+    let mapped: bool = check_doubles(addr(doubled));
 
     // Inline closure replaces a hand-written sum reducer.
-    let total: i32 = reduce(addr(v), 0, |acc: i32, x: i32| -> i32 { return (acc + x); });
+    // These inputs are nonnegative. Propagate -1 on invalid input or overflow.
+    let total: i32 = reduce(addr(v), 0, |acc: i32, x: i32| -> i32 {
+        if ((acc < 0) || (x < 0) || (acc > (2147483647 - x))) {
+            return -1;
+        }
+        return (acc + x);
+    });
     // 1+2+3+4 = 10
 
     // Filter via closure: keep odd numbers.
     let odds: Vec[i32] = filter(addr(v), |x: i32| -> bool {
-        return ((x - ((x / 2) * 2)) != 0);
+        return ((x % 2) != 0);
     });
     let nodds: i32 = cast(i32, len(addr(odds)));    // 2 (1 and 3)
 
     // Side-effect closure: print each element followed by a space.
     for_each(addr(v), |x: i32| -> void {
-        put_char(cast(i32, 48) + x);   // '0' + digit
+        if ((x >= 0) && (x <= 9)) {
+            put_char(cast(i32, 48) + x);   // '0' + digit
+        }
         put_char(cast(i32, 32));        // ' '
     });
     put_char(cast(i32, 10));            // '\n'
@@ -58,6 +77,8 @@ fn main() -> i32 {
     release(addrm(doubled));
     release(addrm(odds));
 
-    // d0=2 + d3=8 + total=10 + nodds=2 = 22
-    return (((d0 + d3) + total) + nodds);
+    if (mapped && (total == 10) && (nodds == 2)) {
+        return 22;
+    }
+    return 1;
 }

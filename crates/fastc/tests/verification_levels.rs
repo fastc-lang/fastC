@@ -410,12 +410,60 @@ fn manifest_levels_drive_build_and_level_flag_overrides() {
     let out = fastc(&dir, &["build", "--level", "V2"], false);
     assert_eq!(out.code, 0, "{}", out.stderr);
 
-    // `--release` defaults to V2 until path-sensitive verification (#20)
-    // lands; `release = "V3"` opts in.
+    // Since 2.0 (#50) `--release` defaults to V3: the build fails, lists
+    // the unproven obligation, and ends with how many remain and the way
+    // forward.
     let dir = project("manifest_rel_default", "", TRANSFER);
     let out = fastc(&dir, &["build", "--release"], false);
-    assert_eq!(out.code, 0, "--release defaults to V2: {}", out.stderr);
+    assert_ne!(out.code, 0, "--release defaults to V3: {}", out.stderr);
+    assert!(out.stderr.contains("verification V3"), "{}", out.stderr);
+    assert!(out.stderr.contains("not proven at V3"), "{}", out.stderr);
+    assert!(
+        out.stderr
+            .replace('│', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains("this release build needs V3: 1 check remains unproven"),
+        "{}",
+        out.stderr
+    );
+    // miette wraps the help text: compare with the whitespace collapsed.
+    let flat = out
+        .stderr
+        .replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for hint in [
+        "fastc fix --v3",
+        "[verification] release = \"V2\"",
+        "allow_runtime_checks = true",
+        "--level V2",
+    ] {
+        assert!(flat.contains(hint), "missing {hint}: {}", out.stderr);
+    }
+    // `--level` overrides it for one build, without the migration note.
+    let out = fastc(&dir, &["build", "--release", "--level", "V2"], false);
+    assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("verification V2"), "{}", out.stderr);
+    // The explicit project opt-out.
+    let dir = project(
+        "manifest_rel_v2",
+        "\n[verification]\nrelease = \"V2\"\n",
+        TRANSFER,
+    );
+    let out = fastc(&dir, &["build", "--release"], false);
+    assert_eq!(out.code, 0, "release = \"V2\" opts out: {}", out.stderr);
+    assert!(out.stderr.contains("verification V2"), "{}", out.stderr);
+    // A V3 failure the level flag asked for has no release note.
+    let out = fastc(&dir, &["build", "--release", "--level", "V3"], false);
+    assert_ne!(out.code, 0, "{}", out.stderr);
+    assert!(
+        !out.stderr.contains("this release build needs V3"),
+        "{}",
+        out.stderr
+    );
 
     let dir = project(
         "manifest_rel",
@@ -573,7 +621,9 @@ exit 0
             path.to_str().unwrap(),
         ];
         if release {
-            args.push("--release");
+            // Without a solver: a V3 release build (the default since
+            // 2.0, #50) can't be proven, so this one is built at V2.
+            args.extend(["--release", "--level", "V2"]);
         }
         let out = fastc(&dir, &args, true);
         assert_eq!(out.code, 0, "{}", out.stderr);
@@ -649,4 +699,59 @@ fn kept_checks_include_the_prelude_proven_by_build() {
         kept > normal,
         "--keep-checks: {kept} traps, without: {normal}"
     );
+}
+
+/// #50: with V3 the release default, `allow_runtime_checks = true` keeps a
+/// release build passing with its unproven safety checks (listed), and a
+/// fully proven program needs nothing.
+#[test]
+fn release_default_v3_with_runtime_checks_allowed_and_proven_programs() {
+    if !z3_available() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    const OVERFLOW: &str = "fn add(a: i32, b: i32) -> i32 {\n    return a + b;\n}\n\nfn main() -> i32 {\n    return add(1, 2) - 3;\n}\n";
+    let dir = project("rel_default_overflow", "", OVERFLOW);
+    let out = fastc(&dir, &["build", "--release"], false);
+    assert_ne!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("this release build needs V3"),
+        "{}",
+        out.stderr
+    );
+    let dir = project(
+        "rel_allow_checks",
+        "\n[verification]\nallow_runtime_checks = true\n",
+        OVERFLOW,
+    );
+    let out = fastc(&dir, &["build", "--release"], false);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("verification V3"), "{}", out.stderr);
+    let dir = project(
+        "rel_proven",
+        "",
+        "fn main() -> i32 {\n    let x: i32 = 2;\n    return x - 2;\n}\n",
+    );
+    let out = fastc(&dir, &["build", "--release"], false);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("verification V3"), "{}", out.stderr);
+}
+
+/// #50: without a solver a release build (V3 by default since 2.0) fails
+/// and says how to get one or opt out.
+#[test]
+fn release_build_without_a_solver_says_how_to_opt_out() {
+    let dir = project("rel_no_z3", "", "fn main() -> i32 { return 0; }");
+    let out = fastc(&dir, &["build", "--release"], true);
+    assert_ne!(out.code, 0, "{}", out.stderr);
+    let flat = out
+        .stderr
+        .replace('│', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(flat.contains("V3 needs an SMT solver"), "{}", out.stderr);
+    assert!(flat.contains("release = \"V2\""), "{}", out.stderr);
+    let out = fastc(&dir, &["build", "--release", "--level", "V2"], true);
+    assert_eq!(out.code, 0, "{}", out.stderr);
 }

@@ -127,9 +127,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/hol4full
-          key: hol4full-${{ runner.os }}-polyml-v5.9.2-hol-b92a6db59ff2b41870fb3481adec0323bdb8803f-cakeml-fdca1b784d46507b099f2641e32f013a042aacc4-pancake-v1
+          key: hol4full-${{ runner.os }}-polyml-v5.9.2-hol-b92a6db59ff2b41870fb3481adec0323bdb8803f-cakeml-fdca1b784d46507b099f2641e32f013a042aacc4-pancake-v2
 
-      - name: Build Poly/ML, all of HOL4, and CakeML's Pancake semantics and parser
+      - name: Build Poly/ML, all of HOL4, and CakeML's Pancake semantics, properties and parser
         if: steps.cakeml-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -150,11 +150,26 @@ jobs:
           git remote add origin https://github.com/CakeML/cakeml.git
           git fetch -q --depth 1 origin "$CAKEML_COMMIT" && git checkout -q FETCH_HEAD
           export HOLDIR="$HOME/hol4full/HOL" CAKEMLDIR="$HOME/hol4full/cakeml"
-          (cd pancake/semantics && "$HOLDIR/bin/Holmake" -j 4 panSemTheory)
+          (cd pancake/semantics && "$HOLDIR/bin/Holmake" -j 4 panSemTheory panPropsTheory)
           (cd pancake/parser && "$HOLDIR/bin/Holmake" -j 4 panPtreeConversionTheory)
 
       - name: Check the Pancake proofs
         run: |
           export PATH="$HOME/hol4full/polyml/bin:$PATH"
+          # Parallel Holmake buffers each theory's output until it finishes.
+          # Keep the last proof messages visible even if the job times out.
+          (
+            while sleep 120; do
+              date -u
+              for log in formal-hol4/pancake/.hol/logs/*; do
+                if [[ -f "$log" ]]; then
+                  echo "$log"
+                  tail -n 4 "$log"
+                fi
+              done
+            done
+          ) &
+          reporter=$!
+          trap 'kill "$reporter" 2>/dev/null || true' EXIT
           HOLDIR="$HOME/hol4full/HOL" CAKEMLDIR="$HOME/hol4full/cakeml" \
             formal-hol4/pancake/check.sh

@@ -92,7 +92,7 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v11";
+const FORMAT: &str = "fastc-fn-proof-v12";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
@@ -197,8 +197,10 @@ fn hex(bytes: &[u8]) -> String {
 pub(super) struct FnIndex<'a> {
     /// Mangled names (sorted) of the functions with each bare name.
     by_name: HashMap<&'a str, Vec<String>>,
-    /// The [`interface`] of each function, by mangled name.
-    interfaces: HashMap<String, String>,
+    /// The [`interface`] of each function, by mangled name, computed the
+    /// first time a key needs it: a build that proves one module of 200
+    /// needs a few (#231).
+    interfaces: HashMap<String, (&'a FnDecl, std::sync::OnceLock<String>)>,
 }
 
 /// Index `fns` (mangled name, declaration) by bare function name.
@@ -215,7 +217,7 @@ pub(super) fn index<'a>(fns: &[(String, &'a FnDecl)]) -> FnIndex<'a> {
         // see it as a callee too, through `by_name`.
         interfaces
             .entry(mangled.clone())
-            .or_insert_with(|| interface(f));
+            .or_insert_with(|| (*f, std::sync::OnceLock::new()));
     }
     for v in by_name.values_mut() {
         v.sort();
@@ -428,7 +430,11 @@ pub(super) fn key(
     for callee in may_call {
         callees.push_str(&callee);
         callees.push('\u{1}');
-        callees.push_str(fns.interfaces.get(&callee).map_or("", String::as_str));
+        callees.push_str(
+            fns.interfaces
+                .get(&callee)
+                .map_or("", |(f, text)| text.get_or_init(|| interface(f)).as_str()),
+        );
         callees.push('\u{2}');
         callee_names.push(callee);
     }

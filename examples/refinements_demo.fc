@@ -3,8 +3,9 @@
 // `fastc prove examples/refinements_demo.fc` (with z3 on PATH) proves
 // every obligation below, so the compiled C has none of these checks.
 
-/// A divisor: never zero.
-type NonZero = i64 where self != 0;
+/// A divisor: always positive. Not just non-zero: `i64::MIN / -1`
+/// overflows, so a divisor that may be `-1` still leaves a check.
+type Positive = i64 where self > 0;
 
 /// A TCP port: 1..65535.
 type Port = u16 where self > 0;
@@ -12,15 +13,15 @@ type Port = u16 where self > 0;
 /// A plain alias: just another name for `i32`.
 type Count = i32;
 
-/// No division-by-zero check is emitted for `a / b`: every value of type
-/// `NonZero` was checked, or proven, where it was created.
-fn div(a: i64, b: NonZero) -> i64 {
+/// No division check is emitted for `a / b`: every value of type
+/// `Positive` was checked, or proven, where it was created.
+fn div(a: i64, b: Positive) -> i64 {
     return a / b;
 }
 
 /// A caller must establish the refinement: here the branch does.
 fn ratio(a: i64, b: i64) -> i64 {
-    if (b != cast(i64, 0)) {
+    if (b > cast(i64, 0)) {
         return div(a, b);
     }
     return cast(i64, 0);

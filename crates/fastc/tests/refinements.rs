@@ -571,6 +571,83 @@ fn predicates_are_typechecked_and_side_effect_free() {
 }
 
 #[test]
+fn module_struct_and_imported_refinement_can_share_a_name() {
+    let src = r#"
+mod scalar {
+    pub type CodePoint = u32 where (self <= 1114111) && ((self < 55296) || (self > 57343));
+}
+mod css {
+    pub struct CodePoint { c: u32, }
+    pub fn decode(c: u32) -> CodePoint { return CodePoint { c: c }; }
+}
+mod reader {
+    use css::*;
+    pub fn read(p: CodePoint) -> u32 { return p.c; }
+}
+use scalar::CodePoint;
+fn bad() -> CodePoint { return 55296; }
+fn main() -> i32 {
+    let p = css::decode(65);
+    return cast(i32, reader::read(p));
+}
+"#;
+    let (c, report) = compile(src, z3_available());
+    let checks = status(&report, "bad", ObligationKind::Refinement);
+    assert_eq!(checks.len(), 1);
+    if z3_available() {
+        assert!(matches!(checks[0], Status::Disproved { .. }));
+    }
+    assert!(fn_body(&c, "bad").contains("fc_contract_fail"));
+}
+
+#[test]
+fn same_named_aliases_keep_their_own_predicates() {
+    let src = r#"
+mod positive {
+    pub type Value = i32 where self > 0;
+    pub type Number = Value;
+}
+mod negative {
+    pub type Value = i32 where self < 0;
+}
+use positive::Number;
+use negative::Value;
+fn good() -> Number { return 1; }
+fn bad() -> Value { return 1; }
+fn main() -> i32 { return 0; }
+"#;
+    let (_, report) = compile(src, z3_available());
+    let good = status(&report, "good", ObligationKind::Refinement);
+    let bad = status(&report, "bad", ObligationKind::Refinement);
+    assert_eq!((good.len(), bad.len()), (1, 1));
+    if z3_available() {
+        assert!(proven(good[0]));
+        assert!(matches!(bad[0], Status::Disproved { .. }));
+    }
+}
+
+#[test]
+fn two_glob_imports_cannot_choose_a_refinement_by_order() {
+    let e = rejected(
+        r#"
+mod a { pub type Value = i32 where self > 0; }
+mod b { pub type Value = i32 where self < 0; }
+use a::*;
+use b::*;
+fn read(x: Value) -> i32 { return x; }
+fn main() -> i32 { return 0; }
+"#,
+    );
+    assert!(e.contains("ambiguous name"), "{e}");
+}
+
+#[test]
+fn local_alias_collision_is_still_rejected() {
+    let e = rejected("mod m { struct Point { c: i32, } type Point = i32; }");
+    assert!(e.contains("same name as another type"), "{e}");
+}
+
+#[test]
 fn plain_aliases_are_transparent() {
     let src = r#"
 type Count = i32;

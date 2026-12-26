@@ -173,7 +173,7 @@ pub struct CParam {
 }
 
 /// C types
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CType {
     Void,
     Bool,
@@ -266,6 +266,35 @@ pub enum CStmt {
         line: u32,
         file: String,
     },
+    /// A function body lowered by an earlier build of the same program
+    /// and replayed from its module's record (RFC 0015, #231): the C the
+    /// emitter wrote for it, with what each whole-file pass reads of it.
+    /// The only statement of its function's body.
+    Verbatim(std::sync::Arc<Verbatim>),
+}
+
+/// A function body replayed as emitted ([`CStmt::Verbatim`]). Each field
+/// besides `text` is what one pass over the whole C file collects from
+/// the body, computed by that pass's own walker when the body was
+/// lowered, so the file built around it is the one a build that lowers
+/// the body gets.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Verbatim {
+    /// The statements as the emitter writes them, one level indented.
+    pub text: String,
+    /// The names prelude pruning follows (`super::prune`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
+    /// The identifiers the emitter keeps constants and buffers for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<String>,
+    /// The `slice` / `opt` / `res` instances it names, by struct name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generics: Vec<(String, CType)>,
+    /// The function-pointer types it names, in the order the emitter's
+    /// typedef pass meets them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fn_ptrs: Vec<CType>,
 }
 
 /// C expressions

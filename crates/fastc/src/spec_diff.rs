@@ -445,7 +445,12 @@ fn vars(f: &crate::vir::Function, with_result: bool) -> Vec<(String, crate::vir:
         })
         .collect();
     if with_result {
-        for r in f.result.iter().chain(&f.result_elems) {
+        for r in f
+            .result
+            .iter()
+            .chain(&f.result_elems)
+            .chain(&f.result_payload)
+        {
             out.push((crate::vir::source_label(&r.name, "result"), r.clone()));
         }
         // The slices' elements at the `return` (RFC 0012).

@@ -189,7 +189,7 @@ fn main() -> i32 {
 
 A trap aborts the program with a message on stderr:
 
-<!-- doc-test: run-stderr -->
+<!-- doc-test: run-stderr traps -->
 ```fastc
 fn shift(x: i32, n: i32) -> i32 {
     return (x << n);

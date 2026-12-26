@@ -184,11 +184,15 @@ fn units_build_like_the_single_file_and_recompile_what_changed() {
         // external linkage in the units.
         let single = std::fs::read_to_string(dir.join("build/main.c")).unwrap();
         assert!(single.contains("FC_INTERNAL int32_t shapes__area("));
-        let header = std::fs::read_to_string(units.join("main_units.h")).unwrap();
+        // Each unit declares the functions it defines and calls (#231);
+        // the shared header has the types.
+        let main_unit = std::fs::read_to_string(units.join("u_main.c")).unwrap();
         assert!(
-            header.contains("FC_UNIT_INTERNAL int32_t shapes__area("),
-            "{header}"
+            main_unit.contains("FC_UNIT_INTERNAL int32_t shapes__area("),
+            "{main_unit}"
         );
+        let header = std::fs::read_to_string(units.join("main_units.h")).unwrap();
+        assert!(!header.contains("shapes__area("), "{header}");
         for e in std::fs::read_dir(&units).unwrap().flatten() {
             let text = std::fs::read_to_string(e.path()).unwrap_or_default();
             if e.path().extension().is_some_and(|x| x == "c" || x == "h")
@@ -235,14 +239,33 @@ fn units_build_like_the_single_file_and_recompile_what_changed() {
 
         // A body edit recompiles its module's unit only.
         let edited = SHAPES.replace("return y + 1;", "return y + 2;");
-        std::fs::write(dir.join("src/shapes.fc"), edited).unwrap();
+        std::fs::write(dir.join("src/shapes.fc"), &edited).unwrap();
         let out = build(dir, &cc, &[]);
         assert!(out.contains(&format!("1 of {n} unit(s)")), "{out}");
         let after = run(&exe);
         assert_eq!(after.0, split.0.map(|c| (c + 1) % 256), "{}", cc.name);
 
+        // A signature edit recompiles the units that define or call the
+        // function (shapes and main), not the others; a new function only
+        // its own module's unit (#231).
+        let renamed = edited.replace(
+            "@requires(x >= 0)\n@requires(x <= LIMIT)\npub fn grow(x: i32) -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), x);",
+            "@requires(z >= 0)\n@requires(z <= LIMIT)\npub fn grow(z: i32) -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), z);",
+        );
+        assert_ne!(renamed, edited);
+        std::fs::write(dir.join("src/shapes.fc"), &renamed).unwrap();
+        let out = build(dir, &cc, &[]);
+        assert!(out.contains(&format!("2 of {n} unit(s)")), "{out}");
+        let added = format!("{renamed}\npub fn unused(x: i32) -> i32 {{\n    return x;\n}}\n");
+        std::fs::write(dir.join("src/shapes.fc"), &added).unwrap();
+        let out = build(dir, &cc, &[]);
+        assert!(out.contains(&format!("1 of {n} unit(s)")), "{out}");
+        assert_eq!(run(&exe), after, "{}", cc.name);
+
         // A release build compiles the single file, and drops the units.
-        let out = build(dir, &cc, &["--release"]);
+        // (At V2: this program is not proven at V3, the release default
+        // since 2.0, #50.)
+        let out = build(dir, &cc, &["--release", "--level", "V2"]);
         assert!(!units.exists(), "{out}");
         assert_eq!(run(&exe).1, after.1);
     }
@@ -305,5 +328,40 @@ fn a_library_build_is_the_single_file() {
         let mut globals: Vec<String> = globals.into_iter().map(|(s, _)| s).collect();
         globals.sort();
         assert_eq!(globals, ["area", "grow", "total"], "{}", cc.name);
+    }
+}
+
+/// A program with floats gets the floating-point checks inserted at the
+/// top of its C; the units are cut from the same text, so they must be
+/// cut after the insertion too (before, every unit of such a program was
+/// cut at the wrong offsets and did not compile).
+#[test]
+fn units_build_a_program_with_floats() {
+    for cc in common::compilers() {
+        let tmp = tempfile::Builder::new()
+            .prefix(&format!("fastc_units_float_{}_", cc.name))
+            .tempdir()
+            .unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("fastc.toml"),
+            "[package]\nname = \"floats\"\nversion = \"0.1.0\"\ntype = \"binary\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/main.fc"),
+            "mod geom;\n\nfn main() -> i32 {\n    return cast(i32, geom::half(9.0));\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/geom.fc"),
+            "pub fn half(x: f64ieee) -> f64ieee {\n    return x / 2.0;\n}\n",
+        )
+        .unwrap();
+        let out = build(dir, &cc, &[]);
+        assert!(dir.join("build/main.units").is_dir(), "{out}");
+        let exe = common::exe_path(&dir.join("build"), "main");
+        assert_eq!(run(&exe).0, Some(4), "{}", cc.name);
     }
 }
