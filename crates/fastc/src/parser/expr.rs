@@ -148,6 +148,7 @@ impl Parser<'_> {
             self.advance();
         }
         let start = subject.span().start;
+        let mut inclusive = false;
         let mut result = None;
         for index in 0..32 {
             if !matches!(
@@ -163,8 +164,10 @@ impl Parser<'_> {
                     BinOp::Eq
                 } else if index == 0 {
                     BinOp::Ge
-                } else {
+                } else if inclusive {
                     BinOp::Le
+                } else {
+                    BinOp::Lt
                 },
                 lhs: Box::new(subject.clone()),
                 rhs: Box::new(value),
@@ -184,11 +187,14 @@ impl Parser<'_> {
                 },
             };
             if !set && index == 0 {
-                self.consume(&Token::DotDot, "expected '..=' in inclusive range")?;
-                if self.previous_span().end != self.current_span().start {
-                    return Err(self.error("write '..=' without spaces"));
+                self.consume(&Token::DotDot, "expected '..' or '..=' in range")?;
+                if self.check(&Token::Eq) {
+                    if self.previous_span().end != self.current_span().start {
+                        return Err(self.error("write '..=' without spaces"));
+                    }
+                    self.advance();
+                    inclusive = true;
                 }
-                self.consume(&Token::Eq, "expected '..=' in inclusive range")?;
             } else if set && self.check(&Token::Comma) {
                 self.advance();
             } else {

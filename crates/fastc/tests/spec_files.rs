@@ -1117,6 +1117,25 @@ fn gate_policy_round_trips_and_classifies_changes() {
 }
 
 #[test]
+fn including_the_upper_endpoint_weakens_a_locked_result_range() {
+    let src = "@ensures(result in 0..3) spec fn pick() -> i32;\n";
+    let p = project(&[
+        ("specs/limits.fcs", src),
+        ("src/main.fc", "fn main() -> i32 { return 0; }\n"),
+    ]);
+    let root = p.path();
+    let o = fastc(root, &["spec", "approve", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let lock = read(root, "specs.lock");
+    assert!(gate(root).passes(&Default::default()));
+    write(root, "specs/limits.fcs", &src.replace("..", "..="));
+    let report = gate(root);
+    assert!(!report.passes(&Default::default()));
+    assert!(states(&report).contains(&("limits::pick".into(), "weakened")));
+    assert_eq!(read(root, "specs.lock"), lock);
+}
+
+#[test]
 fn changed_new_and_removed_specs_need_approval() {
     let p = approved_project();
     // Strengthened: changed, not weakened (with Z3; the syntactic rule
