@@ -262,6 +262,53 @@ fn edits(level: VerifyLevel, header: bool) {
 }
 
 #[test]
+fn changing_slice_effects_invalidates_cached_c_and_verdict() {
+    if !z3_available() {
+        return;
+    }
+    for level in [VerifyLevel::V2, VerifyLevel::V3] {
+        let p = Project::new(&[
+            (
+                "src/main.fc",
+                "mod a;\nmod b;\nfn main() -> i32 { return 0; }\n",
+            ),
+            ("src/a.fc", "pub fn touch(s: slice(u8)) { discard(s); }\n"),
+            (
+                "src/b.fc",
+                "use a::touch;
+@requires(s.len > 0)
+@requires(at(s, 0) == 7)
+@ensures(result == 7)
+pub fn caller(s: slice(u8)) -> i32 {
+    touch(s);
+    return cast(i32, at(s, 0));
+}
+",
+            ),
+        ]);
+        let (_, original) = p.agree(level);
+        assert!(original.starts_with("--- main.c"), "{original}");
+        let write = "if s.len > 0 { at(s, 0) = 1; }";
+        p.edit("src/a.fc", "discard(s);", write);
+        let (_, changed) = p.agree(level);
+        if level == VerifyLevel::V2 {
+            assert!(
+                changed.lines().any(|line| {
+                    line.contains("\"function\": \"b__caller\"")
+                        && line.contains("\"clause\": \"ensures\"")
+                        && line.contains("\"runtime_check\": true")
+                }),
+                "{changed}"
+            );
+        } else {
+            assert!(changed.starts_with("error:"), "{changed}");
+        }
+        p.edit("src/a.fc", write, "discard(s);");
+        assert_eq!(p.agree(level).1, original);
+    }
+}
+
+#[test]
 fn builds_from_records_match_clean_builds_v2() {
     edits(VerifyLevel::V2, true);
 }

@@ -4773,6 +4773,15 @@ impl<'a> Lowerer<'a> {
         // elements of its own.
         let mut after = Vec::new();
         let pure = direct && self.ctx.is_some_and(|c| c.pure_fns.contains(&key));
+        // A change in transitive writes matters here only if this call
+        // can invalidate a live slice. Record both outcomes for replay.
+        if direct
+            && let Some(elision) = crate::db::units::elision()
+            && elision.proving()
+            && !self.elems_in_scope().is_empty()
+        {
+            elision.note_memory_dep(self.fn_start, &key, pure);
+        }
         if pure {
             self.pure_callees.insert(key.clone());
         } else if !crate::fault::active("lower-call-keeps-elems") {
