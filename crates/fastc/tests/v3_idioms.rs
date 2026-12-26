@@ -60,6 +60,29 @@ fn assert_some_unproven(r: &DischargeReport, func: &str) {
     );
 }
 
+#[test]
+fn literal_bounds_count_decoded_bytes_and_exclude_the_terminator() {
+    let src = r#"
+fn last() -> u8 { return at(bytes("é\0"), 2); }
+fn past() -> u8 { return at(bytes("é\0"), 3); }
+@ensures(result == 2)
+fn count() -> usize {
+    let part = at(bytes("é\0"), 1..3);
+    return part.len;
+}
+fn invalid() -> usize {
+    let part = at(bytes("é\0"), 1..4);
+    return part.len;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let r = report(src);
+    assert_all_proven(&r, "last");
+    assert_all_proven(&r, "count");
+    assert_some_unproven(&r, "past");
+    assert_some_unproven(&r, "invalid");
+}
+
 /// `(i < n) && (vec::get(v, i) == c)`: the call runs only when `i < n`, as
 /// in C, so its bound is proven; the same call on the left of `&&` is not.
 #[test]
