@@ -17,6 +17,21 @@ These are local `check` measurements. Warm checks still grow with
 project size. The run excludes proof time, C compilation, daemon reuse
 and peak memory. Release CI budgets require separate measurements.
 
+### Windows peak working set
+
+A second run of the same release binary used `--commands check --edits
+cold,noop,body --runs 2 --cold-runs 1` with other tests running locally.
+The table gives the maximum compiler working set in MiB for each edit
+and minimum wall time for a body edit. Memory and time can come from
+different rounds. Child processes are excluded from working set.
+
+| Lines | Cold MiB | No change MiB | Body MiB | Body seconds |
+|---|---:|---:|---:|---:|
+| 10K | 94.5 | 45.1 | 46.5 | 0.27 |
+| 50K | 271.8 | 105.4 | 107.0 | 0.81 |
+| 100K | 493.4 | 181.3 | 182.5 | 1.16 |
+| 250K | 1143.1 | 389.1 | 390.4 | 3.10 |
+
 ## Windows runner smoke test (2026-12-26)
 
 One run per edit, debug compiler `26057be3`, Windows x64, Z3 4.13.3,

@@ -66,12 +66,25 @@ class Measurements(unittest.TestCase):
         self.assertEqual(code, 7)
         self.assertEqual(output.strip(), "done")
         self.assertGreater(wall, 0)
-        if hasattr(matrix.os, "wait4"):
+        if matrix.os.name == "nt":
+            self.assertIsNone(cpu)
+            self.assertGreater(rss, 0)
+        elif hasattr(matrix.os, "wait4"):
             self.assertGreaterEqual(cpu, 0)
             self.assertGreater(rss, 0)
         else:
             self.assertIsNone(cpu)
             self.assertIsNone(rss)
+
+    @unittest.skipUnless(matrix.os.name == "nt", "Windows working set")
+    def test_peak_includes_freed_memory(self):
+        code, _, cpu, peak, _ = matrix.run(
+            [sys.executable, "-c", "x = b'x' * (32 * 1024**2); del x"], None, None)
+        self.assertEqual(code, 0)
+        self.assertIsNone(cpu)
+        self.assertGreaterEqual(peak, 32)
+        self.assertLess(peak, 1024)
+        self.assertIsNone(matrix.windows_peak_mb(object()))
 
     def test_side_ignores_shared_settings(self):
         env = {"FASTC_CACHE_DIR": "shared", "FASTC_DAEMON": "1"}

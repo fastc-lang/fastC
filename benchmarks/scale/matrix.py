@@ -27,8 +27,8 @@ the daemon's (and its children's, the C compiler and Z3) plus the
 client's, their peak RSS the daemon's resident size after the build. Wall and CPU time (user + sys of fastc and its children: Z3, the C
 compiler) and peak RSS come from `wait4`; the minimum over the rounds is
 reported for times and the maximum for peak RSS, with every run in the
-JSON on stdout. On Windows only wall time is measured: CPU, RSS and
-load are null. Daemon measurements require Linux /proc.
+JSON on stdout. Windows measures wall time and fastc's peak working set;
+CPU and load are null. Daemon measurements require Linux /proc.
 
 `check` and `prove` run on `scale_<size>`; the builds on
 `scale_<size>_nospec` (the spec gate refuses specs no person approved).
@@ -59,6 +59,31 @@ def cc_version():
     return None
 
 
+def windows_peak_mb(process):
+    """Peak working set of the child, using the original handle after exit."""
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    class Counters(ct.Structure):
+        # PROCESS_MEMORY_COUNTERS: two DWORDs followed by eight SIZE_Ts.
+        _fields_ = [("cb", wt.DWORD), ("faults", wt.DWORD),
+                    ("peak", ct.c_size_t), ("rest", ct.c_size_t * 7)]
+
+    handle = getattr(process, "_handle", None)
+    if handle is None:
+        return None
+    try:
+        read = ct.WinDLL("kernel32").K32GetProcessMemoryInfo
+        read.argtypes = [wt.HANDLE, ct.POINTER(Counters), wt.DWORD]
+        read.restype = wt.BOOL
+        counters = Counters(cb=ct.sizeof(Counters))
+        if read(int(handle), ct.byref(counters), counters.cb) and counters.peak:
+            return counters.peak / (1024.0 ** 2)
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
 def run(cmd, cwd, env):
     """Run cmd; return (exit code, wall s, CPU s, peak RSS MB, output)."""
     start = time.perf_counter()
@@ -66,7 +91,9 @@ def run(cmd, cwd, env):
                          stderr=subprocess.STDOUT)
     if not hasattr(os, "wait4"):
         output, _ = p.communicate()
-        return p.returncode, time.perf_counter() - start, None, None, output.decode(errors="replace")
+        elapsed = time.perf_counter() - start
+        peak = windows_peak_mb(p) if os.name == "nt" else None
+        return p.returncode, elapsed, None, peak, output.decode(errors="replace")
     with p.stdout:
         text = p.stdout.read().decode(errors="replace")
     _, status, usage = os.wait4(p.pid, 0)
