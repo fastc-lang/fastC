@@ -1015,6 +1015,109 @@ fn suggestions_cover_modelled_bodies_but_not_loops() {
     );
 }
 
+#[test]
+fn replay_loop_postconditions_only_on_admissible_inputs() {
+    if !z3_available() {
+        return;
+    }
+    let src = r#"
+        @requires(x >= 3)
+        @ensures(result > x)
+        fn count(x: i32) -> i32 {
+            let i: i32 = 0;
+            while (i < x) { i = i + 1; }
+            return i;
+        }
+    "#;
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let (c, report) = run(
+            src,
+            DischargeConfig {
+                cache_root: Some(dir.path().to_owned()),
+                ..smt_cfg()
+            },
+        );
+        let ob = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == ObligationKind::Ensures)
+            .unwrap();
+        assert!(
+            matches!(&ob.status, Status::Runtime { reason } if reason.contains("reproduced this @ensures failure with x=3")),
+            "{:?}",
+            ob.status
+        );
+        assert!(!ob.runtime_model.is_empty());
+        assert!(extract_fn(&c, "count").contains("fc_contract_fail"));
+    }
+    for safe in [
+        src.replace("result > x", "result == x"),
+        src.replace("result > x", "result >= 3"),
+    ] {
+        let status = ensures_status(&safe);
+        assert!(!matches!(status, Status::Runtime { reason } if reason.contains("reproduced")));
+    }
+}
+
+#[test]
+fn replay_does_not_attribute_an_earlier_failure_to_a_later_clause() {
+    if !z3_available() {
+        return;
+    }
+    let (_, report) = run(
+        r#"
+        @requires(n >= 1)
+        @ensures(result < n)
+        @ensures(result == n)
+        fn count(n: i32) -> i32 {
+            let i: i32 = 0;
+            while (i < n) { i = i + 1; }
+            return i;
+        }
+        "#,
+        smt_cfg(),
+    );
+    let mut clauses = report
+        .obligations
+        .iter()
+        .filter(|o| o.kind == ObligationKind::Ensures);
+    let first = &clauses.next().unwrap().status;
+    let second = &clauses.next().unwrap().status;
+    assert!(
+        matches!(first, Status::Runtime { reason } if reason.contains("reproduced")),
+        "{first:?}"
+    );
+    assert!(
+        matches!(second, Status::Runtime { reason } if reason.contains("loop state")),
+        "{second:?}"
+    );
+}
+
+#[test]
+fn replay_loop_uses_concrete_byte_slice_contents() {
+    if !z3_available() {
+        return;
+    }
+    let status = ensures_status(
+        r#"
+        @requires(s.len == 2)
+        @ensures(result == 0)
+        fn scan(s: slice(u8)) -> i32 {
+            let found: i32 = 0;
+            for (let i: usize = 0; i < s.len; i += 1) {
+                if at(s, i) == 56 { found = 1; }
+            }
+            return found;
+        }
+    "#,
+    );
+    assert!(
+        matches!(&status, Status::Runtime { reason } if reason.contains("s=[56, 48]")),
+        "{status:?}"
+    );
+}
+
 // ---- Bit-precise encoding (#13) ----
 
 fn ensures_status(src: &str) -> Status {
