@@ -780,13 +780,16 @@ val neg_tac : tactic =
   qpat_x_assum `wt_expr _ _ (ENeg _ _) _`
     (strip_assume_tac o ONCE_REWRITE_RULE[wt_expr_cases]) >>
   gvs[ints_ok_def] >> imp_res_tac atomize_mono >>
-  ih_tac `ps` >> simp[] >> rw[]
-  >- (gvs[virSemanticsTheory.eval_def, AllCaseEqs(), neg_def, COND_RAND, lift_def] >>
+  mark_exp "neg: induction hypothesis" >> ih_tac `ps` >> simp[] >> rw[]
+  >- (mark_exp "neg: value" >>
+      gvs[virSemanticsTheory.eval_def, AllCaseEqs(), lift_eq, neg_def] >>
+      mark_exp "neg: typed operand" >>
       rename1 `eval 64 sg a = EOk (VInt z)` >>
       `in_range 64 i z` by (drule_all eval_ok_typed >> simp[has_type_def]) >>
       drule atomize_correct >>
       disch_then (qspecl_then [`nu`, `N`, `ps with locals := lc`, `i2w z`] mp_tac) >>
       impl_tac >- fs[enc_def] >> strip_tac >> qexists_tac `lc'` >>
+      mark_exp "neg: value step" >>
       mp_tac (Q.INST [`ps` |-> `ps with locals := lc'`, `t` |-> `i`] neg_step) >>
       impl_tac >- (fs[] >> first_x_assum irule >> simp[]) >>
       fs[] >> strip_tac >> rpt conj_tac
@@ -794,7 +797,9 @@ val neg_tac : tactic =
           irule evaluate_seq_none_eq >> qexists_tac `ps with locals := lc'` >> fs[])
       >- (irule frame_trans >> qexists_tac `lc` >> qexists_tac `n1` >> fs[]) >>
       rw[enc_def] >> irule eval_neg_word >> fs[]) >>
-  gvs[virSemanticsTheory.eval_def, AllCaseEqs(), neg_def, COND_RAND, lift_def] >>
+  mark_exp "neg: trap" >>
+  gvs[virSemanticsTheory.eval_def, AllCaseEqs(), lift_eq, neg_def] >>
+  mark_exp "neg: trap cases" >>
   FIRST [seq_trap_tac >> NO_TAC,
          `in_range 64 i (min_of 64 i)` by
            (drule_all eval_ok_typed >> simp[has_type_def]) >>
