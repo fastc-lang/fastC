@@ -78,8 +78,8 @@ fn run(src: slice(u8)) -> i32 {
         }
         if cli::has_flag(cstr("diagnostic")) {
             diagnostic(addr(p), addrm(out.text));
-        } else if !spec && cli::has_flag(cstr("pretty")) {
-            pretty::print_file(addr(p), addrm(out));
+        } else if cli::has_flag(cstr("pretty")) {
+            pretty::print_file(addr(p), addrm(out), spec);
         } else {
             dump::dump_file(addr(p), addrm(out), !cli::has_flag(cstr("no-spans")));
         }

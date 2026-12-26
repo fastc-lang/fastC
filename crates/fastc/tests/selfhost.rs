@@ -519,6 +519,24 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
             printed += 1;
         }
     }
+    let check_spec_print = |text: &str| {
+        let pretty = run_flags(&exe, &["--spec", "--pretty"], text);
+        let tree = dump_spec_ast(text, false);
+        if tree == "error\n" {
+            assert_eq!(pretty, "error\n", "{text}");
+        } else {
+            assert_eq!(
+                dump_spec_ast(&pretty, false),
+                tree,
+                "{text}\nprinted: {pretty}"
+            );
+            assert_eq!(
+                run_flags(&exe, &["--spec", "--pretty"], &pretty),
+                pretty,
+                "{text}"
+            );
+        }
+    };
     let mut spec_tokens_same = 0;
     for (valid, text) in [
         (true, "/// Handle\ntype Store; spec fn open() -> Store;"),
@@ -565,6 +583,7 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         let expected = dump_spec_ast(text, true);
         assert_eq!(expected != "error\n", valid, "Rust spec parser: {text}");
         assert_eq!(run(&exe, Some("--spec"), text), expected, "{text}");
+        check_spec_print(text);
         let expected = fastc::specfile::parse(text, "<dump>")
             .err()
             .map_or_else(|| "ok\n".into(), |e| diagnostic(&e));
@@ -581,6 +600,7 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     for path in &specs {
         let text = std::fs::read_to_string(path).unwrap();
         let tree = run(&exe, Some("--spec"), &text);
+        check_spec_print(&text);
         let expected = dump_spec_ast(&text, true);
         if tree == expected {
             spec_trees_same += 1;
