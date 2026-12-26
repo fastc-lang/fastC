@@ -139,6 +139,12 @@ each went from 20,480 resizes at `e3d4472e` to zero. Two runs measured
 7.231 and 9.957 ms baseline medians, 0.503 and 0.477 ms with packed
 copies and 1.106 and 0.628 ms for C. Timing is informational.
 
+[Linux replay through #570](https://github.com/fastc-lang/fastC/actions/runs/51975313114)
+also removed all 20,480 resizes. The 4,096-byte baseline, packed and C
+medians were 2.593, 0.150 and 0.151 ms with GCC and 4.630, 0.160 and
+0.161 ms with Clang. The packed p95 was 0.158 ms with GCC and 0.166 ms
+with Clang. These repeated small copies can stay in cache.
+
 On Windows with Clang `-O3`, 4096-byte chunks took 0.617 ms median
 with the seed-and-push implementation, 0.461 ms with a single copy
 and 0.448 ms in the C reference. At 64 bytes the corresponding medians
@@ -178,6 +184,16 @@ synthetic input the candidate took 2.813 ms and C took 2.660 ms.
 On a second run with the same local corpus the medians were 8.824,
 3.462 and 3.565 ms. Timings are informational and depend on the
 corpus and machine load.
+
+[Linux replay through #568](https://github.com/fastc-lang/fastC/actions/runs/51974267919)
+used synthetic inputs with one allocation per run. Median milliseconds:
+
+| Compiler | Input | Baseline | Candidate | C |
+|---|---|---:|---:|---:|
+| GCC | Clean | 1.859 | 0.984 | 0.824 |
+| GCC | Mixed | 2.050 | 1.414 | 1.830 |
+| Clang | Clean | 2.776 | 0.752 | 0.744 |
+| Clang | Mixed | 1.961 | 1.110 | 1.187 |
 
 ## Substring search
 

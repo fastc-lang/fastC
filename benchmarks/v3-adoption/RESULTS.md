@@ -12,6 +12,24 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
+## Windows guide updates through #571
+
+With compiler `886f0ca5`, corpus `aa5987c1`, Z3 4.13.3, two workers
+and 64 trials, 281/313 passed before fixes and 312/313 (99.7%) after.
+Examples stayed at 116/125 before and 125/125 after. Documentation
+reached 165/188 before and 187/188 after. The remaining program at
+`documentation/docs/language/fastc-core.md:645` needs length facts
+for the digest and the streaming context. The 22 intentional traps
+remained excluded and all had blockers.
+
+## Linux integration through #567
+
+[Release run 51973683741](https://github.com/fastc-lang/fastC/actions/runs/51973683741)
+at `0949fd13` used two workers and 64 trials. Examples passed 116/125
+before and 125/125 after fixes. Documentation passed 158/188 before
+and 180/188 after. The combined result was 274/313 before and 305/313
+(97.4%) after. Both Linux entry-wrapper stack checks passed.
+
 ## Windows integration through #567
 
 Compiler `886f0ca5`, corpus `43b639c8`, Windows x64, Z3 4.13.3,
