@@ -36,6 +36,7 @@ jobs:
           python3 -B benchmarks/scale/test_matrix.py
           cargo test --locked -p fastc --test text_codecs --test runtime_regressions --test stdlib_str_collections --test v3_counters --test v3_stateful -- --test-threads=2
           cat "$FASTC_PRELUDE_REPORT"
+          cargo test --locked -p fastc --test library_boundaries saturating -- --test-threads=1
       - name: Compare generated appends
         run: |
           for cc in gcc clang; do
