@@ -33,6 +33,67 @@ fn unproven(r: &DischargeReport, func: &str) -> Vec<String> {
 }
 
 #[test]
+fn extending_a_vector_adds_the_source_length_only_on_direct_prelude_calls() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+fn skip(dst: mref(Vec[i32]), src: ref(Vec[i32])) {
+    discard(dst);
+    discard(src);
+}
+@ensures(result == 5)
+fn count() -> usize {
+    let dst: Vec[i32] = vec::new(0);
+    let src: Vec[i32] = vec::new(0);
+    vec::push(addrm(dst), 1);
+    vec::extend(addrm(dst), addr(src));
+    vec::push(addrm(src), 2);
+    vec::push(addrm(src), 3);
+    vec::extend(addrm(dst), addr(src));
+    vec::extend(addrm(dst), addr(src));
+    let n = vec::len(addr(dst));
+    vec::release(addrm(src));
+    vec::release(addrm(dst));
+    return n;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let proven = |program: &str| {
+        let r = report(program);
+        let clause = r
+            .obligations
+            .iter()
+            .find(|o| o.function == "count" && o.kind == fastc::discharge::ObligationKind::Ensures)
+            .expect("count postcondition");
+        matches!(clause.status, Status::Proven { .. })
+    };
+    assert!(proven(src));
+    // A borrowed source can have any length. The allocation limit makes
+    // adding one safe, even if an allocation failure prevents a return.
+    let symbolic = r#"
+@ensures(result == (src.len + 1))
+fn count(src: ref(Vec[u8])) -> usize {
+    let dst: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(dst), 1);
+    vec::extend(addrm(dst), src);
+    let n = vec::len(addr(dst));
+    vec::release(addrm(dst));
+    return n;
+}
+fn main() -> i32 { return 0; }
+"#;
+    assert!(proven(symbolic));
+    assert!(!proven(&symbolic.replace("src.len + 1", "src.len + 2")));
+    for bad in [
+        src.replace("== 5", "== 4"),
+        src.replace("vec::extend", "skip"),
+    ] {
+        assert!(!proven(&bad));
+    }
+}
+
+#[test]
 fn a_count_bounded_by_what_was_consumed_is_proven() {
     if !z3() {
         eprintln!("skipping: z3 not on PATH");

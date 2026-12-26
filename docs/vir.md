@@ -444,7 +444,8 @@ only as `addr(v)` or `addrm(v)` directly in a call's arguments, or as
 `v.len`, has its length tracked: 0 at the `let`; after a call that gets
 `addrm(v)`, one more for `vec::push` / `vec::insert_at`, one less if it
 was not empty for `vec::pop` / `vec::remove_at`, 0 for `vec::clear` /
-`vec::release`, `min(n, len)` for `vec::truncate(addrm(v), n)`, the same
+`vec::release`, `min(n, len)` for `vec::truncate(addrm(v), n)`, the sum
+of the two tracked lengths for a direct prelude `vec::extend`, the same
 for `vec::swap`, `vec::set`, `vec::sort`, `vec::reverse` and
 `vec::reserve`, and an unknown length (at most `isize::MAX`) for any
 other callee. No reference to `v` can outlive a call (it is never stored),
