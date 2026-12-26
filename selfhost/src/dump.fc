@@ -6,7 +6,7 @@
 use tokens::*;
 use lexer::Token;
 use ast::*;
-use parser::{Parser, tok};
+use parser::{Parser, tok, push_name};
 
 fn push(out: mref(Str), s: slice(u8)) {
     str::push_bytes(out, s);
@@ -19,22 +19,12 @@ fn push_u64(out: mref(Str), v: u64) {
 /// The text of token `i`.
 fn push_tok(p: ref(Parser), out: mref(Str), i: usize) {
     let t = tok(p, i);
-    push(out, at(p.src, t.start..t.end));
+    lexer::push_text(out, p.src, t.start, t.end);
 }
 
 /// The text of a token kind (a keyword, an operator).
 fn push_kind(out: mref(Str), k: u8) {
-    push(out, at(TOKEN_TEXT, cast(usize, k)));
-}
-
-/// A path: its segments joined with `::`.
-fn push_name(p: ref(Parser), out: mref(Str), n: Name) {
-    for (let i: usize = 0; i < n.n; i += 1) {
-        if i > 0 {
-            push(out, bytes("::"));
-        }
-        push_tok(p, out, n.tok + (2 * i));
-    }
+    push(out, lexer::kind_text(k));
 }
 
 /// One byte of text inside a dumped string: `\\ \" \n \r \t \0` escaped.
@@ -60,7 +50,7 @@ fn push_escaped(out: mref(Str), c: u8) {
 fn quote_text(p: ref(Parser), out: mref(Str), start: usize, end: usize) {
     str::push_byte(out, '"');
     for (let i: usize = start; i < end; i += 1) {
-        push_escaped(out, at(p.src, i));
+        push_escaped(out, lexer::byte(p.src, i));
     }
     str::push_byte(out, '"');
 }
@@ -70,13 +60,21 @@ fn quote_text(p: ref(Parser), out: mref(Str), start: usize, end: usize) {
 /// other byte goes through `push_escaped`.
 fn quote_string(p: ref(Parser), out: mref(Str), i: usize) {
     let t = tok(p, i);
+    quote_literal(p.src, out, t.start, t.end);
+}
+
+fn quote_literal(src: slice(u8), out: mref(Str), start: usize, end: usize) {
+    if (start >= end) || (end > src.len) || ((end - start) < 2) {
+        push(out, bytes("<invalid-string>"));
+        return;
+    }
     str::push_byte(out, '"');
-    let j = t.start + 1;
-    while j < (t.end - 1) {
-        let c = at(p.src, j);
+    let j = start + 1;
+    while j < (end - 1) {
+        let c = at(src, j);
         if c == '\\' {
             str::push_byte(out, c);
-            str::push_byte(out, at(p.src, j + 1));
+            str::push_byte(out, at(src, j + 1));
             j += 2;
         } else {
             push_escaped(out, c);
@@ -478,13 +476,13 @@ fn expr_3(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
             node1(p, out, d, x, bytes("err"), a, indent);
         }
         ExprKind_Is(k, a) => {
-            node1(p, out, d, x, at(TOKEN_TEXT, cast(usize, k)), a, indent);
+            node1(p, out, d, x, lexer::kind_text(k), a, indent);
         }
         ExprKind_UnwrapOr(a, b) => {
             node2(p, out, d, x, bytes("unwrap_or"), a, b, indent);
         }
         ExprKind_FloatFn(k, a) => {
-            node1(p, out, d, x, at(TOKEN_TEXT, cast(usize, k)), a, indent);
+            node1(p, out, d, x, lexer::kind_text(k), a, indent);
         }
         ExprKind_BitCast(t, a) => {
             open(out, d.spans, bytes("bit_cast"), x.start, x.end);
@@ -504,7 +502,9 @@ fn expr_3(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
                 let fi = vec::get(addr(p.ast.inits), list_at(addr(p.ast), fields, i));
                 let ft = tok(p, fi.name);
                 push(out, bytes(" "));
-                open(out, d.spans, at(p.src, ft.start..ft.end), fi.start, fi.end);
+                str::push_byte(out, '(');
+                lexer::push_text(out, p.src, ft.start, ft.end);
+                push_span(out, d.spans, fi.start, fi.end);
                 operand(p, out, d, fi.value, indent);
                 str::push_byte(out, ')');
             }
@@ -901,12 +901,8 @@ fn stmt_3(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
 
 /// The text of a `///` line: after `///` and one optional space.
 fn doc_text(p: ref(Parser), out: mref(Str), i: usize) {
-    let t = tok(p, i);
-    let s = t.start + 3;
-    if (s < t.end) && (at(p.src, s) == ' ') {
-        s += 1;
-    }
-    quote_text(p, out, s, t.end);
+    let body = parser::inner_doc_text(p.src, tok(p, i));
+    quote_text(p, out, body.start, body.end);
 }
 
 fn docs(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
@@ -928,7 +924,9 @@ fn generics(p: ref(Parser), out: mref(Str), d: D, l: List, indent: usize) {
         let g = vec::get(addr(p.ast.tparams), list_at(addr(p.ast), l, i));
         let nt = tok(p, g.name);
         str::push_byte(out, ' ');
-        open(out, d.spans, at(p.src, nt.start..nt.end), g.start, g.end);
+        str::push_byte(out, '(');
+        lexer::push_text(out, p.src, nt.start, nt.end);
+        push_span(out, d.spans, g.start, g.end);
         for (let j: usize = 0; j < g.bounds.len; j += 1) {
             str::push_byte(out, ' ');
             push_tok(p, out, list_at(addr(p.ast), g.bounds, j));

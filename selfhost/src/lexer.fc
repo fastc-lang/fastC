@@ -15,6 +15,24 @@ pub struct Token {
     end: usize,
 }
 
+/// Render corrupt token metadata visibly without indexing outside the
+/// spelling table or the source. Valid lexer output never takes these paths.
+pub fn kind_text(k: u8) -> slice(u8) {
+    let i = cast(usize, k);
+    if i >= TOKEN_KINDS {
+        return bytes("<invalid-kind>");
+    }
+    return at(TOKEN_TEXT, i);
+}
+
+pub fn push_text(out: mref(Str), src: slice(u8), start: usize, end: usize) {
+    if (start > end) || (end > src.len) {
+        str::push_bytes(out, bytes("<invalid-span>"));
+        return;
+    }
+    str::push_bytes(out, at(src, start..end));
+}
+
 // ---- bytes --------------------------------------------------------------
 
 pub fn is_digit(b: u8) -> bool {

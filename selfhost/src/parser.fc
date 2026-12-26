@@ -74,6 +74,24 @@ pub fn tok(p: ref(Parser), i: usize) -> Token {
     return Token { kind: T_EOF, start: p.src.len, end: p.src.len };
 }
 
+/// A path has one separator token between successive names.
+pub fn push_name(p: ref(Parser), out: mref(Str), n: Name) {
+    let len = vec::len(addr(p.toks));
+    let pos = n.tok;
+    for (let i: usize = 0; i < n.n; i += 1) {
+        if i > 0 {
+            if (pos >= len) || ((len - pos) <= 2) {
+                str::push_bytes(out, bytes("<invalid-path>"));
+                return;
+            }
+            pos += 2;
+            str::push_bytes(out, bytes("::"));
+        }
+        let t = tok(p, pos);
+        lexer::push_text(out, p.src, t.start, t.end);
+    }
+}
+
 /// The current token's kind; `eof` once an error was found.
 fn cur(p: ref(Parser)) -> u8 {
     if p.failed {
