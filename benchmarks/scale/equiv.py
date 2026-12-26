@@ -69,6 +69,8 @@ def build_and_run(fastc, root, env, level=None, timing=None):
             os.remove(timing)
     out = run(cmd, root, env)
     status = out.split("\n", 1)[0]
+    if timing is None and "Cache hit:" in out:
+        sys.exit("equiv.py: clean build reused a generated artifact")
     if timing and "Cache hit:" in out and os.path.exists(timing):
         os.remove(timing)  # the project cache answered: nothing compiled
     if status != "exit 0":
@@ -127,6 +129,7 @@ def suite(fastc, work, name, steps, daemon=False):
     base_env.pop("FASTC_INCREMENTAL", None)
     base_env.pop("FASTC_DAEMON", None)
     inc_env = dict(base_env, XDG_CACHE_HOME=os.path.join(work, "xdg-inc-" + name))
+    inc_env["FASTC_USER_CACHE_HOME"] = inc_env["XDG_CACHE_HOME"]
     subprocess.run([fastc, "bench", "--write-fixture", name, "--fixture-dir", work],
                    check=True, stdout=subprocess.DEVNULL, env=inc_env)
     root = os.path.join(work, name)
@@ -240,7 +243,9 @@ def suite(fastc, work, name, steps, daemon=False):
                 shutil.move(path, aside)
                 stashed.append((aside, path))
         with tempfile.TemporaryDirectory(dir=work) as xdg:
-            clean_env = dict(base_env, XDG_CACHE_HOME=xdg, FASTC_INCREMENTAL="0")
+            # Windows and macOS resolve user caches outside XDG_CACHE_HOME.
+            clean_env = dict(base_env, XDG_CACHE_HOME=xdg, FASTC_USER_CACHE_HOME=xdg, FASTC_INCREMENTAL="0",
+                             FASTC_BUILD_CACHE="0")
             clean = run_all(clean_env)
         for aside, path in stashed:
             shutil.rmtree(path, ignore_errors=True)
