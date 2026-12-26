@@ -1,5 +1,20 @@
 # Incremental builds at scale: results
 
+## Windows runner smoke test (2026-12-26)
+
+One run per edit, debug compiler `26057be3`, Windows x64, Z3 4.13.3,
+with concurrent local builds and tests. Wall seconds for `check` only:
+
+| Lines | Cold | No change | Body | Signature | Contract | New function |
+|---|---:|---:|---:|---:|---:|---:|
+| 50K | 25.15 | 9.19 | 6.93 | 5.58 | 5.54 | 4.47 |
+| 100K | 48.45 | 10.74 | 7.30 | 3.98 | 5.50 | 6.62 |
+
+These timings exercise the runner. Assess #231's targets separately
+using repeated runs of a release compiler on CI hardware.
+
+## Earlier measurements
+
 Question (#231): **are we capable of incremental builds at scale?**
 
 Short answer: **not yet, and the gap is now measured.** At 100K lines,

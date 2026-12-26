@@ -39,6 +39,9 @@ python benchmarks/scale/test_matrix.py
 ```
 
 Windows reports wall time only. Unavailable CPU, RSS and load measurements
-are `null` in JSON. Build and daemon runs require Linux for isolated build
+are `null` in JSON. Each matrix run uses a temporary directory inside
+`--work`; compiler labels identify report columns and must be unique.
+The runner removes its fixtures and caches when the run exits.
+Build and daemon runs require Linux for isolated build
 caches and `/proc` accounting. A failed measurement still writes the JSON
 and exits nonzero. Check `$LASTEXITCODE` before comparing reports.

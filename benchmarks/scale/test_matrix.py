@@ -12,6 +12,36 @@ import matrix
 
 
 class Measurements(unittest.TestCase):
+    def test_matrix_rejects_ambiguous_comparisons_before_running(self):
+        for extra in (["--fastc", "dev=other"], ["--fastc", "=other"],
+                      ["--sizes", "10k,10k"], ["--sizes", "unknown"]):
+            args = ["matrix", "--fastc", "dev=fastc", "--work", "unused", *extra]
+            with self.subTest(extra=extra), patch.object(sys, "argv", args), \
+                    patch.object(matrix, "measure") as measure, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    matrix.main()
+                self.assertEqual(error.exception.code, 2)
+                measure.assert_not_called()
+
+    def test_matrix_uses_private_work_and_cleans_up_on_error(self):
+        with tempfile.TemporaryDirectory() as work:
+            sentinel = Path(work, "dev", "scale_10k", "build", "keep")
+            sentinel.parent.mkdir(parents=True)
+            sentinel.write_text("existing file")
+            args = ["matrix", "--fastc", "dev=fastc", "--work", work, "--commands", "check"]
+
+            def fail(_ap, _args, sides):
+                side, = sides
+                self.assertEqual(Path(side.work).parent.parent, Path(work))
+                side.clear(str(Path(side.work, "scale_10k")))
+                raise RuntimeError("fixture failed")
+
+            with patch.object(sys, "argv", args), patch.object(matrix, "measure", side_effect=fail):
+                with self.assertRaisesRegex(RuntimeError, "fixture failed"):
+                    matrix.main()
+            self.assertEqual(sentinel.read_text(), "existing file")
+            self.assertEqual(list(Path(work).iterdir()), [Path(work, "dev")])
+
     def test_equivalence_needs_a_working_baseline(self):
         with tempfile.TemporaryDirectory() as parent:
             sentinel = Path(parent) / "keep"
