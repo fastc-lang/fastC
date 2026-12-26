@@ -3875,10 +3875,19 @@ impl Lower {
                             args: vec![x],
                         },
                         // To an unsigned type: a conversion, mod 2^N.
-                        None => CExpr::Cast {
-                            ty: to,
-                            expr: Box::new(CExpr::Paren(Box::new(x))),
-                        },
+                        None => {
+                            let cast = CExpr::Cast {
+                                ty: to,
+                                expr: Box::new(CExpr::Paren(Box::new(x))),
+                            };
+                            // A comparison of literal bit patterns otherwise
+                            // becomes a constant condition (MSVC C4127).
+                            if literal_divisor(&args[0]).is_some() {
+                                self.capture_value(expr, cast, None, pre_stmts)
+                            } else {
+                                cast
+                            }
+                        }
                     }
                 }
             }
