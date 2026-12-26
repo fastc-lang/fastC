@@ -538,6 +538,55 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         let expected = fastc::fmt::format(&src, "guard.fc").unwrap();
         assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
     }
+    for src in [
+        "fn a() {} // end\n// next\nfn b() {}\n// footer\n",
+        "fn a() {}\n// next\n@requires(x > 0)\nfn b(x: i32) {}",
+        "const A: i32 = 1; // trailing\n// next\nconst B: i32 = 2;",
+        "mod foo { fn a() {}\n// next\nfn b() {} }",
+        "extern \"C\" {\n// first\nunsafe fn f(x: i32) -> i32;\n}",
+        "//! Header\n\n/// Docs\nenum E { A,\n// second\nB, }",
+        "fn a() {}\n// section\n\n/// documentation\npub fn b() {}",
+        "fn a() {}\n// next\nfn b() { discard(bytes(\"//\")); }",
+        "struct Pair {\n// first\nx: i32,\n// second\ny: i32,\n}",
+        "@verify(V3)\n@requires(x > 0)\nfn f(x: i32) {}",
+        "@overflow(wrap)\n@verify(V3)\n@ensures(result > x)\nfn f(x: u32) -> u32 { return x; }",
+        "@requires(x > 0)\n@verify(V2)\nfn f(x: i32) {}",
+        "@verify(V3)\n@ensures(result > x)\n@requires(x < 100)\nfn f(x: i32) -> i32 { return x + 1; }",
+        "@requires(x > 0)\n@ensures(result > 0)\n// upper\n@requires(x < 100)\n@ensures(result < 100)\nfn f(x: i32) -> i32 { return x; }",
+    ] {
+        let expected = fastc::fmt::format(src, "comments.fc").unwrap();
+        let printed = run(&exe, Some("--pretty"), src);
+        assert_eq!(printed, expected, "{src}");
+        assert_eq!(run(&exe, Some("--pretty"), &printed), printed);
+    }
+    for len in [8, 22, 25, 52] {
+        let values = vec!["-12"; len].join(", ");
+        let calls = vec!["f(123)"; len].join(", ");
+        for src in [
+            format!("const A: arr(i32, {len}) = [{values}];"),
+            format!("fn f() {{ return [{values}]; }}"),
+            format!("fn f() {{ return [{calls}]; }}"),
+            format!("fn f() {{ return [0; {len}]; }}"),
+        ] {
+            let expected = fastc::fmt::format(&src, "array.fc").unwrap();
+            let printed = run(&exe, Some("--pretty"), &src);
+            assert_eq!(printed, expected, "{src}");
+            assert_eq!(run(&exe, Some("--pretty"), &printed), printed);
+        }
+    }
+    for len in 74..=92 {
+        let value = "x".repeat(len);
+        for expr in [
+            format!("call(a, {value})"),
+            format!("Point {{ x: a, y: {value} }}"),
+            format!("call(inner(a, {value}), b)"),
+            format!("call(bytes(\"é\"), {value})"),
+        ] {
+            let src = format!("fn f() {{ return {expr}; }}");
+            let expected = fastc::fmt::format(&src, "list.fc").unwrap();
+            assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
+        }
+    }
     let loop_src = "fn step() { for (i += 1; i < 10; i += 2) { x += (i + 1); } }";
     let printed = run(&exe, Some("--pretty"), loop_src);
     assert!(

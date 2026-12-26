@@ -8,7 +8,9 @@ caveats are in [RESULTS.md](RESULTS.md); the design they feed is
 For a clean comparison, `equiv.py` moves the fixture's local cache and
 build directory aside, disables module reuse, and sets `FASTC_BUILD_CACHE=0`
 to bypass generated C artifacts even on platforms that ignore
-`XDG_CACHE_HOME`. A project cache hit on the clean side fails the run.
+`XDG_CACHE_HOME`. Each clean command gets its own user cache and starts
+without `.fastc` or `build`, including V3 after a default build. A project
+cache hit on the clean side fails the run.
 To reproduce a single clean build from the project directory in Bash:
 
 ```bash

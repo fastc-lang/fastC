@@ -12,6 +12,38 @@ import matrix
 
 
 class Measurements(unittest.TestCase):
+    def test_clean_v3_build_cannot_reuse_default_build(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work, "fixture")
+            src = root / "src"
+            src.mkdir(parents=True)
+            for name, text in [("m0003.fc", "return (w * h);"),
+                               ("m0007.fc", "@ensures(result <= 2000)"),
+                               ("main.fc", "(total % 7)")]:
+                (src / name).write_text(text)
+            clean_levels = []
+
+            def build(fc, cwd, env, level, timing):
+                home = Path(env["FASTC_USER_CACHE_HOME"])
+                dirs = [root / ".fastc", root / "build", home / "fastc"]
+                if timing is None:
+                    clean_levels.append(level)
+                    self.assertEqual(env["FASTC_BUILD_CACHE"], "0")
+                    self.assertEqual(env["FASTC_DAEMON"], "0")
+                    self.assertFalse(any(d.exists() for d in dirs))
+                elif level or clean_levels:
+                    self.assertTrue(all(d.exists() for d in dirs))
+                for d in dirs:
+                    d.mkdir(parents=True, exist_ok=True)
+                return "exit 0\n"
+
+            with patch.object(equiv.subprocess, "run"), \
+                    patch.object(equiv, "build_and_run", build), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                equiv.suite("fastc", work, "fixture", {"build", "build_v3"})
+            self.assertTrue(clean_levels)
+            self.assertEqual(clean_levels, [None, "V3"] * (len(clean_levels) // 2))
+
     def test_daemon_fallback_cannot_reuse_a_previous_sample(self):
         with tempfile.TemporaryDirectory() as work:
             side = matrix.Side("dev+daemon", "fastc", work, "fastc", {})
