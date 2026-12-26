@@ -286,12 +286,22 @@ zeros, longer needles and the last possible start. Each pair also checks
 prefix, suffix and equality against the corresponding `memcmp` windows.
 Single-byte needles additionally exercise `str::byte_search` directly.
 
+Pass `--css-dir ../rbrowse/tests/fixtures/sites` to scan a snapshot of
+local stylesheets for `/*`, `*/`, `url(`, `@media` and `background-color`.
+The driver compares every non-overlapping match offset with Python
+`bytes.find` before checking the count and sum of offsets on each timed run.
+The timed region
+includes iterating over hits and excludes loading the files. These
+are byte searches, without CSS tokenization or case folding.
+
 Add `--baseline /path/to/previous/fastc` for a comparison. The timed
 workload searches a 1 MiB buffer filled with `a` for a match near the
 end. The needle starts with either `b` or a shared prefix of `a` bytes
 and ends in `z`. The shared-ends case moves the `z` to the penultimate byte
-so both endpoints match throughout the scan. One-byte needles are
-identical in all three cases. The C comparison uses `memchr` to locate
+so both endpoints match throughout the scan. The frequent-end case
+alternates `a` and `z` and searches for a suffix `bz`, exercising dense
+false candidates. One-byte needles are identical in all four cases.
+The C comparison uses `memchr` to locate
 the final byte and remembers the last mismatch. Each row reports the
 median and nearest-rank p95 over 21 searches after warm-up, median
 throughput through the end of the first match, and the size of the
