@@ -43,6 +43,67 @@ pub const SPEC_DIR: &str = "specs";
 /// The spec file extension.
 pub const SPEC_EXT: &str = "fcs";
 
+/// Proposals are discovered only for `spec check`. They are never part of
+/// `SpecSet`, so a draft cannot satisfy `@implements` or enter a lock.
+#[derive(Debug, serde::Serialize)]
+pub struct Draft {
+    pub path: String,
+    pub functions: Vec<String>,
+    pub error: Option<String>,
+}
+
+pub fn drafts(root: &Path) -> Vec<Draft> {
+    let base = root.join("spec-drafts");
+    let mut pending = vec![base.clone()];
+    let mut out = Vec::new();
+    while let Some(path) = pending.pop() {
+        let mut draft = Draft {
+            path: relative(root, &path),
+            functions: Vec::new(),
+            error: None,
+        };
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if path == base && e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => draft.error = Some(e.to_string()),
+            Ok(meta) if meta.is_dir() => match std::fs::read_dir(&path) {
+                Ok(entries) => {
+                    for entry in entries {
+                        match entry {
+                            Ok(e) => pending.push(e.path()),
+                            Err(e) => draft.error = Some(e.to_string()),
+                        }
+                    }
+                    if draft.error.is_none() {
+                        continue;
+                    }
+                }
+                Err(e) => draft.error = Some(e.to_string()),
+            },
+            Ok(meta) if meta.is_file() && path.extension().is_some_and(|s| s == SPEC_EXT) => {
+                let parsed = std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|text| parse(&text, &draft.path).map_err(|e| e.to_string()));
+                match parsed {
+                    Ok(file) => {
+                        for item in file.items {
+                            if let Item::Fn(f) = item
+                                && !f.is_pred()
+                            {
+                                draft.functions.push(f.name);
+                            }
+                        }
+                    }
+                    Err(e) => draft.error = Some(e),
+                }
+            }
+            _ => continue,
+        }
+        out.push(draft);
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
 /// Parse a spec file on its own (spans start at 0).
 pub fn parse(source: &str, filename: &str) -> Result<File, CompileError> {
     let tokens = strip_comments(Lexer::new(source).collect());
@@ -137,6 +198,13 @@ impl SpecSet {
                 CompileError::parse(format!("failed to read {}: {}", rel, e), 0..0, "")
             })?;
             let base = files.next_module_base();
+            if !crate::diag::files::module_fits(base, text.len()) {
+                return Err(CompileError::parse(
+                    format!("{rel} does not fit in the source span range before the prelude"),
+                    0..0,
+                    "",
+                ));
+            }
             let mut tokens = strip_comments(Lexer::new(&text).collect());
             shift_tokens(&mut tokens, base);
             let parsed = Parser::new(&tokens, &text, &rel)

@@ -25,28 +25,17 @@ if grep -q "CHEAT" "${log}" "${here}"/.hol/logs/* 2>/dev/null; then
   echo "formal-hol4/pancake: a theorem was saved with a cheat" >&2
   exit 1
 fi
-cat > "${log}.sml" <<'SML'
+if ! (cd "${here}" && cat - ../check_tags.sml <<'SML' | "${HOLDIR}/bin/hol" --noconfig
 val theories = ["fc_udivmod", "fc_sdivmod", "vir_to_pan", "vir_to_pan_exp", "vir_qexec",
                 "vir_to_pan_stmt", "vir_to_pan_fun"];
-val _ = List.app (fn t => load (t ^ "Theory")) theories;
-fun tainted (_, th) =
-  let val (oracles, axioms) = Tag.dest_tag (Thm.tag th)
-  in List.exists (fn t => t <> "DISK_THM") oracles orelse not (null axioms)
-  end;
-val all = List.concat (map DB.thms theories);
-val bad = List.filter tainted all;
-val _ = List.app (fn (n, _) => print ("tainted: " ^ n ^ "\n")) bad;
-val _ =
-  if null bad then
-    print ("check_tags: " ^ Int.toString (length all) ^
-           " theorems, none rests on an oracle or an axiom\n")
-  else (print "check_tags: FAILED\n"; OS.Process.exit OS.Process.failure);
+val required = [("vir_to_pan_exp", "compile_exp_correct"),
+                ("vir_to_pan_stmt", "compile_stmt_correct"),
+                ("vir_to_pan_fun", "compile_fun_correct"),
+                ("vir_to_pan_fun", "compile_block_return")];
 SML
-(cd "${here}" && "${HOLDIR}/bin/hol" --noconfig < "${log}.sml") > "${log}" 2>&1 || true
-rm -f "${log}.sml"
-if ! grep -q "^check_tags: .* none rests on an oracle or an axiom" "${log}"; then
+) > "${log}" 2>&1 || ! grep -Eq '^check_tags: [1-9][0-9]* theorems, none rests on an oracle or an axiom$' "${log}"; then
   grep -E "tainted|check_tags|rror" "${log}" >&2 || cat "${log}" >&2
-  echo "formal-hol4/pancake: a theorem rests on an oracle or an axiom" >&2
+  echo "formal-hol4/pancake: theorem audit failed" >&2
   exit 1
 fi
 grep "^check_tags:" "${log}"

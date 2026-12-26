@@ -8,9 +8,96 @@ how many repository programs meet V3 as written (before) or after
 project examples are proven through their `main.fc`) and every
 documentation block with a `main` that is meant to compile (blocks
 under `documentation/docs/` and `docs/`) with `fastc prove --level V3`,
-then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
+then runs `fastc fix --v3 --write` on a copy of each eligible program
+with blockers and proves that copy again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
+
+## Windows and Linux replay through #575
+
+With compiler and corpus `468eb3a0`, Windows x64, Z3 4.13.3, two workers
+and 64 trials, 116/125 examples and 166/188 documentation programs passed
+unchanged (282/313). Running `fix --v3` on copies added 42 clauses to 31
+programs. All 125 examples and 188 documentation programs then passed.
+The runner checked that each of the 22 excluded intentional traps had
+a blocker and skipped the fixer for those programs.
+
+[Linux release validation](https://github.com/fastc-lang/fastC/actions/runs/51978292785/job/160708631912)
+at `2da339d4` reported the same counts for each corpus, including the
+number of changed programs, added clauses and excluded traps.
+
+This repeats the #574 result with the operand-order correction. The
+measurement covers the selected programs and their obligations; prelude
+assumptions and independent compiler correctness proofs remain separate.
+
+## Windows guide updates through #571
+
+With compiler `886f0ca5`, corpus `aa5987c1`, Z3 4.13.3, two workers
+and 64 trials, 281/313 passed before fixes and 312/313 (99.7%) after.
+Examples stayed at 116/125 before and 125/125 after. Documentation
+reached 165/188 before and 187/188 after. The remaining program at
+`documentation/docs/language/fastc-core.md:645` needs length facts
+for the digest and the streaming context. The 22 intentional traps
+remained excluded and all had blockers.
+
+## Linux integration through #567
+
+[Release run 51973683741](https://github.com/fastc-lang/fastC/actions/runs/51973683741)
+at `0949fd13` used two workers and 64 trials. Examples passed 116/125
+before and 125/125 after fixes. Documentation passed 158/188 before
+and 180/188 after. The combined result was 274/313 before and 305/313
+(97.4%) after. Both Linux entry-wrapper stack checks passed.
+
+## Windows integration through #567
+
+Compiler `886f0ca5`, corpus `43b639c8`, Windows x64, Z3 4.13.3,
+two workers and 64 trials. This run supplies `baseline.json`.
+
+| Corpus | Before | After | Programs edited | Clauses added | Intentional traps excluded |
+|---|---:|---:|---:|---:|---:|
+| Examples | 116/125 (92.8%) | 125/125 (100%) | 9 | 14 | 5 |
+| Documentation | 156/188 (83.0%) | 178/188 (94.7%) | 22 | 28 | 17 |
+| Total | 272/313 (86.9%) | 303/313 (96.8%) | 31 | 42 | 22 |
+
+All five examples that failed in the [Linux run through #558](https://github.com/fastc-lang/fastC/actions/runs/51969779464)
+passed on Windows before fixes. The ten outstanding documentation programs
+include both Linux `@stack` examples: Windows cannot bound the CRT calls
+inside the `main` wrapper. The runner keeps both in the denominator.
+
+## Linux integration through #554
+
+[Ubuntu release run 51968188545](https://github.com/fastc-lang/fastC/actions/runs/51968188545)
+at `826c23d5` used two workers and 64 trials with the same gates as below.
+
+| Corpus | Before | After | Programs edited | Clauses added | Intentional traps excluded |
+|---|---:|---:|---:|---:|---:|
+| Examples | 110/125 (88.0%) | 119/125 (95.2%) | 10 | 17 | 5 |
+| Documentation | 157/188 (83.5%) | 179/188 (95.2%) | 22 | 28 | 17 |
+| Total | 267/313 (85.3%) | 298/313 (95.2%) | 32 | 45 | 22 |
+
+Six examples and nine documentation programs still failed after fixes.
+The later sum-type example passed separately on Windows with exit code 154.
+
+## Linux integration through #519 (Z3 4.13.3)
+
+[Ubuntu release run](https://github.com/fastc-lang/fastC/actions/runs/51953471011)
+at `94f3a768`, two workers and 64 trials. The baseline comparison used
+`--tolerance 10`; the separate `--min-percent 90` gate checks each corpus
+after fixes without rounding or tolerance.
+
+| Corpus | Before | After | Programs edited | Clauses added | Intentional traps excluded |
+|---|---:|---:|---:|---:|---:|
+| Examples | 107/125 (85.6%) | 116/125 (92.8%) | 10 | 17 | 5 |
+| Documentation | 156/188 (83.0%) | 178/188 (94.7%) | 22 | 28 | 17 |
+| Total | 263/313 (84.0%) | 294/313 (93.9%) | 32 | 45 | 22 |
+
+Both corpora cleared the gate. Nine examples and ten documentation
+programs still failed V3 after fixes.
+
+The [Linux repeat through #541](https://github.com/fastc-lang/fastC/actions/runs/51962608037)
+at `db73f6bb` reproduced every count in this table. The later #547 run
+on Windows checked only `tcp_echo_server.fc`, `compact_bodies.fc` and
+the compact sum guide block. All three passed before fixes.
 
 ## Integration through #483 (Windows x64, Z3 4.13.3)
 

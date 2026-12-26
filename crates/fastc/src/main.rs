@@ -332,8 +332,7 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         caps_output: Option<String>,
 
-        /// Produce path-independent output. Equivalent to passing
-        /// the input as a basename only — `#line` directives embed
+        /// Produce path-independent output. C `#line` directives embed
         /// `"foo.fc"` instead of the absolute path, so compiling
         /// the same source in different working directories
         /// produces byte-identical C output. Use this for
@@ -767,6 +766,9 @@ enum Commands {
     /// process. Exits 0 when every selected test passed, 1 when one
     /// failed, 2 when the tests could not be built.
     Test {
+        /// Run tests despite unproven @panics(never) claims; report them and keep runtime checks.
+        #[arg(long)]
+        ignore_claims: bool,
         /// Also run all combinations of declared test domains.
         #[arg(long)]
         exhaustive: bool,
@@ -958,6 +960,9 @@ enum Commands {
         /// Add proven clauses that unblock V3 (dry run unless --write)
         #[arg(long)]
         v3: bool,
+        /// Migrate legacy if-let unwrap_checked to typed some/ok patterns in one file
+        #[arg(long, conflicts_with = "v3", requires = "input")]
+        unwrap_checked: bool,
         /// With --v3: write the clauses into the file
         #[arg(long, requires = "v3", conflicts_with = "dry_run")]
         write: bool,
@@ -967,7 +972,7 @@ enum Commands {
         trials: usize,
         #[command(flatten)]
         budget: ProveBudgetArgs,
-        /// Output format (with --v3)
+        /// Output format (with --v3 or --unwrap-checked)
         #[arg(long, value_enum, default_value = "text")]
         output_format: CliCheckFormat,
     },
@@ -1274,11 +1279,9 @@ enum Commands {
     /// Serve `fastc build` for this project from a long-lived process
     /// (experimental, Unix)
     ///
-    /// Runs in the foreground until stopped. A `fastc build` run with
-    /// `FASTC_DAEMON=1` in the project is built by the daemon, which keeps
-    /// the unchanged modules' records and parsed files in memory between
-    /// builds (RFC 0015, #231, #31). The build and its output are the same
-    /// as without it.
+    /// Runs in the foreground until stopped. With `FASTC_DAEMON=1`,
+    /// `fastc build` and `fastc check` reuse decoded records and parsed
+    /// module files between requests (RFC 0015, #231, #31).
     #[command(hide = true)]
     Daemon {
         /// Stop the project's daemon instead
@@ -1341,7 +1344,7 @@ enum Commands {
         per_function: bool,
     },
 
-    /// Report static stack bounds in bytes for a source file (Linux x86-64 cc)
+    /// Report static stack bounds in bytes (x86-64 Linux cc or Windows clang)
     Stack {
         input: PathBuf,
         #[arg(long, value_enum, default_value = "text")]
@@ -1578,9 +1581,33 @@ enum TargetAction {
 /// overflows on ordinary programs.
 const MAIN_STACK_BYTES: usize = 64 << 20;
 
+/// The command already emitted its diagnostic. Only the outermost CLI
+/// may exit the process: a daemon worker must return to the listener.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error("check failed")]
+struct CheckReported;
+
+#[test]
+fn daemon_check_recovers_after_a_json_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("input.fc");
+    let check = || {
+        run_for_daemon(vec![
+            "fastc".into(),
+            "check".into(),
+            "--output-format".into(),
+            "json".into(),
+            file.display().to_string(),
+        ])
+    };
+    std::fs::write(&file, "fn f() -> i32 { return false; }").unwrap();
+    assert_eq!(check(), 1);
+    std::fs::write(&file, "fn f() -> i32 { return 1; }").unwrap();
+    assert_eq!(check(), 0);
+}
+
 fn main() -> Result<()> {
-    // `FASTC_DAEMON=1 fastc build` in a project whose daemon is running:
-    // the daemon builds it (RFC 0015 phase 4).
+    // Forward eligible build/check requests (RFC 0015 phase 4).
     #[cfg(unix)]
     if let Some(code) = fastc::daemon::forward(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -1591,6 +1618,7 @@ fn main() -> Result<()> {
         .spawn(real_main)
         .into_diagnostic()?;
     match worker.join() {
+        Ok(Err(report)) if report.is::<CheckReported>() => std::process::exit(1),
         Ok(Err(report)) if is_compile_error(&report) => {
             // A compile error points at the guide (since 1.6).
             let text = format!("{report:?}");
@@ -1623,7 +1651,7 @@ fn needs_guide(d: &dyn miette::Diagnostic) -> bool {
 /// Run the command line `args` in this process on a fresh thread, as
 /// `main` does, and return its exit code: how `fastc daemon` serves a
 /// request.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 fn run_for_daemon(args: Vec<String>) -> i32 {
     let worker = std::thread::Builder::new()
         .name("fastc".to_string())
@@ -1638,6 +1666,7 @@ fn run_for_daemon(args: Vec<String>) -> i32 {
             };
             match real_main_with(cli) {
                 Ok(()) => 0,
+                Err(report) if report.is::<CheckReported>() => 1,
                 Err(report) if is_compile_error(&report) => {
                     let text = format!("{report:?}");
                     eprintln!("Error: {text}");
@@ -1716,23 +1745,8 @@ fn real_main_with(cli: Cli) -> Result<()> {
         } => {
             let json_mode = matches!(output_format, CliCheckFormat::Json);
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
-            // L2: in --reproducible mode, label the source with just
-            // its basename so `#line` directives don't bake the
-            // absolute path into the C output. The full path is only
-            // used for `read_to_string` above (to actually find the
-            // file); everything downstream — diagnostics, source
-            // maps, build-cache keys — sees the normalized name and
-            // therefore produces byte-identical bytes regardless of
-            // the user's working directory.
-            let filename = if reproducible {
-                input
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("source.fc")
-                    .to_string()
-            } else {
-                input.display().to_string()
-            };
+            // Module and spec lookup always start at the actual input file.
+            let filename = input.display().to_string();
 
             // P10 rules are always enabled (use --safety-level=relaxed to disable)
             let mut config = fastc::P10Config::from_level(safety_level.into());
@@ -1798,6 +1812,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
             // The level, the solver (or its absence) and its budget decide
             // verdicts and which checks the C keeps (#226).
             let verification = fastc::build_cache::verification_key(&discharge_cfg, &policy);
+            let verification = format!("{verification}\0repro={reproducible}");
             let build_key = fastc::build_cache::CacheKey {
                 source: &source,
                 filename: &filename,
@@ -1817,14 +1832,20 @@ fn real_main_with(cli: Cli) -> Result<()> {
                 && level.is_none()
                 && !emit_header
                 && !timing
-                && discharge_output.is_none();
+                && discharge_output.is_none()
+                && fastc::build_cache::modules_covered(&input, &source);
 
             let (c_code, header, discharge_report) = if cache_eligible
                 && let Some(cached) = fastc::build_cache::lookup(&build_key)
             {
                 (cached, None, fastc::discharge::DischargeReport::default())
             } else {
-                let result = match fastc::compile_verified(
+                let compile = if reproducible {
+                    fastc::compile_reproducible
+                } else {
+                    fastc::compile_verified
+                };
+                let result = match compile(
                     &source,
                     &filename,
                     emit_header,
@@ -2009,7 +2030,8 @@ fn real_main_with(cli: Cli) -> Result<()> {
                 Ok(lints) => lints,
                 Err(e) => {
                     if matches!(output_format, CliCheckFormat::Json) {
-                        json_error_exit(&e, &filename);
+                        print_json_error(&e, &filename);
+                        return Err(CheckReported.into());
                     }
                     return Err(e.with_file_name(&filename).into());
                 }
@@ -2063,7 +2085,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
                      misleading_contracts = \"deny\"",
                     lints.len()
                 );
-                std::process::exit(1);
+                return Err(CheckReported.into());
             }
         }
 
@@ -2734,6 +2756,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
         }
 
         Commands::Test {
+            ignore_claims,
             exhaustive,
             input,
             filter,
@@ -2749,6 +2772,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
         } => {
             let json = matches!(output_format, CliCheckFormat::Json);
             let mut opts = fastc::testrun::TestOptions {
+                ignore_claims,
                 filters: filter,
                 exhaustive,
                 exact,
@@ -3322,6 +3346,57 @@ fn real_main_with(cli: Cli) -> Result<()> {
             }
         }
 
+        Commands::Fix {
+            input: Some(input),
+            dry_run,
+            unwrap_checked: true,
+            output_format,
+            ..
+        } => {
+            let source = std::fs::read_to_string(&input).into_diagnostic()?;
+            let filename = input.display().to_string();
+            let json = matches!(output_format, CliCheckFormat::Json);
+            let (migrated, edits) = match fastc::fixit::migrate_unwrap_checked(&source, &filename) {
+                Ok(result) => result,
+                Err(e) if json => json_error_exit(&e, &filename),
+                Err(e) => return Err(e.with_file_name(&filename).into()),
+            };
+            let written = !dry_run && migrated != source;
+            if written {
+                std::fs::write(&input, &migrated).into_diagnostic()?;
+            }
+            if json {
+                let edits: Vec<_> = edits
+                    .iter()
+                    .map(|e| {
+                        serde_json::json!({
+                            "start": e.span.start, "end": e.span.end, "replacement": e.replacement,
+                            "reason": e.label,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "ok", "file": filename, "rule_id": "M_UNWRAP_CHECKED",
+                        "written": written, "edits": edits,
+                    })
+                );
+            } else if migrated == source {
+                eprintln!("{filename}: already up-to-date.");
+            } else if dry_run {
+                println!("--- {filename}");
+                println!("+++ {filename} (after fastc fix --unwrap-checked)");
+                for (i, (before, after)) in source.lines().zip(migrated.lines()).enumerate() {
+                    if before != after {
+                        println!("- {}: {before}", i + 1);
+                        println!("+ {}: {after}", i + 1);
+                    }
+                }
+            } else {
+                eprintln!("{filename}: migrated unwrap_checked bindings.");
+            }
+        }
         Commands::Fix { input, dry_run, .. } => {
             for input in source_inputs(input.into_iter().collect())? {
                 fix_file(input, dry_run)?;
@@ -3664,8 +3739,12 @@ fn run_spec(action: SpecAction) -> Result<()> {
             let runs_fail = runs
                 .as_ref()
                 .is_some_and(|r| r.iter().any(|o| o.outcome != "pass"));
+            let drafts = fastc::specfile::drafts(&root);
             if json {
                 let mut v = check.to_json();
+                if !drafts.is_empty() {
+                    v["drafts"] = serde_json::json!(drafts);
+                }
                 if since.is_some() {
                     v["since"] = serde_json::json!(since);
                     v["approved_in_change"] = serde_json::json!(approvals);
@@ -3685,6 +3764,16 @@ fn run_spec(action: SpecAction) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             } else {
                 print!("{}", check.to_markdown());
+                if !drafts.is_empty() {
+                    println!("\n## Drafts (syntax only, excluded from builds and approvals)\n");
+                    for draft in drafts {
+                        let detail = match draft.error {
+                            Some(e) => format!("draft error: {e}"),
+                            None => format!("{} function(s)", draft.functions.len()),
+                        };
+                        println!("- {:?}: {}", draft.path, detail);
+                    }
+                }
                 if let Some(r) = &since {
                     println!("\n## Approvals since `{}`\n", r);
                     if let Some(why) = &approvers_changed {
@@ -6403,6 +6492,11 @@ fn parse_level(s: &str) -> Result<fastc::verify::VerifyLevel, String> {
 /// `--output-format json` and exit 1, so agents get structured
 /// diagnostics instead of miette's rendered text.
 fn json_error_exit(err: &fastc::diag::CompileError, filename: &str) -> ! {
+    print_json_error(err, filename);
+    std::process::exit(1);
+}
+
+fn print_json_error(err: &fastc::diag::CompileError, filename: &str) {
     let diags = fastc::diag::json::flatten_compile_error(err, filename);
     println!(
         "{{\n  \"status\": \"error\",\n  \"file\": \"{}\",\n  \"diagnostics\": {},\n  \"hint\": \"{}\"\n}}",
@@ -6410,7 +6504,6 @@ fn json_error_exit(err: &fastc::diag::CompileError, filename: &str) -> ! {
         fastc::diag::json::diagnostics_array_json(&diags).trim_end(),
         escape_json(fastc::guide::ERROR_HINT)
     );
-    std::process::exit(1);
 }
 
 /// Report why `fastc test` could not run the tests, and exit 2: a JSON

@@ -80,6 +80,7 @@ mod spec;
 pub(crate) mod suggest;
 mod syntactic;
 pub(crate) mod termination;
+mod witness;
 pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 
 #[cfg(test)]
@@ -1891,8 +1892,6 @@ fn discharge_program_for(
             }
         }
     };
-    stable_from_records(&mut program, true);
-
     // Modular verification (#87): a call may assume the callee's
     // `@ensures` once it returns, when every clause it assumes is checked
     // at the callee's `return` or proven. A function below V1 checks
@@ -1909,6 +1908,10 @@ fn discharge_program_for(
             lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
         }
     }
+    // Re-lowering after inlining replaces the entire VIR function. A
+    // blank body looks parameter-stable even when the original assigned
+    // to a parameter. Restore the recorded fact before exporting clauses.
+    stable_from_records(&mut program, true);
     let table: std::collections::HashMap<String, crate::vir::CalleeEnsures> = program
         .order
         .iter()
@@ -2679,6 +2682,7 @@ fn collect_for_fn(
             effort: None,
         };
         run_pipeline(&mut ob, cfg, smt);
+        witness::explain_loop(lw, &mut ob);
         // Not when a `@requires` is left out (#386): the obligation is
         // not reported disproved, and the suggestion may be in that clause.
         if matches!(ob.status, Status::Disproved { .. })

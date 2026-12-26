@@ -13,7 +13,7 @@ pub struct Cache {
 impl Cache {
     /// Create a new cache manager using the default cache directory
     pub fn new() -> Option<Self> {
-        let cache_dir = dirs::cache_dir()?.join("fastc").join("deps");
+        let cache_dir = crate::cache_admin::user_cache()?.join("deps");
         Some(Self { cache_dir })
     }
 

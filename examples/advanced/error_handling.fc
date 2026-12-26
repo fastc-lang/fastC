@@ -82,7 +82,7 @@ fn chain_operations(input: i32) -> opt(i32) {
 
 // Pattern 6: Using if-let for optional handling
 fn use_optional(maybe: opt(i32)) -> i32 {
-    if let value = unwrap_checked(maybe) {
+    if let some(value) = maybe {
         return (value * 2);
     } else {
         return 0;  // Default value

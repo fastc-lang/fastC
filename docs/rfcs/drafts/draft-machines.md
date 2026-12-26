@@ -232,10 +232,13 @@ digest and uses ordinary fastC syntax. It has no live driver or `main`.
 driver. For each cell it reaches the source state via a shortest path,
 dispatches the event and checks the state and returned event against
 the interpreter at every step. Use `--cc cl` or `--cc clang-cl` in a
-Windows developer shell. This small-table prototype emits one switch
-function and one test per pair; large matrices can exceed compiler
-limits on function size. These comparisons cover the declared matrix
-and do not prove arbitrary generated programs correct.
+Windows developer shell. The driver compiles at V3. The generator splits
+both axes into switches of up to 16 cases and shares the shortest-path
+prefixes across tests. Each test starts from a fresh initial state. The
+generated code grows with the number of cells, while stack depth still
+depends on the longest shortest path and the number of switch chunks.
+V3 checks the generated program's obligations; agreement with the table
+is tested by running it.
 
 `python scripts/machine.py scripts/fetch.machine --at-most-once Done --steps 4`
 finds `Start Done Start Done`. This counts accepted deliveries over the whole

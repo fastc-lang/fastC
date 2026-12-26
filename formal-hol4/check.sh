@@ -23,10 +23,15 @@ if grep -q "CHEAT" "${log}" "${here}"/.hol/logs/* 2>/dev/null; then
   echo "formal-hol4: a theorem was saved with a cheat" >&2
   exit 1
 fi
-(cd "${here}" && "${HOLDIR}/bin/hol" --noconfig < check_tags.sml) > "${log}" 2>&1 || true
-if ! grep -q "^check_tags: .* none rests on an oracle or an axiom" "${log}"; then
+if ! (cd "${here}" && cat - check_tags.sml <<'SML' | "${HOLDIR}/bin/hol" --noconfig
+val theories = ["virInts", "virSyntax", "virSemantics", "virTypeSafety",
+                "virExec", "virExecSound"];
+val required = [("virInts", "wrap_id"), ("virTypeSafety", "eval_type_safe"),
+                ("virExecSound", "xrun_sound")];
+SML
+) > "${log}" 2>&1 || ! grep -Eq '^check_tags: [1-9][0-9]* theorems, none rests on an oracle or an axiom$' "${log}"; then
   grep -E "tainted|check_tags|rror" "${log}" >&2 || cat "${log}" >&2
-  echo "formal-hol4: a theorem rests on an oracle or an axiom" >&2
+  echo "formal-hol4: theorem audit failed" >&2
   exit 1
 fi
 grep "^check_tags:" "${log}"

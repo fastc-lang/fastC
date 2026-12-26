@@ -31,6 +31,117 @@ fn write_source(dir: &PathBuf, name: &str, body: &str) -> PathBuf {
     p
 }
 
+fn compile_from(cwd: &std::path::Path, source: &std::path::Path, repro: bool) -> Vec<u8> {
+    let mut cmd = Command::new(fastc_release());
+    let output = cwd.join("out.c");
+    cmd.current_dir(cwd)
+        .env("HOME", cwd)
+        .env("XDG_CACHE_HOME", cwd)
+        .arg("compile")
+        .arg(source)
+        .arg("-o")
+        .arg(&output);
+    if repro {
+        cmd.arg("--reproducible");
+    }
+    let result = cmd.output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    std::fs::read(output).unwrap()
+}
+
+#[test]
+fn reproducible_resolves_siblings_at_the_input_and_observes_edits() {
+    let dir = tempdir("repro_modules_");
+    let cwd = dir.path();
+    let src = cwd.join("nested");
+    let main = write_source(
+        &src,
+        "main.fc",
+        "mod helper;\nfn main() -> i32 { return helper::value(); }\n",
+    );
+    std::fs::write(
+        cwd.join("helper.fc"),
+        "invalid sibling in the working directory",
+    )
+    .unwrap();
+    let helper = write_source(&src, "helper.fc", "pub fn value() -> i32 { return 17; }\n");
+    let first = compile_from(cwd, &main, true);
+    let text = std::str::from_utf8(&first).unwrap();
+    assert!(text.contains("#line 1 \"helper.fc\""));
+    assert!(!text.contains("repro_modules_"));
+    std::fs::write(helper, "pub fn value() -> i32 { return 29; }\n").unwrap();
+    let edited = compile_from(cwd, &main, true);
+    assert!(first != edited, "replayed stale C after a module edit");
+    let normal = compile_from(cwd, &main, false);
+    assert!(
+        std::str::from_utf8(&normal)
+            .unwrap()
+            .contains("repro_modules_")
+    );
+    assert!(edited == compile_from(cwd, &main, true));
+}
+
+#[test]
+fn reproducible_uses_the_entry_projects_specification() {
+    let dir = tempdir("repro_spec_");
+    let project = dir.path().join("project");
+    write_source(
+        &project,
+        "fastc.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    let main = write_source(
+        &project.join("src"),
+        "main.fc",
+        "@implements(math::id)\nfn id(x: i32) -> i32 { return x; }\nfn main() -> i32 { return id(1); }\n",
+    );
+    for minimum in [1, 2] {
+        let requires = format!("@requires(x >= {minimum})");
+        write_source(
+            &project.join("specs"),
+            "math.fcs",
+            &format!("{requires}\nspec fn id(x: i32) -> i32;\n"),
+        );
+        let c = compile_from(dir.path(), &main, true);
+        assert!(std::str::from_utf8(&c).unwrap().contains(&requires));
+    }
+}
+
+/// RFC 0034: the Rust seed must emit identical C for the frontend in
+/// independent checkouts, before a stage-2 compiler can be compared.
+#[test]
+fn selfhost_seed_c_is_reproducible() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../selfhost");
+    let build = |prefix| {
+        let dir = tempdir(prefix);
+        let project = dir.path().join("selfhost");
+        let src = project.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::copy(root.join("fastc.toml"), project.join("fastc.toml")).unwrap();
+        for file in std::fs::read_dir(root.join("src")).unwrap() {
+            let file = file.unwrap();
+            if file.path().extension().is_some_and(|e| e == "fc") {
+                std::fs::copy(file.path(), src.join(file.file_name())).unwrap();
+            }
+        }
+        let c = compile_from(dir.path(), &src.join("main.fc"), true);
+        let text = std::str::from_utf8(&c).unwrap();
+        assert!(text.contains("\"parser.fc\"") && text.contains("\"main.fc\""));
+        assert!(!text.contains(prefix));
+        c
+    };
+    let a = build("seed_first_");
+    let b = build("seed_other_");
+    assert!(
+        a == b,
+        "stage 0 emitted different frontend C across checkouts"
+    );
+}
+
 #[test]
 fn same_source_in_different_dirs_produces_identical_c_under_reproducible() {
     let fastc = fastc_release();

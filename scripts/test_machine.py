@@ -2,11 +2,35 @@ from pathlib import Path
 import unittest
 
 from machine import Machine, VirtualDriver
+from check_machine import conformance
 
 SOURCE = Path(__file__).with_name("fetch.machine").read_text(encoding="utf-8")
 
 
 class MachineTests(unittest.TestCase):
+    def test_large_transition_tables(self):
+        # Long prefixes, wide rows and both sides of a dispatch boundary.
+        for n, m in [(80, 4), (3, 33), (16, 16), (17, 17)]:
+            states = [f"S{i}" for i in range(n)]
+            events = [f"E{i}" for i in range(m)]
+            lines = ["machine Chain {", "states { " + ", ".join(states) + " }",
+                     "events { " + ", ".join(events) + " }", "initial S0;"]
+            for i, state in enumerate(states):
+                for j, event in enumerate(events):
+                    if j % 2:
+                        lines.append(f"reject {state} + {event};")
+                    else:
+                        lines.append(f"on {state} + {event} => S{(i + 1) % n};")
+            machine = Machine("\n".join(lines + ["}"]))
+            code = "\n".join(conformance(machine))
+            self.assertEqual(code.count("fn check_pair_"), n * m)
+            self.assertEqual(code.count("if (!check_pair_"), n * m)
+            self.assertEqual(code.count("case MachineState_Tag"), n)
+            self.assertEqual(code.count("case MachineEvent_Tag"), n * m)
+            self.assertEqual(code.count("fn reach_"), n)
+            for function in code.split("\nfn ")[1:]:
+                self.assertLessEqual(len(function.splitlines()), 60, function)
+
     def test_at_most_once(self):
         m = Machine(SOURCE)
         for event, steps in [("Close", 1000000), ("Done", 3), ("Start", 0)]:

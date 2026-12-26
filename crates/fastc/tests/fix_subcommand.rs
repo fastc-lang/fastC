@@ -48,6 +48,127 @@ fn write_tmp(name: &str, body: &str) -> TmpFile {
 }
 
 #[test]
+fn typed_unwrap_migration_preserves_calls_comments_and_branches() {
+    let source = r#"enum E { Bad, }
+fn get(x: i32) -> res(i32, E) { return ok(x); }
+fn read(o: opt(i32)) -> i32 {
+    // unwrap_checked(o) stays here
+    if let x = unwrap_checked(o) {
+        if let y = unwrap_checked(get((x + 1))) { return y; } else { return 2; }
+    } else { return 3; }
+    return 4;
+}
+fn main() -> i32 { return read(some(2)); }
+"#
+    .replace('\n', "\r\n");
+    let file = write_tmp("legacy.fc", &source);
+    let run = |preview| {
+        let mut cmd = Command::new(fastc_release());
+        cmd.args(["fix", "--unwrap-checked"]).arg(&file.path);
+        if preview {
+            cmd.arg("--dry-run");
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let preview = run(true);
+    assert!(preview.contains("some(x) = o") && preview.contains("ok(y) = get((x + 1))"));
+    assert_eq!(std::fs::read_to_string(&file.path).unwrap(), source);
+    let expected = source
+        .replace("let x = unwrap_checked(o)", "let some(x) = o")
+        .replace(
+            "let y = unwrap_checked(get((x + 1)))",
+            "let ok(y) = get((x + 1))",
+        );
+    for _ in 0..2 {
+        run(false);
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), expected);
+    }
+    assert_eq!(
+        fastc::compile(&source, "legacy.fc").unwrap(),
+        fastc::compile(&expected, "legacy.fc").unwrap()
+    );
+}
+
+#[test]
+fn unwrap_json_edits_preserve_struct_grouping_and_test_bodies() {
+    let source = "// λ\nstruct Boxed { value: opt(i32), }\ntest { fn probe() { if let x = unwrap_checked(Boxed { value: some(3) }.value) { discard(x); } } }\n";
+    let file = write_tmp("group.fc", source);
+    let run = |preview| {
+        let mut cmd = Command::new(fastc_release());
+        cmd.args(["fix", "--unwrap-checked", "--output-format", "json"])
+            .arg(&file.path);
+        if preview {
+            cmd.arg("--dry-run");
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let report = run(true);
+    assert_eq!(report["rule_id"], "M_UNWRAP_CHECKED");
+    assert_eq!(report["written"], false);
+    let mut replay = source.to_string();
+    for edit in report["edits"].as_array().unwrap().iter().rev() {
+        replay.replace_range(
+            edit["start"].as_u64().unwrap() as usize..edit["end"].as_u64().unwrap() as usize,
+            edit["replacement"].as_str().unwrap(),
+        );
+    }
+    assert!(replay.contains("if let some(x) = (Boxed { value: some(3) }.value)"));
+    assert_eq!(run(false)["written"], true);
+    assert_eq!(std::fs::read_to_string(&file.path).unwrap(), replay);
+    assert_eq!(run(false)["edits"], serde_json::json!([]));
+}
+
+#[test]
+fn unwrap_migration_is_typed_and_file_local() {
+    let input = "mod helper;\nfn f() { if let /* a */ x = unwrap_checked(/* b */ helper::read()) { discard(x); } }\n";
+    let file = write_tmp("entry.fc", input);
+    let helper = file.dir.path().join("helper.fc");
+    let other = "pub fn read() -> opt(i32) { return some(1); }\nfn g() { if let y = unwrap_checked(read()) { discard(y); } }\n";
+    std::fs::write(&helper, other).unwrap();
+    let fix = || {
+        Command::new(fastc_release())
+            .args(["fix", "--unwrap-checked"])
+            .arg(&file.path)
+            .output()
+            .unwrap()
+    };
+    let out = fix();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&helper).unwrap(), other);
+    assert_eq!(
+        std::fs::read_to_string(&file.path).unwrap(),
+        input.replace(
+            "x = unwrap_checked(/* b */ helper::read())",
+            "some(x) = /* b */ helper::read()"
+        )
+    );
+    for invalid in [
+        "fn f() { if let x = unwrap_checked(missing()) {} }",
+        "fn f() { if let x = unwrap_checked(3) {} }",
+    ] {
+        std::fs::write(&file.path, invalid).unwrap();
+        assert!(!fix().status.success());
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), invalid);
+    }
+}
+
+#[test]
 fn missing_semicolon_fixit_dry_run_shows_label() {
     let fastc = fastc_release();
     if !fastc.exists() {

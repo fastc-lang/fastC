@@ -10,7 +10,7 @@
 
 use str::make;
 use str::push_byte;
-use str::byte_at;
+use str::get_byte;
 use str::byte_count;
 use str::empty;
 use str::dispose;
@@ -25,9 +25,9 @@ fn main() -> i32 {
 
     let after: bool = empty(addr(s));    // false
     let n: i32 = cast(i32, byte_count(addr(s)));               // 3
-    let a: i32 = cast(i32, byte_at(addr(s), cast(usize, 0)));   // 65
-    let b: i32 = cast(i32, byte_at(addr(s), cast(usize, 1)));   // 66
-    let c: i32 = cast(i32, byte_at(addr(s), cast(usize, 2)));   // 67
+    let a: i32 = cast(i32, unwrap_or(get_byte(addr(s), 0), cast(u8, 0)));   // 65
+    let b: i32 = cast(i32, unwrap_or(get_byte(addr(s), 1), cast(u8, 0)));   // 66
+    let c: i32 = cast(i32, unwrap_or(get_byte(addr(s), 2), cast(u8, 0)));   // 67
 
     dispose(addrm(s));
 

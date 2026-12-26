@@ -12,12 +12,13 @@ The fixtures are written and edited by the --after compiler (the
 import argparse
 import json
 import os
-import shutil
+import re
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from run import run  # noqa: E402
+from run import isolated_env, run  # noqa: E402
 
 
 # label: (edit before the run, command)
@@ -45,24 +46,33 @@ def main():
     for w in wanted:
         if w not in STEPS:
             sys.exit(f"unknown step {w!r}; known: {', '.join(STEPS)}")
-    env = dict(os.environ)
-    env["XDG_CACHE_HOME"] = os.path.join(os.path.abspath(args.work), "xdg-cache")
+    if not re.fullmatch(r"[0-9]+k", args.size):
+        ap.error("expected a fixture size, e.g. 100k")
+    if args.rounds < 1:
+        ap.error("rounds must be positive")
+    os.makedirs(args.work, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.work) as work:
+        compare(args, work, wanted)
+
+
+def compare(args, parent, wanted):
     name = f"scale_{args.size}"
     sides = {}
     gen = os.path.abspath(args.after)
     for side, exe in [("before", args.before), ("after", args.after)]:
         exe = os.path.abspath(exe)
-        work = os.path.join(os.path.abspath(args.work), side)
+        work = os.path.join(os.path.abspath(parent), side)
+        env = isolated_env(work)
         subprocess.run([gen, "bench", "--write-fixture", name, "--fixture-dir", work],
                        check=True, stdout=subprocess.DEVNULL, env=env)
         root = os.path.join(work, name)
         # Warm the proof caches once.
         run([exe, "prove", "src/main.fc"], root, env)
-        sides[side] = (exe, work, root)
+        sides[side] = (exe, work, root, env)
     results = {s: {} for s in sides}
     n = 1000
     for _ in range(args.rounds):
-        for side, (exe, work, root) in sides.items():
+        for side, (exe, work, root, env) in sides.items():
             def edit(kind):
                 subprocess.run([gen, "bench", "--write-fixture", name, "--fixture-dir", work,
                                 "--edit", kind, "--edit-n", str(n)],
@@ -84,8 +94,6 @@ def main():
                                     "rss_mb": max(v["rss_mb"]), "all": v["s"]}
                                 for k, v in rs.items()}
     print(json.dumps(out, indent=1))
-    for side in sides:
-        shutil.rmtree(sides[side][1], ignore_errors=True)
 
 
 if __name__ == "__main__":

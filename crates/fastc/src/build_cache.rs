@@ -82,7 +82,7 @@ pub fn verification_key(
     policy: &crate::verify::VerifyPolicy,
 ) -> String {
     format!(
-        "level={} allow_unknown={} allow_runtime_checks={} smt={} syntactic={} rlimit={} \
+        "effects=6 level={} allow_unknown={} allow_runtime_checks={} smt={} syntactic={} rlimit={} \
          rlimit_max={} lint_smt={} solver={}{}",
         policy.level,
         policy.allow_unknown,
@@ -158,12 +158,17 @@ impl<'a> CacheKey<'a> {
 /// Where the build cache lives. Returns `None` on platforms where
 /// `dirs::cache_dir()` can't resolve a home (extremely rare —
 /// containers running as uid 0 with no /root sometimes hit this).
-fn cache_dir() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("fastc").join("build"))
+fn artifact_dir(kind: &str) -> Option<PathBuf> {
+    // Proof-cache isolation alone cannot force regeneration: a project
+    // hit returns C and the ledger before the verifier runs.
+    if std::env::var("FASTC_BUILD_CACHE").as_deref() == Ok("0") {
+        return None;
+    }
+    Some(crate::cache_admin::user_cache()?.join(kind))
 }
 
 fn artifact_path(hex: &str) -> Option<PathBuf> {
-    Some(cache_dir()?.join(format!("{}.c", hex)))
+    Some(artifact_dir("build")?.join(format!("{}.c", hex)))
 }
 
 /// Look up the cached C output for `key`. Returns `Some(c_code)`
@@ -215,7 +220,7 @@ pub(crate) fn write_atomic(path: &std::path::Path, contents: &str) -> std::io::R
 /// gets two artifacts stored next to each other — `<hex>.c` and
 /// `<hex>.h` (when a header was emitted).
 fn project_dir() -> Option<PathBuf> {
-    Some(dirs::cache_dir()?.join("fastc").join("project"))
+    artifact_dir("project")
 }
 
 fn project_paths(hex: &str) -> Option<(PathBuf, PathBuf)> {
@@ -288,6 +293,23 @@ pub fn store_project(project_key: &str, c_code: &str, header: Option<&str>) {
         let _ = std::fs::remove_file(&h_path);
     }
     let _ = write_atomic(&c_path, c_code);
+}
+
+/// A standalone entry or a project's example can load sibling modules
+/// outside the `src/` tree covered by `project_inputs_hash`. In that case
+/// skip the whole-file shortcut; the ordinary proof caches still apply.
+pub fn modules_covered(source_path: &std::path::Path, source: &str) -> bool {
+    if !source.contains("mod") {
+        return true;
+    }
+    if let Ok(entry) = source_path.canonicalize()
+        && let Some(manifest) = entry.parent().and_then(crate::deps::Manifest::find)
+        && let Some(root) = manifest.parent()
+        && entry.starts_with(root.join("src"))
+    {
+        return true;
+    }
+    !crate::lexer::Lexer::new(source).any(|t| matches!(t.node, crate::lexer::Token::Mod))
 }
 
 /// A hash of the project inputs a compile of `source_path` can read

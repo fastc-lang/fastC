@@ -1037,7 +1037,7 @@ pub struct Ctx<'a> {
     /// pointer outside the prelude's own containers, no function value,
     /// no type VIR can't see. See [`collect_alias_covered`].
     pub alias_covered: std::collections::HashSet<String>,
-    /// The fields of every user struct that is not generic, by every
+    /// Fields of non-generic user and library module structs, by every
     /// name a parameter type may spell it (`Guard`, `guard::Guard`): what
     /// a place behind a reference parameter can be (#271).
     pub structs: std::collections::HashMap<String, Vec<(String, crate::ast::TypeExpr)>>,
@@ -1139,6 +1139,10 @@ pub struct PreludeTypes {
     /// The structs with a `len: usize` field (`Vec_i32`, `Deque_u8`): a
     /// `ref` to one is modelled by its length.
     pub with_len: std::collections::HashSet<String>,
+    /// Concrete prelude containers with both length and capacity fields.
+    pub with_cap: std::collections::HashSet<String>,
+    /// The concrete backing vector of the prelude string, when resolved.
+    pub str_data: Option<crate::ast::TypeExpr>,
 }
 
 impl<'a> Ctx<'a> {
@@ -1286,10 +1290,20 @@ fn pure_functions(
     }
     let mut fns = Vec::new();
     collect(items, &mut Vec::new(), &mut fns);
+    let elision = crate::db::units::elision().filter(|e| e.proving());
     // What each function calls, or `None` when it may write memory itself.
     let calls: Vec<(String, Option<Vec<String>>)> = fns
         .iter()
         .map(|(name, f)| {
+            // An elided body is empty. Recover its local writes and
+            // edges before computing the fixed point over this program.
+            if let Some(record) = elision
+                .as_ref()
+                .and_then(|e| e.get(f.span.start))
+                .and_then(|f| f.prove.as_ref())
+            {
+                return (name.clone(), record.memory_calls.clone());
+            }
             let mut ok = f.generics.is_empty() && !f.is_unsafe && !f.is_test;
             let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
             lower::for_each_stmt_in_block(&f.body, &mut |s| match s {
@@ -1371,9 +1385,25 @@ fn pure_functions(
             }
         }
         if pure.len() == before {
-            return pure;
+            break;
         }
     }
+    if let Some(e) = elision {
+        for ((_, f), (_, edges)) in fns.into_iter().zip(calls) {
+            if let Some(record) = e.get(f.span.start).and_then(|f| f.prove.as_ref()) {
+                if record
+                    .memory_deps
+                    .iter()
+                    .any(|(name, was_pure)| pure.contains(name) != *was_pure)
+                {
+                    e.mark_stale();
+                }
+            } else {
+                e.note_memory(f.span.start, edges);
+            }
+        }
+    }
+    pure
 }
 
 /// The struct and opaque types declared in the prelude (by their span),
@@ -1391,6 +1421,18 @@ fn collect_prelude_types(items: &[crate::ast::Item], out: &mut PreludeTypes) {
                     .any(|f| f.name == "len" && f.ty == TypeExpr::Primitive(PrimitiveType::Usize))
                 {
                     out.with_len.insert(s.name.clone());
+                    if s.fields.iter().any(|f| {
+                        f.name == "cap" && f.ty == TypeExpr::Primitive(PrimitiveType::Usize)
+                    }) {
+                        out.with_cap.insert(s.name.clone());
+                    }
+                }
+                if s.name == "Str" {
+                    out.str_data = s
+                        .fields
+                        .iter()
+                        .find(|f| f.name == "data")
+                        .map(|f| f.ty.clone());
                 }
             }
             Item::Opaque(o) if prelude(&o.span) => {
@@ -1509,7 +1551,7 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
     covered
 }
 
-/// User structs that are not generic, with their fields (#271), by their
+/// Non-generic user and library module structs with their fields (#271), by their
 /// name, their path (`guard::Guard`) and their mangled path.
 fn collect_structs(
     items: &[crate::ast::Item],
@@ -1519,7 +1561,10 @@ fn collect_structs(
     for item in items {
         match item {
             crate::ast::Item::Struct(s)
-                if s.generics.is_empty() && s.span.start < crate::diag::files::PRELUDE_BASE =>
+                // Built-in containers at the prelude root have dedicated
+                // views. Module records use ordinary field and alias rules.
+                if s.generics.is_empty()
+                    && (s.span.start < crate::diag::files::PRELUDE_BASE || !path.is_empty()) =>
             {
                 let fields: Vec<(String, crate::ast::TypeExpr)> = s
                     .fields

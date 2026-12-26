@@ -29,6 +29,19 @@ fix-it that binds the call to a local on the line before:
                                     @assert(got == 6);
 ```
 
+To preview the proposed 2.0 migration for legacy `if let` bindings, run
+`fastc fix --unwrap-checked --dry-run FILE`. Omit `--dry-run` to write
+that file. For `if let x = unwrap_checked(e)`, the type checker selects
+`if let some(x) = e` for `opt` and `if let ok(x) = e` for `res`. The
+expression still runs once. This mode preserves comments and both branches,
+skips unrelated formatting, and checks the edited file before writing.
+Resolve missing or ambiguous types first. Ordinary `fastc fix` keeps the
+legacy spelling. Add `--output-format json` for rule `M_UNWRAP_CHECKED`,
+the `written` flag and edits in source order. Each edit has a half-open
+byte range `start` to `end`, `replacement` and `reason`. Apply the edits
+in reverse order to the original bytes. A type error returns the usual
+JSON diagnostics and leaves the file unchanged.
+
 Since 1.6, `untrusted` is a hard keyword. `fastc fix FILE`
 renames old identifiers to `untrusted_2`, increasing the suffix if that
 name already occurs in the file, and leaves types such as
@@ -66,6 +79,7 @@ fastc fix [INPUT] [OPTIONS]
 | Option                          | Description |
 |---------------------------------|-------------|
 | `--dry-run`                     | Print the diff to stdout without writing changes back |
+| `--unwrap-checked`              | Migrate legacy `if let` patterns in one explicit input file. Incompatible with `--v3`. |
 | `--output-format <FORMAT>`      | `text` (default) or `json` — the structured envelope |
 | `-h, --help`                    | Print help |
 

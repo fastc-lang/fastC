@@ -23,6 +23,7 @@ fn build(dir: &Path, cache: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
         .env("HOME", cache)
         .env("XDG_CACHE_HOME", cache)
+        .env("FASTC_USER_CACHE_HOME", cache)
         .arg("build")
         .current_dir(dir)
         .output()
@@ -33,6 +34,32 @@ fn build(dir: &Path, cache: &Path) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     std::fs::read_to_string(dir.join("build").join("main.c")).unwrap()
+}
+
+#[test]
+fn disabling_generated_artifacts_skips_both_reads_and_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path(), "fresh");
+    let run = |enabled: bool| {
+        let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .env("HOME", root.path())
+            .env("XDG_CACHE_HOME", root.path())
+            .env("FASTC_USER_CACHE_HOME", root.path())
+            .env("FASTC_BUILD_CACHE", if enabled { "1" } else { "0" })
+            .env("FASTC_DAEMON", "0")
+            .arg("build")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        stderr.contains("Cache hit:")
+    };
+    assert!(!run(false));
+    assert!(!run(true), "the disabled build populated the cache");
+    assert!(run(true), "expected a warm project artifact");
+    assert!(!run(false), "the disabled build read the warm artifact");
+    assert!(run(true), "bypassing unexpectedly removed the artifact");
 }
 
 #[test]
@@ -49,11 +76,26 @@ fn identical_projects_in_different_dirs_get_their_own_line_paths() {
     let c_a = build(&a, &cache);
     let c_b = build(&b, &cache); // same sources, same shared cache
 
-    let a_main = a.canonicalize().unwrap().join("src").join("main.fc");
-    let b_main = b.canonicalize().unwrap().join("src").join("main.fc");
-    assert!(c_a.contains(&*a_main.to_string_lossy()));
+    // The CLI sees the process working directory. On Windows canonicalize()
+    // adds a verbatim prefix, and C string literals double the separators.
+    let directive = |dir: &Path| {
+        let main = dir.canonicalize().unwrap().join("src").join("main.fc");
+        let path = main.to_string_lossy();
+        let path = if cfg!(windows) {
+            path.strip_prefix(r"\\?\").unwrap_or(&path)
+        } else {
+            &path
+        };
+        format!(
+            "#line 1 \"{}\"",
+            path.replace('\\', "\\\\").replace('"', "\\\"")
+        )
+    };
+    let a_main = directive(&a);
+    let b_main = directive(&b);
+    assert!(c_a.contains(&a_main));
     assert!(
-        c_b.contains(&*b_main.to_string_lossy()) && !c_b.contains(&*a_main.to_string_lossy()),
+        c_b.contains(&b_main) && !c_b.contains(&a_main),
         "project b was served project a's cached C"
     );
 }
@@ -75,6 +117,7 @@ fn discharge_report_is_complete_on_a_warm_cache() {
         let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
             .env("HOME", &home)
             .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("FASTC_USER_CACHE_HOME", home.join("cache"))
             .arg("compile")
             .arg(&src)
             .arg("-o")

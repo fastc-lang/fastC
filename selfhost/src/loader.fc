@@ -1,0 +1,351 @@
+//! Local source discovery. Only --load and --expand receive a filesystem capability.
+//! The working directory is the project's source directory.
+
+use ast::*;
+use parser::Parser;
+
+// A file produces a stack of owned byte buffers. A zero level means
+// literal dump text; a positive level requests a module at that indent.
+struct Part[T] {
+    data: T,
+    level: usize,
+}
+
+/// Inclusive merged offsets. Padding between files belongs to no source.
+struct SourceRange {
+    base: usize,
+    eof: usize,
+}
+
+struct Project {
+    paths: Vec[Str],
+    ranges: Vec[SourceRange],
+    tree: Str,
+    render: bool,
+    next: usize,
+}
+
+const MODULE_BASE: usize = 268435456;
+const PRELUDE_BASE: usize = 1073741824;
+
+/// Match SourceFiles::next_module_base, including the EOF position and
+/// growth allowance. Reject layouts that would enter the prelude.
+fn advance(project: mref(Project), size: usize) -> bool {
+    if size >= PRELUDE_BASE {
+        return false;
+    }
+    let needed = size + 1 + (size / 4);
+    let slot: usize = 4096;
+    while slot < needed {
+        if slot >= PRELUDE_BASE {
+            return false;
+        }
+        slot = slot * 2;
+    }
+    let base = project.next;
+    if (base >= PRELUDE_BASE) || (slot > (PRELUDE_BASE - base)) {
+        return false;
+    }
+    project.next = base + slot;
+    let eof = base + size;
+    vec::push(addrm(project.ranges), SourceRange { base: base, eof: eof });
+    return true;
+}
+
+fn candidate(dir: ref(Str), name: ref(Str), suffix: slice(u8)) -> Str {
+    let path = str::concat_str(dir, name);
+    str::push_bytes(addrm(path), suffix);
+    return path;
+}
+
+/// Prefer a sibling file, then a directory module. A present but
+/// unreadable file must prevent fallback to a different declaration.
+fn locate(
+    rd: ref(CapFsRead),
+    dir: ref(Str),
+    name: ref(Str),
+    path: mref(Str),
+    child: mref(Str),
+) -> bool {
+    let direct = candidate(dir, name, bytes(".fc"));
+    if !is_none(fs::stat(rd, addr(direct))) {
+        str::push_str(path, addr(direct));
+        str::dispose(addrm(direct));
+        str::push_str(child, dir);
+        return true;
+    }
+    str::dispose(addrm(direct));
+    let sub = candidate(dir, name, bytes("/mod.fc"));
+    let found = !is_none(fs::stat(rd, addr(sub)));
+    if found {
+        str::push_str(path, addr(sub));
+        str::push_str(child, dir);
+        str::push_str(child, name);
+        str::push_byte(child, '/');
+    }
+    str::dispose(addrm(sub));
+    return found;
+}
+
+fn load_file(
+    rd: ref(CapFsRead),
+    project: mref(Project),
+    path: ref(Str),
+    dir: ref(Str),
+    depth: usize,
+    level: usize,
+) -> bool {
+    if vec::contains(addr(project.paths), path) {
+        return false;
+    }
+    if let some(st) = fs::stat(rd, path) {
+        if st.kind != FileKind_File {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let some(src) = fs::read_to_str(rd, path) {
+        let base = project.next;
+        if !advance(project, str::byte_count(addr(src))) {
+            str::dispose(addrm(src));
+            return false;
+        }
+        vec::push(addrm(project.paths), str::clone_str(path));
+        let imports = parse_source(str::as_bytes(addrm(src)), project.render, level, base);
+        str::dispose(addrm(src));
+        if let some(names) = imports {
+            return expand(rd, project, names, dir, depth);
+        }
+    }
+    return false;
+}
+
+fn external(
+    rd: ref(CapFsRead),
+    project: mref(Project),
+    dir: ref(Str),
+    name: ref(Str),
+    depth: usize,
+    level: usize,
+) -> bool {
+    let path = str::make();
+    let child = str::make();
+    let found = locate(rd, dir, name, addrm(path), addrm(child));
+    if !found && !str::empty(dir) {
+        let root = str::make();
+        found = locate(rd, addr(root), name, addrm(path), addrm(child));
+        str::dispose(addrm(root));
+    }
+    let loaded = found && load_file(rd, project, addr(path), addr(child), depth, level);
+    str::dispose(addrm(path));
+    str::dispose(addrm(child));
+    return loaded;
+}
+
+fn visit(
+    names: mref(Vec[Part[Vec[u8]]]),
+    p: ref(Parser),
+    m: ModDecl,
+    depth: usize,
+    render: bool,
+    level: usize,
+    base: opt(usize),
+) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    if m.inline {
+        return walk(names, p, m.items, depth - 1, render, level, base);
+    }
+    let t = parser::tok(p, m.name);
+    return copy_name(names, p.src, t.start, t.end, level);
+}
+
+fn copy_name(
+    names: mref(Vec[Part[Vec[u8]]]),
+    src: slice(u8),
+    start: usize,
+    end: usize,
+    level: usize,
+) -> bool {
+    if (start >= end) || (end > src.len) {
+        return false;
+    }
+    let part: Part[Vec[u8]] = Part { data: vec::from_slice(at(src, start..end)), level: level };
+    vec::push(names, part);
+    return true;
+}
+
+fn text(names: mref(Vec[Part[Vec[u8]]]), data: Vec[u8]) {
+    let part: Part[Vec[u8]] = Part { data: data, level: 0 };
+    vec::push(names, part);
+}
+
+fn walk(
+    names: mref(Vec[Part[Vec[u8]]]),
+    p: ref(Parser),
+    items: List,
+    depth: usize,
+    render: bool,
+    level: usize,
+    base: opt(usize),
+) -> bool {
+    // Stack the names in reverse declaration order for consuming pops.
+    let i = items.len;
+    while i > 0 {
+        i -= 1;
+        if let some(id) = list_entry(addr(p.ast.lists), items, i) {
+            if let some(it) = lookup(addr(p.ast.items), id) {
+                if render && (level == 0) {
+                    text(names, vec::from_slice(bytes("\n")));
+                }
+                match it {
+                    Item_ModItem(mi) => {
+                        if let some(m) = lookup(addr(p.ast.mods), mi) {
+                            if render {
+                                text(names, vec::from_slice(bytes(")")));
+                            }
+                            if !visit(names, p, m, depth, render, nested(level, 1), base) {
+                                return false;
+                            }
+                        } else {
+                            return false;
+                        }
+                    }
+                    _ => {}
+                }
+                if render {
+                    let out = Render { text: str::make(), failed: false };
+                    dump::declaration(p, addrm(out), id, level, base);
+                    text(names, vec::clone(addr(out.text.data)));
+                    str::dispose(addrm(out.text));
+                    if out.failed {
+                        return false;
+                    }
+                }
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn drop_part(part: mref(Part[Vec[u8]])) {
+    vec::release(addrm(part.data));
+}
+
+/// Copy names and any requested tree fragments, so no source view survives
+/// parsing. Release each parser before descending into the next file.
+fn parse_source(
+    src: slice(u8),
+    render: bool,
+    level: usize,
+    offset: usize,
+) -> opt(Vec[Part[Vec[u8]]]) {
+    if !utf8::is_valid(src) {
+        return none(Vec[Part[Vec[u8]]]);
+    }
+    let toks = lexer::lex(src);
+    let p = parser::new_parser(src, lexer::strip_comments(src, addr(toks)));
+    vec::release(addrm(toks));
+    parser::parse_file(addrm(p));
+    let seed: Part[Vec[u8]] = Part { data: vec::new(cast(u8, 0)), level: 0 };
+    let names = vec::new(seed);
+    let base = some(offset);
+    if cli::has_flag(cstr("no-spans")) {
+        base = none(usize);
+    }
+    let valid = !p.failed && walk(addrm(names), addr(p), p.ast.root, 64, render, level, base);
+    parser::release_parser(addrm(p));
+    if !valid {
+        vec::release_with(addrm(names), drop_part);
+        return none(Vec[Part[Vec[u8]]]);
+    }
+    return some(names);
+}
+
+fn expand(
+    rd: ref(CapFsRead),
+    project: mref(Project),
+    names: Vec[Part[Vec[u8]]],
+    dir: ref(Str),
+    depth: usize,
+) -> bool {
+    let valid = true;
+    while !vec::is_empty(addr(names)) {
+        if let some(part) = vec::pop(addrm(names)) {
+            if part.level == 0 {
+                vec::extend(addrm(project.tree.data), addr(part.data));
+            } else if depth == 0 {
+                valid = false;
+            } else {
+                let name = Str { data: vec::clone(addr(part.data)) };
+                valid = external(rd, project, dir, addr(name), depth - 1, part.level);
+                str::dispose(addrm(name));
+            }
+            drop_part(addrm(part));
+        } else {
+            valid = false;
+        }
+        if !valid {
+            break;
+        }
+    }
+    vec::release_with(addrm(names), drop_part);
+    return valid;
+}
+
+fn print_paths(paths: ref(Vec[Str]), ranges: ref(Vec[SourceRange]), spans: bool) {
+    let n = vec::len(paths);
+    if n != vec::len(ranges) {
+        io::println(cstr("error"));
+        return;
+    }
+    for (let i: usize = 0; i < n; i += 1) {
+        if spans {
+            let region = vec::get(ranges, i);
+            let prefix = str::make();
+            str::push_u64(addrm(prefix), cast(u64, region.base));
+            str::push_byte(addrm(prefix), ':');
+            str::push_u64(addrm(prefix), cast(u64, region.eof));
+            str::push_byte(addrm(prefix), ' ');
+            io::print_str(addr(prefix));
+            str::dispose(addrm(prefix));
+        }
+        let file = vec::get_clone(paths, i);
+        io::print_str(addr(file));
+        str::dispose(addrm(file));
+        io::put_char(10);
+    }
+}
+
+pub fn load(rd: ref(CapFsRead), src: slice(u8), render: bool) {
+    let root = str::make();
+    let project = Project { paths: vec::new(str::make()), ranges: vec::new(SourceRange {
+        base: 0,
+        eof: 0,
+    }), tree: str::make(), render: render, next: MODULE_BASE };
+    let valid = false;
+    if (src.len < MODULE_BASE) {
+        if let some(names) = parse_source(src, render, 0, 0) {
+            valid = expand(rd, addrm(project), names, addr(root), 64);
+        }
+    }
+    if valid {
+        if render {
+            io::print_str(addr(project.tree));
+        } else {
+            print_paths(addr(project.paths), addr(project.ranges), cli::has_flag(cstr("spans")));
+        }
+    } else {
+        io::println(cstr("error"));
+    }
+    vec::release_with(addrm(project.paths), str::dispose);
+    vec::release(addrm(project.ranges));
+    str::dispose(addrm(project.tree));
+    str::dispose(addrm(root));
+}

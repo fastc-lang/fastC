@@ -412,7 +412,7 @@ fn main() -> i32 {
     str::dispose(addrm(stamp));
 
     let s: Str = str::from_cstr(cstr("2000-02-29T05:30:00+05:30"));
-    if let t = unwrap_checked(time::parse_iso8601(addr(s))) {
+    if let some(t) = time::parse_iso8601(addr(s)) {
         io::print_i64(t);                         // 951782400
     }
     str::dispose(addrm(s));
@@ -498,7 +498,7 @@ fn print_hex(data: ref(Vec[u8])) -> i32 {
 }
 
 fn decode_hex(s: ref(Str)) -> i32 {
-    if let back = unwrap_checked(decode(s)) {
+    if let some(back) = decode(s) {
         let status: i32 = print_hex(addr(back));
         vec::release(addrm(back));
         return status;
@@ -567,7 +567,7 @@ fn main() -> i32 {
     let u: Uuid = uuid::v4(addr(bundle.rand));
     let s: Str = uuid::format(u);                 // e.g. 3f0c...-....-4...-a...-...
     str::write_line(addr(s));
-    if let back = unwrap_checked(uuid::parse(addr(s))) {
+    if let some(back) = uuid::parse(addr(s)) {
         return uuid::version(back);               // 4
     }
     return 0;
@@ -645,12 +645,25 @@ use crypto::sha256_finish;          // (ctx: mref(Sha256)) -> Vec[u8]; frees the
 ```fastc
 use crypto::Sha256;
 
+// Check the remaining byte budget before allocating the chunk.
+fn update(ctx: mref(Sha256), chunk: slice(u8)) -> bool {
+    let limit: u64 = 2305843009213693951;
+    let n = cast(u64, chunk.len);
+    if n > limit { return false; }
+    if deref(ctx).total > (limit - n) { return false; }
+    let data: Vec[u8] = vec::from_slice(chunk);
+    crypto::sha256_update(ctx, addr(data));
+    vec::release(addrm(data));
+    return true;
+}
+
 fn main() -> i32 {
     let bundle: Caps = caps::init();
     let msg: Str = str::from_cstr(cstr("abc"));
     let d: Vec[u8] = crypto::sha256(addr(msg.data));
     let h: Str = hex::encode(addr(d));
     str::write_line(addr(h));    // ba7816bf...f20015ad
+    str::dispose(addrm(h));
 
     // A fresh 32-byte key from the OS, and a tag over the message.
     let key: Vec[u8] = crypto::random_bytes(addr(bundle.rand), cast(usize, 32));
@@ -659,20 +672,23 @@ fn main() -> i32 {
     // Verify a tag received from elsewhere without leaking, through
     // timing, how many leading bytes were right.
     let again: Vec[u8] = crypto::hmac_sha256(addr(key), addr(msg.data));
-    if (!crypto::constant_time_compare(addr(tag), addr(again))) {
-        return 1;
-    }
+    let valid = crypto::constant_time_compare(addr(tag), addr(again));
+    vec::release(addrm(again));
+    vec::release(addrm(tag));
+    vec::release(addrm(key));
+    str::dispose(addrm(msg));
 
     // The same digest, streamed.
     let ctx: Sha256 = crypto::sha256_new();
-    let part1: Str = str::from_cstr(cstr("a"));
-    let part2: Str = str::from_cstr(cstr("bc"));
-    crypto::sha256_update(addrm(ctx), addr(part1.data));
-    crypto::sha256_update(addrm(ctx), addr(part2.data));
+    let first = update(addrm(ctx), bytes("a"));
+    let second = update(addrm(ctx), bytes("bc"));
     let d2: Vec[u8] = crypto::sha256_finish(addrm(ctx));
-    if (!crypto::constant_time_compare(addr(d), addr(d2))) {
-        return 2;
-    }
+    let same = crypto::constant_time_compare(addr(d), addr(d2));
+    vec::release(addrm(d2));
+    vec::release(addrm(d));
+    if !valid { return 1; }
+    if (!first) || (!second) { return 3; }
+    if !same { return 2; }
     return 0;
 }
 ```
@@ -692,8 +708,10 @@ frees the state.
 `@ensures(result.len == 32)`, `random_bytes` carries
 `@ensures(result.len == n)`, and `sha256_update` has a `@requires` that
 keeps the total message under 2^61 bytes (FIPS 180-4's 2^64-bit
-limit). They are checked at run time and, as library obligations, do
-not appear in your program's `discharge.json`.
+limit). The library checks its return contracts at run time. The caller
+must establish the input bound at V3. Here `update` checks the chunk
+length before subtracting it from the limit, then checks the current
+total against the remaining budget.
 
 **Constant time.** `constant_time_compare` visits every byte position
 up to the longer length, ORs the differences into an accumulator and
@@ -741,8 +759,8 @@ use regex::RegexError;
 fn main() -> i32 {
     let pat: Str = str::from_cstr(cstr("[a-z]+@[a-z]+\\.[a-z]+"));
     let text: Str = str::from_cstr(cstr("mail bob@example.com or eve@test.org"));
-    if let re = unwrap_checked(regex::compile(addr(pat))) {
-        if let m = unwrap_checked(regex::find(addr(re), addr(text))) {
+    if let some(re) = regex::compile(addr(pat)) {
+        if let some(m) = regex::find(addr(re), addr(text)) {
             io::print_int(cast(i32, m.start));   // 5
             io::put_char(10);
         }
@@ -852,6 +870,17 @@ use csv::error_message;  // (k: CsvErrorKind) -> raw(u8)
 
 <!-- doc-test: run-stdout -->
 ```fastc
+fn print_csv(out: ref(Str)) {
+    let i: usize = 0;
+    while (i < str::byte_count(out)) {
+        let b: u8 = str::byte_at(out, i);
+        if (b != cast(u8, 13)) {
+            io::put_char(cast(i32, b));
+        }
+        i += 1;
+    }
+}
+
 fn write_row(out: mref(Str), rec: ref(Vec[Str])) -> void {
     if (deref(rec).len == cast(usize, 0)) {
         return;
@@ -882,14 +911,7 @@ fn main() -> i32 {
         }
     }
     // Print what was written, without the CR of each CRLF.
-    let i: usize = cast(usize, 0);
-    while (i < out.data.len) {
-        let b: u8 = str::byte_at(addr(out), i);
-        if (b != cast(u8, 13)) {
-            io::put_char(cast(i32, b));
-        }
-        i = (i + cast(usize, 1));
-    }
+    print_csv(addr(out));
     str::dispose(addrm(out));
     csv::release_reader(addrm(r));
     str::dispose(addrm(text));
@@ -1099,7 +1121,7 @@ use fs::error_message;   // (e: FsError) -> raw(u8)
 
 ```fastc
 fn copy_file(rd: ref(CapFsRead), wr: ref(CapFsWrite), src: ref(Str), dst: ref(Str)) -> bool {
-    if let data = unwrap_checked(fs::read_bytes(rd, src)) {
+    if let some(data) = fs::read_bytes(rd, src) {
         return fs::write_bytes(wr, dst, addr(data));
     }
     io::eprint_str(src);
@@ -1413,8 +1435,8 @@ number too large or too small to fit in target type
 - `push_padded` pads on the left when `right_align` is true (numbers in a
   column), on the right otherwise, and never cuts a longer `src`. Widths
   are bytes, not characters.
-- The source of `push_str` / `push_padded` may be the destination string
-  itself (`push_str(addrm(a), addr(a))` doubles `a`).
+- Since 1.6 the destination is exclusively borrowed. To double a string,
+  use `str::clone_str` to copy the source, append that copy, then dispose of it.
 - `parse_i64` and `parse_u64` take the whole string: an optional sign
   (`+` or `-`; `-` only for `parse_i64`), then one or more ASCII digits.
   Leading zeros are allowed; spaces, `_`, `0x` and trailing text are not.
@@ -1500,9 +1522,12 @@ A `@panics(never)` function may call a prelude function only if the
 prelude function's generated C has no trap at all
 ([Annotations](annotations.md)). Of the 1.5 additions, these
 qualify: `str::push_i64`, `push_u64`, `push_hex_u64`, `push_str`,
-`push_padded`, `from_i64`; `deque::new`, `push_back`, `push_front`,
+`push_padded`, `from_i64`, and in the 2.1 preview `push_bytes`,
+`byte_search`, `starts_with`, `ends_with`, `eq`, `find` and `contains_str`;
+`deque::new`, `push_back`, `push_front`,
 `pop_back`, `pop_front`, `front`, `back`; `vec::truncate`, `reserve`,
-`dedup`, `binary_search`. So do `vec::push` and `str::push_byte`, and
+`dedup`, `binary_search` and in the 2.1 preview `extend`.
+So do `vec::push` and `str::push_byte`, and
 the 1.6 `vec::try_push` and `try_reserve`. The ones with an index
 `@requires` (`vec::insert_at`, `remove_at`, `copy_range`, `deque::get`),
 the parsers (their `@ensures` stays a runtime check) and `hashset` (its

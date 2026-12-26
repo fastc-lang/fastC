@@ -7,14 +7,14 @@
 //! function of, so a hit returns what a fresh decode would:
 //!
 //! - **records** (`fastc check`/`prove`/`build` per-module records and
-//!   file infos, [`super::units`]): by query and key. A record's key is
-//!   the hash of every input it depends on and its file never changes
-//!   once written, so the decoded value is the file's content.
+//!   file infos, [`super::units`]): by query and key. Module proofs also
+//!   validate body-dependent facts. Replaying a proof refreshes the
+//!   record under the same key when a callee's effects change.
 //! - **blanked module files**: a module file parsed with its bodies
 //!   blanked, by the hash of the blanked text, the file name and the base
 //!   offset it is parsed at (spans depend on all three).
 //! - **decoded records**: a module record turned into the obligations and
-//!   facts of its functions, by the record's key and the layout of the
+//!   facts of its functions, by the record's identity and the layout of the
 //!   program's files (each file's path and base offset), which is all the
 //!   decoding reads besides the record.
 //!
@@ -71,6 +71,17 @@ pub fn put<T: Any + Send + Sync>(key: String, value: Arc<T>) {
     }
 }
 
+/// Replace a record that a previous request loaded. On a cold compile
+/// leave the table empty for this key: retaining fresh summaries can
+/// pin allocations from the full compilation until the daemon exits.
+pub fn refresh<T: Any + Send + Sync>(key: &str, value: T) {
+    if let Ok(mut t) = table().lock()
+        && let Some(entry) = t.get_mut(key)
+    {
+        *entry = Arc::new(value);
+    }
+}
+
 /// [`get`], else compute `f`, cache what it returns (when `Some`) and
 /// return it.
 pub fn get_or<T: Any + Send + Sync>(key: String, f: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
@@ -102,6 +113,19 @@ mod tests {
             assert_eq!(*v.unwrap(), 7);
         }
         assert_eq!(calls, 2, "computed every time while off");
+    }
+
+    #[test]
+    fn refresh_only_replaces_loaded_records() {
+        let key = "memo-refresh";
+        refresh(key, 1u32);
+        assert!(!table().lock().unwrap().contains_key(key));
+        let old = Arc::new(2u32);
+        table().lock().unwrap().insert(key.into(), old.clone());
+        refresh(key, 3u32);
+        let new = table().lock().unwrap().remove(key).unwrap();
+        assert_eq!(*new.downcast::<u32>().unwrap(), 3);
+        assert_eq!(*old, 2);
     }
 
     #[test]

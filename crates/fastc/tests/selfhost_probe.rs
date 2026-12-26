@@ -65,8 +65,13 @@ fn fastc_lexer_in_fastc_matches_the_rust_lexer() {
     let root = common::workspace_root();
     let dir = tempfile::tempdir().unwrap();
     let c_file = dir.path().join("lexer.c");
+    let level = if fastc::discharge::SmtBackend::detect().is_available() {
+        "V3"
+    } else {
+        "V2"
+    };
     let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
-        .arg("compile")
+        .args(["compile", "--level", level])
         .arg(root.join("examples/selfhost-probe/lexer.fc"))
         .arg("-o")
         .arg(&c_file)
@@ -88,6 +93,9 @@ fn fastc_lexer_in_fastc_matches_the_rust_lexer() {
         ),
         ("<shapes>".to_string(), SHAPES.to_string()),
     ];
+    for text in ["", "0", "0x", "1.", "1e+", "/", "/**/", "//", "@steps", "."] {
+        corpus.push((format!("<eof {text:?}>"), text.to_string()));
+    }
     for rel in [
         "examples/selfhost-probe/lexer.fc",
         "examples/expr_interpreter.fc",

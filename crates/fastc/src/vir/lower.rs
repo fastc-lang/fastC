@@ -381,6 +381,34 @@ pub(crate) fn places_of(params: &[TypeExpr], ctx: Option<&Ctx<'_>>) -> Vec<Place
         let TypeExpr::Named(n) = inner.as_ref() else {
             continue;
         };
+        if let Some(c) = ctx {
+            if c.prelude.with_cap.contains(n) {
+                out.push(Place {
+                    param: i,
+                    field: Some("cap".into()),
+                    ty: Ty::Int(IntTy::USIZE),
+                });
+                continue;
+            }
+            if n == "Str"
+                && let Some(TypeExpr::Named(data)) = &c.prelude.str_data
+                && c.prelude.with_cap.contains(data)
+            {
+                for field in ["data.len", "data.cap"] {
+                    // Shared strings already bind their length through
+                    // the immutable byte view. Do not shadow that variable.
+                    if field == "data.len" && matches!(ty, TypeExpr::Ref(_)) {
+                        continue;
+                    }
+                    out.push(Place {
+                        param: i,
+                        field: Some(field.into()),
+                        ty: Ty::Int(IntTy::USIZE),
+                    });
+                }
+                continue;
+            }
+        }
         for (f, fty) in ctx.and_then(|c| c.structs.get(n)).into_iter().flatten() {
             if let Some(t) = place_ty(fty) {
                 out.push(Place {
@@ -395,6 +423,18 @@ pub(crate) fn places_of(params: &[TypeExpr], ctx: Option<&Ctx<'_>>) -> Vec<Place
                     field: Some(format!("{}.len", f)),
                     ty: Ty::Int(IntTy::USIZE),
                 });
+                // Track the actual capacity field independently of length.
+                // No spare space is assumed. A mutable loan of the whole
+                // container invalidates both places via places_lent.
+                if let TypeExpr::Named(container) = fty
+                    && ctx.is_some_and(|c| c.prelude.with_cap.contains(container))
+                {
+                    out.push(Place {
+                        param: i,
+                        field: Some(format!("{}.cap", f)),
+                        ty: Ty::Int(IntTy::USIZE),
+                    });
+                }
             }
         }
     }
@@ -461,6 +501,13 @@ fn contains_type(outer: &TypeExpr, inner: &TypeExpr, ctx: Option<&Ctx<'_>>, dept
         return true;
     }
     match outer {
+        TypeExpr::Named(n) if n == "Str" && ctx.is_some_and(|c| c.prelude.str_data.is_some()) => {
+            ctx.and_then(|c| c.prelude.str_data.as_ref())
+                .is_some_and(|data| contains_type(data, inner, ctx, depth + 1))
+        }
+        TypeExpr::Named(n) if ctx.is_some_and(|c| c.prelude.with_cap.contains(n)) => {
+            matches!(inner, TypeExpr::Primitive(ast::PrimitiveType::Usize))
+        }
         TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => contains_type(t, inner, ctx, depth + 1),
         TypeExpr::Res(a, b) => {
             contains_type(a, inner, ctx, depth + 1) || contains_type(b, inner, ctx, depth + 1)
@@ -678,6 +725,8 @@ pub struct Lowerer<'a> {
     call_payload: Option<Var>,
     /// Is `result` a slice, modelled by its length (#155)?
     result_slice: bool,
+    /// Only the length of a by-value prelude container, never its buffer.
+    result_container: bool,
     /// Set when lowering models an enum tag (see [`super::Function::tags`]).
     tags: std::cell::Cell<bool>,
     /// The elements of a slice `result` (RFC 0012).
@@ -1006,12 +1055,16 @@ fn unstable_lens(
 /// (deref(v)).len;` with `v: ref(Vec[T])` (the prelude's `vec::len`)?
 /// A call to it is that length (since 1.6, #245).
 pub(crate) fn is_len_accessor(f: &FnDecl, prelude: &PreludeTypes) -> bool {
+    has_len_accessor_body(f) && is_ref_container(&f.params[0].ty, Some(prelude))
+}
+
+/// The body shape is part of the proof interface. Module indexing runs
+/// before type resolution, so keep candidates even if their parameter
+/// later turns out not to be a prelude container.
+pub(crate) fn has_len_accessor_body(f: &FnDecl) -> bool {
     let [p] = f.params.as_slice() else {
         return false;
     };
-    if !is_ref_container(&p.ty, Some(prelude)) {
-        return false;
-    }
     let [AStmt::Return { value: Some(e), .. }] = f.body.stmts.as_slice() else {
         return false;
     };
@@ -1618,6 +1671,18 @@ fn lower_function_with(
             lw.result_slice = true;
             lw.result_elems = elems;
             Some(v)
+        }
+        Binding::Opaque
+            if f.span.start >= crate::diag::files::PRELUDE_BASE
+                && !f.ensures.is_empty()
+                && (has_len_field(&f.return_type, prelude)
+                    || matches!(&f.return_type, TypeExpr::Named(n) if n == ast::STR_TYPE)) =>
+        {
+            lw.result_container = true;
+            Some(Var {
+                name: format!("{}{}", super::RESULT_SYMBOL, super::LEN_SUFFIX),
+                ty: Ty::Int(IntTy::USIZE),
+            })
         }
         // A returned reference to a vector is not modelled.
         Binding::View(..) | Binding::Opaque => None,
@@ -2401,6 +2466,12 @@ fn for_each_stmt<'s>(s: &'s AStmt, f: &mut dyn FnMut(&'s AStmt)) {
     }
 }
 
+fn contains_call(e: &ast::Expr) -> bool {
+    let mut found = false;
+    visit(e, &mut |x| found |= matches!(x, ast::Expr::Call { .. }));
+    found
+}
+
 /// Visit `e` and every sub-expression.
 pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
     use ast::Expr as E;
@@ -2498,6 +2569,7 @@ impl<'a> Lowerer<'a> {
             result_payload: None,
             call_payload: None,
             result_slice: false,
+            result_container: false,
             result_elems: None,
             call_elems: None,
             container_lens: HashMap::new(),
@@ -2537,7 +2609,7 @@ impl<'a> Lowerer<'a> {
                 };
                 match (name_of(root), strip_parens(root)) {
                     (Some(n), _) => (n, Some(field.clone())),
-                    // `deref(s).data.len`: a container field's length.
+                    // A container field's length or capacity.
                     (
                         None,
                         ast::Expr::Field {
@@ -2545,12 +2617,12 @@ impl<'a> Lowerer<'a> {
                             field: f,
                             ..
                         },
-                    ) if field == "len" => {
+                    ) if field == "len" || field == "cap" => {
                         let r = match strip_parens(inner) {
                             ast::Expr::Deref { operand, .. } => operand.as_ref(),
                             b => b,
                         };
-                        (name_of(r)?, Some(format!("{}.len", f)))
+                        (name_of(r)?, Some(format!("{f}.{field}")))
                     }
                     _ => return None,
                 }
@@ -2923,6 +2995,7 @@ impl<'a> Lowerer<'a> {
                 Some(v) if self.result_slice => {
                     Binding::Slice(v.clone(), self.result_elems.clone())
                 }
+                Some(v) if self.result_container => Binding::View(v.clone(), None),
                 Some(v) => Binding::Val(v.clone()),
                 None => Binding::Opaque,
             };
@@ -3016,7 +3089,11 @@ impl<'a> Lowerer<'a> {
         // A struct literal (`return Point { x: a + 1, y: 0 };`): its field
         // values, in order, each for its traps and calls.
         if let ast::Expr::StructLit { fields, .. } = strip_parens(e) {
+            let ordered = self.ctx.is_some() && contains_call(e);
             for f in fields {
+                if ordered && !contains_call(&f.value) {
+                    self.field_flow(&f.value, out);
+                }
                 self.effect(&f.value, out)?;
             }
             return Ok(());
@@ -3126,37 +3203,54 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Struct-literal fields of a refined type in `e` (#22): each value
-    /// that VIR can express without a call is captured and checked before
-    /// the statement. The C evaluates it as part of the statement, and a
-    /// check placed earlier is only stronger.
+    /// Only hoist field checks across call-free expressions. An earlier
+    /// operand can write through a mutable argument before C reads a field.
+    /// `effect` handles direct effectful literals in field order; leave
+    /// other unmodelled flows to their runtime checks.
     fn struct_flows(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) {
-        let mut values = Vec::new();
+        // A top-level call runs after all its arguments. Only nested
+        // calls can change the state used by an argument's fields.
+        let root = strip_parens(e);
+        let mut nested_call = false;
+        let mut literal = false;
+        visit(root, &mut |x| {
+            nested_call |= matches!(x, ast::Expr::Call { .. }) && !std::ptr::eq(x, root);
+            literal |= matches!(x, ast::Expr::StructLit { .. });
+        });
+        if !literal || nested_call {
+            return;
+        }
         visit(e, &mut |x| {
             if let ast::Expr::StructLit { fields, .. } = x {
-                values.extend(fields.iter().map(|f| f.value.clone()));
+                for field in fields {
+                    self.field_flow(&field.value, out);
+                }
             }
         });
-        for v in values {
-            let Some(alias) = self.flow_at(&v) else {
-                continue;
-            };
-            let saved = self.lifted.take();
-            let lowered = self.expr(&v);
-            self.lifted = saved;
-            if let Ok(value) = lowered {
-                let tmp = self.fresh("field", value.ty());
-                out.push(Stmt::Assign {
-                    var: tmp.clone(),
-                    value,
-                });
-                self.assert_flow(&alias, &tmp, &v, out);
-            }
+    }
+
+    fn field_flow(&mut self, v: &ast::Expr, out: &mut Vec<Stmt>) {
+        let Some(alias) = self.flow_at(v) else {
+            return;
+        };
+        let saved = self.lifted.take();
+        let lowered = self.expr(v);
+        self.lifted = saved;
+        if let Ok(value) = lowered {
+            let tmp = self.fresh("field", value.ty());
+            out.push(Stmt::Assign {
+                var: tmp.clone(),
+                value,
+            });
+            self.assert_flow(&alias, &tmp, v, out);
         }
     }
 
     fn stmt(&mut self, s: &AStmt, out: &mut Vec<Stmt>) -> Result<(), String> {
         match s {
+            // A target index is evaluated before the value. A call in
+            // that index can change the value of a refined field.
+            AStmt::Assign { lhs, .. } if contains_call(lhs) => {}
             AStmt::Let { init: e, .. }
             | AStmt::Assign { rhs: e, .. }
             | AStmt::Return { value: Some(e), .. }
@@ -3237,10 +3331,32 @@ impl<'a> Lowerer<'a> {
                             self.bind(name, Binding::Opaque);
                             return Ok(());
                         }
+                        // Evaluate the call once, capturing its length via
+                        // the callee's postcondition. Its elements are
+                        // unknown, unlike a vector built from empty.
+                        // Prelude code can overwrite the length directly.
+                        if init.span().start < crate::diag::files::PRELUDE_BASE
+                            && self.trackable.contains(name.as_str())
+                            && let ast::Expr::Call { callee, .. } = strip_parens(init)
+                            && let Some(key) = self.direct_prelude_name(callee)
+                            && !self.is_vec_constructor(init)
+                            && self
+                                .ctx
+                                .and_then(|ctx| ctx.callee_ensures.get(&key))
+                                .filter(|e| !e.clauses.is_empty())
+                                .and_then(|e| e.result.as_ref())
+                                .is_some_and(|v| v.name.ends_with(super::LEN_SUFFIX))
+                        {
+                            let len = self.fresh(&format!("{}.len", name), Ty::Int(IntTy::USIZE));
+                            self.assign(&len, init, out)?;
+                            self.local_lens.insert(name.clone(), len);
+                            self.bind(name, Binding::Opaque);
+                            return Ok(());
+                        }
                         self.effect(init, out)?;
                         // `let v: Vec[T] = vec::new(seed);`: an empty
                         // vector whose length is tracked from here on.
-                        if self.trackable.contains(name.as_str()) && is_vec_constructor(init) {
+                        if self.trackable.contains(name.as_str()) && self.is_vec_constructor(init) {
                             let len = self.fresh(&format!("{}.len", name), Ty::Int(IntTy::USIZE));
                             out.push(Stmt::Assign {
                                 var: len.clone(),
@@ -3399,6 +3515,36 @@ impl<'a> Lowerer<'a> {
             AStmt::Return { value: Some(v), .. } => {
                 if let Some(result) = self.result.clone() {
                     let e = match strip_parens(v) {
+                        _ if self.result_container => {
+                            // Capture the field when evaluated. A subsequent
+                            // field initializer can have effects of its own.
+                            let ast::Expr::StructLit { fields, .. } = strip_parens(v) else {
+                                return Err("container result is not a literal".into());
+                            };
+                            // For Str, the view is the length of its backing
+                            // vector. Only project a modelled call result.
+                            let string = matches!(self.types.get(v), Some(TypeExpr::Named(n)) if n == ast::STR_TYPE);
+                            let length_field = if string { "data" } else { "len" };
+                            let mut length = None;
+                            for field in fields {
+                                if field.name == length_field {
+                                    if string
+                                        && !matches!(
+                                            strip_parens(&field.value),
+                                            ast::Expr::Call { .. }
+                                        )
+                                    {
+                                        return Err("string data is not a returned vector".into());
+                                    }
+                                    let tmp = self.fresh("returned_len", Ty::Int(IntTy::USIZE));
+                                    self.assign(&tmp, &field.value, out)?;
+                                    length = Some(Expr::Var(tmp));
+                                } else {
+                                    self.effect(&field.value, out)?;
+                                }
+                            }
+                            length.ok_or("container literal has no length")?
+                        }
                         _ if self.result_tagged => {
                             let (t, payload) = self.tagged_value(v, out)?;
                             // The payload (#285), read by an `@ensures` at
@@ -4392,7 +4538,11 @@ impl<'a> Lowerer<'a> {
         let mut arg_payloads: Vec<Option<Expr>> = vec![None; args.len()];
         // Locals passed by `addrm(x)` (#271): the callee may write them.
         let mut written: Vec<Binding> = Vec::new();
+        let mut arg_ends = Vec::with_capacity(args.len());
         for (ai, a) in args.iter().enumerate() {
+            if ai > 0 {
+                arg_ends.push(self.lifted.as_ref().expect("lifting").len());
+            }
             // `addr(x)` / `addrm(x)` of a local VIR models, which the scan
             // allowed only directly as an argument of a call that can't
             // return the address: the callee reads (and, through `addrm`,
@@ -4481,10 +4631,39 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        // Insert snapshots from right to left so earlier offsets remain
+        // valid. A reference denotes the place at call time, not a copy.
+        for (i, end) in arg_ends.into_iter().enumerate().rev() {
+            if matches!(
+                self.types.get(&args[i]),
+                Some(TypeExpr::Ref(_) | TypeExpr::Mref(_))
+            ) {
+                continue;
+            }
+            if let Some(v) = &mut vargs[i] {
+                self.capture_before_writes(v, end);
+            }
+            if let Some(p) = &mut arg_payloads[i] {
+                self.capture_before_writes(p, end);
+            }
+        }
         let ret = self.types.get(e).and_then(|t| match self.ty_of(t) {
             Some(t) => Some(t),
             None if is_tagged(t) => Some(Ty::Bool),
             None if is_slice(t) => Some(Ty::Int(IntTy::USIZE)),
+            // A projected container length gets its value only from
+            // the direct prelude callee's actual postconditions.
+            None if dest.is_some()
+                && direct
+                && self.ctx.is_some_and(|c| {
+                    c.prelude_fns.contains(&key) && has_len_field(t, Some(&c.prelude))
+                })
+                && ensures
+                    .and_then(|e| e.result.as_ref())
+                    .is_some_and(|v| v.name.ends_with(super::LEN_SUFFIX)) =>
+            {
+                Some(Ty::Int(IntTy::USIZE))
+            }
             None => None,
         });
         let dest = match (dest, ret) {
@@ -4540,9 +4719,12 @@ impl<'a> Lowerer<'a> {
         // What the prelude's readers return (RFC 0017): the call (and its
         // `@requires`, a call-site goal) as usual, then its value, exact,
         // so a model through it is a real run.
-        let mut reads = self
-            .prelude_read(&callee, args, &vargs)
-            .or_else(|| self.prelude_order_value(&key, &vargs));
+        let mut reads = if direct && self.ctx.is_some_and(|c| c.prelude_fns.contains(&key)) {
+            self.prelude_read(&callee, args, &vargs)
+                .or_else(|| self.prelude_order_value(&key, &vargs))
+        } else {
+            None
+        };
         // The callee's places (#271), after its declared parameters: the
         // caller's own places (or locals) the arguments point to. Not
         // captured: a `@requires` reads them at the call, an `@ensures`
@@ -4669,6 +4851,15 @@ impl<'a> Lowerer<'a> {
         // elements of its own.
         let mut after = Vec::new();
         let pure = direct && self.ctx.is_some_and(|c| c.pure_fns.contains(&key));
+        // A change in transitive writes matters here only if this call
+        // can invalidate a live slice. Record both outcomes for replay.
+        if direct
+            && let Some(elision) = crate::db::units::elision()
+            && elision.proving()
+            && !self.elems_in_scope().is_empty()
+        {
+            elision.note_memory_dep(self.fn_start, &key, pure);
+        }
         if pure {
             self.pure_callees.insert(key.clone());
         } else if !crate::fault::active("lower-call-keeps-elems") {
@@ -4919,8 +5110,10 @@ impl<'a> Lowerer<'a> {
         at: usize,
         out: &mut Vec<Stmt>,
     ) {
+        // A monomorphized spelling alone does not identify a prelude call.
+        let prelude = direct && self.ctx.is_some_and(|c| c.prelude_fns.contains(key));
         let is = |name: &str| {
-            direct && (key == name || key.strip_prefix(name).is_some_and(|r| r.starts_with('_')))
+            prelude && (key == name || key.strip_prefix(name).is_some_and(|r| r.starts_with('_')))
         };
         let usize_ty = IntTy::USIZE;
         let one = || Box::new(Expr::Int(1, usize_ty));
@@ -4929,7 +5122,26 @@ impl<'a> Lowerer<'a> {
             args.first().map_or(std::ptr::null(), |x| x as *const _),
             arg,
         );
-        if first && (is("vec__push") || is("vec__insert_at")) {
+        if first
+            && prelude
+            && key.starts_with("vec__extend_")
+            && args.len() == 2
+            && let Some(Some(Expr::Var(src))) = vargs.get(1)
+            && src.ty == Ty::Int(usize_ty)
+        {
+            // reserve either makes room for both lengths or stops. The
+            // addition cannot wrap: each length is at most isize::MAX.
+            out.push(Stmt::Assign {
+                var: len.clone(),
+                value: Expr::Arith(
+                    ArithOp::Add,
+                    cur(),
+                    Box::new(Expr::Var(src.clone())),
+                    usize_ty,
+                ),
+            });
+            out.push(Stmt::Assume(len_fits_isize(len)));
+        } else if first && (is("vec__push") || is("vec__insert_at")) {
             out.push(Stmt::Assign {
                 var: len.clone(),
                 // A length below `isize::MAX` (assumed below): never
@@ -4969,6 +5181,7 @@ impl<'a> Lowerer<'a> {
         } else if first
             && (is("vec__swap")
                 || is("vec__set")
+                || is("vec__replace")
                 || is("vec__sort")
                 || is("vec__reverse")
                 || is("vec__reserve"))
@@ -4988,8 +5201,9 @@ impl<'a> Lowerer<'a> {
     /// `Vec` (#285, length `len` before the call) their value after a call
     /// to `key` that received `addrm(v)` (as its first argument when
     /// `first`). `vec::push` and `vec::push_within` store the pushed value
-    /// at the old length and `vec::set` at its index (each `@requires` its
-    /// index in range, a call-site goal); `clear`, `release`, `reserve`,
+    /// at the old length, `set` and `replace` update one slot and `swap`
+    /// exchanges two (their index bounds are call-site goals).
+    /// `clear`, `release`, `reserve`,
     /// `truncate` and `pop` leave every element below the new length as it
     /// was; the prelude's other `vec::` functions that take `mref(Vec[T])`
     /// and return a value give them a new unknown value. Any other call
@@ -5041,17 +5255,38 @@ impl<'a> Lowerer<'a> {
                 self.set_elems(elems, stored, at, out);
                 true
             }
-            Some("set") => {
+            Some("set" | "replace") => {
                 let stored = value_at(1, Ty::Int(usize_ty))
                     .zip(value_at(2, Ty::Int(t)))
                     .map(|(i, x)| store(i, Expr::Var(len.clone()), x));
                 self.set_elems(elems, stored, at, out);
                 true
             }
+            Some("swap") => {
+                let read = |index: Expr| Expr::Select {
+                    arr: Box::new(Expr::Var(elems.clone())),
+                    index: Box::new(index),
+                    len: Box::new(Expr::Var(len.clone())),
+                    elem: t,
+                };
+                // Both reads refer to the pre-call array, including when
+                // the indices coincide. Publish both writes in one assignment.
+                let swapped = value_at(1, Ty::Int(usize_ty))
+                    .zip(value_at(2, Ty::Int(usize_ty)))
+                    .map(|(i, j)| Expr::Store {
+                        arr: Box::new(store(i.clone(), Expr::Var(len.clone()), read(j.clone()))),
+                        index: Box::new(j),
+                        len: Box::new(Expr::Var(len.clone())),
+                        value: Box::new(read(i)),
+                        elem: t,
+                    });
+                self.set_elems(elems, swapped, at, out);
+                true
+            }
             Some("clear" | "release" | "reserve" | "truncate" | "pop") => true,
             Some(
-                "swap" | "sort" | "reverse" | "insert_at" | "remove_at" | "dedup" | "replace"
-                | "try_push" | "try_reserve",
+                "sort" | "reverse" | "insert_at" | "remove_at" | "dedup" | "try_push"
+                | "try_reserve",
             ) => {
                 if !crate::fault::active("lower-local-vec-elems-kept") {
                     self.set_elems(elems, None, at, out);
@@ -5095,6 +5330,17 @@ impl<'a> Lowerer<'a> {
             }
             _ => false,
         }
+    }
+
+    /// A by-value struct result, never a pointer, reference or slice.
+    /// It can be read once but is not an addressable place.
+    fn struct_call(&self, base: &ast::Expr) -> bool {
+        let call = strip_parens(base);
+        !self.inline_mode
+            && self.lifted.is_some()
+            && matches!(call, ast::Expr::Call { .. })
+            && matches!(self.types.get(call), Some(TypeExpr::Named(n))
+                if self.ctx.is_some_and(|c| c.structs.contains_key(n)))
     }
 
     /// The value a call to one of the prelude's vector and string readers
@@ -5485,7 +5731,9 @@ impl<'a> Lowerer<'a> {
             // A struct field of a place (`deref(w).next`, `p.x`): lowering
             // looks the field up in the struct's declaration, which has
             // the type the checker gave it.
-            E::Field { base, .. } if self.is_place(base) => self.types.get(e).and_then(Ty::of),
+            E::Field { base, .. } if self.is_place(base) || self.struct_call(base) => {
+                self.types.get(e).and_then(Ty::of)
+            }
             // Lowering types `deref(p)` by `p`'s pointee (#271).
             E::Deref { .. } if self.place_of(e).is_some() => self.place_of(e).map(|v| v.ty),
             // `bit_cast(T, x)`: lowering types it as `T`; `mul_hi(a, b)` as
@@ -5697,8 +5945,10 @@ impl<'a> Lowerer<'a> {
                 args,
                 ..
             } => {
-                let a = self.expr(&args[0])?;
+                let mut a = self.expr(&args[0])?;
+                let end = self.lifted.as_ref().map_or(0, Vec::len);
                 let b = self.expr(&args[1])?;
+                self.capture_before_writes(&mut a, end);
                 match (a.ty(), b.ty()) {
                     (Ty::Int(t), Ty::Int(u)) if t == u && !t.signed && !t.size => mul_hi(a, b, t),
                     _ => {
@@ -5714,7 +5964,9 @@ impl<'a> Lowerer<'a> {
             E::Call { callee, args, .. }
                 if args.len() == 1
                     && self.view_of(&args[0]).is_some()
-                    && callee_name(callee).is_some_and(|c| is_len_reader(&c)) =>
+                    && self
+                        .direct_prelude_name(callee)
+                        .is_some_and(|c| is_len_reader(&c)) =>
             {
                 Expr::Var(self.view_of(&args[0]).expect("a view").0)
             }
@@ -5785,13 +6037,20 @@ impl<'a> Lowerer<'a> {
             // through a field changes no modelled variable), so nothing is
             // known about the value, but the body around it is modelled:
             // `let d = seq - deref(w).next;` no longer leaves it unmodelled.
-            E::Field { base, .. } if self.lifted.is_some() && self.is_place(base) => {
+            E::Field { base, .. }
+                if self.lifted.is_some() && (self.is_place(base) || self.struct_call(base)) =>
+            {
                 let ty = self
                     .types
                     .get(e)
                     .and_then(Ty::of)
                     .ok_or("a struct field of a type VIR does not model")?;
                 let mut stmts = Vec::new();
+                // A temporary's field is unknown, but the call still
+                // checks its arguments and can mutate borrowed state.
+                if self.struct_call(base) {
+                    self.call(strip_parens(base), None)?;
+                }
                 let v = self.havoc(ty, e.span().start, &mut stmts);
                 // The `.len` of a vector or deque is still a length.
                 let container = |t: &TypeExpr| match t {
@@ -5829,11 +6088,16 @@ impl<'a> Lowerer<'a> {
                     .get(e)
                     .and_then(|t| self.ty_of(t))
                     .ok_or("unwrap_or of a type VIR does not model")?;
-                let (t, payload) = self.tagged(value)?;
+                let (mut t, mut payload) = self.tagged(value)?;
+                let end = self.lifted.as_ref().map_or(0, Vec::len);
                 let d = match payload {
                     Some(_) => self.try_expr(default).filter(|d| d.ty() == ty),
                     None => None,
                 };
+                self.capture_before_writes(&mut t, end);
+                if let Some(p) = &mut payload {
+                    self.capture_before_writes(p, end);
+                }
                 match (payload, d) {
                     (Some(p), Some(d)) if p.ty() == ty => {
                         // In a body, `d` is evaluated whatever the variant:
@@ -6071,8 +6335,15 @@ impl<'a> Lowerer<'a> {
     /// The length of the array or slice `base`, if VIR knows it, as a
     /// `usize`, with what lowering to C must see to remove its bounds
     /// check: `len N` for an array, `slice s` for the slice named `s`
-    /// (a local, a parameter or a constant; #155).
+    /// (a local, a parameter or a constant; #155), `bytes N` for a literal.
     fn known_len(&self, base: &ast::Expr) -> Option<(Expr, String)> {
+        if let ast::Expr::Bytes { value, .. } = strip_parens(base) {
+            let n = u32::try_from(value.len()).ok()?;
+            return Some((
+                int_lit(i128::from(n), IntTy::USIZE).ok()?,
+                format!("bytes {n}"),
+            ));
+        }
         if let ast::Expr::Ident { name, .. } = strip_parens(base) {
             match self.lookup(name) {
                 Some(Binding::Slice(v, _)) => {
@@ -6153,10 +6424,13 @@ impl<'a> Lowerer<'a> {
             return Err("a sub-slice is not modelled here".into());
         }
         let bounds = if self.inert(base) {
-            match (self.expr(lo), self.expr(hi)) {
-                (Ok(l), Ok(h))
+            let lower = self.expr(lo);
+            let end = self.lifted.as_ref().expect("lifting").len();
+            match (lower, self.expr(hi)) {
+                (Ok(mut l), Ok(h))
                     if l.ty() == Ty::Int(IntTy::USIZE) && h.ty() == Ty::Int(IntTy::USIZE) =>
                 {
+                    self.capture_before_writes(&mut l, end);
                     Some((l, h))
                 }
                 _ => None,
@@ -6287,10 +6561,13 @@ impl<'a> Lowerer<'a> {
                 out.extend(lifted);
                 // A store into a slice whose elements VIR models (RFC 0012):
                 // the C evaluates the value after the target, then stores.
-                if let (Some((len, elems)), Some(index)) = (self.tracked_elems(base), index) {
+                if let (Some((len, elems)), Some(mut index)) = (self.tracked_elems(base), index) {
                     let t = elems_ty(&elems);
                     let saved = self.lifted.replace(Vec::new());
                     let value = self.expr(rhs);
+                    // Bounds were checked on the original index. Use that
+                    // same value for the store even if the RHS rewrites it.
+                    self.capture_before_writes(&mut index, 0);
                     let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
                     match value {
                         Ok(value) if value.ty() == Ty::Int(t) => {
@@ -6504,8 +6781,32 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    // A VIR expression reads its variables when its enclosing statement
+    // executes. If a later operand overwrites one, save the earlier value
+    // just after its own effects, before lifting the later operand's calls.
+    fn capture_before_writes(&mut self, value: &mut Expr, end: usize) {
+        let Some(stmts) = &self.lifted else { return };
+        if stmts.len() == end {
+            return;
+        }
+        let mut writes = Vec::new();
+        assigned_vars(&stmts[end..], &mut writes);
+        if writes.iter().any(|v| super::vc::mentions(value, &v.name)) {
+            let tmp = self.fresh("operand", value.ty());
+            let old = std::mem::replace(value, Expr::Var(tmp.clone()));
+            self.lifted.as_mut().expect("lifting").insert(
+                end,
+                Stmt::Assign {
+                    var: tmp,
+                    value: old,
+                },
+            );
+        }
+    }
+
     fn binary(&mut self, op: BinOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Expr, String> {
-        let l = self.expr(lhs)?;
+        let mut l = self.expr(lhs)?;
+        let end = self.lifted.as_ref().map_or(0, Vec::len);
         let r = match op {
             // In a body, the right operand's calls and safety checks run
             // only when the left one doesn't decide the result, as in C:
@@ -6554,7 +6855,11 @@ impl<'a> Lowerer<'a> {
                 self.short_circuit -= 1;
                 r?
             }
-            _ => self.expr(rhs)?,
+            _ => {
+                let r = self.expr(rhs)?;
+                self.capture_before_writes(&mut l, end);
+                r
+            }
         };
         if l.ty() != r.ty() {
             return Err("operands of different types".into());
@@ -6928,18 +7233,27 @@ fn not_modelled(e: &ast::Expr, clause: bool) -> String {
     format!("{what} is not modelled")
 }
 
-/// Is `e` a call to `vec::new` or `vec::with_capacity` (both give an
-/// empty vector)?
-fn is_vec_constructor(e: &ast::Expr) -> bool {
-    let ast::Expr::Call { callee, .. } = strip_parens(e) else {
-        return false;
-    };
-    callee_name(callee).is_some_and(|n| {
-        let k = n.replace("::", "__");
-        ["vec__new", "vec__with_capacity"]
-            .iter()
-            .any(|p| k == *p || k.strip_prefix(p).is_some_and(|r| r.starts_with('_')))
-    })
+impl Lowerer<'_> {
+    fn direct_prelude_name(&self, callee: &ast::Expr) -> Option<String> {
+        let name = callee_name(callee)?;
+        if self.lookup(&name).is_some() {
+            return None;
+        }
+        let key = name.replace("::", "__");
+        self.ctx?.prelude_fns.contains(&key).then_some(key)
+    }
+
+    /// Only the prelude's `new` and `with_capacity` start empty.
+    fn is_vec_constructor(&self, e: &ast::Expr) -> bool {
+        let ast::Expr::Call { callee, .. } = strip_parens(e) else {
+            return false;
+        };
+        self.direct_prelude_name(callee).is_some_and(|k| {
+            ["vec__new", "vec__with_capacity"]
+                .iter()
+                .any(|p| k == *p || k.strip_prefix(p).is_some_and(|r| r.starts_with('_')))
+        })
+    }
 }
 
 /// The local `Vec`s of `f` whose length VIR can track: declared once, by a

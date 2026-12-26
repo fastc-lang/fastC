@@ -18,9 +18,9 @@
 use caps::init;
 
 // Send back everything the client sends until it closes. Returns the
-// number of bytes echoed.
-fn echo(c: ref(TcpConn)) -> usize {
-    let total: usize = cast(usize, 0);
+// number of bytes echoed, or none if the count exceeds u64.
+fn echo(c: ref(TcpConn)) -> opt(u64) {
+    let total: u64 = 0;
     let open: bool = true;
     while (open) {
         if let ok(data) = net::recv(c, cast(usize, 4096)) {
@@ -28,7 +28,12 @@ fn echo(c: ref(TcpConn)) -> usize {
                 open = false;
             } else {
                 if let ok(n) = net::send(c, addr(data)) {
-                    total = (total + n);
+                    if let some(next) = math::checked_add_u64(total, cast(u64, n)) {
+                        total = next;
+                    } else {
+                        str::dispose(addrm(data));
+                        return none(u64);
+                    }
                 } else {
                     open = false;
                 }
@@ -38,7 +43,7 @@ fn echo(c: ref(TcpConn)) -> usize {
             open = false;
         }
     }
-    return total;
+    return some(total);
 }
 
 fn serve(c: ref(CapNetListen), host: ref(Str), port: u16, once: bool) -> i32 {
@@ -51,12 +56,21 @@ fn serve(c: ref(CapNetListen), host: ref(Str), port: u16, once: bool) -> i32 {
         let running: bool = true;
         while (running) {
             if let ok(conn) = net::accept(addr(l)) {
-                let n: usize = echo(addr(conn));
+                let count = echo(addr(conn));
                 net::close(addrm(conn));
-                if (once) {
-                    io::print_i64(cast(i64, n));
-                    io::println(cstr(" bytes echoed"));
-                    running = false;
+                if let some(n) = count {
+                    if (once) {
+                        let line = str::make();
+                        str::push_u64(addrm(line), n);
+                        str::push_bytes(addrm(line), bytes(" bytes echoed"));
+                        str::write_line(addr(line));
+                        str::dispose(addrm(line));
+                        running = false;
+                    }
+                } else {
+                    io::eprintln(cstr("tcp_echo_server: byte count overflow"));
+                    net::close_listener(addrm(l));
+                    return 1;
                 }
             } else err(e) {
                 io::eprintln(net::error_message(e));

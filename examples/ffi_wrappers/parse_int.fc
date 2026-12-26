@@ -32,7 +32,8 @@ mod cnum {
         }
         // strtoll would skip white space and accept `+`: only `-` or a
         // digit may come first.
-        let first: u8 = str::byte_at(text, cast(usize, 0));
+        // Missing bytes follow the same rejection path as embedded NUL.
+        let first: u8 = unwrap_or(str::get_byte(text, 0), cast(u8, 0));
         if ((first != cast(u8, 45)) && ((first < cast(u8, 48)) || (first > cast(u8, 57)))) {
             return none(i64);
         }
@@ -44,7 +45,7 @@ mod cnum {
         }
         let i: usize = cast(usize, 0);
         while (i < n) {
-            let b: u8 = str::byte_at(text, i);
+            let b: u8 = unwrap_or(str::get_byte(text, i), cast(u8, 0));
             if (b == cast(u8, 0)) {
                 return none(i64);
             }

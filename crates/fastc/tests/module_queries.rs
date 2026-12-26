@@ -267,6 +267,28 @@ fn module_files_are_elided_from_their_records_only() {
 }
 
 #[test]
+fn dependency_paths_cross_inline_modules_without_matching_siblings() {
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod ab;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/a.fc",
+            "pub mod inline_group { pub mod leaf; }\n@requires(x >= 0)\npub fn f(x: i32) -> i32 { return x; }\n",
+        ),
+        ("src/leaf.fc", "pub fn g() -> i32 { return 1; }\n"),
+        ("src/ab.fc", "pub fn h() -> i32 { return 2; }\n"),
+    ]);
+    assert!(!p.agree().1.starts_with("error"));
+    assert_eq!(p.agree().0, 4);
+    p.edit("src/a.fc", "x >= 0", "x >= 1");
+    assert_eq!(p.agree().0, 2, "only the entry and ab stay elided");
+    p.edit("src/a.fc", "return x;", "return 1;");
+    assert_eq!(p.agree().0, 3, "a body edit leaves the leaf elided");
+}
+
+#[test]
 fn nested_module_files_and_mentions() {
     let p = Project::new(&[
         (
@@ -375,6 +397,50 @@ pub fn other(x: i32) -> i32 {
     return b::small(x);
 }
 "#;
+
+#[test]
+fn qualified_literal_proofs_follow_external_field_edits() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a; mod b; fn main() -> i32 { let p = a::Point { x: 3 }; let q = b::Point { x: -3 }; return p.x + q.x; }",
+        ),
+        (
+            "src/a.fc",
+            "type Pos = i32 where self > 0; pub struct Point { x: Pos, }",
+        ),
+        (
+            "src/b.fc",
+            "type Neg = i32 where self < 0; pub struct Point { x: Neg, }",
+        ),
+    ]);
+    for sign in [">", ">", "<", "<", ">"] {
+        p.write(
+            "src/a.fc",
+            &format!("type Pos = i32 where self {sign} 0; pub struct Point {{ x: Pos, }}"),
+        );
+        let (_, report) = p.prove_agree();
+        let json: serde_json::Value = serde_json::from_str(&report).expect("proof report");
+        let goals = json["obligations"].as_array().unwrap();
+        for (goal, status) in [
+            ("-3 < 0".to_owned(), "proven"),
+            (
+                format!("3 {sign} 0"),
+                if sign == ">" { "proven" } else { "disproved" },
+            ),
+        ] {
+            assert!(
+                goals
+                    .iter()
+                    .any(|o| o["goal"] == goal && o["status"] == status),
+                "{report}"
+            );
+        }
+    }
+}
 
 #[test]
 fn proofs_from_records_match_clean_proofs() {
@@ -887,6 +953,231 @@ fn claims_that_hold_keep_holding_from_records() {
     assert!(verdict(&again).0, "{again}");
     assert_eq!(again, first);
     assert_eq!(p.build(), "ok");
+}
+
+#[test]
+fn length_accessor_survives_caller_edits_and_invalidates_on_body_change() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/a.fc",
+            "pub fn size(v: ref(Vec[i32])) -> usize { return (deref(v)).len; }\npub fn other() -> i32 { return 1; }\n",
+        ),
+        (
+            "src/b.fc",
+            "use a::size;\n@requires((deref(v)).len > 0)\n@ensures(result > 0)\npub fn caller(v: ref(Vec[i32])) -> usize { return size(v); }\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"meets_v3\": true"), "{first}");
+    p.edit("src/b.fc", "len > 0", "len > 1");
+    let (hits, edited) = p.prove_agree();
+    assert!(
+        hits > 0 && edited.contains("\"meets_v3\": true"),
+        "{edited}"
+    );
+    p.edit("src/a.fc", "(deref(v)).len", "0");
+    let (_, changed) = p.prove_agree();
+    assert!(changed.contains("\"meets_v3\": false"), "{changed}");
+    assert!(
+        changed
+            .lines()
+            .any(|line| line.contains("\"clause\": \"ensures\"")
+                && line.contains("\"runtime_check\": true")),
+        "{changed}"
+    );
+    assert_eq!(p.prove_agree().1, changed);
+    p.edit("src/a.fc", "return 0;", "return (deref(v)).len;");
+    assert_eq!(p.prove_agree().1, edited);
+}
+
+#[test]
+fn resident_proof_replaces_decoded_caller_after_effect_change() {
+    if !z3_available() {
+        return;
+    }
+    // Memoization is process-wide. Isolate it from the CLI-mode tests.
+    const CHILD: &str = "FASTC_TEST_RESIDENT_EFFECTS";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "resident_proof_replaces_decoded_caller_after_effect_change",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    fastc::db::memo::enable();
+    // Keep the caller's source offsets unchanged across replacements.
+    let write = "if s.len > 0 { at(s, 0) = 1; }";
+    let read = format!("{:<width$}", "discard(s);", width = write.len());
+    let helper = format!("pub fn touch(s: slice(u8)) {{ {read} }}\n");
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\nfn main() -> i32 { return 0; }\n",
+        ),
+        ("src/a.fc", &helper),
+        (
+            "src/b.fc",
+            "use a::touch;
+@requires(s.len > 0)
+@requires(at(s, 0) == 7)
+@ensures(result == 7)
+pub fn caller(s: slice(u8)) -> i32 {
+    touch(s);
+    return cast(i32, at(s, 0));
+}
+",
+        ),
+    ]);
+    let before = p.prove(true);
+    assert_eq!(p.prove_agree(), (3, before.clone()));
+    for (from, to) in [(read.as_str(), write), (write, read.as_str())] {
+        p.edit("src/a.fc", from, to);
+        let (_, after) = p.prove_agree();
+        assert_eq!(after == before, to == read);
+        let (hits, warm) = p.prove_agree();
+        assert_eq!(warm, after);
+        assert_eq!(hits, 3, "the refreshed caller must be reusable");
+    }
+}
+
+#[test]
+fn cached_slice_proofs_follow_direct_and_transitive_writes() {
+    if !z3_available() {
+        return;
+    }
+    for indirect in [false, true] {
+        let (import, callee) = if indirect {
+            ("b::relay", "relay")
+        } else {
+            ("a::peek", "peek")
+        };
+        let caller = format!(
+            "use {import};
+@requires(s.len > 0)
+@requires(at(s, 0) == 7)
+@ensures(result == 7)
+pub fn caller(s: slice(u8)) -> i32 {{
+    discard({callee}(s));
+    return cast(i32, at(s, 0));
+}}
+"
+        );
+        let p = Project::new(&[
+            (
+                "src/main.fc",
+                "mod a;\nmod b;\nmod c;\nfn main() -> i32 { return 0; }\n",
+            ),
+            (
+                "src/a.fc",
+                "pub fn peek(s: slice(u8)) -> i32 {\n    return 0;\n}\n",
+            ),
+            (
+                "src/b.fc",
+                "use a::peek;\npub fn relay(s: slice(u8)) -> i32 { return peek(s); }\n",
+            ),
+            ("src/c.fc", &caller),
+        ]);
+        let (_, first) = p.prove_agree();
+        assert!(first.contains("\"meets_v3\": true"), "{first}");
+        let write = "if s.len > 0 { at(s, 0) = 1; }\n    return 0;";
+        p.edit("src/a.fc", "return 0;", write);
+        let (_, changed) = p.prove_agree();
+        assert!(
+            changed.lines().any(|line| {
+                line.contains("\"function\": \"c__caller\"")
+                    && line.contains("\"runtime_check\": true")
+            }),
+            "{changed}"
+        );
+        assert_eq!(p.prove_agree().1, changed);
+        p.edit("src/c.fc", "result == 7", "result == 8");
+        assert!(p.prove_agree().1.contains("\"meets_v3\": false"));
+        p.edit("src/c.fc", "result == 8", "result == 7");
+        assert_eq!(p.prove_agree().1, changed);
+        p.edit("src/a.fc", write, "return 0;");
+        assert_eq!(p.prove_agree().1, first);
+    }
+}
+
+#[test]
+fn blank_callee_retains_parameter_mutation_after_spec_inlining() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\npred four(x: i32) = x == 4;\n@ensures(four(result))\nfn main() -> i32 {\n    return a::reset(5);\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@ensures(result == x)\npub fn reset(x: i32) -> i32 {\n    x = 0;\n    return x;\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"meets_v3\": false"), "{first}");
+    p.edit("src/main.fc", "reset(5)", "reset(4)");
+    let (elided, wrong) = p.prove_agree();
+    assert_eq!(elided, 1);
+    assert!(wrong.contains("\"meets_v3\": false"), "{wrong}");
+    // The callee returns zero. Its postcondition compares against the
+    // reassigned x, so it cannot imply four(result) for this call.
+    assert!(
+        wrong.lines().any(|line| {
+            line.contains("\"function\": \"main\"") && line.contains("\"runtime_check\": true")
+        }),
+        "{wrong}"
+    );
+    assert_eq!(p.prove_agree().1, wrong);
+    p.edit("src/main.fc", "reset(4)", "reset(5)");
+    assert_eq!(p.prove_agree().1, first);
+}
+
+#[test]
+fn blank_callee_keeps_its_contract_when_the_caller_changes() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\n@ensures(result == 4)\nfn main() -> i32 {\n    return a::id(4);\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@requires(x >= 0)\n@ensures(result == x)\npub fn id(x: i32) -> i32 {\n    return x;\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"meets_v3\": true"), "{first}");
+    p.edit("src/main.fc", "id(4)", "id(5)");
+    let (elided, wrong) = p.prove_agree();
+    assert_eq!(elided, 1);
+    // Call results cannot be replayed here. Preserve the solver evidence
+    // and the caller's runtime check rather than claiming a concrete run.
+    assert!(wrong.contains("\"meets_v3\": false"), "{wrong}");
+    assert!(
+        wrong.lines().any(|line| {
+            line.contains("\"function\": \"main\"")
+                && line.contains("\"runtime_check\": true")
+                && line.contains("\"solver_model\": {\"result\":5}")
+        }),
+        "{wrong}"
+    );
+    p.edit("src/main.fc", "id(5)", "id(4)");
+    assert_eq!(p.prove_agree().1, first);
 }
 
 #[test]

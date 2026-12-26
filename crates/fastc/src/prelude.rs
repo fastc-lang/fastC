@@ -458,6 +458,9 @@ mod math {
 
     /// `a + b`, or `none` when it doesn't fit a `u64` (where `+` would
     /// trap). Since 1.6.
+    @ensures(is_some(result) == (a <= (cast(u64, 18446744073709551615) - b)))
+    @verify(V3)
+    @panics(never)
     pub fn checked_add_u64(a: u64, b: u64) -> opt(u64) {
         if (a > (cast(u64, 18446744073709551615) - b)) {
             return none(u64);
@@ -475,6 +478,9 @@ mod math {
 
     /// `a + b`, or `none` when it doesn't fit an `i64` (where `+` would
     /// trap). Since 1.6.
+    @ensures(is_some(result) == (((b <= 0) || (a <= (cast(i64, 9223372036854775807) - b))) && ((b >= 0) || (a >= ((cast(i64, -9223372036854775807) - 1) - b)))))
+    @verify(V3)
+    @panics(never)
     pub fn checked_add_i64(a: i64, b: i64) -> opt(i64) {
         if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
             return none(i64);
@@ -535,6 +541,8 @@ mod math {
     /// `a + b`, or 255 (the largest `u8`) when the sum doesn't fit.
     @ensures((a > (cast(u8, 255) - b)) || (result == (a + b)))
     @ensures((a <= (cast(u8, 255) - b)) || (result == 255))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_u8(a: u8, b: u8) -> u8 {
         if (a > (cast(u8, 255) - b)) {
             return cast(u8, 255);
@@ -545,6 +553,8 @@ mod math {
     /// `a - b`, or 0 when `b` is larger.
     @ensures((a < b) || (result == (a - b)))
     @ensures((a >= b) || (result == 0))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_u8(a: u8, b: u8) -> u8 {
         if (a < b) {
             return cast(u8, 0);
@@ -555,6 +565,8 @@ mod math {
     /// `a * b`, or 255 (the largest `u8`) when the product doesn't fit.
     @ensures(((b != 0) && (a > (cast(u8, 255) / b))) || (result == (a * b)))
     @ensures(!((b != 0) && (a > (cast(u8, 255) / b))) || (result == 255))
+    @verify(V3)
+    @panics(never)
     pub fn mul_sat_u8(a: u8, b: u8) -> u8 {
         if ((b != cast(u8, 0)) && (a > (cast(u8, 255) / b))) {
             return cast(u8, 255);
@@ -565,6 +577,8 @@ mod math {
     /// `a + b`, or 65535 (the largest `u16`) when the sum doesn't fit.
     @ensures((a > (cast(u16, 65535) - b)) || (result == (a + b)))
     @ensures((a <= (cast(u16, 65535) - b)) || (result == 65535))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_u16(a: u16, b: u16) -> u16 {
         if (a > (cast(u16, 65535) - b)) {
             return cast(u16, 65535);
@@ -575,6 +589,8 @@ mod math {
     /// `a - b`, or 0 when `b` is larger.
     @ensures((a < b) || (result == (a - b)))
     @ensures((a >= b) || (result == 0))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_u16(a: u16, b: u16) -> u16 {
         if (a < b) {
             return cast(u16, 0);
@@ -585,6 +601,8 @@ mod math {
     /// `a * b`, or 65535 (the largest `u16`) when the product doesn't fit.
     @ensures(((b != 0) && (a > (cast(u16, 65535) / b))) || (result == (a * b)))
     @ensures(!((b != 0) && (a > (cast(u16, 65535) / b))) || (result == 65535))
+    @verify(V3)
+    @panics(never)
     pub fn mul_sat_u16(a: u16, b: u16) -> u16 {
         if ((b != cast(u16, 0)) && (a > (cast(u16, 65535) / b))) {
             return cast(u16, 65535);
@@ -595,6 +613,8 @@ mod math {
     /// `a + b`, or 4294967295 (the largest `u32`) when the sum doesn't fit.
     @ensures((a > (cast(u32, 4294967295) - b)) || (result == (a + b)))
     @ensures((a <= (cast(u32, 4294967295) - b)) || (result == 4294967295))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_u32(a: u32, b: u32) -> u32 {
         if (a > (cast(u32, 4294967295) - b)) {
             return cast(u32, 4294967295);
@@ -605,6 +625,8 @@ mod math {
     /// `a - b`, or 0 when `b` is larger.
     @ensures((a < b) || (result == (a - b)))
     @ensures((a >= b) || (result == 0))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_u32(a: u32, b: u32) -> u32 {
         if (a < b) {
             return cast(u32, 0);
@@ -625,6 +647,8 @@ mod math {
     /// `a + b`, or 18446744073709551615 (the largest `u64`) when the sum doesn't fit.
     @ensures((a > (cast(u64, 18446744073709551615) - b)) || (result == (a + b)))
     @ensures((a <= (cast(u64, 18446744073709551615) - b)) || (result == 18446744073709551615))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_u64(a: u64, b: u64) -> u64 {
         if (a > (cast(u64, 18446744073709551615) - b)) {
             return cast(u64, 18446744073709551615);
@@ -635,6 +659,8 @@ mod math {
     /// `a - b`, or 0 when `b` is larger.
     @ensures((a < b) || (result == (a - b)))
     @ensures((a >= b) || (result == 0))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_u64(a: u64, b: u64) -> u64 {
         if (a < b) {
             return cast(u64, 0);
@@ -657,6 +683,8 @@ mod math {
     @ensures(!((b > 0) && (a > (cast(i8, 127) - b))) || (result == 127))
     @ensures(!((b < 0) && (a < ((cast(i8, -127) - b) - 1))) || (result == (cast(i8, -127) - cast(i8, 1))))
     @ensures((((b > 0) && (a > (cast(i8, 127) - b))) || ((b < 0) && (a < ((cast(i8, -127) - b) - 1)))) || (result == (a + b)))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_i8(a: i8, b: i8) -> i8 {
         if ((b > cast(i8, 0)) && (a > (cast(i8, 127) - b))) {
             return cast(i8, 127);
@@ -672,6 +700,8 @@ mod math {
     @ensures(!((b < 0) && (a > (cast(i8, 127) + b))) || (result == 127))
     @ensures(!((b > 0) && (a < ((cast(i8, -127) + b) - 1))) || (result == (cast(i8, -127) - cast(i8, 1))))
     @ensures((((b < 0) && (a > (cast(i8, 127) + b))) || ((b > 0) && (a < ((cast(i8, -127) + b) - 1)))) || (result == (a - b)))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_i8(a: i8, b: i8) -> i8 {
         if ((b < cast(i8, 0)) && (a > (cast(i8, 127) + b))) {
             return cast(i8, 127);
@@ -687,6 +717,8 @@ mod math {
     @ensures(!((b > 0) && (a > (cast(i16, 32767) - b))) || (result == 32767))
     @ensures(!((b < 0) && (a < ((cast(i16, -32767) - b) - 1))) || (result == (cast(i16, -32767) - cast(i16, 1))))
     @ensures((((b > 0) && (a > (cast(i16, 32767) - b))) || ((b < 0) && (a < ((cast(i16, -32767) - b) - 1)))) || (result == (a + b)))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_i16(a: i16, b: i16) -> i16 {
         if ((b > cast(i16, 0)) && (a > (cast(i16, 32767) - b))) {
             return cast(i16, 32767);
@@ -702,6 +734,8 @@ mod math {
     @ensures(!((b < 0) && (a > (cast(i16, 32767) + b))) || (result == 32767))
     @ensures(!((b > 0) && (a < ((cast(i16, -32767) + b) - 1))) || (result == (cast(i16, -32767) - cast(i16, 1))))
     @ensures((((b < 0) && (a > (cast(i16, 32767) + b))) || ((b > 0) && (a < ((cast(i16, -32767) + b) - 1)))) || (result == (a - b)))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_i16(a: i16, b: i16) -> i16 {
         if ((b < cast(i16, 0)) && (a > (cast(i16, 32767) + b))) {
             return cast(i16, 32767);
@@ -717,6 +751,8 @@ mod math {
     @ensures(!((b > 0) && (a > (cast(i32, 2147483647) - b))) || (result == 2147483647))
     @ensures(!((b < 0) && (a < ((cast(i32, -2147483647) - b) - 1))) || (result == (cast(i32, -2147483647) - cast(i32, 1))))
     @ensures((((b > 0) && (a > (cast(i32, 2147483647) - b))) || ((b < 0) && (a < ((cast(i32, -2147483647) - b) - 1)))) || (result == (a + b)))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_i32(a: i32, b: i32) -> i32 {
         if ((b > cast(i32, 0)) && (a > (cast(i32, 2147483647) - b))) {
             return cast(i32, 2147483647);
@@ -732,6 +768,8 @@ mod math {
     @ensures(!((b < 0) && (a > (cast(i32, 2147483647) + b))) || (result == 2147483647))
     @ensures(!((b > 0) && (a < ((cast(i32, -2147483647) + b) - 1))) || (result == (cast(i32, -2147483647) - cast(i32, 1))))
     @ensures((((b < 0) && (a > (cast(i32, 2147483647) + b))) || ((b > 0) && (a < ((cast(i32, -2147483647) + b) - 1)))) || (result == (a - b)))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_i32(a: i32, b: i32) -> i32 {
         if ((b < cast(i32, 0)) && (a > (cast(i32, 2147483647) + b))) {
             return cast(i32, 2147483647);
@@ -747,6 +785,8 @@ mod math {
     @ensures(!((b > 0) && (a > (cast(i64, 9223372036854775807) - b))) || (result == 9223372036854775807))
     @ensures(!((b < 0) && (a < ((cast(i64, -9223372036854775807) - b) - 1))) || (result == (cast(i64, -9223372036854775807) - cast(i64, 1))))
     @ensures((((b > 0) && (a > (cast(i64, 9223372036854775807) - b))) || ((b < 0) && (a < ((cast(i64, -9223372036854775807) - b) - 1)))) || (result == (a + b)))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_i64(a: i64, b: i64) -> i64 {
         if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
             return cast(i64, 9223372036854775807);
@@ -762,6 +802,8 @@ mod math {
     @ensures(!((b < 0) && (a > (cast(i64, 9223372036854775807) + b))) || (result == 9223372036854775807))
     @ensures(!((b > 0) && (a < ((cast(i64, -9223372036854775807) + b) - 1))) || (result == (cast(i64, -9223372036854775807) - cast(i64, 1))))
     @ensures((((b < 0) && (a > (cast(i64, 9223372036854775807) + b))) || ((b > 0) && (a < ((cast(i64, -9223372036854775807) + b) - 1)))) || (result == (a - b)))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_i64(a: i64, b: i64) -> i64 {
         if ((b < cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) + b))) {
             return cast(i64, 9223372036854775807);
@@ -2827,7 +2869,7 @@ mod fs {
     /// Read the whole file at `path` as a `Str` (bytes, not checked
     /// for UTF-8). Same rules as `read_bytes`.
     pub fn read_to_str(c: ref(CapFsRead), path: ref(Str)) -> opt(Str) {
-        if let v = unwrap_checked(read_bytes(c, path)) {
+        if let some(v) = read_bytes(c, path) {
             return some(Str { data: v });
         }
         return none(Str);
@@ -2922,7 +2964,7 @@ mod fs {
     /// True if `path` is a directory (not a symlink to one). False if
     /// it is anything else or cannot be reached. Requires `CapFsRead`.
     pub fn is_dir(c: ref(CapFsRead), path: ref(Str)) -> bool {
-        if let st = unwrap_checked(stat(c, path)) {
+        if let some(st) = stat(c, path) {
             return (st.kind == FileKind_Dir);
         }
         return false;
@@ -6042,7 +6084,13 @@ mod vec {
     /// `str::make()` or `vec::new(0)` owns no memory, and
     /// `vec::new(str::make())` builds a `Vec[Str]` without leaking (#269).
     /// The seed itself is never stored or released: pass an empty value.
+    @ensures(result.len == 0)
+    @verify(V3)
+    @panics(never)
     pub fn with_capacity[T](seed: T, cap: usize) -> Vec[T] {
+        if cap > ((~cast(usize, 0)) / cast(usize, 2)) {
+            mem::capacity_overflow();
+        }
         if (cap == cast(usize, 0)) {
             return Vec {
                 data: cast(rawm(T), null(rawm(u8))),
@@ -6054,9 +6102,7 @@ mod vec {
         let buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < cap) {
-            unsafe {
-                at(buf, i) = seed;
-            }
+            mem::write_at(buf, i, seed);
             i = (i + cast(usize, 1));
         }
         // Explicit cast on `data` so the struct-mono pass can infer T from
@@ -6071,6 +6117,8 @@ mod vec {
     /// Build an empty vec. `seed` exists only to fix `T` at the call site;
     /// the vec allocates nothing until the first `push`, so an empty seed
     /// (`str::make()`, `vec::new(0)`) leaks nothing (#269).
+    @verify(V3)
+    @panics(never)
     pub fn new[T](seed: T) -> Vec[T] {
         return with_capacity(seed, cast(usize, 0));
     }
@@ -6138,7 +6186,14 @@ mod vec {
     /// Like `with_capacity`, but `err(AllocError_OutOfMemory)` (or
     /// `CapacityOverflow`) instead of a trap when the buffer can't be
     /// allocated. Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_with_capacity[T](seed: T, cap: usize) -> res(Vec[T], AllocError) {
+        // Match reserve's length limit even if the optimizer elides an
+        // allocation whose result is used only to check for failure.
+        if cap > ((~cast(usize, 0)) / cast(usize, 2)) {
+            return err(AllocError_CapacityOverflow);
+        }
         let raw_buf: rawm(u8) = mem::try_alloc_array(cap, sizeof(T));
         if (mem::failed(raw_buf)) {
             return err(AllocError_OutOfMemory);
@@ -6146,9 +6201,7 @@ mod vec {
         let buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < cap) {
-            unsafe {
-                at(buf, i) = seed;
-            }
+            mem::write_at(buf, i, seed);
             i = (i + cast(usize, 1));
         }
         return ok(Vec {
@@ -6227,13 +6280,13 @@ mod vec {
     /// is checked on entry (a trap, never a reallocation) unless every
     /// call proves it. The push `@alloc(bounded)` code uses. Since 1.6.
     @requires((deref(v)).len < (deref(v)).cap)
+    @verify(V3)
+    @panics(never)
     @alloc(none)
     pub fn push_within[T](v: mref(Vec[T]), x: T) -> void {
         let cur: usize = (deref(v)).len;
         let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            at(buf, cur) = x;
-        }
+        mem::write_at(buf, cur, x);
         (deref(v)).len = (cur + cast(usize, 1));
     }
 
@@ -6259,11 +6312,10 @@ mod vec {
     /// (an out-of-range index traps, like `at()` on a slice).
     @requires(i < (deref(v)).len)
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn get[T](v: ref(Vec[T]), i: usize) -> T {
-        let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            return at(buf, i);
-        }
+        return mem::read_at((deref(v)).data, i);
     }
 
     /// A copy of element `i`, made by its `Clone` impl. `vec::get` copies
@@ -6286,16 +6338,15 @@ mod vec {
     /// (a `Str`, a `Vec`) `set` is not available: use `vec::replace`,
     /// which hands the old element back to be released. Since 1.6 (#250).
     @requires(i < (deref(v)).len)
+    @verify(V3)
+    @panics(never)
     pub fn set[T](v: mref(Vec[T]), i: usize, x: T) -> void {
         let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            // A copy of the old element, never used: it makes `set` a
-            // function that copies `T`, so the ownership check rejects it
-            // for an owning `T` (whose old element would leak).
-            let old: T = at(buf, i);
-            discard(old);
-            at(buf, i) = x;
-        }
+        // Keep the copy visible to ownership checking: overwriting an
+        // owning T would leak its old storage. Use replace for that case.
+        let old: T = mem::read_at(buf, i);
+        discard(old);
+        mem::write_at(buf, i, x);
     }
 
     /// Put `x` at index `i`, which must be below `vec::len(v)`, and
@@ -6304,22 +6355,26 @@ mod vec {
     /// too (release what it returns, e.g. with `str::dispose`). Since 1.6
     /// (#250).
     @requires(i < (deref(v)).len)
+    @verify(V3)
+    @panics(never)
     pub fn replace[T](v: mref(Vec[T]), i: usize, x: T) -> T {
         let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            let old: T = at(buf, i);
-            at(buf, i) = x;
-            return old;
-        }
+        let old: T = mem::read_at(buf, i);
+        mem::write_at(buf, i, x);
+        return old;
     }
 
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn len[T](v: ref(Vec[T])) -> usize {
         return (deref(v)).len;
     }
 
     /// True when the vec holds zero elements. Cheaper than `len(v) == 0`
     /// at the call site because callers don't have to write the cast.
+    @verify(V3)
+    @panics(never)
     pub fn is_empty[T](v: ref(Vec[T])) -> bool {
         return ((deref(v)).len == cast(usize, 0));
     }
@@ -6327,6 +6382,8 @@ mod vec {
     /// Drop the last element and return it. Returns `none(T)` when the
     /// vec was empty. The backing buffer is *not* shrunk — keeping the
     /// capacity around makes a subsequent `push` allocation-free.
+    @verify(V3)
+    @panics(never)
     pub fn pop[T](v: mref(Vec[T])) -> opt(T) {
         let cur: usize = (deref(v)).len;
         if (cur == cast(usize, 0)) {
@@ -6335,13 +6392,13 @@ mod vec {
         let new_len: usize = (cur - cast(usize, 1));
         let buf: rawm(T) = (deref(v)).data;
         (deref(v)).len = new_len;
-        unsafe {
-            return some(at(buf, new_len));
-        }
+        return some(mem::read_at(buf, new_len));
     }
 
     /// Reset the vec to empty without freeing the buffer. Subsequent
     /// pushes reuse the existing allocation up to `cap`.
+    @verify(V3)
+    @panics(never)
     pub fn clear[T](v: mref(Vec[T])) -> void {
         (deref(v)).len = cast(usize, 0);
     }
@@ -6391,13 +6448,13 @@ mod vec {
     /// checked at runtime (an out-of-range index traps).
     @requires(i < (deref(v)).len)
     @requires(j < (deref(v)).len)
+    @verify(V3)
+    @panics(never)
     pub fn swap[T](v: mref(Vec[T]), i: usize, j: usize) -> void {
         let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            let tmp: T = at(buf, i);
-            at(buf, i) = at(buf, j);
-            at(buf, j) = tmp;
-        }
+        let tmp: T = mem::read_at(buf, i);
+        mem::write_at(buf, i, mem::read_at(buf, j));
+        mem::write_at(buf, j, tmp);
     }
 
     /// Insert `x` at index `i`, shifting the elements at `i` and after
@@ -6424,24 +6481,30 @@ mod vec {
     /// Remove and return the element at index `i`, shifting the elements
     /// after it one place to the left (order is kept). `i` must be below
     /// `vec::len(v)`. O(len - i). Since 1.5.
+    @verify(V3)
+    @panics(never)
     @requires(i < (deref(v)).len)
     pub fn remove_at[T](v: mref(Vec[T]), i: usize) -> T {
         let buf: rawm(T) = (deref(v)).data;
         let n: usize = (deref(v)).len;
-        let out: T = get(addr(deref(v)), i);
+        let out: T = mem::read_at(buf, i);
+        // k is the vacant slot. Stop at the last element, where the
+        // vacancy becomes the new end of the initialized prefix.
         let k: usize = i;
-        while ((k + cast(usize, 1)) < n) {
-            unsafe {
-                at(buf, k) = at(buf, (k + cast(usize, 1)));
-            }
-            k = (k + cast(usize, 1));
+        while (k < n) {
+            let next: usize = k + cast(usize, 1);
+            if (next == n) { break; }
+            mem::write_at(buf, k, mem::read_at(buf, next));
+            k = next;
         }
-        (deref(v)).len = (n - cast(usize, 1));
+        (deref(v)).len = k;
         return out;
     }
 
     /// Shorten the vec to its first `n` elements. Does nothing when it
     /// already has `n` or fewer. The capacity is kept. Since 1.5.
+    @verify(V3)
+    @panics(never)
     pub fn truncate[T](v: mref(Vec[T]), n: usize) -> void {
         if (n < (deref(v)).len) {
             (deref(v)).len = n;
@@ -6513,16 +6576,18 @@ mod vec {
     @requires(start <= end)
     @requires(end <= (deref(v)).len)
     @ensures(result.len == (end - start))
+    @verify(V3)
+    @panics(never)
     pub fn copy_range[T](v: ref(Vec[T]), start: usize, end: usize) -> Vec[T] {
         let n: usize = (end - start);
+        if (n == cast(usize, 0)) {
+            return Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
+        }
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst: rawm(T) = cast(rawm(T), raw_buf);
-        let src: rawm(T) = (deref(v)).data;
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                at(dst, i) = at(src, (start + i));
-            }
+            mem::write_at(dst, i, get(v, start + i));
             i = (i + cast(usize, 1));
         }
         return Vec {
@@ -6586,26 +6651,29 @@ mod vec {
     /// returned vec is packed (cap = a.len + b.len). Useful for
     /// non-destructive concatenation — `extend(dst, src)` is the
     /// in-place sibling.
+    @ensures(result.len == ((deref(a)).len + (deref(b)).len))
+    @verify(V3)
+    @panics(never)
     pub fn concat[T](a: ref(Vec[T]), b: ref(Vec[T])) -> Vec[T] {
         let na: usize = (deref(a)).len;
         let nb: usize = (deref(b)).len;
         let n: usize = (na + nb);
+        if (n == cast(usize, 0)) {
+            return Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
+        }
+        if (n > ((~cast(usize, 0)) / cast(usize, 2))) {
+            mem::capacity_overflow();
+        }
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
-        let ab: rawm(T) = (deref(a)).data;
-        let bb: rawm(T) = (deref(b)).data;
         let i: usize = cast(usize, 0);
         while (i < na) {
-            unsafe {
-                at(dst_buf, i) = at(ab, i);
-            }
+            mem::write_at(dst_buf, i, get(a, i));
             i = (i + cast(usize, 1));
         }
         let j: usize = cast(usize, 0);
         while (j < nb) {
-            unsafe {
-                at(dst_buf, (na + j)) = at(bb, j);
-            }
+            mem::write_at(dst_buf, na + j, get(b, j));
             j = (j + cast(usize, 1));
         }
         return Vec {
@@ -6619,16 +6687,19 @@ mod vec {
     /// is set to `len` (packed) rather than copied from the source so
     /// the clone doesn't carry over any slack. The clone is fully
     /// independent — `release`ing either does not affect the other.
+    @ensures(result.len == (deref(src)).len)
+    @verify(V3)
+    @panics(never)
     pub fn clone[T](src: ref(Vec[T])) -> Vec[T] {
         let n: usize = (deref(src)).len;
+        if (n == cast(usize, 0)) {
+            return Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
+        }
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
-        let src_buf: rawm(T) = (deref(src)).data;
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                at(dst_buf, i) = at(src_buf, i);
-            }
+            mem::write_at(dst_buf, i, get(src, i));
             i = (i + cast(usize, 1));
         }
         return Vec {
@@ -6680,6 +6751,9 @@ mod vec {
 
     /// Reverse the vec in place. O(n/2). No allocation; reuses the
     /// existing buffer.
+    @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn reverse[T](v: mref(Vec[T])) -> void {
         let n: usize = (deref(v)).len;
         if (n < cast(usize, 2)) {
@@ -6688,12 +6762,12 @@ mod vec {
         let buf: rawm(T) = (deref(v)).data;
         let i: usize = cast(usize, 0);
         let j: usize = (n - cast(usize, 1));
+        @invariant(j < n)
         while (i < j) {
-            unsafe {
-                let tmp: T = at(buf, i);
-                at(buf, i) = at(buf, j);
-                at(buf, j) = tmp;
-            }
+            @assert((i < n) && (j < n));
+            let tmp: T = mem::read_at(buf, i);
+            mem::write_at(buf, i, mem::read_at(buf, j));
+            mem::write_at(buf, j, tmp);
             i = (i + cast(usize, 1));
             j = (j - cast(usize, 1));
         }
@@ -6762,24 +6836,27 @@ mod vec {
         return dst;
     }
 
-    /// Append every element of `src` to `dst`. Equivalent to a hand-
-    /// written push loop but lets the stdlib express the intent at the
-    /// call site. Exercises mod-internal generic-to-generic dispatch
-    /// at one more remove (`extend` -> `push`, both bounded on the
-    /// same `T`).
+    /// Append every element of `src` to `dst`, reserving space once.
+    @verify(V3)
+    @panics(never)
     pub fn extend[T](dst: mref(Vec[T]), src: ref(Vec[T])) -> void {
         let n: usize = (deref(src)).len;
         // Make room first, then read `src`'s buffer: `dst` and `src` may
         // be the same vec, whose buffer a growing push would free (#217).
         reserve(dst, n);
-        let buf: rawm(T) = (deref(src)).data;
+        let base: usize = (deref(dst)).len;
+        if n > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
+            return;
+        }
+        let from: rawm(T) = (deref(src)).data;
+        let to: rawm(T) = (deref(dst)).data;
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                push(dst, at(buf, i));
-            }
+            mem::write_at(to, base + i, mem::read_at(from, i));
             i = (i + cast(usize, 1));
         }
+        (deref(dst)).len = base + n;
     }
 
     /// Sum every element starting from 0. Specialized for `i32` so
@@ -6904,6 +6981,8 @@ mod vec {
     /// elements are not released: for elements that own memory (`Str`),
     /// use `release_with`.
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn release[T](v: mref(Vec[T])) -> void {
         let buf: rawm(T) = (deref(v)).data;
         mem::release_bytes(cast(rawm(u8), buf));
@@ -6914,25 +6993,31 @@ mod vec {
 
     /// `vec::release` under the name `str::dispose` uses: agents guessed
     /// it (#281). Since 1.6.
+    @verify(V3)
+    @panics(never)
     pub fn dispose[T](v: mref(Vec[T])) -> void {
         release(v);
     }
 
     /// A new vec holding a copy of every element of `s`, in order:
     /// `vec::from_slice(bytes("abc"))`. Since 1.6.
+    @ensures(result.len == s.len)
+    @verify(V3)
+    @panics(never)
     pub fn from_slice[T](s: slice(T)) -> Vec[T] {
         let n: usize = s.len;
         if (n == cast(usize, 0)) {
-            let empty: Vec[T] = Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
-            return empty;
+            return Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
         }
-        let v: Vec[T] = with_capacity(at(s, cast(usize, 0)), n);
+        // Every slot is written before the vector becomes observable.
+        let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
+        let dst: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < n) {
-            push(addrm(v), at(s, i));
+            mem::write_at(dst, i, at(s, i));
             i = (i + cast(usize, 1));
         }
-        return v;
+        return Vec { data: cast(rawm(T), raw_buf), len: n, cap: n };
     }
 
     /// Release every element with `f` (`str::dispose` for a `Vec[Str]`),
@@ -7655,6 +7740,8 @@ mod deque {
 
     /// An empty deque. `seed` only fixes `T` (like `vec::new`). Free with
     /// `deque::release`.
+    @verify(V3)
+    @panics(never)
     pub fn new[T](seed: T) -> Deque[T] {
         discard(seed);
         // No buffer until the first push (like `vec::new`, #269).
@@ -7667,11 +7754,15 @@ mod deque {
     }
 
     /// Number of elements.
+    @verify(V3)
+    @panics(never)
     pub fn len[T](d: ref(Deque[T])) -> usize {
         return (deref(d)).len;
     }
 
     /// True when the deque holds no elements.
+    @verify(V3)
+    @panics(never)
     pub fn is_empty[T](d: ref(Deque[T])) -> bool {
         return ((deref(d)).len == cast(usize, 0));
     }
@@ -7804,23 +7895,21 @@ mod deque {
     /// Element `i`, counting from the front (0). `i` must be below
     /// `deque::len(d)`.
     @requires(i < (deref(d)).len)
+    @verify(V3)
+    @panics(never)
     pub fn get[T](d: ref(Deque[T]), i: usize) -> T {
         let k: usize = slot(d, i);
-        let buf: rawm(T) = (deref(d)).data;
-        unsafe {
-            return at(buf, k);
-        }
+        return mem::read_at((deref(d)).data, k);
     }
 
     /// The front element without removing it, or `none` when empty.
+    @verify(V3)
+    @panics(never)
     pub fn front[T](d: ref(Deque[T])) -> opt(T) {
         if ((deref(d)).len == cast(usize, 0)) {
             return none(T);
         }
-        let buf: rawm(T) = (deref(d)).data;
-        unsafe {
-            return some(at(buf, (deref(d)).head));
-        }
+        return some(mem::read_at((deref(d)).data, (deref(d)).head));
     }
 
     /// The back element without removing it, or `none` when empty.
@@ -7837,6 +7926,8 @@ mod deque {
     }
 
     /// Remove every element. The buffer is kept for reuse.
+    @verify(V3)
+    @panics(never)
     pub fn clear[T](d: mref(Deque[T])) -> void {
         (deref(d)).len = cast(usize, 0);
         (deref(d)).head = cast(usize, 0);
@@ -7860,6 +7951,8 @@ mod deque {
 
     /// Free the buffer, leaving the deque empty (since 1.5, #217): a
     /// later push allocates afresh and a second release frees nothing.
+    @verify(V3)
+    @panics(never)
     pub fn release[T](d: mref(Deque[T])) -> void {
         mem::release_bytes(cast(rawm(u8), (deref(d)).data));
         (deref(d)).data = cast(rawm(T), null(rawm(u8)));
@@ -7957,23 +8050,31 @@ mod str {
 
     /// Construct an empty Str. Equivalent to `vec::new(0u8)` wrapped; it
     /// allocates nothing until the first byte is pushed (#269).
+    @verify(V3)
+    @panics(never)
     pub fn make() -> Str {
         return Str { data: new(cast(u8, 0)) };
     }
 
     /// Pre-allocate `cap` bytes so subsequent pushes don't reallocate
     /// until exceeding that ceiling.
+    @verify(V3)
+    @panics(never)
     pub fn with_cap(cap: usize) -> Str {
         return Str { data: with_capacity(cast(u8, 0), cap) };
     }
 
     /// Append a single byte. Grows the backing vec when necessary.
+    @verify(V3)
+    @panics(never)
     pub fn push_byte(s: mref(Str), b: u8) -> void {
         push(addrm((deref(s)).data), b);
     }
 
     /// Like `with_cap`, but `err(..)` instead of a trap when the buffer
     /// can't be allocated. Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_with_cap(cap: usize) -> res(Str, AllocError) {
         if let ok(v) = vec::try_with_capacity(cast(u8, 0), cap) {
             return ok(Str { data: v });
@@ -7985,6 +8086,8 @@ mod str {
     /// Like `push_byte`, but `err(AllocError_OutOfMemory)`, with `s`
     /// unchanged, when growing it fails; `ok(new length)` otherwise.
     /// Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_push_byte(s: mref(Str), b: u8) -> res(usize, AllocError) {
         return vec::try_push(addrm((deref(s)).data), b);
     }
@@ -7994,6 +8097,8 @@ mod str {
     /// Since 1.6 (#295).
     @requires((deref(s)).data.len < (deref(s)).data.cap)
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn push_byte_within(s: mref(Str), b: u8) -> void {
         vec::push_within(addrm((deref(s)).data), b);
     }
@@ -8004,25 +8109,46 @@ mod str {
         return vec::view_u8((deref(s)).data.data, (deref(s)).data.len);
     }
 
-    /// Byte length (not character count — Str is byte-oriented in v1).
+    /// Byte length (not character count - Str is byte-oriented in v1).
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn byte_count(s: ref(Str)) -> usize {
         return len(addr((deref(s)).data));
     }
 
-    /// Read the byte at index `i`. The underlying vector access traps
-    /// if `i >= str::byte_count(s)`. Check the index before calling.
+    /// Read byte `i`. The index must be below the string's byte count.
+    /// A call proves this bound or checks it on entry.
+    @requires(i < s.len)
+    @verify(V3)
+    @panics(never)
     @alloc(none)
     pub fn byte_at(s: ref(Str), i: usize) -> u8 {
         return get(addr((deref(s)).data), i);
     }
 
+    /// Read byte `i`, or `none` if the index is outside the string.
+    @verify(V3)
+    @panics(never)
+    @alloc(none)
+    pub fn get_byte(s: ref(Str), i: usize) -> opt(u8) {
+        if (i >= byte_count(s)) {
+            return none(u8);
+        }
+        let b: u8 = byte_at(s, i);
+        return some(b);
+    }
+
     /// True when the Str has zero bytes.
+    @verify(V3)
+    @panics(never)
     pub fn empty(s: ref(Str)) -> bool {
         return is_empty(addr((deref(s)).data));
     }
 
     /// Release the backing heap allocation. Mirrors `vec::release`.
+    @verify(V3)
+    @panics(never)
     pub fn dispose(s: mref(Str)) -> void {
         release(addrm((deref(s)).data));
     }
@@ -8050,20 +8176,29 @@ mod str {
         }
     }
 
+    extern "C" {
+        unsafe fn fc_str_find_byte(data: rawm(u8), n: usize, start: usize, byte: u8) -> usize;
+    }
+
+    // The runtime searches the initialized prefix, returning its length
+    // on a miss. Callers validate the offset before indexing.
+    @alloc(none)
+    fn scan_byte(s: ref(Str), start: usize, byte: u8) -> usize {
+        unsafe {
+            return fc_str_find_byte((deref(s)).data.data, (deref(s)).data.len, start, byte);
+        }
+    }
+
     /// Return the index of the first occurrence of `byte` in `s`, or
     /// `none(usize)` when not present. Linear scan. Useful for cheap
     /// tokenizers — split on a delimiter, find the next quote, etc.
+    @verify(V3)
+    @panics(never)
     pub fn byte_search(s: ref(Str), byte: u8) -> opt(usize) {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            unsafe {
-                if (at(buf, i) == byte) {
-                    return some(i);
-                }
-            }
-            i = (i + cast(usize, 1));
+        let n: usize = byte_count(s);
+        let i = scan_byte(s, 0, byte);
+        if i < n {
+            return some(i);
         }
         return none(usize);
     }
@@ -8074,48 +8209,84 @@ mod str {
     /// `some(cast(usize, 0))` — every string contains the empty
     /// string at position 0.
     ///
-    /// Linear-time naive scan — O(haystack.len * needle.len) worst
-    /// case. Acceptable for v1 stdlib workloads; KMP / Boyer-Moore
-    /// is a stage-2 optimization once benchmarks identify a hotspot.
-    // Trusted @terminates (#294): the outer loop moves i up to last_start, the inner one j up to nn.
+    /// Check the endpoints and the most recent mismatch before scanning
+    /// the interior. Uses constant space and O(haystack.len * needle.len)
+    /// time in the worst case.
+    // Trusted @terminates (#294): end advances to hn, j up to last.
     @terminates
+    @verify(V3)
+    @panics(never)
     pub fn find(haystack: ref(Str), needle: ref(Str)) -> opt(usize) {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn == cast(usize, 0)) {
             return some(cast(usize, 0));
         }
         if (nn > hn) {
             return none(usize);
         }
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
-        let last_start: usize = (hn - nn);
-        let i: usize = cast(usize, 0);
-        let scanning: bool = true;
-        while (scanning) {
-            // Check whether needle matches at offset `i`.
-            let j: usize = cast(usize, 0);
-            let matches: bool = true;
-            while (matches) {
-                if (j >= nn) {
-                    matches = false;
+        let first: u8 = byte_at(needle, 0);
+        if nn == 1 {
+            return byte_search(haystack, first);
+        }
+        let last: usize = nn - 1;
+        let final_byte: u8 = byte_at(needle, last);
+        let penultimate: u8 = byte_at(needle, last - 1);
+        let end: usize = last;
+        // On repetitive input, checking the byte that just failed can
+        // avoid rescanning a long common prefix at every position.
+        let probe: usize = last;
+        let expected: u8 = final_byte;
+        // Each end is in bounds. end >= last, so the start is valid
+        // and every interior index is strictly below end.
+        @invariant(end >= last)
+        @invariant(probe <= last)
+        while end < hn {
+            let offset = last - probe;
+            let pos = end - offset;
+            if byte_at(haystack, pos) != expected {
+                // Check the next candidate inline for dense delimiters.
+                end += 1;
+                if end >= hn {
+                    return none(usize);
+                }
+                if byte_at(haystack, end - offset) != expected {
+                    let found = scan_byte(haystack, end - offset, expected);
+                    if (found < (end - offset)) || (found >= (hn - offset)) {
+                        return none(usize);
+                    }
+                    end = found + offset;
+                }
+            }
+            // Let a failed endpoint select the next scan too. Searching
+            // for a common suffix can otherwise visit every occurrence
+            // even when the prefix is rare.
+            if byte_at(haystack, end) != final_byte {
+                probe = last;
+                expected = final_byte;
+            } else if byte_at(haystack, end - last) != first {
+                probe = 0;
+                expected = first;
+            } else {
+                let i: usize = end - last;
+                if byte_at(haystack, end - 1) != penultimate {
+                    probe = last - 1;
+                    expected = penultimate;
+                    end += 1;
+                    continue;
+                }
+                let j: usize = 1;
+                @invariant(j <= last)
+                while (j < last) && (byte_at(haystack, i + j) == byte_at(needle, j)) {
+                    j += 1;
+                }
+                if j == last {
                     return some(i);
                 }
-                unsafe {
-                    if (at(hbuf, (i + j)) != at(nbuf, j)) {
-                        matches = false;
-                    }
-                }
-                if (matches) {
-                    j = (j + cast(usize, 1));
-                }
+                probe = j;
+                expected = byte_at(needle, j);
             }
-            if (i >= last_start) {
-                scanning = false;
-            } else {
-                i = (i + cast(usize, 1));
-            }
+            end += 1;
         }
         return none(usize);
     }
@@ -8123,10 +8294,12 @@ mod str {
     /// True when `haystack` contains `needle` somewhere. Thin
     /// wrapper around `find` that discards the position. Useful
     /// when you only care about membership.
+    @verify(V3)
+    @panics(never)
     pub fn contains_str(haystack: ref(Str), needle: ref(Str)) -> bool {
         let pos: opt(usize) = find(haystack, needle);
         let found: bool = false;
-        if let _idx = unwrap_checked(pos) {
+        if let some(_idx) = pos {
             found = true;
         }
         return found;
@@ -8135,21 +8308,19 @@ mod str {
     /// True when `haystack` ends with `needle`'s bytes. Empty needle
     /// returns true vacuously. Mirror of `starts_with` walking from
     /// the end.
+    @verify(V3)
+    @panics(never)
     pub fn ends_with(haystack: ref(Str), needle: ref(Str)) -> bool {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn > hn) {
             return false;
         }
         let offset: usize = (hn - nn);
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
         let i: usize = cast(usize, 0);
         while (i < nn) {
-            unsafe {
-                if (at(hbuf, (offset + i)) != at(nbuf, i)) {
-                    return false;
-                }
+            if (byte_at(haystack, offset + i) != byte_at(needle, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }
@@ -8158,20 +8329,18 @@ mod str {
 
     /// True when `haystack` begins with `needle`'s bytes. An empty
     /// needle returns true vacuously. Linear-time byte compare.
+    @verify(V3)
+    @panics(never)
     pub fn starts_with(haystack: ref(Str), needle: ref(Str)) -> bool {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn > hn) {
             return false;
         }
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
         let i: usize = cast(usize, 0);
         while (i < nn) {
-            unsafe {
-                if (at(hbuf, i) != at(nbuf, i)) {
-                    return false;
-                }
+            if (byte_at(haystack, i) != byte_at(needle, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }
@@ -8182,6 +8351,8 @@ mod str {
     /// newline, carriage return. Helper for the trim family. Kept
     /// private to mod str — exposing a per-byte classification needs
     /// a fuller Unicode story than v1 has.
+    @verify(V3)
+    @panics(never)
     fn is_ws(b: u8) -> bool {
         if (b == cast(u8, 32)) {
             return true;
@@ -8198,83 +8369,63 @@ mod str {
         return false;
     }
 
-    /// Return a fresh `Str` with leading ASCII whitespace removed.
-    /// Caller owns the original and the result; neither is freed by
-    /// this call.
     // Trusted @terminates (#294): i moves up to n.
     @terminates
-    pub fn trim_start(s: ref(Str)) -> Str {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+    @ensures(result <= s.len)
+    @verify(V3)
+    @panics(never)
+    fn trim_begin(s: ref(Str)) -> usize {
+        let n: usize = byte_count(s);
         let i: usize = cast(usize, 0);
-        let scanning: bool = true;
-        while (scanning) {
-            if (i >= n) {
-                scanning = false;
-            } else {
-                unsafe {
-                    if (!is_ws(at(buf, i))) {
-                        scanning = false;
-                    } else {
-                        i = (i + cast(usize, 1));
-                    }
-                }
-            }
+        while (i < n) {
+            if (!is_ws(byte_at(s, i))) { return i; }
+            i = (i + cast(usize, 1));
         }
-        let out: Str = make();
-        let k: usize = i;
-        while (k < n) {
-            unsafe {
-                push_byte(addrm(out), at(buf, k));
-            }
-            k = (k + cast(usize, 1));
-        }
-        return out;
+        return n;
     }
 
-    /// Return a fresh `Str` with trailing ASCII whitespace removed.
-    // Trusted @terminates (#294): last moves down to 0.
+    // Trusted @terminates (#294): last moves down to start.
     @terminates
-    pub fn trim_end(s: ref(Str)) -> Str {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
-        // Walk backward to find the new logical length. Use a signed
-        // loop counter via `cast(isize, ...)` to handle the all-
-        // whitespace input cleanly without underflowing usize.
-        let last: usize = n;
-        let scanning: bool = (n > cast(usize, 0));
-        while (scanning) {
+    @requires(start <= s.len)
+    @ensures(start <= result)
+    @ensures(result <= s.len)
+    @verify(V3)
+    @panics(never)
+    fn trim_limit(s: ref(Str), start: usize) -> usize {
+        let last: usize = byte_count(s);
+        @invariant(last <= s.len)
+        while (last > start) {
             let prev: usize = (last - cast(usize, 1));
-            unsafe {
-                if (is_ws(at(buf, prev))) {
-                    last = prev;
-                    if (last == cast(usize, 0)) {
-                        scanning = false;
-                    }
-                } else {
-                    scanning = false;
-                }
-            }
+            if (!is_ws(byte_at(s, prev))) { return last; }
+            last = prev;
         }
-        let out: Str = make();
-        let k: usize = cast(usize, 0);
-        while (k < last) {
-            unsafe {
-                push_byte(addrm(out), at(buf, k));
-            }
-            k = (k + cast(usize, 1));
-        }
-        return out;
+        return start;
     }
 
-    /// Return a fresh `Str` with both leading and trailing ASCII
-    /// whitespace removed. Two passes for clarity — micro-optimizing
-    /// to a single walk waits until benchmarks identify a hotspot.
+    /// Return a fresh `Str` without leading spaces, tabs, LF or CR.
+    @verify(V3)
+    @panics(never)
+    pub fn trim_start(s: ref(Str)) -> Str {
+        let start: usize = trim_begin(s);
+        return Str { data: vec::copy_range(addr((deref(s)).data), start, byte_count(s)) };
+    }
+
+    /// Return a fresh `Str` without trailing spaces, tabs, LF or CR.
+    @verify(V3)
+    @panics(never)
+    pub fn trim_end(s: ref(Str)) -> Str {
+        let end: usize = trim_limit(s, 0);
+        return Str { data: vec::copy_range(addr((deref(s)).data), 0, end) };
+    }
+
+    /// Strip spaces, tabs, LF and CR from both ends and copy the retained
+    /// bytes once. The caller owns the original and the result.
+    @verify(V3)
+    @panics(never)
     pub fn trim(s: ref(Str)) -> Str {
-        let mid: Str = trim_start(s);
-        let out: Str = trim_end(addr(mid));
-        dispose(addrm(mid));
-        return out;
+        let start: usize = trim_begin(s);
+        let end: usize = trim_limit(s, start);
+        return Str { data: vec::copy_range(addr((deref(s)).data), start, end) };
     }
 
     /// Deep-copy a `Str`: allocate a fresh byte buffer and bit-copy
@@ -8283,24 +8434,11 @@ mod str {
     /// `impl Clone for Str` will route `s.clone()` through this same
     /// code path once mod-scoped impl blocks are fully wired through
     /// the desugar+mono pipeline.
+    @ensures(result.data.len == s.len)
+    @verify(V3)
+    @panics(never)
     pub fn clone_str(s: ref(Str)) -> Str {
-        let n: usize = len(addr((deref(s)).data));
-        let src_buf: rawm(u8) = (deref(s)).data.data;
-        let raw_buf: rawm(u8) = mem::alloc_array(n, cast(usize, 1));
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            unsafe {
-                at(raw_buf, i) = at(src_buf, i);
-            }
-            i = (i + cast(usize, 1));
-        }
-        return Str {
-            data: Vec {
-                data: cast(rawm(u8), raw_buf),
-                len: n,
-                cap: n,
-            },
-        };
+        return Str { data: vec::clone(addr((deref(s)).data)) };
     }
 
     /// Concatenate `a` and `b` into a fresh `Str`. Allocates exactly
@@ -8308,33 +8446,19 @@ mod str {
     /// slack). Source strings are unchanged. Named `concat_str` to
     /// avoid the same mono naming-collision the hashmap rename did:
     /// `vec::concat[T]` already owns the bare name in `generic_fns`.
+    @ensures(result.data.len == (a.len + b.len))
+    @verify(V3)
+    @panics(never)
     pub fn concat_str(a: ref(Str), b: ref(Str)) -> Str {
-        let out: Str = make();
-        let na: usize = len(addr((deref(a)).data));
-        let nb: usize = len(addr((deref(b)).data));
-        let ab: rawm(u8) = (deref(a)).data.data;
-        let bb: rawm(u8) = (deref(b)).data.data;
-        let i: usize = cast(usize, 0);
-        while (i < na) {
-            unsafe {
-                push_byte(addrm(out), at(ab, i));
-            }
-            i = (i + cast(usize, 1));
-        }
-        let j: usize = cast(usize, 0);
-        while (j < nb) {
-            unsafe {
-                push_byte(addrm(out), at(bb, j));
-            }
-            j = (j + cast(usize, 1));
-        }
-        return out;
+        return Str { data: vec::concat(addr((deref(a)).data), addr((deref(b)).data)) };
     }
 
     /// Split a Str on newline (`\n` = 10) into a `Vec[Str]`. Thin
     /// wrapper around `split` with the most common delimiter. CR
     /// bytes are kept as part of the preceding line — a stricter
     /// CRLF-aware variant arrives once locale handling lands.
+    @verify(V3)
+    @panics(never)
     pub fn lines(s: ref(Str)) -> Vec[Str] {
         return split(s, cast(u8, 10));
     }
@@ -8342,48 +8466,59 @@ mod str {
     /// Build a fresh `Str` that contains `s` repeated `count` times.
     /// Count zero yields an empty Str. Useful for building separators,
     /// padding, banners, etc.
+    @verify(V3)
+    @panics(never)
     pub fn repeat(s: ref(Str), count: usize) -> Str {
         let out: Str = make();
-        let inner_n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+        let inner_n: usize = byte_count(s);
+        if ((inner_n == cast(usize, 0)) || (count == cast(usize, 0))) {
+            return out;
+        }
+        let limit: usize = ((~cast(usize, 0)) / cast(usize, 2));
+        if (count > (limit / inner_n)) {
+            mem::capacity_overflow();
+            return out;
+        }
+        vec::reserve(addrm(out.data), count * inner_n);
         let i: usize = cast(usize, 0);
         while (i < count) {
-            let j: usize = cast(usize, 0);
-            while (j < inner_n) {
-                unsafe {
-                    push_byte(addrm(out), at(buf, j));
-                }
-                j = (j + cast(usize, 1));
-            }
+            push_str(addrm(out), s);
             i = (i + cast(usize, 1));
         }
         return out;
     }
 
+    // ASCII case mapping preserves the byte count. Initialize every slot
+    // before publishing the packed vector, as in vec::from_slice.
+    @ensures(result.len == (deref(s)).len)
+    @verify(V3)
+    @panics(never)
+    fn upper_bytes(s: ref(Vec[u8])) -> Vec[u8] {
+        let n: usize = (deref(s)).len;
+        if n == 0 {
+            return Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) };
+        }
+        let dst: rawm(u8) = mem::alloc_array(n, sizeof(u8));
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let b: u8 = get(s, i);
+            if (b >= cast(u8, 97)) && (b <= cast(u8, 122)) {
+                b = (b - cast(u8, 32));
+            }
+            mem::write_at(dst, i, b);
+            i = (i + cast(usize, 1));
+        }
+        return Vec { data: dst, len: n, cap: n };
+    }
+
     /// Return a fresh `Str` with every ASCII letter mapped to its
     /// uppercase form. Non-letter bytes pass through unchanged.
     /// Locale-agnostic; non-ASCII bytes are left untouched.
+    @ensures(result.data.len == s.len)
+    @verify(V3)
+    @panics(never)
     pub fn to_upper(s: ref(Str)) -> Str {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
-        let out: Str = make();
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            unsafe {
-                let b: u8 = at(buf, i);
-                if (b >= cast(u8, 97)) {
-                    if (b <= cast(u8, 122)) {
-                        push_byte(addrm(out), (b - cast(u8, 32)));
-                    } else {
-                        push_byte(addrm(out), b);
-                    }
-                } else {
-                    push_byte(addrm(out), b);
-                }
-            }
-            i = (i + cast(usize, 1));
-        }
-        return out;
+        return Str { data: upper_bytes(addr((deref(s)).data)) };
     }
 
     /// Split `s` into byte-equal-delimited segments. Each segment is a
@@ -8392,38 +8527,27 @@ mod str {
     /// preserved — `"a,,b"` split on `,` yields three strings.
     /// Always returns at least one element (possibly the empty Str
     /// when input is empty or starts with delim).
+    @verify(V3)
+    @panics(never)
     pub fn split(s: ref(Str), delim: u8) -> Vec[Str] {
         // `make()` allocates nothing, so the seed leaks nothing (#269).
         let result: Vec[Str] = new(make());
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+        let n: usize = byte_count(s);
         let start: usize = cast(usize, 0);
         let i: usize = cast(usize, 0);
+        @invariant(start <= i)
+        @invariant(i <= n)
         while (i < n) {
-            unsafe {
-                if (at(buf, i) == delim) {
-                    let seg: Str = make();
-                    let j: usize = start;
-                    while (j < i) {
-                        push_byte(addrm(seg), at(buf, j));
-                        j = (j + cast(usize, 1));
-                    }
-                    push(addrm(result), seg);
-                    start = (i + cast(usize, 1));
-                }
+            if (byte_at(s, i) == delim) {
+                let seg: Str = Str { data: vec::copy_range(addr((deref(s)).data), start, i) };
+                push(addrm(result), seg);
+                start = (i + cast(usize, 1));
             }
             i = (i + cast(usize, 1));
         }
         // Trailing segment after the last delimiter (or the whole
         // input if no delimiter was found).
-        let tail: Str = make();
-        let k: usize = start;
-        while (k < n) {
-            unsafe {
-                push_byte(addrm(tail), at(buf, k));
-            }
-            k = (k + cast(usize, 1));
-        }
+        let tail: Str = Str { data: vec::copy_range(addr((deref(s)).data), start, n) };
         push(addrm(result), tail);
         return result;
     }
@@ -8455,40 +8579,30 @@ mod str {
         return s;
     }
 
-    /// Write every byte of `s` to stdout followed by a newline. Uses
-    /// `io::put_char` rather than `puts` because `Str` is not null-
-    /// terminated — a future zero-copy `as_cstr` that appends a nul
-    /// before returning would let `puts` substitute back in.
+    /// Write every byte of `s` to stdout, including embedded NUL bytes,
+    /// followed by one newline.
+    @verify(V3)
+    @panics(never)
     pub fn write_line(s: ref(Str)) -> void {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            unsafe {
-                put_char(cast(i32, at(buf, i)));
-            }
-            i = (i + cast(usize, 1));
-        }
+        io::print_str(s);
         put_char(cast(i32, 10));
     }
 
     /// Byte-wise equality. Two strings are equal when they have the
     /// same length and every byte matches in order. O(n) compare —
     /// no early hash check yet because str doesn't memoize a hash.
+    @verify(V3)
+    @panics(never)
     pub fn eq(a: ref(Str), b: ref(Str)) -> bool {
-        let na: usize = len(addr((deref(a)).data));
-        let nb: usize = len(addr((deref(b)).data));
+        let na: usize = byte_count(a);
+        let nb: usize = byte_count(b);
         if (na != nb) {
             return false;
         }
-        let ba: rawm(u8) = (deref(a)).data.data;
-        let bb: rawm(u8) = (deref(b)).data.data;
         let i: usize = cast(usize, 0);
         while (i < na) {
-            unsafe {
-                if (at(ba, i) != at(bb, i)) {
-                    return false;
-                }
+            if (byte_at(a, i) != byte_at(b, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }
@@ -8499,49 +8613,43 @@ mod str {
     //
     // Explicit pushes instead of format strings: each call appends to an
     // existing `Str`, so a line is built in order with no varargs and no
-    // format language to get wrong. `src` may be the same `Str` as `s`
-    // (`push_str(addrm(a), addr(a))` doubles `a`): room is made before
-    // the source buffer is read.
+    // format language to get wrong. The destination is exclusively
+    // borrowed; use a separate source string.
 
     /// Append every byte of `src` to `s`. Since 1.5.
     // Proven when fastC is built (RFC 0033).
     @verify(V3)
     @panics(never)
     pub fn push_str(s: mref(Str), src: ref(Str)) -> void {
-        let n: usize = (deref(src)).data.len;
-        vec::reserve(addrm((deref(s)).data), n);
-        // Read both buffers after `reserve`: if `src` is `s`, its data
-        // pointer is the one `reserve` may have just moved.
-        let from: rawm(u8) = (deref(src)).data.data;
-        let base: usize = (deref(s)).data.len;
-        let to: rawm(u8) = (deref(s)).data.data;
-        if (n > ((~cast(usize, 0)) - base)) {
-            // `reserve` made room for `base + n` bytes or stopped the
-            // program: not reached.
-            mem::capacity_overflow();
-            return;
-        }
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            mem::write_at(to, (base + i), mem::read_at(from, i));
-            i = (i + cast(usize, 1));
-        }
-        (deref(s)).data.len = (base + n);
+        vec::extend(addrm((deref(s)).data), addr((deref(src)).data));
     }
 
     /// Append the bytes of a slice (for example `bytes("...")`, which,
     /// unlike `cstr`, may contain NUL bytes). Since 1.5.
+    // Reserve once and publish the new length after the copy, as in
+    // push_str. The exclusive destination cannot alias the input slice.
+    @verify(V3)
+    @panics(never)
     pub fn push_bytes(s: mref(Str), b: slice(u8)) -> void {
         vec::reserve(addrm((deref(s)).data), b.len);
+        let base: usize = (deref(s)).data.len;
+        if (b.len > ((~cast(usize, 0)) - base)) {
+            mem::capacity_overflow();
+            return;
+        }
+        let to: rawm(u8) = (deref(s)).data.data;
         let i: usize = cast(usize, 0);
         while (i < b.len) {
-            push_byte(s, at(b, i));
+            mem::write_at(to, (base + i), at(b, i));
             i = (i + cast(usize, 1));
         }
+        (deref(s)).data.len = (base + b.len);
     }
 
     /// Like `push_str`, but `err(..)`, with `s` unchanged, when growing
     /// it fails; `ok(new length)` otherwise. Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_push_str(s: mref(Str), src: ref(Str)) -> res(usize, AllocError) {
         let n: usize = (deref(src)).data.len;
         if let err(e) = vec::try_reserve(addrm((deref(s)).data), n) {
@@ -8553,6 +8661,8 @@ mod str {
 
     /// Like `push_bytes`, but `err(..)`, with `s` unchanged, when growing
     /// it fails; `ok(new length)` otherwise. Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_push_bytes(s: mref(Str), b: slice(u8)) -> res(usize, AllocError) {
         if let err(e) = vec::try_reserve(addrm((deref(s)).data), b.len) {
             return err(e);
@@ -8563,56 +8673,60 @@ mod str {
 
     /// A new `Str` holding the bytes of `b`. Since 1.5.
     @ensures(result.data.len == b.len)
+    @verify(V3)
+    @panics(never)
     pub fn from_bytes(b: slice(u8)) -> Str {
-        let out: Str = with_cap(b.len);
-        push_bytes(addrm(out), b);
-        return out;
+        return Str { data: vec::from_slice(b) };
     }
 
     /// Append `n` in base 10: digits only, no leading zeros, `0` for
     /// zero. `push_u64(s, 18446744073709551615)` appends all 20 digits.
     /// Since 1.5.
-    // Trusted @terminates (#294): rest shrinks tenfold to 0.
+    // Trusted @terminates (#294): scan shrinks by 10000 and the write
+    // cursor moves back by two bytes per iteration.
     // Proven when fastC is built (RFC 0033).
     @terminates
     @verify(V3)
     @panics(never)
     pub fn push_u64(s: mref(Str), n: u64) -> void {
-        // Digits least significant first, then reverse them in place.
-        // Only constant divisors, so the generated C has no division check.
-        let start: usize = (deref(s)).data.len;
-        let rest: u64 = n;
-        push_byte(s, (cast(u8, 48) + cast(u8, (rest % cast(u64, 10)))));
-        rest = (rest / cast(u64, 10));
-        while (rest > cast(u64, 0)) {
-            push_byte(s, (cast(u8, 48) + cast(u8, (rest % cast(u64, 10)))));
-            rest = (rest / cast(u64, 10));
+        // A u64 has at most five groups of four digits.
+        let scan = n;
+        let count: usize = 1;
+        @invariant(count <= 17)
+        while (scan >= 10000) && (count <= 13) {
+            scan = scan / 10000;
+            count += 4;
         }
-        reverse_from(s, start);
-    }
-
-    // Reverse the bytes of `s` from index `start` to its end, in place
-    // (`push_u64` and `push_hex_u64` write their digits backwards).
-    // Trusted @terminates (#294): i and j move towards each other.
-    @terminates
-    @verify(V3)
-    @panics(never)
-    fn reverse_from(s: mref(Str), start: usize) -> void {
-        let buf: rawm(u8) = (deref(s)).data.data;
-        let i: usize = start;
-        let j: usize = (deref(s)).data.len;
-        if (j < i) {
-            // `start` is a length `s` had before: not reached.
+        if scan >= 1000 {
+            count += 3;
+        } else if scan >= 100 {
+            count += 2;
+        } else if scan >= 10 {
+            count += 1;
+        }
+        vec::reserve(addrm((deref(s)).data), count);
+        let base = (deref(s)).data.len;
+        if count > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
             return;
         }
-        @invariant(i <= j)
-        while ((j - i) > cast(usize, 1)) {
-            j = (j - cast(usize, 1));
-            let t: u8 = mem::read_at(buf, i);
-            mem::write_at(buf, i, mem::read_at(buf, j));
-            mem::write_at(buf, j, t);
-            i = (i + cast(usize, 1));
+        let buf: rawm(u8) = (deref(s)).data.data;
+        let end = base + count;
+        let pos = end;
+        let rest = n;
+        @invariant(pos >= base)
+        while (pos - base) >= 2 {
+            let pair = cast(u8, rest % 100);
+            rest = rest / 100;
+            pos -= 1;
+            mem::write_at(buf, pos, cast(u8, 48) + (pair % 10));
+            pos -= 1;
+            mem::write_at(buf, pos, cast(u8, 48) + (pair / 10));
         }
+        if pos > base {
+            mem::write_at(buf, base, cast(u8, 48) + cast(u8, rest % 10));
+        }
+        (deref(s)).data.len = end;
     }
 
     /// Append `n` in base 10 with a leading `-` when negative. Exact for
@@ -8636,35 +8750,60 @@ mod str {
     /// `0` to at least `min_width` digits (`push_hex_u64(s, 255, 4)`
     /// appends `00ff`; a `min_width` of 0 or 1 gives the shortest form).
     /// Since 1.5.
-    // Trusted @terminates (#294): rest shrinks sixteenfold to 0 and digits moves up to min_width.
+    // Trusted @terminates (#294): both output loops count down.
     // Proven when fastC is built (RFC 0033).
     @terminates
     @verify(V3)
     @panics(never)
     pub fn push_hex_u64(s: mref(Str), n: u64, min_width: usize) -> void {
-        // Digits least significant first, then the zero padding, then
-        // reverse the lot in place (as `push_u64` does). A u64 has 16
-        // digits at most, which bounds `digits` for the verifier.
-        let start: usize = (deref(s)).data.len;
-        let rest: u64 = n;
-        let digits: usize = cast(usize, 0);
-        let more: bool = true;
-        while (more && (digits < cast(usize, 16))) {
-            let nib: u8 = cast(u8, (rest % cast(u64, 16)));
-            if (nib < cast(u8, 10)) {
-                push_byte(s, (cast(u8, 48) + nib));
-            } else {
-                push_byte(s, (cast(u8, 87) + nib));   // 'a' - 10
+        // A field of at least 16 bytes fits every u64 without a scan.
+        let count: usize = min_width;
+        if count < 16 {
+            // Count significant nibbles in groups of eight, four, two
+            // and one, including one digit for zero.
+            let scan: u64 = n;
+            let digits: usize = 1;
+            if scan >= cast(u64, 4294967296) {
+                digits += 8;
+                scan = scan / cast(u64, 4294967296);
             }
-            digits = (digits + cast(usize, 1));
+            if scan >= cast(u64, 65536) {
+                digits += 4;
+                scan = scan / cast(u64, 65536);
+            }
+            if scan >= cast(u64, 256) {
+                digits += 2;
+                scan = scan / cast(u64, 256);
+            }
+            if scan >= cast(u64, 16) {
+                digits += 1;
+            }
+            if digits > count {
+                count = digits;
+            }
+        }
+        vec::reserve(addrm((deref(s)).data), count);
+        let base: usize = (deref(s)).data.len;
+        if count > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
+            return;
+        }
+        let buf: rawm(u8) = (deref(s)).data.data;
+        let end: usize = base + count;
+        let pos: usize = end;
+        let rest: u64 = n;
+        while (pos > base) && (rest > 0) {
+            pos -= 1;
+            let nib: usize = cast(usize, (rest % cast(u64, 16)));
+            mem::write_at(buf, pos, at(bytes("0123456789abcdef"), nib));
             rest = (rest / cast(u64, 16));
-            more = (rest > cast(u64, 0));
         }
-        while (digits < min_width) {
-            push_byte(s, cast(u8, 48));
-            digits = (digits + cast(usize, 1));
+        // Includes the single zero digit when both arguments are zero.
+        while pos > base {
+            pos -= 1;
+            mem::write_at(buf, pos, cast(u8, 48));
         }
-        reverse_from(s, start);
+        (deref(s)).data.len = end;
     }
 
     /// Append `src` padded with `fill` bytes to at least `width` bytes:
@@ -8681,32 +8820,40 @@ mod str {
         if (n < width) {
             pad = (width - n);
         }
-        vec::reserve(addrm((deref(s)).data), (n + pad));
+        let count: usize = n + pad;
+        vec::reserve(addrm((deref(s)).data), count);
+        let base: usize = (deref(s)).data.len;
+        if count > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
+            return;
+        }
+        // Capture both buffers after growth. The original prefix stays
+        // intact even when the source and destination are the same Str.
+        let from: rawm(u8) = (deref(src)).data.data;
+        let to: rawm(u8) = (deref(s)).data.data;
+        let text: usize = base;
+        let padding: usize = base + n;
+        if right_align {
+            text = base + pad;
+            padding = base;
+        }
         let i: usize = cast(usize, 0);
-        if (right_align) {
-            while (i < pad) {
-                push_byte(s, fill);
-                i = (i + cast(usize, 1));
-            }
+        while i < pad {
+            mem::write_at(to, padding + i, fill);
+            i += 1;
         }
-        // Copy exactly the `n` bytes counted on entry: if `src` is `s`,
-        // its length already includes the left padding pushed above.
         let j: usize = cast(usize, 0);
-        while (j < n) {
-            let from: rawm(u8) = (deref(src)).data.data;
-            push_byte(s, mem::read_at(from, j));
-            j = (j + cast(usize, 1));
+        while j < n {
+            mem::write_at(to, text + j, mem::read_at(from, j));
+            j += 1;
         }
-        if (!right_align) {
-            while (i < pad) {
-                push_byte(s, fill);
-                i = (i + cast(usize, 1));
-            }
-        }
+        (deref(s)).data.len = base + count;
     }
 
     /// A new `Str` holding `n` in base 10 (`push_i64` into an empty
     /// string). Since 1.5.
+    @verify(V3)
+    @panics(never)
     pub fn from_i64(n: i64) -> Str {
         let out: Str = with_cap(cast(usize, 20));
         push_i64(addrm(out), n);
@@ -8723,19 +8870,17 @@ mod str {
     /// Parse a base-10 `i64`: optional `+` or `-`, then digits. Accepts
     /// exactly the range `-9223372036854775808` to `9223372036854775807`;
     /// outside it the result is `err(ParseIntError_Overflow)`. Since 1.5.
-    @ensures(((deref(s)).data.len > cast(usize, 0)) || is_err(result))
+    @ensures((s.len > cast(usize, 0)) || is_err(result))
+    @verify(V3)
+    @panics(never)
     pub fn parse_i64(s: ref(Str)) -> res(i64, ParseIntError) {
-        let n: usize = (deref(s)).data.len;
+        let n: usize = byte_count(s);
         if (n == cast(usize, 0)) {
             return err(ParseIntError_Empty);
         }
-        let buf: rawm(u8) = (deref(s)).data.data;
         let i: usize = cast(usize, 0);
         let negative: bool = false;
-        let first: u8 = cast(u8, 0);
-        unsafe {
-            first = at(buf, cast(usize, 0));
-        }
+        let first = byte_at(s, 0);
         if ((first == cast(u8, 45)) || (first == cast(u8, 43))) {
             negative = (first == cast(u8, 45));
             i = cast(usize, 1);
@@ -8749,17 +8894,16 @@ mod str {
         let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
         let acc: i64 = cast(i64, 0);
         let overflow: bool = false;
+        @invariant(acc <= 0)
         while (i < n) {
-            let b: u8 = cast(u8, 0);
-            unsafe {
-                b = at(buf, i);
-            }
+            let b = byte_at(s, i);
             if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
                 return err(ParseIntError_InvalidDigit);
             }
             let d: i64 = cast(i64, (b - cast(u8, 48)));
             if (!overflow) {
-                if (acc < ((min + d) / cast(i64, 10))) {
+                // Compare with the quotient and last digit of |i64::MIN|.
+                if (acc < -922337203685477580) || ((acc == -922337203685477580) && (d > 8)) {
                     overflow = true;
                 } else {
                     acc = ((acc * cast(i64, 10)) - d);
@@ -8782,38 +8926,33 @@ mod str {
     /// Parse a base-10 `u64`: optional `+`, then digits (a `-` is
     /// `InvalidDigit`, even in `"-0"`). Accepts `0` to
     /// `18446744073709551615`. Since 1.5.
-    @ensures(((deref(s)).data.len > cast(usize, 0)) || is_err(result))
+    @ensures((s.len > cast(usize, 0)) || is_err(result))
+    @verify(V3)
+    @panics(never)
     pub fn parse_u64(s: ref(Str)) -> res(u64, ParseIntError) {
-        let n: usize = (deref(s)).data.len;
+        let n: usize = byte_count(s);
         if (n == cast(usize, 0)) {
             return err(ParseIntError_Empty);
         }
-        let buf: rawm(u8) = (deref(s)).data.data;
         let i: usize = cast(usize, 0);
-        let first: u8 = cast(u8, 0);
-        unsafe {
-            first = at(buf, cast(usize, 0));
-        }
+        let first = byte_at(s, 0);
         if (first == cast(u8, 43)) {
             i = cast(usize, 1);
         }
         if (i == n) {
             return err(ParseIntError_InvalidDigit);
         }
-        let max: u64 = cast(u64, 18446744073709551615);
+        let cutoff: u64 = cast(u64, 1844674407370955161);
         let acc: u64 = cast(u64, 0);
         let overflow: bool = false;
         while (i < n) {
-            let b: u8 = cast(u8, 0);
-            unsafe {
-                b = at(buf, i);
-            }
+            let b = byte_at(s, i);
             if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
                 return err(ParseIntError_InvalidDigit);
             }
             let d: u64 = cast(u64, (b - cast(u8, 48)));
             if (!overflow) {
-                if (acc > ((max - d) / cast(u64, 10))) {
+                if (acc > cutoff) || ((acc == cutoff) && (d > 5)) {
                     overflow = true;
                 } else {
                     acc = ((acc * cast(u64, 10)) + d);
@@ -8828,6 +8967,8 @@ mod str {
     }
 
     /// A short message for `e`, as a C string. Since 1.5.
+    @verify(V3)
+    @panics(never)
     pub fn parse_error_message(e: ParseIntError) -> raw(u8) {
         if (e == ParseIntError_Empty) {
             return cstr("cannot parse integer from empty string");

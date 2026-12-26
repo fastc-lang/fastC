@@ -258,11 +258,7 @@ fn test_vec_reduce_compiles() {
 
 #[test]
 fn test_vec_extend_str_eq_compiles() {
-    // Stage 1.1 slice 16: `vec::extend` (mod-internal generic-to-
-    // generic at one more remove) + `str::eq` (byte-wise compare
-    // reaching through `Str.data.data` to the embedded vec's raw
-    // buffer, exercising the nested-Field projection added in
-    // slice 10).
+    // Generic vector extension and byte-wise string comparison.
     compile_and_verify("examples/vec_extend_str_eq_demo.fc");
 }
 
@@ -281,8 +277,8 @@ fn test_io_format_compiles() {
     // Stage 1.1 slice 19: `io::print_int` + `str::write_line`. First
     // IO formatting helpers — print_int uses a new runtime
     // `fc_print_i32` that emits digits via putchar (no snprintf
-    // dependency); write_line walks a Str's bytes via put_char
-    // because Str isn't null-terminated.
+    // dependency); write_line uses the counted stdout writer and
+    // appends one newline.
     compile_and_verify("examples/io_format_demo.fc");
 }
 

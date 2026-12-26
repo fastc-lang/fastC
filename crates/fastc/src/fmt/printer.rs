@@ -201,7 +201,9 @@ impl Formatter {
             return;
         }
         let gap = self.source.get(end..c.span.start).unwrap_or("\n");
-        if gap.contains('\n') {
+        // A closing brace on the same line belongs to an enclosing
+        // statement. Let that statement attach its own trailing comment.
+        if gap.contains(['\n', '}']) {
             return;
         }
         let text = c.text.clone();
@@ -465,6 +467,9 @@ impl Formatter {
         // Inside an impl block `unsafe` must precede the attributes.
         let unsafe_first = self.in_impl && decl.is_unsafe;
         let wrote_attrs = self.format_fn_attrs(decl, &clauses, unsafe_first);
+        // A comment after the last attribute still precedes the
+        // declaration. Do not move it inside the function body.
+        self.flush_before(decl.span.start);
         self.write_indent();
         if self.spec_mode {
             self.write("spec fn ");
@@ -578,12 +583,16 @@ impl Formatter {
         self.write(keyword);
         if self.compact {
             self.write(" ");
-            match cond {
-                Expr::Paren { inner, .. } if !super::compact::needs_parens(inner) => {
-                    self.format_expr(inner)
+            // Strip every redundant outer pair in one pass. Keep the
+            // last one if a struct literal could be read as the block.
+            let mut bare = cond;
+            while let Expr::Paren { inner, .. } = bare {
+                if super::compact::needs_parens(inner) {
+                    break;
                 }
-                _ => self.format_expr(cond),
+                bare = inner;
             }
+            self.format_expr(bare);
             self.write(" ");
         } else if self.surface {
             self.write(" ");
@@ -1391,7 +1400,9 @@ impl Formatter {
     fn format_stmt(&mut self, stmt: &Stmt) {
         let span = stmt_span(stmt);
         self.flush_before(span.start);
-        self.flush_before(stmt_header_end(stmt));
+        if self.has_comment_before(span.end) {
+            self.flush_before(stmt_header_end(stmt));
+        }
         let outer = std::mem::replace(&mut self.scope, span.clone());
         self.format_stmt_body(stmt);
         self.scope = outer;
@@ -1792,8 +1803,88 @@ impl Formatter {
         self.indent -= 1;
     }
 
+    // Membership lowering repeats the same identifier span in every test.
+    // A singleton's equality span includes the closing brace.
+    fn membership(&mut self, expr: &Expr) -> bool {
+        let Expr::Binary { op, lhs, rhs, span } = expr else {
+            return false;
+        };
+        let range = *op == BinOp::And;
+        if *op == BinOp::Eq
+            && span.end > rhs.span().end
+            && self
+                .source
+                .get(span.clone())
+                .is_some_and(|s| s.ends_with('}'))
+        {
+            self.format_expr(lhs);
+            self.write(" in {");
+            self.format_expr(rhs);
+            self.write("}");
+            return true;
+        }
+        if !matches!(op, BinOp::And | BinOp::Or)
+            || lhs.span().start != rhs.span().start
+            || !self.synthetic_paren(lhs)
+            || !self.synthetic_paren(rhs)
+        {
+            return false;
+        }
+        let mut values = Vec::new();
+        let mut node = expr;
+        while let Expr::Binary {
+            op: bin, lhs, rhs, ..
+        } = node
+            && bin == op
+        {
+            let (Expr::Paren { inner: prev, .. }, Expr::Paren { inner: test, .. }) =
+                (&**lhs, &**rhs)
+            else {
+                return false;
+            };
+            let Expr::Binary {
+                op: comparison,
+                rhs: value,
+                ..
+            } = &**test
+            else {
+                return false;
+            };
+            values.push((comparison, value));
+            node = prev;
+        }
+        let Expr::Binary {
+            lhs: subject,
+            rhs: first,
+            ..
+        } = node
+        else {
+            return false;
+        };
+        self.format_expr(subject);
+        self.write(if range { " in " } else { " in {" });
+        self.format_expr(first);
+        for (comparison, v) in values.into_iter().rev() {
+            self.write(if !range {
+                ", "
+            } else if *comparison == BinOp::Lt {
+                ".."
+            } else {
+                "..="
+            });
+            self.format_expr(v);
+        }
+        if !range {
+            self.write("}");
+        }
+        true
+    }
+
     /// Format an expression
     fn format_expr(&mut self, expr: &Expr) {
+        if (self.surface || self.compact) && self.membership(expr) {
+            return;
+        }
         match expr {
             Expr::IntLit { value, span } => {
                 let text = self
@@ -1810,6 +1901,22 @@ impl Formatter {
             }
             Expr::Ident { name, .. } => {
                 self.write(name);
+            }
+            Expr::Binary {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } if (self.surface || self.compact)
+                && matches!(&**lhs, Expr::Unary { op: UnaryOp::Not, operand, span }
+                        if *span == operand.span() && self.synthetic_paren(operand))
+                && self.synthetic_paren(rhs) =>
+            {
+                if let Expr::Unary { operand, .. } = &**lhs {
+                    self.format_expr(operand);
+                    self.write(" ==> ");
+                    self.format_expr(rhs);
+                }
             }
             Expr::Binary { op, lhs, rhs, .. } => {
                 self.format_expr(lhs);
@@ -2267,7 +2374,25 @@ fn stmt_span(stmt: &Stmt) -> Span {
 /// Where a statement's header ends: the start of its first nested block,
 /// or its end if it has none.
 fn stmt_header_end(stmt: &Stmt) -> usize {
+    fn first_closure(expr: &Expr) -> Option<usize> {
+        match expr {
+            Expr::Closure { body, .. } => Some(body.span.start),
+            _ => expr.children().into_iter().filter_map(first_closure).min(),
+        }
+    }
     match stmt {
+        Stmt::Let { init, span, .. }
+        | Stmt::GhostLet { init, span, .. }
+        | Stmt::Assign {
+            rhs: init, span, ..
+        }
+        | Stmt::Expr { expr: init, span }
+        | Stmt::Discard { expr: init, span }
+        | Stmt::Return {
+            value: Some(init),
+            span,
+            ..
+        } => first_closure(init).unwrap_or(span.end),
         Stmt::If { then_block, .. } | Stmt::IfLet { then_block, .. } => then_block.span.start,
         Stmt::While { body, .. }
         | Stmt::For { body, .. }

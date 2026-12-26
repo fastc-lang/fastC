@@ -29,6 +29,17 @@ fn write(dir: &Path, rel: &str, text: &str) {
     std::fs::write(dir.join(rel), text).unwrap();
 }
 
+#[test]
+fn specifications_cannot_take_the_prelude_slot() {
+    use fastc::diag::files::{PRELUDE_BASE, SourceFiles};
+    let dir = project(&[("specs/math.fcs", "")]);
+    let mut files = SourceFiles::default();
+    files.add(PRELUDE_BASE - 4096, "last.fc", "");
+    let error = fastc::specfile::SpecSet::load(dir.path(), &mut files).unwrap_err();
+    assert!(error.to_string().contains("source span range"), "{error}");
+    assert_eq!(files.iter().count(), 1);
+}
+
 fn read(dir: &Path, rel: &str) -> String {
     std::fs::read_to_string(dir.join(rel)).unwrap()
 }
@@ -579,6 +590,56 @@ fn approved_project() -> TempDir {
     p
 }
 
+#[test]
+fn draft_specs_are_reported_but_never_bound_or_approved() {
+    let p = approved_project();
+    let root = p.path();
+    let lock = read(root, "specs.lock");
+    std::fs::create_dir_all(root.join("spec-drafts/ui")).unwrap();
+    write(
+        root,
+        "spec-drafts/ui/layout.fcs",
+        "pred valid(n: i32) = n > 0; @requires(valid(n)) spec fn width(n: i32) -> i32;",
+    );
+    write(root, "spec-drafts/broken.fcs", "spec fn unfinished(");
+    write(root, "spec-drafts/notes.txt", "not a spec");
+    let o = fastc(root, &["spec", "check", "--json"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["passes"], true);
+    let drafts = v["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 2);
+    assert_eq!(drafts[0]["path"], "spec-drafts/broken.fcs");
+    assert!(drafts[0]["error"].is_string());
+    assert_eq!(drafts[1]["path"], "spec-drafts/ui/layout.fcs");
+    assert_eq!(drafts[1]["functions"], serde_json::json!(["width"]));
+    assert!(drafts[1]["error"].is_null());
+    let o = fastc(root, &["spec", "check"]);
+    assert!(
+        o.status.success() && text(&o).contains("spec-drafts/ui/layout.fcs"),
+        "{}",
+        text(&o)
+    );
+    let o = fastc(root, &["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(root, "specs.lock"), lock);
+    let active = fastc::specfile::SpecSet::load_detached(root).unwrap();
+    assert!(
+        active
+            .find(&["ui".into(), "layout".into(), "width".into()])
+            .is_none()
+    );
+    std::fs::create_dir_all(root.join("specs/ui")).unwrap();
+    std::fs::rename(
+        root.join("spec-drafts/ui/layout.fcs"),
+        root.join("specs/ui/layout.fcs"),
+    )
+    .unwrap();
+    assert!(!gate(root).passes(&Default::default()));
+    assert!(!fastc(root, &["build"]).status.success());
+    assert_eq!(read(root, "specs.lock"), lock);
+}
+
 fn gate(dir: &Path) -> fastc::specgate::GateReport {
     let specs = fastc::specfile::SpecSet::load_detached(dir).unwrap();
     fastc::specgate::check(dir, &specs, true).unwrap()
@@ -1064,6 +1125,25 @@ fn gate_policy_round_trips_and_classifies_changes() {
     )
     .unwrap();
     assert_eq!(from_toml, d);
+}
+
+#[test]
+fn including_the_upper_endpoint_weakens_a_locked_result_range() {
+    let src = "@ensures(result in 0..3) spec fn pick() -> i32;\n";
+    let p = project(&[
+        ("specs/limits.fcs", src),
+        ("src/main.fc", "fn main() -> i32 { return 0; }\n"),
+    ]);
+    let root = p.path();
+    let o = fastc(root, &["spec", "approve", "--yes"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let lock = read(root, "specs.lock");
+    assert!(gate(root).passes(&Default::default()));
+    write(root, "specs/limits.fcs", &src.replace("..", "..="));
+    let report = gate(root);
+    assert!(!report.passes(&Default::default()));
+    assert!(states(&report).contains(&("limits::pick".into(), "weakened")));
+    assert_eq!(read(root, "specs.lock"), lock);
 }
 
 #[test]

@@ -12,6 +12,15 @@ All three work on the project around the current directory (the nearest `fastc.t
 
 ## fastc spec check
 
+Put proposed `.fcs` files under `spec-drafts/` at the project root.
+`fastc spec check` lists these separately and checks their syntax. Its
+JSON report adds `drafts` when present, with `path`, `functions` and
+`error` for each file. A draft syntax error does not fail the active
+check. Drafts have no effect on builds, `@implements` or `specs.lock`.
+To submit a draft for approval, move it into `specs/`, implement it and
+run the usual checks. Moving an approved file out of `specs/` still
+counts as a removal.
+
 Checks every spec in `specs/`:
 
 1. The spec files parse and only name types they declare.

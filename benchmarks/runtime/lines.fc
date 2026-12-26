@@ -1,0 +1,16 @@
+// Emit 4 MiB of binary data, plus one newline per 4 KiB record.
+fn main() -> i32 {
+    let line = str::with_cap(4096);
+    let i: usize = 0;
+    while i < 256 {
+        str::push_bytes(addrm(line), bytes("0123456789abcde\0"));
+        i += 1;
+    }
+    let j: usize = 0;
+    while j < 1024 {
+        str::write_line(addr(line));
+        j += 1;
+    }
+    str::dispose(addrm(line));
+    return 0;
+}

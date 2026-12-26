@@ -545,6 +545,33 @@ fn text(o: &Output) -> String {
 }
 
 #[test]
+fn spec_predicate_implication_expands_and_rechecks_edits() {
+    let spec = "pred guard(a: bool, b: bool) = a ==> b;\n\n\
+                @ensures(guard(x, result))\nspec fn keep(x: bool) -> bool;\n";
+    let main = "@implements(m::keep)\nfn keep(x: bool) -> bool { return x; }\n\
+                fn main() -> i32 { return 0; }\n";
+    let p = project(&[("specs/m.fcs", spec), ("src/main.fc", main)]);
+    for args in [
+        &["fmt", "--check", "specs/m.fcs"][..],
+        &["check", "src/main.fc"],
+    ] {
+        let o = fastc(p.path(), args);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+    if !z3() {
+        return;
+    }
+    for (expr, valid) in [("a ==> b", true), ("a ==> !b", false), ("a ==> b", true)] {
+        std::fs::write(p.path().join("specs/m.fcs"), spec.replace("a ==> b", expr)).unwrap();
+        let o = fastc(p.path(), &["prove", "--level", "V3", "src/main.fc"]);
+        assert_eq!(o.status.success(), valid, "{}", text(&o));
+        if !valid {
+            assert!(text(&o).contains("disproved"), "{}", text(&o));
+        }
+    }
+}
+
+#[test]
 fn spec_constants_and_predicates_are_expanded_and_proven() {
     let p = project(&[("specs/text.fcs", TEXT_FCS), ("src/main.fc", TEXT_MAIN)]);
     let o = fastc(p.path(), &["fmt", "--check", "specs/text.fcs"]);

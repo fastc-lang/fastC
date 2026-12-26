@@ -60,7 +60,7 @@ use vec::push;
 use vec::map;
 use vec::reduce;
 use vec::release;
-use io::print_int;
+use io::print_i64;
 use io::put_char;
 
 fn main() -> i32 {
@@ -68,13 +68,15 @@ fn main() -> i32 {
     push(addrm(v), 1);
     push(addrm(v), 2);
     push(addrm(v), 3);
-    let squares: Vec[i32] = map(addr(v), |x: i32| -> i32 { return (x * x); });
-    let total: i32 = reduce(addr(squares), 0, |acc: i32, x: i32| -> i32 {
-        return (acc + x);
+    let squares: Vec[i64] = map(addr(v), |x: i32| -> i64 {
+        return cast(i64, x) * cast(i64, x);
+    });
+    let total: i64 = reduce(addr(squares), cast(i64, 0), |acc: i64, x: i64| -> i64 {
+        return math::add_sat_i64(acc, x);
     });
     release(addrm(v));
     release(addrm(squares));
-    print_int(total);
+    print_i64(total);
     put_char(10);
     return 0;
 }

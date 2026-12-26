@@ -15,6 +15,7 @@ fn triangle(n: u32) -> u64 {
     let total: u64 = 0;
     let i: u32 = 0;
     @invariant(i <= n)
+    @invariant(total <= (cast(u64, i) * 1000))
     while i < n {
         i += 1;
         total += cast(u64, i);
@@ -22,11 +23,19 @@ fn triangle(n: u32) -> u64 {
     return total;
 }
 
-fn add_sample(s: mref(Stats), x: i64) {
-    s.count += 1;
-    s.total += x;
+fn add_sample(s: mref(Stats), x: i64) -> bool {
+    if s.count == 4294967295 {
+        return false;
+    }
+    if let some(next) = math::checked_add_i64(s.total, x) {
+        s.count += 1;
+        s.total = next;
+        return true;
+    }
+    return false;
 }
 
+@requires((a <= 255) && (b <= 255))
 fn mix(a: u32, b: u32) -> u32 {
     let x = a ^ b;
     x <<= 2;
@@ -47,8 +56,12 @@ fn main() -> i32 {
     vec::push(addrm(v), 12);
     let n = vec::len(addr(v));
     for (let k: usize = 0; k < n; k += 1) {
-        add_sample(addrm(s), vec::get(addr(v), k));
+        if !add_sample(addrm(s), vec::get(addr(v), k)) {
+            vec::release(addrm(v));
+            return 1;
+        }
     }
+    vec::release(addrm(v));
     show(s.total);
     show(cast(i64, triangle(4)));
     show(cast(i64, mix(6, 3)));

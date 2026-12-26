@@ -13,7 +13,7 @@
 use str::from_cstr;
 use str::clone_str;
 use str::byte_count;
-use str::byte_at;
+use str::get_byte;
 use str::push_byte;
 use str::dispose;
 
@@ -24,8 +24,8 @@ fn main() -> i32 {
     // Confirm structural equality of original and copy.
     let n_orig: i32 = cast(i32, byte_count(addr(original)));   // 5
     let n_copy: i32 = cast(i32, byte_count(addr(copy)));        // 5
-    let h_orig: i32 = cast(i32, byte_at(addr(original), cast(usize, 0)));  // 104
-    let h_copy: i32 = cast(i32, byte_at(addr(copy), cast(usize, 0)));      // 104
+    let h_orig: i32 = cast(i32, unwrap_or(get_byte(addr(original), 0), cast(u8, 0)));  // 104
+    let h_copy: i32 = cast(i32, unwrap_or(get_byte(addr(copy), 0), cast(u8, 0)));      // 104
 
     // Mutate the copy: push '!' to it. The original must stay at
     // length 5 — proves the clone is genuinely independent rather
@@ -33,8 +33,8 @@ fn main() -> i32 {
     push_byte(addrm(copy), cast(u8, 33));   // '!'
     let n_orig_after: i32 = cast(i32, byte_count(addr(original)));  // still 5
     let n_copy_after: i32 = cast(i32, byte_count(addr(copy)));      // now 6
-    let last_orig: i32 = cast(i32, byte_at(addr(original), cast(usize, 4)));  // 'o' = 111
-    let last_copy: i32 = cast(i32, byte_at(addr(copy), cast(usize, 5)));      // '!' = 33
+    let last_orig: i32 = cast(i32, unwrap_or(get_byte(addr(original), 4), cast(u8, 0)));  // 'o' = 111
+    let last_copy: i32 = cast(i32, unwrap_or(get_byte(addr(copy), 5), cast(u8, 0)));      // '!' = 33
 
     // Now both can be safely disposed — no double-free.
     dispose(addrm(original));

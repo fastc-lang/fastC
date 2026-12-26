@@ -346,7 +346,10 @@ impl Parser<'_> {
             &Token::Eq,
             "expected '=' after the parameters of a predicate",
         )?;
-        let value = self.parse_expr()?;
+        let outer = std::mem::replace(&mut self.pred_expr, true);
+        let value = self.parse_expr();
+        self.pred_expr = outer;
+        let value = value?;
         self.consume(&Token::Semi, "expected ';' after a predicate")?;
         let end = self.previous_span().end;
         let vspan = value.span();

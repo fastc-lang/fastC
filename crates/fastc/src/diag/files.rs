@@ -29,6 +29,14 @@ fn module_slot(len: usize) -> usize {
     (len + 1 + len / 4).next_power_of_two().max(4096)
 }
 
+/// Reserve the complete slot before shifting spans or looking up a
+/// blanked parse. The prelude's offset range is reserved for builtins.
+pub(crate) fn module_fits(base: usize, len: usize) -> bool {
+    (MODULE_BASE..PRELUDE_BASE).contains(&base)
+        && len < PRELUDE_BASE - base
+        && module_slot(len) <= PRELUDE_BASE - base
+}
+
 /// One file parsed at a base offset.
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -52,9 +60,24 @@ impl SourceFile {
 #[derive(Debug, Clone, Default)]
 pub struct SourceFiles {
     files: Vec<SourceFile>,
+    // Zero until the first non-prelude file. Update at insertion so
+    // laying out N modules doesn't rescan all N prefixes.
+    next: usize,
+    // Preserve first-match semantics for arbitrary public add/extend calls.
+    unordered: bool,
 }
 
 impl SourceFiles {
+    /// Only on the lowerer's copy, after resolving files and retaining
+    /// the original paths for diagnostics.
+    pub(crate) fn use_basenames(&mut self) {
+        for file in &mut self.files {
+            if let Some(name) = std::path::Path::new(&file.path).file_name() {
+                file.path = name.to_string_lossy().into_owned();
+            }
+        }
+    }
+
     /// The base offset the next module file gets. Each file gets a slot
     /// of a power of two, at least 4 KiB and at least 1.25 times its
     /// length, so an edit that changes a file's length rarely moves the
@@ -62,20 +85,27 @@ impl SourceFiles {
     /// compiler service keeps parsed files and decoded records by (RFC
     /// 0015, #231).
     pub fn next_module_base(&self) -> usize {
-        self.files
-            .iter()
-            .filter(|f| f.base < PRELUDE_BASE)
-            .map(|f| f.base + module_slot(f.text.len()))
-            .max()
-            .unwrap_or(MODULE_BASE)
+        if self.next == 0 {
+            MODULE_BASE
+        } else {
+            self.next
+        }
     }
 
     /// Record a file parsed at `base`.
     pub fn add(&mut self, base: usize, path: impl Into<String>, text: impl Into<String>) {
+        let text = text.into();
+        if base < PRELUDE_BASE {
+            self.next = self.next.max(base + module_slot(text.len()));
+        }
+        // EOF belongs to the preceding file, so equal endpoints overlap.
+        if let Some(last) = self.files.last() {
+            self.unordered |= base <= last.base.saturating_add(last.text.len());
+        }
         self.files.push(SourceFile {
             base,
             path: path.into(),
-            text: text.into(),
+            text,
         });
     }
 
@@ -88,7 +118,10 @@ impl SourceFiles {
 
     /// Append the files of `other`.
     pub fn extend(&mut self, other: SourceFiles) {
-        self.files.extend(other.files);
+        self.files.reserve(other.files.len());
+        for file in other.files {
+            self.add(file.base, file.path, file.text);
+        }
     }
 
     /// The file a merged-AST offset belongs to; `None` for the entry
@@ -97,7 +130,11 @@ impl SourceFiles {
         if offset < MODULE_BASE {
             return None;
         }
-        self.files.iter().find(|f| f.contains(offset))
+        if self.unordered {
+            return self.files.iter().find(|f| f.contains(offset));
+        }
+        let end = self.files.partition_point(|f| f.base <= offset);
+        self.files[..end].last().filter(|f| f.contains(offset))
     }
 
     /// `span` relative to the file it belongs to, with that file.
@@ -191,6 +228,48 @@ pub fn shift_tokens(tokens: &mut [crate::lexer::Spanned<crate::lexer::Token>], b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_layout_matches_linear_lookup_across_gaps_and_extensions() {
+        let mut files = SourceFiles::default();
+        for i in 0..64 {
+            let base = files.next_module_base();
+            files.add(base, i.to_string(), "x".repeat(i * 101));
+        }
+        let next = files.next_module_base();
+        files.add_prelude();
+        assert_eq!(files.next_module_base(), next);
+        for pass in 0..2 {
+            for f in files.iter() {
+                let eof = f.base + f.text.len();
+                for offset in [f.base - 1, f.base, eof, eof + 1] {
+                    let expected = files.iter().find(|file| file.contains(offset));
+                    assert_eq!(
+                        files.locate(offset).map(|v| &v.path),
+                        expected.map(|v| &v.path)
+                    );
+                }
+            }
+            if pass == 0 {
+                let mut extra = SourceFiles::default();
+                extra.add(next, "later.fcs", "");
+                extra.add(MODULE_BASE, "overlap", "xyz");
+                files.extend(extra);
+                assert_eq!(files.next_module_base(), next + 4096);
+                assert_eq!(files.locate(MODULE_BASE).unwrap().path, "0");
+            }
+        }
+    }
+
+    #[test]
+    fn source_layout_reserves_eof_padding_and_prelude() {
+        let last = PRELUDE_BASE - 4096;
+        assert!(module_fits(last, 3276));
+        assert!(!module_fits(last, 3277));
+        assert!(!module_fits(PRELUDE_BASE, 0));
+        assert!(!module_fits(MODULE_BASE - 1, 0));
+        assert!(!module_fits(MODULE_BASE, usize::MAX));
+    }
 
     #[test]
     fn locates_module_and_prelude_spans() {

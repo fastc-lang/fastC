@@ -69,6 +69,8 @@ def build_and_run(fastc, root, env, level=None, timing=None):
             os.remove(timing)
     out = run(cmd, root, env)
     status = out.split("\n", 1)[0]
+    if timing is None and "Cache hit:" in out:
+        sys.exit("equiv.py: clean build reused a generated artifact")
     if timing and "Cache hit:" in out and os.path.exists(timing):
         os.remove(timing)  # the project cache answered: nothing compiled
     if status != "exit 0":
@@ -124,9 +126,12 @@ def run_suites(fastc, work, steps, args):
 def suite(fastc, work, name, steps, daemon=False):
     base_env = dict(os.environ)
     base_env.pop("FASTC_CACHE_DIR", None)
+    base_env.pop("FASTC_CACHE_READONLY", None)
+    base_env.pop("FASTC_BUILD_CACHE", None)
     base_env.pop("FASTC_INCREMENTAL", None)
     base_env.pop("FASTC_DAEMON", None)
     inc_env = dict(base_env, XDG_CACHE_HOME=os.path.join(work, "xdg-inc-" + name))
+    inc_env["FASTC_USER_CACHE_HOME"] = inc_env["XDG_CACHE_HOME"]
     subprocess.run([fastc, "bench", "--write-fixture", name, "--fixture-dir", work],
                    check=True, stdout=subprocess.DEVNULL, env=inc_env)
     root = os.path.join(work, name)
@@ -186,15 +191,11 @@ def suite(fastc, work, name, steps, daemon=False):
     if "build_v3" in steps:
         cmds.append(("build-v3-run", None))
 
-    def run_all(env, timed=False):
-        out = {}
-        for k, c in cmds:
-            if c:
-                out[k] = run([fastc] + c, root, env)
-            else:
-                t = f"{timing}.{k}" if timed else None
-                out[k] = build_and_run(fastc, root, env, builds[k], t)
-        return out
+    def run_one(k, c, env, timed):
+        if c:
+            return run([fastc] + c, root, env)
+        t = f"{timing}.{k}" if timed else None
+        return build_and_run(fastc, root, env, builds[k], t)
 
     daemon_proc = None
     served = 0
@@ -212,7 +213,7 @@ def suite(fastc, work, name, steps, daemon=False):
     for label, edit in edits:
         if edit:
             edit()
-        inc = run_all(inc_env, timed=True)
+        inc = {k: run_one(k, c, inc_env, True) for k, c in cmds}
         # Identical failures (e.g. no C compiler on either path) do not
         # establish equivalence. The initial, unedited fixture must work.
         if label == "cold":
@@ -239,11 +240,19 @@ def suite(fastc, work, name, steps, daemon=False):
                 shutil.rmtree(aside, ignore_errors=True)
                 shutil.move(path, aside)
                 stashed.append((aside, path))
-        with tempfile.TemporaryDirectory(dir=work) as xdg:
-            clean_env = dict(base_env, XDG_CACHE_HOME=xdg, FASTC_INCREMENTAL="0")
-            clean = run_all(clean_env)
+        clean = {}
+        for k, c in cmds:
+            # A clean V3 build must not see the V2 build's objects or
+            # proofs. Likewise, prove must not inherit check's records.
+            with tempfile.TemporaryDirectory(dir=work) as xdg:
+                clean_env = dict(base_env, XDG_CACHE_HOME=xdg, FASTC_USER_CACHE_HOME=xdg,
+                                 FASTC_INCREMENTAL="0", FASTC_BUILD_CACHE="0", FASTC_DAEMON="0")
+                clean[k] = run_one(k, c, clean_env, False)
+            for d in [".fastc", "build"]:
+                path = os.path.join(root, d)
+                if os.path.exists(path):
+                    shutil.rmtree(path)
         for aside, path in stashed:
-            shutil.rmtree(path, ignore_errors=True)
             shutil.move(aside, path)
         if daemon_proc:
             daemon_proc = subprocess.Popen([fastc, "daemon"], cwd=root,

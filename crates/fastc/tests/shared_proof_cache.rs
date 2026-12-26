@@ -41,6 +41,7 @@ fn prove(dir: &Path, home: &Path, env: &[(&str, &Path)], readonly: bool) -> Outp
         .current_dir(dir)
         .env("HOME", home)
         .env("XDG_CACHE_HOME", home)
+        .env("FASTC_USER_CACHE_HOME", home)
         .env_remove("FASTC_CACHE_DIR")
         .env_remove("FASTC_CACHE_READONLY");
     for (k, v) in env {
@@ -232,15 +233,29 @@ fn a_readonly_shared_cache_is_read_and_never_written() {
     }
 
     // `fastc cache clean` leaves a read-only shared cache alone.
-    let clean = Command::new(env!("CARGO_BIN_EXE_fastc"))
-        .args(["cache", "clean", "--proofs"])
-        .current_dir(&fork)
-        .env("HOME", &home)
-        .env("XDG_CACHE_HOME", &home)
-        .env("FASTC_CACHE_DIR", &shared)
-        .env("FASTC_CACHE_READONLY", "1")
-        .output()
-        .unwrap();
+    let cache = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .args(args)
+            .current_dir(&fork)
+            .env("HOME", &home)
+            .env("XDG_CACHE_HOME", &home)
+            .env("FASTC_USER_CACHE_HOME", &home)
+            .env("FASTC_CACHE_DIR", &shared)
+            .env("FASTC_CACHE_READONLY", "1")
+            .output()
+            .unwrap()
+    };
+    let info = cache(&["cache", "info", "--output-format", "json"]);
+    assert!(info.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    for c in report["caches"].as_array().unwrap() {
+        let path = Path::new(c["path"].as_str().unwrap());
+        assert!(
+            path.starts_with(tmp.path()) || path.starts_with(tmp.path().canonicalize().unwrap()),
+            "unisolated cache: {path:?}"
+        );
+    }
+    let clean = cache(&["cache", "clean", "--proofs"]);
     assert!(clean.status.success());
     assert_eq!(
         snapshot(&shared),
@@ -261,6 +276,7 @@ fn cache_info_lists_the_shared_cache() {
         .current_dir(&p)
         .env("HOME", &home)
         .env("XDG_CACHE_HOME", &home)
+        .env("FASTC_USER_CACHE_HOME", &home)
         .env("FASTC_CACHE_DIR", &shared)
         .output()
         .unwrap();
@@ -302,6 +318,7 @@ fn build_with_cache_dir_writes_nothing_into_the_source_tree() {
         .current_dir(&dir)
         .env("HOME", &home)
         .env("XDG_CACHE_HOME", &home)
+        .env("FASTC_USER_CACHE_HOME", &home)
         .env("FASTC_CACHE_DIR", &env_cache)
         .env_remove("FASTC_CACHE_READONLY")
         .output()

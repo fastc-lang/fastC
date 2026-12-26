@@ -21,14 +21,15 @@ of the middle module, each run a new one (so its SMT queries are new):
 Each round runs every measurement with each compiler in turn (each on its
 own copy of the fixture and its own caches), so they see the same machine
 load. A label ending in `+daemon` (`--fastc new+daemon=NEW`) runs the
-builds through `fastc daemon` (RFC 0015 phase 4): the daemon is started on
-its fixture and the builds run with `FASTC_DAEMON=1`; their CPU time is
+checks and builds through `fastc daemon` (RFC 0015 phase 4): the daemon is started on
+its fixture and those commands run with `FASTC_DAEMON=1`; their CPU time is
 the daemon's (and its children's, the C compiler and Z3) plus the
-client's, their peak RSS the daemon's resident size after the build. Wall and CPU time (user + sys of fastc and its children: Z3, the C
+client's. Daemon rows record resident size after each request and the
+daemon's lifetime high-water mark separately. Wall and CPU time (user + sys of fastc and its children: Z3, the C
 compiler) and peak RSS come from `wait4`; the minimum over the rounds is
 reported for times and the maximum for peak RSS, with every run in the
-JSON on stdout. On Windows only wall time is measured: CPU, RSS and
-load are null. Daemon measurements require Linux /proc.
+JSON on stdout. Windows measures wall time and fastc's peak working set;
+CPU and load are null. Daemon measurements require Linux /proc.
 
 `check` and `prove` run on `scale_<size>`; the builds on
 `scale_<size>_nospec` (the spec gate refuses specs no person approved).
@@ -38,6 +39,7 @@ import contextlib
 import json
 import os
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -59,22 +61,33 @@ def cc_version():
     return None
 
 
+_memory = runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "process_memory.py"))
+wait_usage = _memory["wait_usage"]
+windows_peak_mb = _memory["windows_peak_mb"]
+
+
+def daemon_memory(lines):
+    """Linux /proc status: current and lifetime maximum RSS in MiB."""
+    values = {}
+    for line in lines:
+        if line.startswith(("VmRSS:", "VmHWM:")):
+            name, size, unit = line.split()
+            if unit != "kB":
+                raise ValueError(f"unexpected unit for {name}: {unit}")
+            values[name] = int(size) / 1024.0
+    return values.get("VmRSS:"), values.get("VmHWM:")
+
+
 def run(cmd, cwd, env):
     """Run cmd; return (exit code, wall s, CPU s, peak RSS MB, output)."""
     start = time.perf_counter()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)
-    if not hasattr(os, "wait4"):
-        output, _ = p.communicate()
-        return p.returncode, time.perf_counter() - start, None, None, output.decode(errors="replace")
     with p.stdout:
-        text = p.stdout.read().decode(errors="replace")
-    _, status, usage = os.wait4(p.pid, 0)
-    p.returncode = os.waitstatus_to_exitcode(status)
+        output = p.stdout.read()
+    cpu, peak = wait_usage(p)
     elapsed = time.perf_counter() - start
-    scale = 1024.0 ** 2 if sys.platform == "darwin" else 1024.0
-    return (p.returncode, elapsed,
-            usage.ru_utime + usage.ru_stime, usage.ru_maxrss / scale, text)
+    return p.returncode, elapsed, cpu, peak, output.decode(errors="replace")
 
 COMMANDS = {
     "check": (False, ["check", "src/main.fc"]),
@@ -92,6 +105,7 @@ class Side:
         self.work = os.path.join(work, f"compiler-{index}")
         self.gen = gen
         self.env = dict(env, XDG_CACHE_HOME=os.path.join(self.work, "xdg-cache"))
+        self.env["FASTC_USER_CACHE_HOME"] = os.path.abspath(self.env["XDG_CACHE_HOME"])
         # Never pick up a shared proof cache or daemon from the caller.
         self.env.pop("FASTC_CACHE_DIR", None)
         self.env.pop("FASTC_DAEMON", None)
@@ -103,8 +117,11 @@ class Side:
         """Start the daemon on `root` (a `+daemon` side)."""
         self.stop(root)
         self.daemon_root = root
-        self.proc = subprocess.Popen([self.exe, "daemon"], cwd=root, env=self.env,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.log_path = os.path.join(self.work, "daemon.log")
+        self.log_offset = 0
+        with open(self.log_path, "wb") as log:
+            self.proc = subprocess.Popen([self.exe, "daemon"], cwd=root, env=self.env,
+                                         stdout=subprocess.DEVNULL, stderr=log)
         sock = os.path.join(root, ".fastc", "daemon.sock")
         for _ in range(400):
             if os.path.exists(sock):
@@ -129,18 +146,25 @@ class Side:
                 self.proc.wait()
             self.proc = None
 
+    def require_served(self):
+        # Older compilers silently run checks locally. The daemon writes
+        # this line before returning the status to the client.
+        with open(self.log_path, "rb") as log:
+            log.seek(self.log_offset)
+            lines = log.readlines()
+            self.log_offset = log.tell()
+        if sum(line.startswith(b"fastc daemon: served `") for line in lines) != 1:
+            sys.exit(f"{self.label}: expected one daemon request; refusing fallback timing")
+
     def daemon_usage(self):
-        """(CPU seconds of the daemon and its waited-for children, RSS MB)."""
+        """Daemon and child CPU seconds, daemon RSS and lifetime peak MiB."""
         with open(f"/proc/{self.proc.pid}/stat") as f:
             fields = f.read().rsplit(")", 1)[1].split()
         tick = os.sysconf("SC_CLK_TCK")
         cpu = sum(int(x) for x in fields[11:15]) / tick
-        rss = 0.0
         with open(f"/proc/{self.proc.pid}/status") as f:
-            for line in f:
-                if line.startswith("VmRSS:"):
-                    rss = int(line.split()[1]) / 1024.0
-        return cpu, rss
+            rss, peak = daemon_memory(f)
+        return cpu, rss, peak
 
     def fixture(self, name):
         subprocess.run([self.gen, "bench", "--write-fixture", name, "--fixture-dir",
@@ -172,7 +196,9 @@ def report(path):
         labels = list(res)
         keys = list(res[labels[0]])
         print(f"\n#### {size}\n")
-        head = "| | " + " | ".join(f"{l} wall | {l} CPU" for l in labels) + " | peak RSS |"
+        head = "| | " + " | ".join(f"{l} wall | {l} CPU" for l in labels) + " | RSS (MiB) |"
+        if any(l.endswith("+daemon") for l in labels):
+            print("Fresh: peak RSS. Daemon: post-request RSS (lifetime peak in parentheses).\n")
         print(head)
         print("|---|" + "---:|" * (2 * len(labels) + 1))
         for k in keys:
@@ -184,8 +210,14 @@ def report(path):
                 else:
                     cpu = r["min_cpu_s"]
                     cells += [f"{r['min_s']:.2f} s", "n/a" if cpu is None else f"{cpu:.2f} s"]
-            peaks = [res[l].get(k, {}).get("max_rss_mb") for l in labels]
-            rss = " / ".join("n/a" if m is None else f"{m:.0f} MB" for m in peaks)
+            memory = []
+            for label in labels:
+                row = res[label].get(k, {})
+                m = row.get("max_rss_mb")
+                peak = row.get("max_daemon_hwm_mb")
+                cell = "n/a" if m is None else f"{m:.0f}"
+                memory.append(cell if peak is None else f"{cell} ({peak:.0f})")
+            rss = " / ".join(memory)
             print(f"| `{k}` | " + " | ".join(cells) + f" | {rss} |")
 
 
@@ -264,7 +296,7 @@ def measure(ap, args, sides):
             name = f"scale_{size}" + ("_nospec" if nospec else "")
             roots = {s.label: s.fixture(name) for s in sides}
             for s in sides:
-                if s.daemon and nospec:
+                if s.daemon and (nospec or cmd_name == "check"):
                     s.start(roots[s.label])
             for edit in edits:
                 rounds = args.cold_runs if edit == "cold" else args.runs
@@ -272,7 +304,7 @@ def measure(ap, args, sides):
                     n += 1
                     for s in sides:
                         root = roots[s.label]
-                        through = s.daemon and nospec
+                        through = s.daemon and (nospec or cmd_name == "check")
                         if edit == "cold":
                             if through:
                                 s.stop(root)
@@ -285,7 +317,8 @@ def measure(ap, args, sides):
                         before = s.daemon_usage()[0] if through else 0.0
                         code, t, c, m, text = run([s.exe] + cmd, root, env)
                         if through:
-                            after, m = s.daemon_usage()
+                            s.require_served()
+                            after, m, peak = s.daemon_usage()
                             c += after - before
                         r = res[s.label].setdefault(f"{cmd_name}/{edit}",
                                                     {"s": [], "cpu_s": [], "rss_mb": []})
@@ -297,9 +330,16 @@ def measure(ap, args, sides):
                         r["s"].append(round(t, 3))
                         r["cpu_s"].append(None if c is None else round(c, 3))
                         r["rss_mb"].append(None if m is None else round(m, 1))
+                        if through:
+                            r.setdefault("daemon_hwm_mb", []).append(
+                                None if peak is None else round(peak, 1))
                         if edit not in ("cold", "noop"):
                             s.edit(name, "reset")
-                        usage = "" if c is None else f", {c:.2f} s CPU, {m:.0f} MB"
+                        usage = "" if c is None else f", {c:.2f} s CPU"
+                        if m is not None:
+                            usage += f", {m:.0f} MiB"
+                        if through and peak is not None:
+                            usage += f" (daemon lifetime peak {peak:.0f} MiB)"
                         print(f"{size} {cmd_name}/{edit} {s.label}: {t:.2f} s wall{usage}",
                               file=sys.stderr)
             for s in sides:
@@ -310,6 +350,9 @@ def measure(ap, args, sides):
                 r["min_s"] = min(r["s"])
                 r["min_cpu_s"] = min((x for x in r["cpu_s"] if x is not None), default=None)
                 r["max_rss_mb"] = max((x for x in r["rss_mb"] if x is not None), default=None)
+                if "daemon_hwm_mb" in r:
+                    r["max_daemon_hwm_mb"] = max(
+                        (x for x in r["daemon_hwm_mb"] if x is not None), default=None)
         out["sizes"][size] = res
         out["sizes"][size + "_load_after"] = load()
     out["load_after"] = load()

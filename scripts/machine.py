@@ -228,25 +228,36 @@ class Machine:
         yield "    return none(MachineEvent);"
         yield "}"
         yield ""
-        yield "fn machine_step(state: mref(MachineState), input: MachineEvent) -> opt(MachineEvent) {"
-        yield "    switch (deref(state)) {"
-        for state in self.states:
-            yield f"        case MachineState_Tag{state}: {{"
-            yield "            switch (input) {"
+        # Three formatted lines per case. Bound both axes independently
+        # so a long row and a large number of rows both fit standard P10.
+        def dispatch(name, subject, cases):
+            width = 16
+            for start in range(0, len(cases), width):
+                part = name if not start else f"{name}_part_{start}"
+                yield f"fn {part}(state: mref(MachineState), input: MachineEvent) -> opt(MachineEvent) {{"
+                yield f"    switch ({subject}) {{"
+                for tag, action in cases[start:start + width]:
+                    yield f"        case {tag}: {{"
+                    yield f"            return {action};"
+                    yield "        }"
+                end = start + width
+                fallback = f"{name}_part_{end}(state, input)" if end < len(cases) else "some(input)"
+                yield f"        default: {{ return {fallback}; }}"
+                yield "    }"
+                yield "}"
+                yield ""
+
+        rows = []
+        for i, state in enumerate(self.states):
+            cases = []
             for event in self.events:
                 target = self.table[state, event]
-                yield f"                case MachineEvent_Tag{event}: {{"
-                if target is None:
-                    yield "                    return some(input);"
-                else:
-                    yield f"                    return machine_accept(state, MachineState_Tag{target});"
-                yield "                }"
-            yield "                default: { return some(input); }"
-            yield "            }"
-            yield "        }"
-        yield "        default: { return some(input); }"
-        yield "    }"
-        yield "}"
+                action = ("some(input)" if target is None else
+                          f"machine_accept(state, MachineState_Tag{target})")
+                cases.append((f"MachineEvent_Tag{event}", action))
+            yield from dispatch(f"machine_row_{i}", "input", cases)
+            rows.append((f"MachineState_Tag{state}", f"machine_row_{i}(state, input)"))
+        yield from dispatch("machine_step", "deref(state)", rows)
 
 
 def tick(value):

@@ -154,7 +154,7 @@ fn total(v: ref(Vec[i32])) -> i32 {
     let s: i32 = 0;
     let i: usize = 0;
     while (i < vec::len(v)) {
-        s = s + vec::get(v, i);
+        s = math::add_sat_i32(s, vec::get(v, i));
         i = i + 1;
     }
     return s;
@@ -165,7 +165,8 @@ fn main() -> i32 {
     let r: i32 = add(addrm(v), 2);
     let t: i32 = total(addr(v));
     vec::release(addrm(v));
-    return (r + t) - 2;
+    if (r != 0) || (t != 2) { return 1; }
+    return 0;
 }
 ```
 
@@ -516,31 +517,35 @@ inputs shown breaks the measure.
 ### Example
 
 ```fastc
-@requires(a >= 0)
-@requires(b >= 0)
-fn gcd(a: i32, b: i32) -> i32 {
-    @invariant(a >= 0)
-    @invariant(b >= 0)
-    @decreases(b)
-    while (b != 0) {
-        let t: i32 = b;
-        b = a % b;
-        a = t;
+// Each subtraction decreases the sum. Widen it before adding.
+fn gcd(a: u32, b: u32) -> u32 {
+    @decreases(cast(u64, a) + cast(u64, b))
+    while ((a != 0) && (b != 0)) {
+        if (a >= b) {
+            a = a - b;
+        } else {
+            b = b - a;
+        }
     }
+    if (a == 0) { return b; }
     return a;
 }
 
 @terminates
 @decreases(n)
 fn fact(n: i32) -> i32 {
+    if (n > 12) { return 0; }  // overflow
     if (n <= 1) {
         return 1;
     }
-    return n * fact(n - 1);
+    let prev = fact(n - 1);
+    if (prev < 1) || (prev > 39916800) { return 0; }  // 11!
+    return n * prev;
 }
 
 fn main() -> i32 {
-    return gcd(12, 18) - 6;
+    if (gcd(12, 18) != 6) || (fact(5) != 120) { return 1; }
+    return 0;
 }
 ```
 

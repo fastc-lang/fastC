@@ -1,5 +1,5 @@
 //! `fastc daemon`: a compiler service for one project (RFC 0015 phase 4,
-//! #31). Experimental, Unix only, and opt-in: a `fastc build` run with
+//! #31). Experimental, Unix only, and opt-in: a `fastc build` or `fastc check` run with
 //! `FASTC_DAEMON=1` in a project whose daemon is running is built by the
 //! daemon instead of in a fresh process.
 //!
@@ -15,7 +15,7 @@
 //! inputs, so a build through the daemon writes what a fresh process
 //! writes.
 //!
-//! Only `fastc build` goes to the daemon, and not with `--cache-dir`
+//! Only `build` and `check` go to the daemon, and not with `--cache-dir`
 //! (a process-wide setting). The socket is `.fastc/daemon.sock` under the
 //! project root.
 
@@ -52,11 +52,11 @@ fn project_root(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Run `args` (this process's command line) in the project's daemon, when
-/// `FASTC_DAEMON=1`, the command is `fastc build` and a daemon is
+/// `FASTC_DAEMON=1`, the command is `build` or `check` and a daemon is
 /// listening; returns the build's exit code. `None`: run it here.
 pub fn forward(args: &[String]) -> Option<i32> {
     if std::env::var("FASTC_DAEMON").ok().as_deref() != Some("1")
-        || args.get(1).map(String::as_str) != Some("build")
+        || !matches!(args.get(1).map(String::as_str), Some("build" | "check"))
         || args.iter().any(|a| a.starts_with("--cache-dir"))
     {
         return None;
@@ -116,7 +116,7 @@ pub fn serve(root: &Path, run: &dyn Fn(Vec<String>) -> i32) -> std::io::Result<(
     let listener = UnixListener::bind(&path)?;
     crate::db::memo::enable();
     eprintln!(
-        "fastc daemon: serving `fastc build` for {} on {} (set FASTC_DAEMON=1 to use it; \
+        "fastc daemon: serving `fastc build` and `fastc check` for {} on {} (set FASTC_DAEMON=1 to use it; \
          `fastc daemon --stop` stops it)",
         root.display(),
         path.display()
@@ -344,8 +344,9 @@ mod tests {
     }
 
     #[test]
-    fn only_builds_are_forwarded() {
-        assert!(forward(&["fastc".into(), "check".into()]).is_none());
+    fn unsupported_commands_and_custom_cache_dirs_stay_local() {
+        assert!(forward(&["fastc".into(), "prove".into()]).is_none());
+        assert!(forward(&["fastc".into(), "check".into(), "--cache-dir=x".into()]).is_none());
         assert!(forward(&["fastc".into(), "build".into(), "--cache-dir=x".into()]).is_none());
     }
 }

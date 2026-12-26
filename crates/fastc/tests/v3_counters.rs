@@ -33,6 +33,113 @@ fn unproven(r: &DischargeReport, func: &str) -> Vec<String> {
 }
 
 #[test]
+fn vector_effects_require_prelude_identity() {
+    // The interval tier can discharge false claims even without Z3.
+    let src = r#"
+fn vec__push_noop(v: mref(Vec[i32]), x: i32) { discard(v); discard(x); }
+fn vec__len_constant(v: ref(Vec[i32])) -> usize { discard(v); return 4; }
+@ensures(result == 0)
+fn read_length() -> usize {
+    let v: Vec[i32] = vec::new(0);
+    let n = vec__len_constant(addr(v));
+    vec::release(addrm(v));
+    return n;
+}
+fn vec__new_full(x: i32) -> Vec[i32] {
+    let v: Vec[i32] = vec::new(x);
+    vec::push(addrm(v), x);
+    return v;
+}
+@ensures(result == 1)
+fn count() -> usize {
+    let v: Vec[i32] = vec::new(0);
+    vec__push_noop(addrm(v), 1);
+    let n = vec::len(addr(v));
+    vec::release(addrm(v));
+    return n;
+}
+@ensures(result == 0)
+fn initial() -> usize {
+    let v: Vec[i32] = vec__new_full(0);
+    let n = vec::len(addr(v));
+    vec::release(addrm(v));
+    return n;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let r = report(src);
+    for name in ["count", "initial", "read_length"] {
+        let goal = r
+            .obligations
+            .iter()
+            .find(|o| o.function == name && o.kind == fastc::discharge::ObligationKind::Ensures)
+            .unwrap();
+        assert!(!matches!(goal.status, Status::Proven { .. }), "{name}");
+    }
+}
+
+#[test]
+fn extending_a_vector_adds_the_source_length_only_on_direct_prelude_calls() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+fn skip(dst: mref(Vec[i32]), src: ref(Vec[i32])) {
+    discard(dst);
+    discard(src);
+}
+@ensures(result == 5)
+fn count() -> usize {
+    let dst: Vec[i32] = vec::new(0);
+    let src: Vec[i32] = vec::new(0);
+    vec::push(addrm(dst), 1);
+    vec::extend(addrm(dst), addr(src));
+    vec::push(addrm(src), 2);
+    vec::push(addrm(src), 3);
+    vec::extend(addrm(dst), addr(src));
+    vec::extend(addrm(dst), addr(src));
+    let n = vec::len(addr(dst));
+    vec::release(addrm(src));
+    vec::release(addrm(dst));
+    return n;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let proven = |program: &str| {
+        let r = report(program);
+        let clause = r
+            .obligations
+            .iter()
+            .find(|o| o.function == "count" && o.kind == fastc::discharge::ObligationKind::Ensures)
+            .expect("count postcondition");
+        matches!(clause.status, Status::Proven { .. })
+    };
+    assert!(proven(src));
+    // A borrowed source can have any length. The allocation limit makes
+    // adding one safe, even if an allocation failure prevents a return.
+    let symbolic = r#"
+@ensures(result == (src.len + 1))
+fn count(src: ref(Vec[u8])) -> usize {
+    let dst: Vec[u8] = vec::new(cast(u8, 0));
+    vec::push(addrm(dst), 1);
+    vec::extend(addrm(dst), src);
+    let n = vec::len(addr(dst));
+    vec::release(addrm(dst));
+    return n;
+}
+fn main() -> i32 { return 0; }
+"#;
+    assert!(proven(symbolic));
+    assert!(!proven(&symbolic.replace("src.len + 1", "src.len + 2")));
+    for bad in [
+        src.replace("== 5", "== 4"),
+        src.replace("vec::extend", "skip"),
+    ] {
+        assert!(!proven(&bad));
+    }
+}
+
+#[test]
 fn a_count_bounded_by_what_was_consumed_is_proven() {
     if !z3() {
         eprintln!("skipping: z3 not on PATH");

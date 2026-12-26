@@ -125,7 +125,13 @@ The program is the same as the single file compiled whole. The functions the sin
 
 *RFC 0015 phase 4, #231.* A build checks, proves and lowers only the modules an edit touched: after a successful build, each module's obligations and C are recorded under `.fastc/cache/queries/`, and a later build takes every module whose text and whose dependencies' interfaces are unchanged from its record. A body edit rebuilds its module; a contract or signature edit, its module and the modules that may call it; a type edit, everything. What the build writes (the C, the units, the assumptions) and the program it builds are the same as a clean build's; `FASTC_INCREMENTAL=0` turns records off. `fastc build --timing` shows which modules came from their records (`build(<module>)` entries that hit) and each pass's wall and CPU time.
 
-**Experimental: `fastc daemon`** (Unix). Run `fastc daemon` in a project (it stays in the foreground; `fastc daemon --stop` stops it), then build with `FASTC_DAEMON=1 fastc build ...`: the daemon runs the build, with your working directory, environment and terminal, and keeps the records and the unchanged module files decoded in memory between builds. The build and its output are the same as without it; when no daemon is running, `fastc build` builds as usual.
+**Experimental: `fastc daemon`** (Unix). Start `fastc daemon` in a project.
+It stays in the foreground until `fastc daemon --stop`. Run
+`FASTC_DAEMON=1 fastc check src/main.fc` or `FASTC_DAEMON=1 fastc build`
+in a second terminal. The daemon uses your working directory, environment
+and terminal for each request. It retains decoded records and unchanged
+module files between requests. With `--cache-dir` or when no daemon is
+listening, the client runs the command locally.
 
 ## Run Command
 

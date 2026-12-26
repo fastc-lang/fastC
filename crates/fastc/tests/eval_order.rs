@@ -114,6 +114,27 @@ fn assert_traps(label: &str, src: &str) {
     assert!(aborted(status), "{label}: expected a trap, got {status:?}");
 }
 
+#[test]
+#[cfg(unix)]
+fn sub_slice_keeps_lower_bound_before_a_mutating_upper_bound() {
+    assert_exit_zero(
+        "sub_slice_order",
+        r#"
+fn end_index(dst: mref(usize)) -> usize {
+    deref(dst) = 1;
+    return 3;
+}
+fn main() -> i32 {
+    let start: usize = 2;
+    let part = at(bytes("abc"), start..end_index(addrm(start)));
+    if (part.len != 1) || (start != 1) { return 1; }
+    if at(part, 0) != 99 { return 2; }
+    return 0;
+}
+"#,
+    );
+}
+
 // ---- short-circuit operands -------------------------------------------
 
 #[cfg(unix)]

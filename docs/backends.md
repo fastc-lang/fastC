@@ -128,7 +128,14 @@ for example:
 fn fib(n: i64) -> i64 {
     let a: i64 = 0;
     let b: i64 = 1;
+    @invariant(a >= 0)
+    @invariant(b >= 0)
     for (let i: i64 = 0; i < n; i = i + 1) {
+        // Saturate only when the requested term itself no longer fits.
+        if (a > (9223372036854775807 - b)) {
+            if (i == (n - 1)) { return b; }
+            return 9223372036854775807;
+        }
         let t: i64 = a + b;
         a = b;
         b = t;

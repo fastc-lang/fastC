@@ -45,46 +45,152 @@ struct Pair {
     a: i32,
     b: u8,
 }
+fn pair_copy(s: slice(Pair)) -> Vec[Pair] {
+    return vec::from_slice(s);
+}
 fn ints() -> void {
+    if let ok(v) = vec::try_with_capacity(0, 8) {
+        vec::push_within(addrm(v), 1);
+        vec::truncate(addrm(v), 0);
+        vec::release(addrm(v));
+    }
+    let bytes_copy = vec::from_slice(bytes("A\0B"));
+    vec::release(addrm(bytes_copy));
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
+    discard(vec::get(addr(v), 0));
+    vec::set(addrm(v), 0, 4);
+    discard(vec::replace(addrm(v), 0, 3));
+    vec::swap(addrm(v), 0, 0);
+    vec::reverse(addrm(v));
+    let other: Vec[i32] = vec::new(0);
+    vec::clear(addrm(other));
+    discard(vec::is_empty(addr(other)));
+    let copied: Vec[i32] = vec::clone(addr(v));
+    let part: Vec[i32] = vec::copy_range(addr(v), 0, vec::len(addr(v)));
+    vec::release(addrm(part));
+    let joined: Vec[i32] = vec::concat(addr(v), addr(copied));
+    vec::release(addrm(joined));
+    vec::release(addrm(copied));
+    vec::extend(addrm(v), addr(other));
+    vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), 4));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
     vec::dedup(addrm(v));
     let x: i32 = 3;
     discard(vec::binary_search(addr(v), addr(x)));
+    discard(vec::remove_at(addrm(v), 0));
+    discard(vec::pop(addrm(v)));
     vec::release(addrm(v));
     let d: Deque[i32] = deque::new(0);
     deque::push_back(addrm(d), 1);
     deque::push_front(addrm(d), 2);
+    discard(deque::len(addr(d)));
+    discard(deque::is_empty(addr(d)));
+    discard(deque::get(addr(d), 1));
+    discard(deque::front(addr(d)));
     discard(deque::pop_back(addrm(d)));
     discard(deque::pop_front(addrm(d)));
     discard(deque::back(addr(d)));
+    deque::clear(addrm(d));
     deque::release(addrm(d));
 }
 fn pairs() -> void {
+    if let ok(v) = vec::try_with_capacity(Pair { a: 1, b: cast(u8, 2) }, 8) {
+        vec::push_within(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+        vec::truncate(addrm(v), 0);
+        vec::release(addrm(v));
+    }
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+    discard(vec::get(addr(v), 0));
+    vec::set(addrm(v), 0, Pair { a: 3, b: cast(u8, 4) });
+    discard(vec::replace(addrm(v), 0, Pair { a: 1, b: cast(u8, 2) }));
+    vec::swap(addrm(v), 0, 0);
+    vec::reverse(addrm(v));
+    let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
+    vec::clear(addrm(other));
+    discard(vec::is_empty(addr(other)));
+    let copied: Vec[Pair] = vec::clone(addr(v));
+    let part: Vec[Pair] = vec::copy_range(addr(v), 0, vec::len(addr(v)));
+    vec::release(addrm(part));
+    let joined: Vec[Pair] = vec::concat(addr(v), addr(copied));
+    vec::release(addrm(joined));
+    vec::release(addrm(copied));
+    vec::extend(addrm(v), addr(other));
+    vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), Pair { a: 1, b: cast(u8, 2) }));
+    discard(vec::remove_at(addrm(v), 0));
+    discard(vec::pop(addrm(v)));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
     vec::release(addrm(v));
     let d: Deque[Pair] = deque::new(Pair { a: 0, b: cast(u8, 0) });
     deque::push_back(addrm(d), Pair { a: 1, b: cast(u8, 2) });
     deque::push_front(addrm(d), Pair { a: 1, b: cast(u8, 2) });
+    discard(deque::len(addr(d)));
+    discard(deque::is_empty(addr(d)));
+    discard(deque::get(addr(d), 1));
+    discard(deque::front(addr(d)));
     discard(deque::pop_back(addrm(d)));
     discard(deque::pop_front(addrm(d)));
     discard(deque::back(addr(d)));
+    deque::clear(addrm(d));
     deque::release(addrm(d));
 }
 fn text() -> void {
+    let binary = str::from_bytes(bytes("a\0b"));
+    discard(str::empty(addr(binary)));
+    discard(str::byte_count(addr(binary)));
+    if let ok(buf) = str::try_with_cap(1) {
+        str::push_byte_within(addrm(buf), 65);
+        vec::truncate(addrm(buf.data), 0);
+        discard(str::try_push_byte(addrm(buf), 0));
+        discard(str::try_push_str(addrm(buf), addr(binary)));
+        discard(str::try_push_bytes(addrm(buf), bytes("ab")));
+        str::dispose(addrm(buf));
+    }
+    let rows = str::lines(addr(binary));
+    vec::release_with(addrm(rows), str::dispose);
+    let empty = vec::new(cast(i32, 0));
+    vec::dispose(addrm(empty));
+    let parts = str::split(addr(binary), 0);
+    vec::release_with(addrm(parts), str::dispose);
+    let both = str::trim(addr(binary));
+    let upper = str::to_upper(addr(binary));
+    str::dispose(addrm(upper));
+    let left = str::trim_start(addr(binary));
+    let right = str::trim_end(addr(binary));
+    str::dispose(addrm(both));
+    str::dispose(addrm(left));
+    str::dispose(addrm(right));
+    let copied = str::clone_str(addr(binary));
+    let repeated = str::repeat(addr(binary), 3);
+    str::write_line(addr(repeated));
+    str::dispose(addrm(repeated));
+    let joined = str::concat_str(addr(binary), addr(copied));
+    str::dispose(addrm(joined));
+    str::dispose(addrm(copied));
+    str::dispose(addrm(binary));
     let s: Str = str::make();
     let t: Str = str::from_i64(cast(i64, -42));
     str::push_u64(addrm(s), cast(u64, 7));
     str::push_i64(addrm(s), cast(i64, -7));
     str::push_hex_u64(addrm(s), cast(u64, 255), cast(usize, 4));
     str::push_str(addrm(s), addr(t));
+    str::push_bytes(addrm(s), bytes("a\0b"));
+    discard(str::byte_at(addr(t), 0));
+    discard(str::get_byte(addr(t), 0));
+    discard(str::byte_search(addr(t), 0));
+    discard(str::parse_i64(addr(t)));
+    discard(str::parse_u64(addr(t)));
+    discard(str::parse_error_message(ParseIntError_Overflow));
+    discard(str::find(addr(s), addr(t)));
+    discard(str::contains_str(addr(s), addr(t)));
+    discard(str::starts_with(addr(s), addr(t)));
+    discard(str::ends_with(addr(s), addr(t)));
+    discard(str::eq(addr(s), addr(t)));
     str::push_padded(addrm(s), addr(t), cast(usize, 8), cast(u8, 32), true);
     str::dispose(addrm(s));
     str::dispose(addrm(t));
@@ -119,6 +225,42 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
     assert!(report.prelude_proved);
     let trusted = report.proven_by_build.clone();
     let mut failures = Vec::new();
+    assert!(
+        report.obligations.iter().any(|o| {
+            fastc::verify::owner(o) == "str__from_bytes" && o.kind == ObligationKind::Ensures
+        }),
+        "missing nested string length postcondition"
+    );
+    for name in ["str__parse_i64", "str__parse_u64"] {
+        assert!(trusted.contains(name));
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| { fastc::verify::owner(o) == name && o.kind == ObligationKind::Ensures }),
+            "missing empty-input postcondition for {name}"
+        );
+    }
+    for name in ["vec__reverse_i32", "vec__reverse_Pair"] {
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| { fastc::verify::owner(o) == name && o.kind == ObligationKind::Assert }),
+            "missing reverse index bounds for {name}"
+        );
+    }
+    for op in ["copy_range", "clone", "concat"] {
+        for ty in ["i32", "Pair"] {
+            let name = format!("vec__{op}_{ty}");
+            assert!(
+                report.obligations.iter().any(|o| {
+                    fastc::verify::owner(o) == name && o.kind == ObligationKind::Ensures
+                }),
+                "missing length postcondition for {name}"
+            );
+        }
+    }
     for f in &trusted {
         if let Some(why) = report.unmodelled.get(f) {
             failures.push(format!("{f}: body not modelled: {why}"));
@@ -177,6 +319,10 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
 #[test]
 fn prelude_proven_by_build_functions_are_proven_at_v3() {
     if !z3() {
+        assert!(
+            std::env::var_os("FASTC_PRELUDE_REPORT").is_none(),
+            "coverage requires Z3"
+        );
         return;
     }
     let (failures, trusted) = prove_prelude(PROOF_PROGRAM);
@@ -202,8 +348,85 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
     for f in [
         "utf8__decode_at",
         "math__add_wrap_u32",
+        "vec__with_capacity_i32",
+        "vec__with_capacity_Pair",
+        "vec__new_i32",
+        "vec__new_Pair",
+        "vec__clear_i32",
+        "vec__clear_Pair",
+        "vec__is_empty_i32",
+        "vec__is_empty_Pair",
+        "str__make",
+        "str__with_cap",
+        "str__push_byte",
+        "str__push_byte_within",
+        "str__from_bytes",
+        "str__clone_str",
+        "str__trim",
+        "str__upper_bytes",
+        "str__to_upper",
+        "str__trim_start",
+        "str__trim_end",
+        "str__split",
+        "str__lines",
+        "str__try_with_cap",
+        "str__try_push_byte",
+        "str__try_push_str",
+        "str__try_push_bytes",
+        "vec__try_with_capacity_i32",
+        "vec__try_with_capacity_Pair",
+        "vec__try_with_capacity_u8",
+        "vec__try_push_u8",
+        "vec__push_within_i32",
+        "vec__push_within_u8",
+        "vec__push_within_Pair",
+        "vec__truncate_i32",
+        "vec__truncate_u8",
+        "vec__truncate_Pair",
+        "vec__try_reserve_u8",
+        "str__from_i64",
+        "str__dispose",
+        "vec__release_u8",
+        "vec__release_i32",
+        "vec__release_Pair",
+        "vec__dispose_i32",
+        "vec__swap_i32",
+        "vec__swap_Pair",
+        "vec__reverse_i32",
+        "vec__reverse_Pair",
+        "str__empty",
+        "str__byte_count",
+        "deque__new_i32",
+        "deque__new_Pair",
+        "deque__len_i32",
+        "deque__len_Pair",
+        "deque__is_empty_i32",
+        "deque__is_empty_Pair",
+        "deque__get_i32",
+        "deque__get_Pair",
+        "deque__front_i32",
+        "deque__front_Pair",
+        "deque__clear_i32",
+        "deque__clear_Pair",
+        "deque__release_i32",
+        "deque__release_Pair",
+        "vec__copy_range_u8",
+        "str__concat_str",
+        "vec__clone_u8",
+        "vec__concat_u8",
         "vec__push_i32",
         "vec__push_Pair",
+        "vec__extend_i32",
+        "vec__extend_Pair",
+        "vec__extend_u8",
+        "vec__clone_i32",
+        "vec__clone_Pair",
+        "vec__copy_range_i32",
+        "vec__copy_range_Pair",
+        "vec__from_slice_u8",
+        "vec__from_slice_Pair",
+        "vec__concat_i32",
+        "vec__concat_Pair",
         "vec__reserve_i32",
         "vec__dedup_i32",
         "vec__binary_search_i32",
@@ -213,11 +436,60 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "deque__pop_front_i32",
         "str__push_u64",
         "str__push_str",
+        "str__push_bytes",
         "str__push_padded",
+        "str__byte_at",
+        "str__get_byte",
+        "str__byte_search",
+        "str__find",
+        "str__contains_str",
+        "str__starts_with",
+        "str__ends_with",
+        "str__eq",
     ] {
         assert!(trusted.contains(f), "{f} not among {trusted:?}");
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if let Some(path) = std::env::var_os("FASTC_PRELUDE_REPORT") {
+        let report = prelude_coverage(&items, &declared, &generic, &trusted);
+        std::fs::write(path, report).unwrap();
+    }
+}
+
+fn prelude_coverage(
+    items: &[fastc::ast::Item],
+    declared: &BTreeSet<String>,
+    generic: &std::collections::HashSet<String>,
+    trusted: &BTreeSet<String>,
+) -> String {
+    fn count(items: &[fastc::ast::Item], bodies: &mut usize, methods: &mut usize) {
+        use fastc::ast::Item;
+        for item in items {
+            match item {
+                Item::Fn(_) => *bodies += 1,
+                Item::Impl(block) => *methods += block.methods.len(),
+                Item::Mod(m) => count(m.body.as_deref().unwrap_or_default(), bodies, methods),
+                _ => {}
+            }
+        }
+    }
+    let (mut functions, mut methods) = (0, 0);
+    count(items, &mut functions, &mut methods);
+    let names = fastc::prelude::fn_names(items);
+    assert_eq!(functions, names.len(), "ambiguous prelude function names");
+    assert!(declared.iter().all(|name| names.contains(name)));
+    let total = functions + methods;
+    let covered = declared.len();
+    let generic_count = declared.iter().filter(|f| generic.contains(*f)).count();
+    let percentage = 100.0 * covered as f64 / total as f64;
+    format!(
+        "### Prelude V3 coverage\n\n{covered}/{total} source bodies ({percentage:.2}%) covered by build-time proofs.\n\n\
+         Denominator: {functions} functions and {methods} impl methods. Excludes externs and trait signatures.\n\n\
+         {} concrete bodies checked, including specializations of {generic_count} generic declarations. \
+         Each generic counts once with at least one tested specialization. \
+         Raw memory, foreign calls, allocation and termination remain separate assumptions.\n",
+        trusted.len()
+    )
 }
 
 #[test]

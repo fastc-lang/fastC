@@ -231,7 +231,13 @@ fn main() -> i32 {
     );
 }
 
-/// The forms RFC 0031 reserves without a keyword: each is a parse or
+#[test]
+fn implication_is_available_only_in_contracts() {
+    accepted("@requires((x > 0) ==> (x > 1)) fn f(x: i32) -> i32 { return x; }");
+    rejected("fn f(a: bool, b: bool) -> bool { return a ==> b; }");
+}
+
+/// The remaining forms RFC 0031 reserves without a keyword: each is a parse or
 /// resolve error today, so a 2.x minor can give it a meaning.
 #[test]
 fn contextual_reservations_are_rejected_today() {
@@ -246,16 +252,8 @@ fn contextual_reservations_are_rejected_today() {
              fn f(x: res(i32, i32)) -> res(i32, i32) { let y: i32 = x?[g]; return ok(y); }",
         ),
         (
-            "`==>` in a contract",
-            "@requires((x > 0) ==> (x > 1)) fn f(x: i32) -> i32 { return x; }",
-        ),
-        (
-            "`in` and `..=` in a contract",
-            "@ensures(result in 0..=3) fn f(x: i32) -> i32 { return 0; }",
-        ),
-        (
-            "`in` in a contract",
-            "@ensures(result in 0..3) fn f(x: i32) -> i32 { return 0; }",
+            "membership outside a contract",
+            "fn f(x: i32) -> bool { return x in 0..3; }",
         ),
         (
             "`old(x)` in a postcondition",

@@ -204,7 +204,7 @@ const TRUSTED: [Trusted; 4] = [
     },
     Trusted {
         component: "prelude",
-        detail: "the built-in prelude: its own contracts are checked at runtime, never proven",
+        detail: "the built-in prelude: selected bodies rely on build-time V3 proofs; entry checks, raw memory and allocator assumptions remain",
     },
     Trusted {
         component: "runtime",

@@ -45,7 +45,7 @@ release it first shipped in.
 | `caps` | Per-package capability report and baseline check | [SBOM & capabilities](sbom-caps.md) | 1.4 |
 | `assumptions` | What a verdict rests on, per package, and a baseline check | [Assumptions](assumptions.md) | 1.6 |
 | `recheck` | Re-run a proof bundle's SMT queries with no cache | [Proof bundles & recheck](recheck.md) | 1.6 |
-| `stack` | Static stack bounds per function (Linux x86-64 `cc`) | [Stack](stack.md) | 1.6 |
+| `stack` | Static stack bounds per function (x86-64 Linux `cc` or Windows `clang`) | [Stack](stack.md) | 1.6 |
 | `why` | Build provenance of one function, as JSON | [Why](why.md) | 1.6 |
 | `report` | Summarize local work-order telemetry | [Telemetry](telemetry.md) | 1.6 |
 | `record` | Append one harness-supplied gate attempt to telemetry | [Telemetry](telemetry.md#harnesses-and-mcp-clients) | 1.6 |

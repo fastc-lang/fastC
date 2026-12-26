@@ -152,13 +152,10 @@ fn punct(b: u8) -> opt(Tok) {
 
 /// Do the `n` bytes of `src` at `start` spell `word`?
 fn word_is(src: slice(u8), start: usize, n: usize, word: slice(u8)) -> bool {
-    if (n != word.len) {
+    if ((n != word.len) || (start > src.len) || (n > (src.len - start))) {
         return false;
     }
     for (let i: usize = cast(usize, 0); i < n; i = (i + cast(usize, 1))) {
-        if ((start + i) >= src.len) {
-            return false;
-        }
         if (at(src, start + i) != at(word, i)) {
             return false;
         }
@@ -176,19 +173,29 @@ fn lex(src: slice(u8)) -> Vec[Tok] {
             continue;
         }
         if (is_digit(b)) {
-            let n: i64 = cast(i64, 0);
-            while ((i < src.len) && is_digit(at(src, i))) {
-                if (n <= LIMIT) {
-                    n = ((n * cast(i64, 10)) + cast(i64, at(src, i) - cast(u8, 48)));
+            let number: i64 = 0;
+            @invariant(number >= 0)
+            while (i < src.len) {
+                let digit = at(src, i);
+                if ((digit < 48) || (digit > 57)) {
+                    break;
+                }
+                if (number <= LIMIT) {
+                    number = (number * 10) + cast(i64, digit - 48);
                 }
                 i = (i + cast(usize, 1));
             }
-            vec::push(addrm(toks), Tok_Num(n));
+            vec::push(addrm(toks), Tok_Num(number));
             continue;
         }
         if (is_alpha(b)) {
             let start: usize = i;
-            while ((i < src.len) && (is_alpha(at(src, i)) || is_digit(at(src, i)))) {
+            @invariant(i >= start)
+            while (i < src.len) {
+                let c = at(src, i);
+                if (!(is_alpha(c) || is_digit(c))) {
+                    break;
+                }
                 i = (i + cast(usize, 1));
             }
             let n: usize = i - start;
@@ -230,16 +237,25 @@ fn peek(toks: ref(Vec[Tok]), pos: usize) -> Tok {
 }
 
 fn bump(p: mref(Parser)) -> void {
-    p.pos = (p.pos + cast(usize, 1));
+    let pos = p.pos;
+    if (pos < (~cast(usize, 0))) {
+        p.pos = pos + 1;
+    }
 }
 
 fn push_node(nodes: mref(Vec[Node]), n: Node) -> usize {
+    let index = vec::len(addr(deref(nodes)));
     vec::push(nodes, n);
-    return vec::len(addr(deref(nodes))) - cast(usize, 1);
+    return index;
 }
 
 /// expr := "let" name "=" expr "in" expr | sum
-fn parse_expr(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), depth: i32) -> res(usize, ParseError) {
+fn parse_expr(
+    toks: ref(Vec[Tok]),
+    p: mref(Parser),
+    nodes: mref(Vec[Node]),
+    depth: i32,
+) -> res(usize, ParseError) {
     if (depth > MAX_DEPTH) {
         return err(ParseError_TooDeep);
     }
@@ -268,8 +284,8 @@ fn parse_expr(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), dept
         ok(v) => {
             value = v;
         }
-        err(e) => {
-            return err(e);
+        err(value_error) => {
+            return err(value_error);
         }
     }
     if (!is(peek(toks, p.pos), Tok_In)) {
@@ -287,12 +303,20 @@ fn parse_expr(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), dept
 }
 
 /// sum := term (("+" | "-") term)*
-fn parse_sum(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), depth: i32) -> res(usize, ParseError) {
+fn parse_sum(
+    toks: ref(Vec[Tok]),
+    p: mref(Parser),
+    nodes: mref(Vec[Node]),
+    depth: i32,
+) -> res(usize, ParseError) {
+    if (depth > MAX_DEPTH) {
+        return err(ParseError_TooDeep);
+    }
     let left: usize = cast(usize, 0);
     if let ok(l) = parse_term(toks, p, nodes, depth + 1) {
         left = l;
-    } else err(e) {
-        return err(e);
+    } else err(left_error) {
+        return err(left_error);
     }
     while (p.pos < vec::len(toks)) {
         let op: Op = Op_Add;
@@ -318,12 +342,20 @@ fn parse_sum(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), depth
 }
 
 /// term := unary (("*" | "/") unary)*
-fn parse_term(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), depth: i32) -> res(usize, ParseError) {
+fn parse_term(
+    toks: ref(Vec[Tok]),
+    p: mref(Parser),
+    nodes: mref(Vec[Node]),
+    depth: i32,
+) -> res(usize, ParseError) {
+    if (depth > MAX_DEPTH) {
+        return err(ParseError_TooDeep);
+    }
     let left: usize = cast(usize, 0);
     if let ok(l) = parse_unary(toks, p, nodes, depth + 1) {
         left = l;
-    } else err(e) {
-        return err(e);
+    } else err(left_error) {
+        return err(left_error);
     }
     while (p.pos < vec::len(toks)) {
         let op: Op = Op_Mul;
@@ -350,7 +382,12 @@ fn parse_term(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), dept
 
 /// unary := "-" unary | atom
 /// atom  := number | name | "(" expr ")"
-fn parse_unary(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), depth: i32) -> res(usize, ParseError) {
+fn parse_unary(
+    toks: ref(Vec[Tok]),
+    p: mref(Parser),
+    nodes: mref(Vec[Node]),
+    depth: i32,
+) -> res(usize, ParseError) {
     if (depth > MAX_DEPTH) {
         return err(ParseError_TooDeep);
     }
@@ -358,15 +395,15 @@ fn parse_unary(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), dep
     match peek(toks, p.pos) {
         Tok_Minus => {
             bump(p);
-            if let ok(inner) = parse_unary(toks, p, nodes, depth + 1) {
-                return ok(push_node(nodes, Node_Neg(inner)));
-            } else err(e) {
-                return err(e);
+            if let ok(operand) = parse_unary(toks, p, nodes, depth + 1) {
+                return ok(push_node(nodes, Node_Neg(operand)));
+            } else err(unary_error) {
+                return err(unary_error);
             }
         }
-        Tok_Num(n) => {
+        Tok_Num(number) => {
             bump(p);
-            return ok(push_node(nodes, Node_Lit(n)));
+            return ok(push_node(nodes, Node_Lit(number)));
         }
         Tok_Ident(s, n) => {
             bump(p);
@@ -377,8 +414,8 @@ fn parse_unary(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), dep
             let inner: usize = cast(usize, 0);
             if let ok(e) = parse_expr(toks, p, nodes, depth + 1) {
                 inner = e;
-            } else err(e) {
-                return err(e);
+            } else err(group_error) {
+                return err(group_error);
             }
             if (!is(peek(toks, p.pos), Tok_RParen)) {
                 return err(ParseError_Unexpected(p.pos));
@@ -396,18 +433,19 @@ fn parse_unary(toks: ref(Vec[Tok]), p: mref(Parser), nodes: mref(Vec[Node]), dep
 
 /// The innermost binding of the name at `start` (`n` bytes long).
 fn lookup(src: slice(u8), env: ref(Vec[Binding]), start: usize, n: usize) -> opt(i64) {
+    if ((start > src.len) || (n > (src.len - start))) {
+        return none(i64);
+    }
     let i: usize = vec::len(env);
+    @invariant(i <= env.len)
     while (i > cast(usize, 0)) {
         i = (i - cast(usize, 1));
         let b: Binding = vec::get(env, i);
-        if (b.len == n) {
+        let offset = b.start;
+        if ((b.len == n) && (offset <= src.len) && (n <= (src.len - offset))) {
             let same: bool = true;
             for (let k: usize = cast(usize, 0); k < n; k = (k + cast(usize, 1))) {
-                if (((b.start + k) >= src.len) || ((start + k) >= src.len)) {
-                    same = false;
-                    break;
-                }
-                if (at(src, b.start + k) != at(src, start + k)) {
+                if (at(src, offset + k) != at(src, start + k)) {
                     same = false;
                     break;
                 }
@@ -420,7 +458,13 @@ fn lookup(src: slice(u8), env: ref(Vec[Binding]), start: usize, n: usize) -> opt
     return none(i64);
 }
 
-fn eval(src: slice(u8), nodes: ref(Vec[Node]), env: mref(Vec[Binding]), at_node: usize, depth: i32) -> res(i64, EvalError) {
+fn eval(
+    src: slice(u8),
+    nodes: ref(Vec[Node]),
+    env: mref(Vec[Binding]),
+    at_node: usize,
+    depth: i32,
+) -> res(i64, EvalError) {
     if (depth > MAX_DEPTH) {
         return err(EvalError_TooDeep);
     }
@@ -432,51 +476,57 @@ fn eval(src: slice(u8), nodes: ref(Vec[Node]), env: mref(Vec[Binding]), at_node:
             return in_range(v);
         }
         Node_Var(s, n) => {
-            if let some(v) = lookup(src, addr(deref(env)), s, n) {
-                return ok(v);
+            if let some(bound) = lookup(src, addr(deref(env)), s, n) {
+                return in_range(bound);
             }
             return err(EvalError_Unbound(s));
         }
         Node_Neg(a) => {
             match eval(src, nodes, env, a, depth + 1) {
-                ok(v) => {
-                    return apply(Op_Sub, cast(i64, 0), v);
+                ok(operand) => {
+                    if ((operand < -LIMIT) || (operand > LIMIT)) {
+                        return err(EvalError_Overflow);
+                    }
+                    return apply(Op_Sub, cast(i64, 0), operand);
                 }
-                err(e) => {
-                    return err(e);
+                err(unary_error) => {
+                    return err(unary_error);
                 }
             }
         }
         Node_Bin(op, a, b) => {
             let l: i64 = cast(i64, 0);
             match eval(src, nodes, env, a, depth + 1) {
-                ok(v) => {
-                    l = v;
+                ok(left) => {
+                    l = left;
                 }
-                err(e) => {
-                    return err(e);
+                err(left_error) => {
+                    return err(left_error);
                 }
             }
             match eval(src, nodes, env, b, depth + 1) {
                 ok(r) => {
+                    if ((l < -LIMIT) || (l > LIMIT) || (r < -LIMIT) || (r > LIMIT)) {
+                        return err(EvalError_Overflow);
+                    }
                     return apply(op, l, r);
                 }
-                err(e) => {
-                    return err(e);
+                err(right_error) => {
+                    return err(right_error);
                 }
             }
         }
         Node_LetIn(s, n, value, body) => {
-            let v: i64 = cast(i64, 0);
+            let binding: i64 = cast(i64, 0);
             match eval(src, nodes, env, value, depth + 1) {
                 ok(x) => {
-                    v = x;
+                    binding = x;
                 }
                 err(e) => {
                     return err(e);
                 }
             }
-            vec::push(env, Binding { start: s, len: n, value: v });
+            vec::push(env, Binding { start: s, len: n, value: binding });
             let out: res(i64, EvalError) = eval(src, nodes, env, body, depth + 1);
             discard(vec::pop(env));
             return out;
@@ -490,7 +540,11 @@ fn eval(src: slice(u8), nodes: ref(Vec[Node]), env: mref(Vec[Binding]), at_node:
 fn run(src: slice(u8)) -> res(i64, i32) {
     let toks: Vec[Tok] = lex(src);
     let nodes: Vec[Node] = vec::new(Node_Lit(cast(i64, 0)));
-    let env: Vec[Binding] = vec::new(Binding { start: cast(usize, 0), len: cast(usize, 0), value: cast(i64, 0) });
+    let env: Vec[Binding] = vec::new(Binding {
+        start: cast(usize, 0),
+        len: cast(usize, 0),
+        value: cast(i64, 0),
+    });
     let p: Parser = Parser { pos: cast(usize, 0) };
     let out: res(i64, i32) = err(0);
     match parse_expr(addr(toks), addrm(p), addrm(nodes), 0) {
@@ -542,6 +596,7 @@ fn run(src: slice(u8)) -> res(i64, i32) {
 }
 
 /// 0 when `src` evaluates to `want`.
+@ensures((result == 0) || (result == 1))
 fn expect_value(src: slice(u8), want: i64) -> i32 {
     match run(src) {
         ok(v) => {
@@ -557,6 +612,7 @@ fn expect_value(src: slice(u8), want: i64) -> i32 {
 }
 
 /// 0 when `src` fails with error code `code`.
+@ensures((result == 0) || (result == 1))
 fn expect_error(src: slice(u8), code: i32) -> i32 {
     match run(src) {
         ok(_) => {
@@ -578,7 +634,10 @@ fn main() -> i32 {
     failures = (failures + expect_value(bytes("-4 - -6"), cast(i64, 2)));
     failures = (failures + expect_value(bytes("100 / 7"), cast(i64, 14)));
     failures = (failures + expect_value(bytes("let x = 5 in x * x - 1"), cast(i64, 24)));
-    failures = (failures + expect_value(bytes("let a = 2 in let b = a * 10 in b + a"), cast(i64, 22)));
+    failures = (failures + expect_value(
+        bytes("let a = 2 in let b = a * 10 in b + a"),
+        cast(i64, 22),
+    ));
     failures = (failures + expect_value(bytes("let x = 1 in (let x = 2 in x) + x"), cast(i64, 3)));
     failures = (failures + expect_error(bytes("1 / (2 - 2)"), 10));
     failures = (failures + expect_error(bytes("100000 * 100000"), 11));

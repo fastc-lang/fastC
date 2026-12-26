@@ -129,7 +129,8 @@ mod cnum {
         }
         // strtoll would skip white space and accept `+`: only `-` or a
         // digit may come first.
-        let first: u8 = str::byte_at(text, cast(usize, 0));
+        // Missing bytes follow the same rejection path as embedded NUL.
+        let first: u8 = unwrap_or(str::get_byte(text, 0), cast(u8, 0));
         if ((first != cast(u8, 45)) && ((first < cast(u8, 48)) || (first > cast(u8, 57)))) {
             return none(i64);
         }
@@ -141,7 +142,7 @@ mod cnum {
         }
         let i: usize = cast(usize, 0);
         while (i < n) {
-            let b: u8 = str::byte_at(text, i);
+            let b: u8 = unwrap_or(str::get_byte(text, i), cast(u8, 0));
             if (b == cast(u8, 0)) {
                 return none(i64);
             }
@@ -409,6 +410,12 @@ mod cfile {
 ```text
 cfile__read_into requires[0] runtime
 ```
+
+This excerpt has no callers. In the complete `file_io.fc` example,
+`read_back` takes `max` from the buffer's current length before each
+call. V3 proves both calls satisfy `max <= out.len`. Before indexing,
+`print_buffer` rejects any count larger than the buffer. The proof
+still assumes `fread` respects the supplied write limit.
 
 Things to notice:
 

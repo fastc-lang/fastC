@@ -1,15 +1,21 @@
 # fastc stack
 
-*Since 1.6, [RFC 0029](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0029-stack.md).* Check how many bytes a function and its callees can use in a Linux x86-64 analysis build.
+*Since 1.6, [RFC 0029](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0029-stack.md).* Check how many bytes a function and its callees can use in a Linux or Windows x86-64 analysis build.
 
-Save this as `entry.fc`.
+Save this as `entry.fc`. The 1024-byte limit on `entry` includes
+its call to `answer`. On Linux you can also put `@stack(<= 1024)` above
+`main` to check the whole entry path. On Windows the wrapper calls the CRT
+and `GetCommandLineW`, whose frame sizes are unavailable. A limit on
+`main` therefore fails even when `entry` fits.
 
 ```fastc
 @stack(<= 256)
 fn answer() -> i32 { return 42; }
 
 @stack(<= 1024)
-fn main() -> i32 { return answer(); }
+fn entry() -> i32 { return answer(); }
+
+fn main() -> i32 { return entry(); }
 ```
 
 ```bash
@@ -23,7 +29,7 @@ The analysis adds each frame to the largest callee bound. It counts calls in the
 
 ## Which build does this cover?
 
-Use GCC or Clang as `cc` on Linux x86-64. The analysis compiles the generated C with the bundled runtime and these flags.
+Use GCC or Clang as `cc` on Linux x86-64. On Windows x64, install LLVM `clang` on `PATH` with the MSVC headers and Windows SDK. The Windows profile adds `--target=x86_64-pc-windows-msvc -fverbose-asm` and requires Clang's COFF function markers. It does not cover a build made with `cl.exe`. The analysis compiles the generated C with the bundled runtime and these flags.
 
 ```text
 -O0 -m64 -mno-red-zone -fno-optimize-sibling-calls -fstack-usage -S

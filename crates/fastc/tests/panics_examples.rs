@@ -252,6 +252,86 @@ fn main() -> i32 {
 }
 
 #[test]
+fn string_scan_proves_both_bounds_and_rejects_one_past_the_end() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@panics(never)
+fn scan(h: ref(Str), n: ref(Str)) -> bool {
+    let hn = str::byte_count(h);
+    let nn = str::byte_count(n);
+    if nn > hn { return false; }
+    let offset = hn - nn;
+    let j: usize = 0;
+    while j < nn {
+        if str::byte_at(h, offset + j) != str::byte_at(n, j) { return false; }
+        j += 1;
+    }
+    return true;
+}
+fn main() -> i32 { return 0; }
+"#;
+    build(src, VerifyLevel::V3).unwrap();
+    for bad in [
+        src.replace("j < nn", "j <= nn"),
+        src.replace("offset + j", "offset + (j + 1)"),
+    ] {
+        let error = build(&bad, VerifyLevel::V3).unwrap_err();
+        assert!(
+            error.contains("scan::call0->str::byte_at") && error.contains("< h.len"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn string_byte_at_needs_a_proven_bound_for_never() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@panics(never)
+@requires(i < s.len)
+fn read(s: ref(Str), i: usize) -> u8 {
+    return str::byte_at(s, i);
+}
+fn main() -> i32 { return 0; }
+"#;
+    build(src, VerifyLevel::V3).unwrap();
+    let bad = src.replace("i < s.len", "i <= s.len");
+    for level in [VerifyLevel::V2, VerifyLevel::V3] {
+        let error = build(&bad, level).unwrap_err();
+        assert!(
+            error.contains("call_site") && error.contains("i < s.len"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn string_read_inherits_the_spec_bound_and_never_claim() {
+    if !z3() {
+        return;
+    }
+    let spec = "@requires(i < s.len)\n@panics(never)\nspec fn read(s: ref(Str), i: usize) -> u8;\n";
+    let src = "@implements(text::read)\nfn read(s: ref(Str), i: usize) -> u8 { return str::byte_at(s, i); }\nfn main() -> i32 { return 0; }\n";
+    let dir = project(&[("specs/text.fcs", spec), ("src/main.fc", src)]);
+    let r = fastc::prove::prove_source(
+        src,
+        &dir.path().join("src/main.fc").display().to_string(),
+        &fastc::prove::ProveRequest::default(),
+    )
+    .unwrap();
+    assert_eq!(r.panics.len(), 1);
+    assert!(
+        r.panics[0].spec_bound && r.panics[0].proven,
+        "{:?}",
+        r.panics[0]
+    );
+}
+
+#[test]
 fn library_callees_are_judged_by_their_generated_c() {
     // `io::println` reaches only the runtime: trap-free, with the runtime
     // helper listed as an assumption.

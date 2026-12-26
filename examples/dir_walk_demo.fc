@@ -36,7 +36,7 @@ fn walk(rd: ref(CapFsRead), dir: ref(Str), depth: i32) -> void {
     if (depth > 32) {
         return;
     }
-    if let names = unwrap_checked(fs::list_dir(rd, dir)) {
+    if let some(names) = fs::list_dir(rd, dir) {
         walk_names(rd, dir, depth, addr(names));
         vec::release_with(addrm(names), str::dispose);
     } else {
@@ -65,7 +65,7 @@ fn walk_names(rd: ref(CapFsRead), dir: ref(Str), depth: i32, names: ref(Vec[Str]
 
 @requires(depth >= 0)
 fn show_entry(rd: ref(CapFsRead), path: ref(Str), depth: i32) -> void {
-    if let st = unwrap_checked(fs::stat(rd, path)) {
+    if let some(st) = fs::stat(rd, path) {
         if (st.kind == FileKind_Dir) {
             io::println(cstr("/"));
             if (depth < 32) {

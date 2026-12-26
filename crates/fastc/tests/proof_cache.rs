@@ -80,6 +80,113 @@ fn assert_matches_uncached(src: &str, cached: &DischargeReport) {
     assert_eq!(snapshot(cached), snapshot(&fresh), "cached report is stale");
 }
 
+#[test]
+fn operand_order_edits_do_not_reuse_a_proof_for_a_later_read() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("operand_order");
+    let after = r#"
+@ensures(result == 0)
+@ensures(deref(dst) == 2)
+fn reset(dst: mref(i32)) -> i32 {
+    deref(dst) = 2;
+    return 0;
+}
+@ensures(result == 2)
+fn read_value() -> i32 {
+    let x: i32 = 1;
+    return reset(addrm(x)) + x;
+}
+"#;
+    let before = after.replace("reset(addrm(x)) + x", "x + reset(addrm(x))");
+    for (text, proven) in [(after, true), (before.as_str(), false), (after, true)] {
+        let (report, _) = run(text, Some(dir.path().to_owned()));
+        assert_matches_uncached(text, &report);
+        let post = report
+            .obligations
+            .iter()
+            .find(|o| {
+                o.function == "read_value" && o.kind == fastc::discharge::ObligationKind::Ensures
+            })
+            .unwrap();
+        assert_eq!(
+            matches!(post.status, fastc::discharge::Status::Proven { .. }),
+            proven
+        );
+    }
+}
+
+#[test]
+fn reordered_fields_do_not_reuse_pre_mutation_refinements() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("field_order");
+    let before = r#"
+type Pos = i32 where self > 0;
+struct Pair { a: i32, b: Pos, }
+@ensures(deref(p) == 0)
+fn reset(p: mref(i32)) -> i32 { deref(p) = 0; return 1; }
+fn read_value() -> i32 {
+    let x: i32 = 1;
+    let pair = Pair { b: x, a: reset(addrm(x)) };
+    return pair.b;
+}
+"#;
+    let after = before.replace("b: x, a: reset(addrm(x))", "a: reset(addrm(x)), b: x");
+    for (text, safe) in [(before, true), (after.as_str(), false), (before, true)] {
+        let (report, _) = run(text, Some(dir.path().to_owned()));
+        assert_matches_uncached(text, &report);
+        let field = report
+            .obligations
+            .iter()
+            .find(|o| {
+                o.function == "read_value" && o.kind == fastc::discharge::ObligationKind::Refinement
+            })
+            .unwrap();
+        assert_eq!(
+            matches!(field.status, fastc::discharge::Status::Proven { .. }),
+            safe
+        );
+    }
+}
+
+#[test]
+fn copied_length_changes_invalidate_the_range_proof() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("copy_range");
+    let src = r#"
+fn copy() -> usize {
+    let v: Vec[u8] = vec::from_slice(bytes("abc"));
+    let part: Vec[u8] = vec::copy_range(addr(v), 1, 3);
+    let n = vec::len(addr(part));
+    vec::release(addrm(part));
+    vec::release(addrm(v));
+    return n;
+}
+"#;
+    let shorter = src.replace("abc", "ab");
+    for (text, safe) in [(src, true), (shorter.as_str(), false), (src, true)] {
+        let (r, _) = run(text, Some(dir.path().to_owned()));
+        assert_matches_uncached(text, &r);
+        let bounds: Vec<_> = r
+            .obligations
+            .iter()
+            .filter(|o| o.function.contains("->vec__copy_range"))
+            .collect();
+        assert!(!bounds.is_empty());
+        assert_eq!(
+            bounds
+                .iter()
+                .all(|o| matches!(o.status, fastc::discharge::Status::Proven { .. })),
+            safe
+        );
+    }
+}
+
 const BASE: &str = r#"
 @ensures(result > x)
 fn inc(x: i32) -> i32 {
@@ -456,6 +563,57 @@ fn caller(s: slice(u8)) -> i32 {
     assert_eq!(s.function_misses, 2, "`peek` and its caller are re-proven");
     assert!(!ensures_proven(&report), "{}", report.to_json());
     assert_matches_uncached(&writes, &report);
+}
+
+#[test]
+fn length_accessor_body_is_part_of_the_callee_interface() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("length_accessor");
+    for body in ["(deref(v)).len", "0", "(deref(v)).len"] {
+        let src = format!(
+            "fn size(v: ref(Vec[i32])) -> usize {{ return {body}; }}
+@requires((deref(v)).len > 0)
+@ensures(result > 0)
+fn caller(v: ref(Vec[i32])) -> usize {{ return size(v); }}
+"
+        );
+        let (report, _) = run(&src, Some(dir.path().to_path_buf()));
+        assert_matches_uncached(&src, &report);
+        let o = report
+            .obligations
+            .iter()
+            .find(|o| o.function == "caller" && o.kind == fastc::discharge::ObligationKind::Ensures)
+            .unwrap();
+        assert_eq!(
+            matches!(o.status, fastc::discharge::Status::Proven { .. }),
+            body != "0"
+        );
+    }
+}
+
+#[test]
+fn changing_range_inclusivity_invalidates_the_proof() {
+    use fastc::discharge::{ObligationKind, Status};
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("membership");
+    for (range, inclusive) in [("0..=3", true), ("0.. 3", false), ("0..=3", true)] {
+        let src = format!("@ensures(result in {range}) fn pick() -> i32 {{ return 3; }}");
+        let (report, _) = run(&src, Some(dir.path().to_path_buf()));
+        assert_matches_uncached(&src, &report);
+        let goal = report
+            .obligations
+            .iter()
+            .find(|o| o.function == "pick" && o.kind == ObligationKind::Ensures)
+            .expect("membership postcondition");
+        assert!(matches!(
+            (inclusive, &goal.status),
+            (true, Status::Proven { .. }) | (false, Status::Disproved { .. })
+        ));
+    }
 }
 
 /// Adding a variant to an enum with payloads changes what `is(..)` means

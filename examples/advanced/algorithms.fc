@@ -1,8 +1,6 @@
 // Advanced Example: Common Algorithms
 //
 // Demonstrates algorithm patterns in FastC.
-// Since array literals aren't available, these show the function signatures
-// and logic patterns.
 
 // Binary search for `target` in the sorted slice `s`, between `low`
 // (inclusive) and `high` (exclusive). Returns its index, or `s.len` if
@@ -13,12 +11,10 @@
 @decreases(high - low)
 fn binary_search(s: slice(i32), target: i32, low: usize, high: usize) -> usize {
     if (low >= high) {
-        return s.len;  // Not found
+        return s.len; // Not found
     }
-
     let mid: usize = (low + ((high - low) / cast(usize, 2)));
     let mid_val: i32 = at(s, mid);
-
     if (mid_val == target) {
         return mid;
     } else if (mid_val > target) {
@@ -68,9 +64,13 @@ fn find_max(s: slice(i32)) -> i32 {
     return max_val;
 }
 
-// Sum all elements
+// Up to 2^32 - 1 signed 32-bit values fit in a signed 64-bit sum.
+@requires(s.len <= cast(usize, 4294967295))
 fn sum_slice(s: slice(i32)) -> i64 {
     let total: i64 = cast(i64, 0);
+    @invariant(i <= s.len)
+    @invariant(total >= (cast(i64, i) * (-2147483648)))
+    @invariant(total <= (cast(i64, i) * 2147483648))
     for (let i: usize = cast(usize, 0); i < s.len; i = i + cast(usize, 1)) {
         total = (total + cast(i64, at(s, i)));
     }
@@ -104,64 +104,76 @@ fn is_sorted(s: slice(i32)) -> bool {
     return true;
 }
 
-// Greatest common divisor using Euclidean algorithm. The loop ends because
-// `b` stays non-negative and every iteration makes it smaller (the
-// remainder `a % b` is below `b`): `@decreases(b)` says so, and the
-// verifier proves it (#294).
-@requires(a >= 0)
-@requires(b >= 0)
-fn gcd(a: i32, b: i32) -> i32 {
-    @invariant(a >= 0)
-    @invariant(b >= 0)
-    @decreases(b)
+// Euclid by subtraction. Double the smaller operand while it still fits
+// into the larger one, so gcd(1, 4294967295) needs only 32 subtractions.
+fn gcd(a: u32, b: u32) -> u32 {
+    @decreases(cast(u64, a) + cast(u64, b))
     while (b != 0) {
-        let temp: i32 = b;
-        b = (a % b);
-        a = temp;
+        if (a == 0) {
+            return b;
+        }
+        if (a < b) {
+            let temp = a;
+            a = b;
+            b = temp;
+        }
+        let chunk = b;
+        @invariant(chunk > 0)
+        @invariant(chunk <= a)
+        @decreases(a - chunk)
+        while (chunk <= (a / 2)) {
+            chunk = chunk + chunk;
+        }
+        a = a - chunk;
     }
     return a;
 }
 
-// Least common multiple
-@requires(a >= 0)
-@requires(b >= 0)
-fn lcm(a: i32, b: i32) -> i32 {
-    return ((a / gcd(a, b)) * b);
+// The product of two u32 values fits in u64. Define lcm(0, 0) as 0.
+fn lcm(a: u32, b: u32) -> u64 {
+    let d = gcd(a, b);
+    if (d == 0) {
+        return 0;
+    }
+    return cast(u64, a / d) * cast(u64, b);
 }
 
-// Fast integer power (exponentiation by squaring)
-fn pow(base: i32, exp: i32) -> i32 {
-    if (exp == 0) {
-        return 1;
-    }
-    if (exp == 1) {
-        return base;
-    }
-
-    let result: i32 = 1;
-    let b: i32 = base;
-    let e: i32 = exp;
-
+// Exponentiation by squaring. Return 2147483648 (one past i32::MAX)
+// on overflow. Each product of two i32 values fits in i64.
+fn pow(base: i32, exp: u32) -> i64 {
+    let result: i64 = 1;
+    let b = cast(i64, base);
+    let e = exp;
+    @invariant((b >= -2147483648) && (b <= 2147483647))
+    @invariant((result >= -2147483648) && (result <= 2147483647))
     while (e > 0) {
-        if (((e % 2)) == 1) {
-            result = (result * b);
+        if ((e % 2) == 1) {
+            result = result * b;
+            if ((result < -2147483648) || (result > 2147483647)) {
+                return 2147483648;
+            }
         }
-        b = (b * b);
         e = (e / 2);
+        // Squaring after the last bit could overflow even when the answer fits.
+        if (e > 0) {
+            b = b * b;
+            if ((b < 0) || (b > 2147483647)) {
+                return 2147483648;
+            }
+        }
     }
     return result;
 }
 
 fn main() -> i32 {
-    // Test GCD and LCM
-    let g: i32 = gcd(48, 18);  // Should be 6
-    let l: i32 = lcm(4, 6);    // Should be 12
-
-    // Test power
-    let p: i32 = pow(2, 10);   // Should be 1024
-
-    discard(g);
-    discard(l);
-
-    return p;
+    if ((gcd(48, 18) != 6) || (lcm(4, 6) != 12)) {
+        return 1;
+    }
+    if ((lcm(0, 0) != 0) || (pow(2, 31) != 2147483648)) {
+        return 2;
+    }
+    if ((pow(2, 10) == 1024) && (pow(-2, 31) == -2147483648)) {
+        return 0;
+    }
+    return 3;
 }

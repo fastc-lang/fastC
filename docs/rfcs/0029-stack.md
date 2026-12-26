@@ -11,14 +11,22 @@
 
 ```fastc
 @stack(<= 4096)
-fn main() -> i32 { return 0; }
+fn task() -> i32 { return 0; }
+
+fn main() -> i32 { return task(); }
 ```
+
+This checks the task alone. A separate `@stack(<= 4096)` on `main`
+would also require frame evidence for the startup wrapper, which is
+unavailable on Windows.
 
 The limit is a nonnegative integer literal in bytes, inclusive, per emitted function. The entry for `main` includes the C entry wrapper. Run `fastc stack FILE [--output-format text|json]` for every emitted user function. JSON maps function names to `bytes`, `limit` and `reason`. Unknown sizes have null bytes and an explanation. A limit requires a finite result within budget at every verification level. Missing compiler evidence fails the analysis. Unannotated code incurs no extra compiler invocation unless explicitly queried.
 
 ## Evidence and scope
 
 Use the bundled runtime and host Linux x86-64 GCC or Clang via `cc -O0 -m64 -mno-red-zone -fno-optimize-sibling-calls -fstack-usage -S`. Trust this compiler's static frame reports and ELF assembly conventions. Read direct calls from the same assembly, including runtime and compiler helpers. Charge eight additional bytes per activation for a return address even when already counted. Disabling the red zone prevents a leaf using space below the reported stack pointer.
+
+On Windows x64 use `clang --target=x86_64-pc-windows-msvc -fverbose-asm` with the same analysis flags. The COFF profile trusts Clang's function boundary comments and requires a matching assembly label, including for leaves without `.seh_proc`. The caller frame includes outgoing shadow space. Calls to external stack probes, CRT and Win32 functions remain unresolved. In particular the current `main` wrapper initializes binary streams and command-line arguments, so a Windows `@stack` claim on `main` fails. The `main` example above targets Linux.
 
 A leaf costs its frame. A caller costs its frame plus the maximum child cost because only one callee is active at a time. Induction from leaves proves the sum bounds every synchronous call chain. Count all branches. Reject missing, ambiguous or dynamic frames, external and indirect calls, unsupported transfers and arithmetic overflow. Cycles and their callers remain unknown. A future recursive rule needs both a proved `@decreases` measure and a finite activation bound, including mutual calls. A decreasing argument alone gives no uniform byte limit.
 
@@ -30,4 +38,4 @@ Additive minor release under VERSIONING.md. This follows DIRECTION.md by exposin
 
 ## Open questions
 
-How should builds bind evidence to arbitrary final link profiles? MSVC and Pancake need their own trusted frame and call evidence. The first version deliberately reports only the reference profile.
+How should builds bind evidence to arbitrary final link profiles? `cl.exe` and Pancake need their own trusted frame and call evidence.

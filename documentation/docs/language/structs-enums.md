@@ -148,9 +148,9 @@ struct Node {
 }
 
 fn linked(nodes: mref(Vec[Node])) -> bool {
-    if let second = unwrap_checked(vec::pop(nodes)) {
-        if let index = unwrap_checked(second.next) {
-            if let first = unwrap_checked(vec::pop(nodes)) {
+    if let some(second) = vec::pop(nodes) {
+        if let some(index) = second.next {
+            if let some(first) = vec::pop(nodes) {
                 return ((index == cast(usize, 0)) && (second.value == 2) && (first.value == 1));
             }
         }

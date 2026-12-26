@@ -16,7 +16,7 @@ use vec::len;
 use vec::release;
 
 fn or_neg(o: opt(usize)) -> i32 {
-    if let pos = unwrap_checked(o) {
+    if let some(pos) = o {
         return cast(i32, pos);
     }
     return 0 - 1;

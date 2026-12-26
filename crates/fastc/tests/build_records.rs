@@ -262,6 +262,126 @@ fn edits(level: VerifyLevel, header: bool) {
 }
 
 #[test]
+fn length_accessor_edit_cannot_leave_a_v3_build_accepted() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/a.fc",
+            "pub fn size(v: ref(Vec[i32])) -> usize { return (deref(v)).len; }\n",
+        ),
+        (
+            "src/b.fc",
+            "use a::size;
+@requires((deref(v)).len > 0)
+@ensures(result > 0)
+pub fn caller(v: ref(Vec[i32])) -> usize { return size(v); }
+",
+        ),
+    ]);
+    let (_, first) = p.agree(VerifyLevel::V3);
+    assert!(first.starts_with("--- main.c"), "{first}");
+    p.edit("src/a.fc", "(deref(v)).len", "0");
+    let (_, changed) = p.agree(VerifyLevel::V3);
+    assert!(
+        changed.starts_with("error:") && changed.contains("result > 0"),
+        "{changed}"
+    );
+    p.edit("src/a.fc", "return 0;", "return (deref(v)).len;");
+    assert_eq!(p.agree(VerifyLevel::V3).1, first);
+}
+
+#[test]
+fn changing_the_store_postcondition_rechecks_the_original_index() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod buffer;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/buffer.fc",
+            r#"
+@ensures(result == 7)
+@ensures(deref(p) == 1)
+fn change(p: mref(usize)) -> i32 { deref(p) = 1; return 7; }
+@requires(s.len == 2)
+@ensures(at(s, 0) == 7)
+pub fn put(s: slice(i32)) {
+    let i: usize = 0;
+    at(s, i) = change(addrm(i));
+}
+"#,
+        ),
+    ]);
+    let (_, first) = p.agree(VerifyLevel::V3);
+    assert!(first.starts_with("--- main.c"), "{first}");
+    assert_eq!(p.agree(VerifyLevel::V3).1, first);
+    p.edit("src/buffer.fc", "at(s, 0)", "at(s, 1)");
+    let (_, changed) = p.agree(VerifyLevel::V3);
+    assert!(
+        changed.starts_with("error:") && changed.contains("at(s, 1)"),
+        "{changed}"
+    );
+    p.edit("src/buffer.fc", "at(s, 1)", "at(s, 0)");
+    assert_eq!(p.agree(VerifyLevel::V3).1, first);
+}
+
+#[test]
+fn changing_slice_effects_invalidates_cached_c_and_verdict() {
+    if !z3_available() {
+        return;
+    }
+    for level in [VerifyLevel::V2, VerifyLevel::V3] {
+        let p = Project::new(&[
+            (
+                "src/main.fc",
+                "mod a;\nmod b;\nfn main() -> i32 { return 0; }\n",
+            ),
+            ("src/a.fc", "pub fn touch(s: slice(u8)) { discard(s); }\n"),
+            (
+                "src/b.fc",
+                "use a::touch;
+@requires(s.len > 0)
+@requires(at(s, 0) == 7)
+@ensures(result == 7)
+pub fn caller(s: slice(u8)) -> i32 {
+    touch(s);
+    return cast(i32, at(s, 0));
+}
+",
+            ),
+        ]);
+        let (_, original) = p.agree(level);
+        assert!(original.starts_with("--- main.c"), "{original}");
+        let write = "if s.len > 0 { at(s, 0) = 1; }";
+        p.edit("src/a.fc", "discard(s);", write);
+        let (_, changed) = p.agree(level);
+        if level == VerifyLevel::V2 {
+            assert!(
+                changed.lines().any(|line| {
+                    line.contains("\"function\": \"b__caller\"")
+                        && line.contains("\"clause\": \"ensures\"")
+                        && line.contains("\"runtime_check\": true")
+                }),
+                "{changed}"
+            );
+        } else {
+            assert!(changed.starts_with("error:"), "{changed}");
+        }
+        p.edit("src/a.fc", write, "discard(s);");
+        assert_eq!(p.agree(level).1, original);
+    }
+}
+
+#[test]
 fn builds_from_records_match_clean_builds_v2() {
     edits(VerifyLevel::V2, true);
 }
@@ -347,6 +467,33 @@ fn builds_through_the_daemon_match_fresh_builds() {
     }
     assert!(sock.exists(), "the daemon did not start");
 
+    // Compare the same checks in fresh processes and on the live socket.
+    // A failing JSON check must leave the daemon ready for the repair.
+    // Populate records, parse blanked bodies, then reuse that parse
+    // before introducing a type error and restoring the original text.
+    let checks = [false, false, false, true, false];
+    for broken in checks {
+        p.write("src/b.fc", B);
+        if broken {
+            p.edit("src/b.fc", "return x + 1;", "return false;");
+        }
+        let check = |mode: &str| {
+            Command::new(fastc)
+                .args(["check", "src/main.fc", "--output-format", "json"])
+                .current_dir(root)
+                .env("XDG_CACHE_HOME", xdg.path())
+                .env("FASTC_DAEMON", mode)
+                .output()
+                .unwrap()
+        };
+        let served = check("1");
+        let fresh = check("0");
+        assert_eq!(served.status.success(), !broken);
+        assert_eq!(served.status, fresh.status);
+        assert_eq!(served.stdout, fresh.stdout);
+        assert_eq!(served.stderr, fresh.stderr);
+    }
+
     let mut served = Vec::new();
     for step in 0..2 {
         if step == 1 {
@@ -359,7 +506,11 @@ fn builds_through_the_daemon_match_fresh_builds() {
     assert!(fastc::daemon::stop(root), "the daemon stops");
     let out = daemon.wait_with_output().unwrap();
     let log = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(log.matches("fastc daemon: served").count(), 2, "{log}");
+    assert_eq!(
+        log.matches("fastc daemon: served").count(),
+        checks.len() + served.len(),
+        "{log}"
+    );
 
     // The same two builds in fresh processes, from scratch.
     p.write("src/b.fc", B);

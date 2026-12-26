@@ -190,6 +190,44 @@ fn snprintf_wrapper_passes_v3() {
 }
 
 #[test]
+fn file_io_checks_both_read_limits_and_the_foreign_count() {
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file_io.fc");
+    let src = example("file_io");
+    for (from, to, expected) in [
+        ("", "", "proven at every call site"),
+        (
+            "max = buf.len;",
+            "max = cast(usize, 65);",
+            "->cfile::read_into",
+        ),
+        ("n > buf.len", "n > 65", "vec::get"),
+    ] {
+        std::fs::write(&path, src.replace(from, to)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .args(["prove", "--level", "V3"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            out.status.success(),
+            from.is_empty(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            text.lines().any(|line| line.contains(expected)
+                && (from.is_empty() || line.contains("runtime") || line.contains("disproved"))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn file_io_round_trips_through_stdio() {
     check_stdout(
         "file_io",
@@ -227,7 +265,9 @@ fn guide_embeds_current_sources() {
             .unwrap();
     let sources: Vec<String> = ["parse_int", "format_int", "file_io", "snprintf"]
         .iter()
-        .map(|n| example(n))
+        // `page.lines()` removes CRLF. Compare the same line endings on
+        // Windows while preserving all other bytes of each example.
+        .map(|n| example(n).replace("\r\n", "\n"))
         .collect();
     let mut prev = "";
     let mut checked = 0;

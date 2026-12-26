@@ -232,7 +232,7 @@ initialisation:
 fn sum_into(total: mref(i64), values: ref(Vec[i64])) -> void {
     let i: usize = cast(usize, 0);
     while (i < vec::len(values)) {
-        deref(total) = (deref(total) + vec::get(values, i));
+        deref(total) = math::add_sat_i64(deref(total), vec::get(values, i));
         i = (i + cast(usize, 1));
     }
 }
@@ -242,7 +242,8 @@ fn main() -> i32 {
     vec::push(addrm(v), cast(i64, 2));
     let t: i64 = cast(i64, 0);
     sum_into(addrm(t), addr(v));
-    return (cast(i32, t) - 2);
+    if (t != 2) { return 1; }
+    return 0;
 }
 ```
 

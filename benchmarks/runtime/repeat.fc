@@ -1,0 +1,9 @@
+// Build one 4 MiB binary string. Include the final write in both timings.
+fn main() -> i32 {
+    let seed = str::from_bytes(bytes("0123456789abcde\0"));
+    let data = str::repeat(addr(seed), 262144);
+    str::dispose(addrm(seed));
+    str::write_line(addr(data));
+    str::dispose(addrm(data));
+    return 0;
+}
