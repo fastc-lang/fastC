@@ -741,11 +741,6 @@ Proof
   strip_tac >> irule arith_checked >> Cases_on `op` >> fs[]
 QED
 
-fun mark_exp label : tactic = fn goal =>
-  (TextIO.print ("compile_exp_correct: " ^ label ^ "\n");
-   TextIO.flushOut TextIO.stdOut;
-   ALL_TAC goal);
-
 val split_pure_tac : tactic =
   qpat_assum `compile_exp _ _ _ _ = _` (fn th =>
     Cases_on `compile_pure nu ^(rand (lhs (concl th)))`);
@@ -780,16 +775,15 @@ val neg_tac : tactic =
   qpat_x_assum `wt_expr _ _ (ENeg _ _) _`
     (strip_assume_tac o ONCE_REWRITE_RULE[wt_expr_cases]) >>
   gvs[ints_ok_def] >> imp_res_tac atomize_mono >>
-  mark_exp "neg: induction hypothesis" >> ih_tac `ps` >> simp[] >> rw[]
-  >- (mark_exp "neg: value" >>
-      gvs[virSemanticsTheory.eval_def, AllCaseEqs(), lift_eq, neg_def] >>
-      mark_exp "neg: typed operand" >>
+  ih_tac `ps` >> simp[] >> rw[]
+  (* Eliminate lift at the result equality. Distributing every conditional
+     with COND_RAND also expands unrelated terms in the induction context. *)
+  >- (gvs[virSemanticsTheory.eval_def, AllCaseEqs(), lift_eq, neg_def] >>
       rename1 `eval 64 sg a = EOk (VInt z)` >>
       `in_range 64 i z` by (drule_all eval_ok_typed >> simp[has_type_def]) >>
       drule atomize_correct >>
       disch_then (qspecl_then [`nu`, `N`, `ps with locals := lc`, `i2w z`] mp_tac) >>
       impl_tac >- fs[enc_def] >> strip_tac >> qexists_tac `lc'` >>
-      mark_exp "neg: value step" >>
       mp_tac (Q.INST [`ps` |-> `ps with locals := lc'`, `t` |-> `i`] neg_step) >>
       impl_tac >- (fs[] >> first_x_assum irule >> simp[]) >>
       fs[] >> strip_tac >> rpt conj_tac
@@ -797,9 +791,7 @@ val neg_tac : tactic =
           irule evaluate_seq_none_eq >> qexists_tac `ps with locals := lc'` >> fs[])
       >- (irule frame_trans >> qexists_tac `lc` >> qexists_tac `n1` >> fs[]) >>
       rw[enc_def] >> irule eval_neg_word >> fs[]) >>
-  mark_exp "neg: trap" >>
   gvs[virSemanticsTheory.eval_def, AllCaseEqs(), lift_eq, neg_def] >>
-  mark_exp "neg: trap cases" >>
   FIRST [seq_trap_tac >> NO_TAC,
          `in_range 64 i (min_of 64 i)` by
            (drule_all eval_ok_typed >> simp[has_type_def]) >>
@@ -1012,7 +1004,7 @@ val cast_tac : tactic =
    rename1 `wt_expr _ _ ea (TInt tf)` >>
    ihq_tac [`n`, `pa`, `xa`, `n1`, `ps`, `TInt tf`] >> simp[] >> rw[] >>
    gvs[virSemanticsTheory.eval_def, AllCaseEqs()] >>
-   mark_exp "cast: choose result case" >>
+   (* Only the trap branch is discharged by the induction hypothesis. *)
    TRY (qpat_assum `eval 64 sg _ = ETrap` (K ALL_TAC) >> metis_tac[] >> NO_TAC) >>
    rename1 `eval 64 sg ea = EOk (VInt z)` >>
    imp_res_tac eval_ok_typed >> fs[has_type_def] >>
@@ -1045,13 +1037,11 @@ Theorem compile_exp_correct:
     (eval 64 sg e = ETrap ==>
        ?r. evaluate (pr, ps) = (r, ps with locals := FEMPTY) /\ trapped r)
 Proof
-  mark_exp "induction" >> Induct >> rpt gen_tac >> strip_tac >>
-  mark_exp "pure split" >> split_pure_tac >> TRY (pure_tac >> NO_TAC) >>
+  Induct >> rpt gen_tac >> strip_tac >> split_pure_tac >> TRY (pure_tac >> NO_TAC) >>
   qpat_x_assum `compile_exp _ _ _ _ = _` mp_tac >> simp[Once compile_exp_def] >>
   gvs[compile_pure_def]
-  >| [mark_exp "not" >> not_tac, mark_exp "neg" >> neg_tac,
-      mark_exp "arith" >> arith_tac, mark_exp "cmp" >> cmp_tac,
-      mark_exp "and" >> short_case_tac "0" `wt_expr _ _ (EAnd _ _) _`,
-      mark_exp "or" >> short_case_tac "1" `wt_expr _ _ (EOr _ _) _`,
-      mark_exp "cast" >> cast_tac]
+  >| [not_tac, neg_tac, arith_tac, cmp_tac,
+      short_case_tac "0" `wt_expr _ _ (EAnd _ _) _`,
+      short_case_tac "1" `wt_expr _ _ (EOr _ _) _`,
+      cast_tac]
 QED
