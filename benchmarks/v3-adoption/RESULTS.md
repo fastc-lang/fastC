@@ -12,6 +12,22 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
+## Linux integration through #519 (Z3 4.13.3)
+
+[Ubuntu release run](https://github.com/fastc-lang/fastC/actions/runs/51953471011)
+at `94f3a768`, two workers and 64 trials. The baseline comparison used
+`--tolerance 10`; the separate `--min-percent 90` gate checks each corpus
+after fixes without rounding or tolerance.
+
+| Corpus | Before | After | Programs edited | Clauses added | Intentional traps excluded |
+|---|---:|---:|---:|---:|---:|
+| Examples | 107/125 (85.6%) | 116/125 (92.8%) | 10 | 17 | 5 |
+| Documentation | 156/188 (83.0%) | 178/188 (94.7%) | 22 | 28 | 17 |
+| Total | 263/313 (84.0%) | 294/313 (93.9%) | 32 | 45 | 22 |
+
+Both corpora cleared the gate. Nine examples and ten documentation
+programs still failed V3 after fixes.
+
 ## Integration through #483 (Windows x64, Z3 4.13.3)
 
 Compiler `f5e30629`, corpus and runner `bcb2c331`, two workers, 64 trials,
