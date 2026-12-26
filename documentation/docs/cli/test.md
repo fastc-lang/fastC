@@ -4,11 +4,20 @@
 
 ```
 fastc test [INPUT] [--exhaustive] [--filter TEXT]... [--exact] [--list] [--level LEVEL]
-           [--timeout-ms MS] [--jobs N] [--compiler CC] [--cflags FLAGS]
+           [--ignore-claims] [--timeout-ms MS] [--jobs N] [--compiler CC] [--cflags FLAGS]
            [--prove-rlimit N] [--prove-timeout-ms MS] [--output-format text|json]
 ```
 
 `INPUT` is a `.fc` file or a project directory. Without it, `fastc test` uses the project around the current directory (`src/main.fc`, else `src/lib.fc`), and every module it loads.
+
+## Reproducing a suspected trap
+
+Use `fastc test --ignore-claims` to run a regression test while an
+`@panics(never)` claim is unproven. The runner lists each affected function
+and its blocking sites (`unproven_claims` in JSON). Runtime checks stay
+active. A passing test only covers the inputs you exercised. Run again
+without the flag to check the claim. This option leaves V3 obligations,
+other verification gates and ordinary builds unchanged.
 
 ## Writing tests
 
