@@ -25,6 +25,14 @@ the convention). The verdict listings come from `fastc compile --prove`.
 `type Name = Type;` gives a type a second name. It is the same type:
 values pass between `Count` and `i32` freely.
 
+Different modules can use the same type name. For example, a tokenizer
+can declare its own `struct CodePoint` while a decoder imports
+`use unicode::CodePoint;`. The decoder still checks the Unicode scalar
+predicate. If two glob imports supply the same name, select the intended
+type with an explicit `use`. A unique alias remains available by its
+bare name for compatibility; importing it explicitly avoids depending
+on that shorthand.
+
 ```fastc
 type Count = i32;
 type Total = Count;
@@ -39,8 +47,8 @@ fn main() -> i32 {
 }
 ```
 
-Alias names are visible in the whole program (no `use` needed) and must
-be unique. `type`, `where` and `ghost` are not reserved words: they only
+Alias names must be unique within a module.
+`type`, `where` and `ghost` are not reserved words: they only
 mean something in these positions.
 
 ## Refinement types

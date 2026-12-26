@@ -154,7 +154,7 @@ The codecs (`unicode::is_*`, `utf8::`, `utf16::`) are the first such functions. 
 
 ## Compatibility
 
-Additive, for 1.6. New prelude modules `unicode`, `utf8`, `utf16`, `str16`, `latin1`: a program with a top-level module of one of those names gets a redefinition error and must rename it. Type alias names are global in fastC, so a program that declares its own `type CodePoint` must rename it (or use this one); `Str16` and `Latin1` are module structs and add no top-level name.
+Additive, for 1.6. New prelude modules `unicode`, `utf8`, `utf16`, `str16`, `latin1`: a program with a top-level module of one of those names gets a redefinition error and must rename it. A local type named `CodePoint` can coexist with `unicode::CodePoint`. Import the latter explicitly in modules that use the Unicode refinement. `Str16` and `Latin1` are module structs and add no top-level name.
 
 ## Cost
 
