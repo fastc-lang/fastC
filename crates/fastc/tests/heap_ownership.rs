@@ -532,6 +532,13 @@ fn main() -> i32 {
 #[test]
 fn generic_code_that_copies_an_owning_type_is_rejected() {
     rejected(
+        "from_slice_of_str",
+        "fn copy(s: slice(Str)) -> Vec[Str] { return vec::from_slice(s); }
+fn main() -> i32 { return 0; }
+",
+        "`vec::from_slice` copies values of its type argument `T`",
+    );
+    rejected(
         "vec_get_str",
         "fn main() -> i32 {
     let s: Str = str::from_cstr(cstr(\"a b\"));

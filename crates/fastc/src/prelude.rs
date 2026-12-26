@@ -458,6 +458,9 @@ mod math {
 
     /// `a + b`, or `none` when it doesn't fit a `u64` (where `+` would
     /// trap). Since 1.6.
+    @ensures(is_some(result) == (a <= (cast(u64, 18446744073709551615) - b)))
+    @verify(V3)
+    @panics(never)
     pub fn checked_add_u64(a: u64, b: u64) -> opt(u64) {
         if (a > (cast(u64, 18446744073709551615) - b)) {
             return none(u64);
@@ -475,6 +478,9 @@ mod math {
 
     /// `a + b`, or `none` when it doesn't fit an `i64` (where `+` would
     /// trap). Since 1.6.
+    @ensures(is_some(result) == (((b <= 0) || (a <= (cast(i64, 9223372036854775807) - b))) && ((b >= 0) || (a >= ((cast(i64, -9223372036854775807) - 1) - b)))))
+    @verify(V3)
+    @panics(never)
     pub fn checked_add_i64(a: i64, b: i64) -> opt(i64) {
         if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
             return none(i64);
@@ -6078,6 +6084,9 @@ mod vec {
     /// `str::make()` or `vec::new(0)` owns no memory, and
     /// `vec::new(str::make())` builds a `Vec[Str]` without leaking (#269).
     /// The seed itself is never stored or released: pass an empty value.
+    @ensures(result.len == 0)
+    @verify(V3)
+    @panics(never)
     pub fn with_capacity[T](seed: T, cap: usize) -> Vec[T] {
         if (cap == cast(usize, 0)) {
             return Vec {
@@ -6090,9 +6099,7 @@ mod vec {
         let buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < cap) {
-            unsafe {
-                at(buf, i) = seed;
-            }
+            mem::write_at(buf, i, seed);
             i = (i + cast(usize, 1));
         }
         // Explicit cast on `data` so the struct-mono pass can infer T from
@@ -6107,6 +6114,8 @@ mod vec {
     /// Build an empty vec. `seed` exists only to fix `T` at the call site;
     /// the vec allocates nothing until the first `push`, so an empty seed
     /// (`str::make()`, `vec::new(0)`) leaks nothing (#269).
+    @verify(V3)
+    @panics(never)
     pub fn new[T](seed: T) -> Vec[T] {
         return with_capacity(seed, cast(usize, 0));
     }
@@ -6350,12 +6359,16 @@ mod vec {
     }
 
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn len[T](v: ref(Vec[T])) -> usize {
         return (deref(v)).len;
     }
 
     /// True when the vec holds zero elements. Cheaper than `len(v) == 0`
     /// at the call site because callers don't have to write the cast.
+    @verify(V3)
+    @panics(never)
     pub fn is_empty[T](v: ref(Vec[T])) -> bool {
         return ((deref(v)).len == cast(usize, 0));
     }
@@ -6378,6 +6391,8 @@ mod vec {
 
     /// Reset the vec to empty without freeing the buffer. Subsequent
     /// pushes reuse the existing allocation up to `cap`.
+    @verify(V3)
+    @panics(never)
     pub fn clear[T](v: mref(Vec[T])) -> void {
         (deref(v)).len = cast(usize, 0);
     }
@@ -6955,19 +6970,23 @@ mod vec {
 
     /// A new vec holding a copy of every element of `s`, in order:
     /// `vec::from_slice(bytes("abc"))`. Since 1.6.
+    @ensures(result.len == s.len)
+    @verify(V3)
+    @panics(never)
     pub fn from_slice[T](s: slice(T)) -> Vec[T] {
         let n: usize = s.len;
         if (n == cast(usize, 0)) {
-            let empty: Vec[T] = Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
-            return empty;
+            return Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
         }
-        let v: Vec[T] = with_capacity(at(s, cast(usize, 0)), n);
+        // Every slot is written before the vector becomes observable.
+        let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
+        let dst: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < n) {
-            push(addrm(v), at(s, i));
+            mem::write_at(dst, i, at(s, i));
             i = (i + cast(usize, 1));
         }
-        return v;
+        return Vec { data: cast(rawm(T), raw_buf), len: n, cap: n };
     }
 
     /// Release every element with `f` (`str::dispose` for a `Vec[Str]`),
@@ -7992,17 +8011,23 @@ mod str {
 
     /// Construct an empty Str. Equivalent to `vec::new(0u8)` wrapped; it
     /// allocates nothing until the first byte is pushed (#269).
+    @verify(V3)
+    @panics(never)
     pub fn make() -> Str {
         return Str { data: new(cast(u8, 0)) };
     }
 
     /// Pre-allocate `cap` bytes so subsequent pushes don't reallocate
     /// until exceeding that ceiling.
+    @verify(V3)
+    @panics(never)
     pub fn with_cap(cap: usize) -> Str {
         return Str { data: with_capacity(cast(u8, 0), cap) };
     }
 
     /// Append a single byte. Grows the backing vec when necessary.
+    @verify(V3)
+    @panics(never)
     pub fn push_byte(s: mref(Str), b: u8) -> void {
         push(addrm((deref(s)).data), b);
     }
@@ -8387,16 +8412,18 @@ mod str {
     pub fn repeat(s: ref(Str), count: usize) -> Str {
         let out: Str = make();
         let inner_n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+        if ((inner_n == cast(usize, 0)) || (count == cast(usize, 0))) {
+            return out;
+        }
+        let limit: usize = ((~cast(usize, 0)) / cast(usize, 2));
+        if (count > (limit / inner_n)) {
+            mem::capacity_overflow();
+            return out;
+        }
+        vec::reserve(addrm(out.data), count * inner_n);
         let i: usize = cast(usize, 0);
         while (i < count) {
-            let j: usize = cast(usize, 0);
-            while (j < inner_n) {
-                unsafe {
-                    push_byte(addrm(out), at(buf, j));
-                }
-                j = (j + cast(usize, 1));
-            }
+            push_str(addrm(out), s);
             i = (i + cast(usize, 1));
         }
         return out;

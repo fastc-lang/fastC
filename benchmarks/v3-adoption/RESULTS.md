@@ -28,6 +28,11 @@ after fixes without rounding or tolerance.
 Both corpora cleared the gate. Nine examples and ten documentation
 programs still failed V3 after fixes.
 
+The [Linux repeat through #541](https://github.com/fastc-lang/fastC/actions/runs/51962608037)
+at `db73f6bb` reproduced every count in this table. The later #547 run
+on Windows checked only `tcp_echo_server.fc`, `compact_bodies.fc` and
+the compact sum guide block. All three passed before fixes.
+
 ## Integration through #483 (Windows x64, Z3 4.13.3)
 
 Compiler `f5e30629`, corpus and runner `bcb2c331`, two workers, 64 trials,

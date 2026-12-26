@@ -1,0 +1,62 @@
+#define FC_CUSTOM_ALLOC
+#define main generated_main
+#include "generated.c"
+#undef main
+
+static size_t allocations, releases, peak;
+void *fc_custom_malloc(size_t n) {
+    ++allocations;
+    if (n > peak) peak = n;
+    return malloc(n);
+}
+void *fc_custom_realloc(void *p, size_t n) { (void)p; (void)n; abort(); }
+void fc_custom_free(void *p) { if (p) ++releases; free(p); }
+
+#ifdef _MSC_VER
+#define NOINLINE __declspec(noinline)
+#else
+#define NOINLINE __attribute__((noinline))
+#endif
+
+static NOINLINE Vec_u8 copy_bytes(fc_slice_uint8_t s) {
+#ifdef REFERENCE
+    Vec_u8 v = { .len = s.len, .cap = s.len };
+    if (s.len) {
+        v.data = fc_alloc_array(s.len, 1);
+        memcpy(v.data, s.data, s.len);
+    }
+    return v;
+#else
+    return vec__from_slice_u8(s);
+#endif
+}
+
+int main(void) {
+    static uint8_t input[32768];
+    for (size_t i = 0; i < sizeof input; ++i) input[i] = (uint8_t)(197 * i);
+    for (size_t n = 0; n <= 4096; ++n) {
+        allocations = releases = peak = 0;
+        Vec_u8 v = copy_bytes((fc_slice_uint8_t){ .data = input, .len = n });
+        if (v.len != n || v.cap != n || peak != n || allocations != (n != 0)) return 1;
+        if (n && (v.data == input || memcmp(v.data, input, n))) return 2;
+        vec__release_u8(&v);
+        if (releases != allocations) return 3;
+    }
+    for (size_t n = 64; n <= sizeof input; n *= 8) {
+        for (int run = 0; run <= 21; ++run) {
+            allocations = releases = peak = 0;
+            input[0] = (uint8_t)run;
+            uint64_t start = fc_time_monotonic_ns();
+            for (size_t i = 0; i < 8 * 1024 * 1024 / n; ++i) {
+                Vec_u8 v = copy_bytes((fc_slice_uint8_t){ .data = input, .len = n });
+                if (v.len != n || memcmp(v.data, input, n)) return 4;
+                vec__release_u8(&v);
+            }
+            uint64_t end = fc_time_monotonic_ns();
+            if (!start || end <= start || releases != allocations) return 5;
+            if (run) printf("%zu %llu %zu 0 %zu\n", n,
+                (unsigned long long)(end - start), allocations, peak);
+        }
+    }
+    return 0;
+}
