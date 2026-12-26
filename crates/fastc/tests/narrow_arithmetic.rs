@@ -109,7 +109,8 @@ fn check(src: &str, want: End) {
             let stderr = String::from_utf8_lossy(&out.stderr);
             let end = if stderr.contains("runtime error") {
                 End::Ub(stderr.to_string())
-            } else if trapped(&out.status) {
+            } else if trapped(&out.status) && stderr.contains("fastc: runtime safety check failed")
+            {
                 End::Trap
             } else {
                 End::Exit(out.status.code().unwrap_or(-1))
@@ -125,7 +126,12 @@ fn trapped(status: &std::process::ExitStatus) -> bool {
     status.signal() == Some(6) // SIGABRT from fc_trap()
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn trapped(status: &std::process::ExitStatus) -> bool {
+    status.code() == Some(3) // fc_abort uses _Exit(3) on Windows.
+}
+
+#[cfg(not(any(unix, windows)))]
 fn trapped(_: &std::process::ExitStatus) -> bool {
     false
 }
