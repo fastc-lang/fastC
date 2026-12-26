@@ -1213,6 +1213,8 @@ fn main() -> i32 {
     vec::push(addrm(v), 3);
     vec::reserve(addrm(v), cast(usize, 4));
     let copied: Vec[i32] = vec::clone(addr(v));
+    let part: Vec[i32] = vec::copy_range(addr(v), 0, 1);
+    vec::release(addrm(part));
     let joined: Vec[i32] = vec::concat(addr(v), addr(copied));
     vec::release(addrm(copied));
     vec::release(addrm(joined));
@@ -1286,6 +1288,13 @@ fn main() -> i32 {
     }
     // Growth past the limit is an allocation failure, not a trap.
     assert!(body("vec__push_i32").contains("mem__capacity_overflow()"));
+    // A verified implementation still checks both range limits on entry.
+    let range = body("vec__copy_range_i32");
+    assert_eq!(range.matches("fc_contract_fail(").count(), 2, "{range}");
+    assert!(
+        !range.contains("@ensures") && !range.contains("_overflow("),
+        "{range}"
+    );
 }
 
 /// The `test "..." { }` blocks in the four 1.5 examples (one per type,

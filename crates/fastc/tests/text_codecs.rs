@@ -50,6 +50,8 @@ fn ints() -> void {
     vec::push(addrm(v), 3);
     let other: Vec[i32] = vec::new(0);
     let copied: Vec[i32] = vec::clone(addr(v));
+    let part: Vec[i32] = vec::copy_range(addr(v), 0, vec::len(addr(v)));
+    vec::release(addrm(part));
     let joined: Vec[i32] = vec::concat(addr(v), addr(copied));
     vec::release(addrm(joined));
     vec::release(addrm(copied));
@@ -75,6 +77,8 @@ fn pairs() -> void {
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
     let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     let copied: Vec[Pair] = vec::clone(addr(v));
+    let part: Vec[Pair] = vec::copy_range(addr(v), 0, vec::len(addr(v)));
+    vec::release(addrm(part));
     let joined: Vec[Pair] = vec::concat(addr(v), addr(copied));
     vec::release(addrm(joined));
     vec::release(addrm(copied));
@@ -142,6 +146,17 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
     assert!(report.prelude_proved);
     let trusted = report.proven_by_build.clone();
     let mut failures = Vec::new();
+    for op in ["copy_range", "clone", "concat"] {
+        for ty in ["i32", "Pair"] {
+            let name = format!("vec__{op}_{ty}");
+            assert!(
+                report.obligations.iter().any(|o| {
+                    fastc::verify::owner(o) == name && o.kind == ObligationKind::Ensures
+                }),
+                "missing length postcondition for {name}"
+            );
+        }
+    }
     for f in &trusted {
         if let Some(why) = report.unmodelled.get(f) {
             failures.push(format!("{f}: body not modelled: {why}"));
@@ -236,6 +251,8 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "vec__extend_u8",
         "vec__clone_i32",
         "vec__clone_Pair",
+        "vec__copy_range_i32",
+        "vec__copy_range_Pair",
         "vec__concat_i32",
         "vec__concat_Pair",
         "vec__reserve_i32",

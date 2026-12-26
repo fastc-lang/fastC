@@ -6549,16 +6549,15 @@ mod vec {
     @requires(start <= end)
     @requires(end <= (deref(v)).len)
     @ensures(result.len == (end - start))
+    @verify(V3)
+    @panics(never)
     pub fn copy_range[T](v: ref(Vec[T]), start: usize, end: usize) -> Vec[T] {
         let n: usize = (end - start);
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst: rawm(T) = cast(rawm(T), raw_buf);
-        let src: rawm(T) = (deref(v)).data;
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                at(dst, i) = at(src, (start + i));
-            }
+            mem::write_at(dst, i, get(v, start + i));
             i = (i + cast(usize, 1));
         }
         return Vec {
@@ -6622,6 +6621,7 @@ mod vec {
     /// returned vec is packed (cap = a.len + b.len). Useful for
     /// non-destructive concatenation — `extend(dst, src)` is the
     /// in-place sibling.
+    @ensures(result.len == ((deref(a)).len + (deref(b)).len))
     @verify(V3)
     @panics(never)
     pub fn concat[T](a: ref(Vec[T]), b: ref(Vec[T])) -> Vec[T] {
@@ -6651,6 +6651,7 @@ mod vec {
     /// is set to `len` (packed) rather than copied from the source so
     /// the clone doesn't carry over any slack. The clone is fully
     /// independent — `release`ing either does not affect the other.
+    @ensures(result.len == (deref(src)).len)
     @verify(V3)
     @panics(never)
     pub fn clone[T](src: ref(Vec[T])) -> Vec[T] {

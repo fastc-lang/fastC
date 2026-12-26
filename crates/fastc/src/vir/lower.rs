@@ -678,6 +678,8 @@ pub struct Lowerer<'a> {
     call_payload: Option<Var>,
     /// Is `result` a slice, modelled by its length (#155)?
     result_slice: bool,
+    /// Only the length of a by-value prelude container, never its buffer.
+    result_container: bool,
     /// Set when lowering models an enum tag (see [`super::Function::tags`]).
     tags: std::cell::Cell<bool>,
     /// The elements of a slice `result` (RFC 0012).
@@ -1619,6 +1621,17 @@ fn lower_function_with(
             lw.result_elems = elems;
             Some(v)
         }
+        Binding::Opaque
+            if f.span.start >= crate::diag::files::PRELUDE_BASE
+                && !f.ensures.is_empty()
+                && has_len_field(&f.return_type, prelude) =>
+        {
+            lw.result_container = true;
+            Some(Var {
+                name: format!("{}{}", super::RESULT_SYMBOL, super::LEN_SUFFIX),
+                ty: Ty::Int(IntTy::USIZE),
+            })
+        }
         // A returned reference to a vector is not modelled.
         Binding::View(..) | Binding::Opaque => None,
     };
@@ -2498,6 +2511,7 @@ impl<'a> Lowerer<'a> {
             result_payload: None,
             call_payload: None,
             result_slice: false,
+            result_container: false,
             result_elems: None,
             call_elems: None,
             container_lens: HashMap::new(),
@@ -2923,6 +2937,7 @@ impl<'a> Lowerer<'a> {
                 Some(v) if self.result_slice => {
                     Binding::Slice(v.clone(), self.result_elems.clone())
                 }
+                Some(v) if self.result_container => Binding::View(v.clone(), None),
                 Some(v) => Binding::Val(v.clone()),
                 None => Binding::Opaque,
             };
@@ -3399,6 +3414,24 @@ impl<'a> Lowerer<'a> {
             AStmt::Return { value: Some(v), .. } => {
                 if let Some(result) = self.result.clone() {
                     let e = match strip_parens(v) {
+                        _ if self.result_container => {
+                            // Capture the field when evaluated. A subsequent
+                            // field initializer can have effects of its own.
+                            let ast::Expr::StructLit { fields, .. } = strip_parens(v) else {
+                                return Err("container result is not a literal".into());
+                            };
+                            let mut length = None;
+                            for field in fields {
+                                if field.name == "len" {
+                                    let tmp = self.fresh("returned_len", Ty::Int(IntTy::USIZE));
+                                    self.assign(&tmp, &field.value, out)?;
+                                    length = Some(Expr::Var(tmp));
+                                } else {
+                                    self.effect(&field.value, out)?;
+                                }
+                            }
+                            length.ok_or("container literal has no length")?
+                        }
                         _ if self.result_tagged => {
                             let (t, payload) = self.tagged_value(v, out)?;
                             // The payload (#285), read by an `@ensures` at
