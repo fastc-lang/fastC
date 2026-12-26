@@ -313,6 +313,8 @@ pub struct TestOptions {
     pub filters: Vec<String>,
     /// Include tests with declared parameter domains.
     pub exhaustive: bool,
+    /// Allow diagnostic execution with unproven panic claims.
+    pub ignore_claims: bool,
     /// Filters must match the whole name.
     pub exact: bool,
     /// List the tests without building or running them.
@@ -337,6 +339,7 @@ impl Default for TestOptions {
         TestOptions {
             filters: Vec::new(),
             exhaustive: false,
+            ignore_claims: false,
             exact: false,
             list_only: false,
             level: None,
@@ -425,6 +428,8 @@ pub struct TestRun {
     /// Contract obligations of the test build: (proven, runtime).
     pub proven: usize,
     pub runtime: usize,
+    /// Panic claims that would normally have blocked this test build.
+    pub unproven_claims: Vec<crate::panics::FnPanics>,
 }
 
 impl TestRun {
@@ -553,13 +558,18 @@ pub fn run(entry: &Path, opts: &TestOptions) -> Result<TestRun, TestError> {
         "Compiling tests: {} (verification {})",
         filename, policy.level
     );
-    let program =
-        crate::compile_tests(&source, &filename, dep_dirs, &cfg, &policy).map_err(|error| {
-            TestError::Compile {
-                file: filename.clone(),
-                error: Box::new(error),
-            }
-        })?;
+    let program = crate::driver::compile_test_runner(
+        &source,
+        &filename,
+        dep_dirs,
+        &cfg,
+        &policy,
+        opts.ignore_claims,
+    )
+    .map_err(|error| TestError::Compile {
+        file: filename.clone(),
+        error: Box::new(error),
+    })?;
     run_program(entry, opts, ctx.as_ref(), policy.level, program)
 }
 
@@ -589,6 +599,12 @@ pub(crate) fn run_program(
         results: Vec::new(),
         proven: program.report.proven_count(),
         runtime: program.report.obligations.len() - program.report.proven_count(),
+        unproven_claims: program
+            .report
+            .panics
+            .into_iter()
+            .filter(|v| !v.proven && !v.deferred())
+            .collect(),
     };
     if opts.list_only || run.selected.is_empty() {
         return Ok(run);
@@ -805,6 +821,15 @@ fn signal_name(sig: i32) -> &'static str {
 /// The human-readable report.
 pub fn render_text(run: &TestRun, list_only: bool) -> String {
     let mut out = String::new();
+    for claim in &run.unproven_claims {
+        out.push_str(&format!(
+            "warning: {}: @panics(never) not proven (--ignore-claims)\n",
+            claim.function
+        ));
+        for site in &claim.blocking {
+            out.push_str(&format!("  {}\n", site.describe()));
+        }
+    }
     if list_only {
         for &i in &run.selected {
             let t = &run.tests[i];
@@ -922,7 +947,7 @@ pub fn render_json(run: &TestRun, list_only: bool) -> serde_json::Value {
     } else {
         "passed"
     };
-    serde_json::json!({
+    let mut report = serde_json::json!({
         "status": status,
         "file": run.file,
         "level": run.level.as_str(),
@@ -939,7 +964,11 @@ pub fn render_json(run: &TestRun, list_only: bool) -> serde_json::Value {
             "runtime": run.runtime,
         },
         "tests": tests,
-    })
+    });
+    if !run.unproven_claims.is_empty() {
+        report["unproven_claims"] = run.unproven_claims.iter().map(|v| v.to_json()).collect();
+    }
+    report
 }
 
 #[cfg(test)]

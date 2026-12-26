@@ -829,6 +829,8 @@ pub fn stack_report(source: &str, filename: &str) -> Result<crate::stack::Report
 
 #[derive(PartialEq)]
 enum Emission {
+    /// Test runner only: report unproven panic claims and execute with guards.
+    DiagnosticTests,
     ReportOnly,
     Normal,
     KeepChecks,
@@ -1059,7 +1061,7 @@ fn finish_pipeline(
                 cache_root: discharge_config.cache_root.as_deref(),
             },
         );
-        if enforce_v3 {
+        if enforce_v3 && emission != Emission::DiagnosticTests {
             crate::panics::gate(&discharge_report.panics, source)
                 .map_err(|e| e.relocate(&error_files))?;
         }
@@ -1144,8 +1146,19 @@ pub fn compile_tests(
     discharge_config: &crate::discharge::DischargeConfig,
     policy: &VerifyPolicy,
 ) -> Result<crate::testrun::TestProgram, CompileError> {
+    compile_test_runner(source, filename, dep_dirs, discharge_config, policy, false)
+}
+
+pub(crate) fn compile_test_runner(
+    source: &str,
+    filename: &str,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    ignore_claims: bool,
+) -> Result<crate::testrun::TestProgram, CompileError> {
     let mut found = (Vec::new(), SourceFiles::default());
-    let (c_code, _, report) = run_pipeline(
+    let (c_code, _, report) = run_pipeline_for(
         source,
         filename,
         false,
@@ -1155,6 +1168,11 @@ pub fn compile_tests(
         dep_dirs,
         true,
         Some(&mut found),
+        if ignore_claims {
+            Emission::DiagnosticTests
+        } else {
+            Emission::Normal
+        },
     )?;
     Ok(test_program(c_code, report, found, source, filename))
 }

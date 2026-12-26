@@ -767,6 +767,9 @@ enum Commands {
     /// process. Exits 0 when every selected test passed, 1 when one
     /// failed, 2 when the tests could not be built.
     Test {
+        /// Run tests despite unproven @panics(never) claims; report them and keep runtime checks.
+        #[arg(long)]
+        ignore_claims: bool,
         /// Also run all combinations of declared test domains.
         #[arg(long)]
         exhaustive: bool,
@@ -2734,6 +2737,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
         }
 
         Commands::Test {
+            ignore_claims,
             exhaustive,
             input,
             filter,
@@ -2749,6 +2753,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
         } => {
             let json = matches!(output_format, CliCheckFormat::Json);
             let mut opts = fastc::testrun::TestOptions {
+                ignore_claims,
                 filters: filter,
                 exhaustive,
                 exact,
