@@ -457,6 +457,20 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         }
     }
 
+    for op in ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"] {
+        let src = format!("fn change() -> void {{ x {op}= 2; x = (x {op} 2); }}");
+        let expected = fastc::fmt::format(&src, "assign.fc").unwrap();
+        assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
+    }
+    let loop_src = "fn step() { for (i += 1; i < 10; i += 2) { x += (i + 1); } }";
+    let printed = run(&exe, Some("--pretty"), loop_src);
+    assert!(
+        printed.contains("for (i += 1; i < 10; i += 2)"),
+        "{printed}"
+    );
+    assert!(printed.contains("x += (i + 1);"), "{printed}");
+    assert_eq!(run(&exe, Some("--pretty"), &printed), printed);
+
     let mut corpus: Vec<(String, String)> = vec![(
         "<prelude>".to_string(),
         fastc::prelude::PRELUDE_SRC.to_string(),
