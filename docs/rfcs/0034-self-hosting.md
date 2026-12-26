@@ -70,13 +70,21 @@ test compares these decisions with `module_graph::validate` and
 It does not open external modules, resolve imported symbols or read manifests.
 
 **Local module discovery.** From a trusted project's `src` directory,
-run `path/to/selfhost --load < main.fc`. Only this mode requests file
-access. It parses each local source, then prints the paths it loaded in
+run `path/to/selfhost --load < main.fc`. Only `--load` and `--expand`
+request file access. The loader parses each local source, then prints the paths it loaded in
 depth-first order, excluding the input. It tries `name.fc` and then
 `name/mod.fc` relative to the importing file, then the same two paths
 relative to `src`. A failure prints `error` without a partial list.
 The test compares this output with `ModuleLoader` on the frontend's own
 sources and temporary projects.
+
+`path/to/selfhost --expand < main.fc` instead prints the syntax tree
+with each external module's items nested under its declaration. The
+test compares this byte for byte with Rust's expanded tree without
+spans. Each file's parser is released before descending into its
+imports; the loader retains owned tree fragments and module names.
+This checks expansion order and contents. A shared arena and source
+map for subsequent compiler passes are still needed.
 
 Use ordinary UTF-8 files with distinct paths. The probe limits inline
 nesting and external import depth to 64 each and rejects repeated paths.
