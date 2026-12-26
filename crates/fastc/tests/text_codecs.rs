@@ -54,6 +54,8 @@ fn ints() -> void {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
     let other: Vec[i32] = vec::new(0);
+    vec::clear(addrm(other));
+    discard(vec::is_empty(addr(other)));
     let copied: Vec[i32] = vec::clone(addr(v));
     let part: Vec[i32] = vec::copy_range(addr(v), 0, vec::len(addr(v)));
     vec::release(addrm(part));
@@ -81,6 +83,8 @@ fn pairs() -> void {
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
     let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
+    vec::clear(addrm(other));
+    discard(vec::is_empty(addr(other)));
     let copied: Vec[Pair] = vec::clone(addr(v));
     let part: Vec[Pair] = vec::copy_range(addr(v), 0, vec::len(addr(v)));
     vec::release(addrm(part));
@@ -249,6 +253,17 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
     for f in [
         "utf8__decode_at",
         "math__add_wrap_u32",
+        "vec__with_capacity_i32",
+        "vec__with_capacity_Pair",
+        "vec__new_i32",
+        "vec__new_Pair",
+        "vec__clear_i32",
+        "vec__clear_Pair",
+        "vec__is_empty_i32",
+        "vec__is_empty_Pair",
+        "str__make",
+        "str__with_cap",
+        "str__push_byte",
         "vec__push_i32",
         "vec__push_Pair",
         "vec__extend_i32",
