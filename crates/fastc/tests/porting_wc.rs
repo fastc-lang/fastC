@@ -61,6 +61,23 @@ fn fixtures() -> Vec<String> {
     names
 }
 
+// The Windows CRT writes CRLF in text mode; fastC writes LF. Preserve
+// all other bytes, including non-UTF-8 output and lone carriage returns.
+fn output_bytes(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .copied()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            if cfg!(windows) && b == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                None
+            } else {
+                Some(b)
+            }
+        })
+        .collect()
+}
+
 #[test]
 fn fastc_port_matches_c_original() {
     let Some(cc) = find_cc() else {
@@ -139,13 +156,13 @@ fn fastc_port_matches_c_original() {
         let c = run(&c_exe, &args, stdin.as_deref());
         let f = run(&fc_exe, &args, stdin.as_deref());
         assert_eq!(
-            String::from_utf8_lossy(&c.stdout),
-            String::from_utf8_lossy(&f.stdout),
+            output_bytes(&c.stdout),
+            output_bytes(&f.stdout),
             "stdout differs for {name}"
         );
         assert_eq!(
-            String::from_utf8_lossy(&c.stderr),
-            String::from_utf8_lossy(&f.stderr),
+            output_bytes(&c.stderr),
+            output_bytes(&f.stderr),
             "stderr differs for {name}"
         );
         assert_eq!(
@@ -177,7 +194,8 @@ fn guide_embeds_current_sources() {
     for file in ["wc.c", "src/main.fc"] {
         let src = std::fs::read_to_string(port_dir().join(file)).unwrap();
         assert!(
-            page.contains(&src),
+            page.replace("\r\n", "\n")
+                .contains(&src.replace("\r\n", "\n")),
             "porting-c-utility.md must embed the current examples/porting/wc/{file} verbatim"
         );
     }
