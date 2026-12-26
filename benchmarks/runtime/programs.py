@@ -1,13 +1,41 @@
 """Compare whole-program latency and exact output of two generated binaries."""
 import argparse
 from pathlib import Path
+import runpy
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+wait_usage = runpy.run_path(str(ROOT / "benchmarks/process_memory.py"))["wait_usage"]
+
+
+def memory_run(cmd, data, expected):
+    # Use a separate run so collecting memory does not change the pipe timings.
+    # File-backed stdin avoids blocking on two full pipes before wait4.
+    # Linux wait4 may include Python's resident set inherited at fork.
+    # GNU time forks from a much smaller process, isolating the workload
+    # from buffers retained by the benchmark driver.
+    linux = sys.platform.startswith("linux")
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryDirectory() as tmp:
+        source.write(data)
+        source.seek(0)
+        report = Path(tmp, "rss")
+        measure = ["/usr/bin/time", "-f", "%M", "-o", report, "--", *cmd] if linux else cmd
+        with subprocess.Popen(measure, stdin=source, stdout=subprocess.PIPE) as child:
+            output = child.stdout.read()
+            _, peak = wait_usage(child)
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, cmd)
+            if output != expected:
+                raise ValueError(f"memory run output mismatch in {cmd[0]}")
+            if linux:
+                kib = int(report.read_text().strip())
+                return kib / 1024 if kib > 0 else None
+            return peak
 
 
 def compare(exes, label, flags, data, expected):
@@ -25,9 +53,12 @@ def compare(exes, label, flags, data, expected):
                 raise ValueError(f"{label}: output mismatch in {exes[j]}")
             if cycle:
                 samples[j].append(elapsed)
-    for name, times in zip(("baseline", "candidate"), samples):
+    for name, times, exe in zip(("baseline", "candidate"), samples, exes):
+        peak = memory_run([exe, *flags], data, expected)
+        memory = "n/a" if peak is None else f"{peak:.2f}"
         print(f"{label:10} {name:10} {len(expected):9} "
-              f"{statistics.median(times):10.3f} {sorted(times)[19]:10.3f}")
+              f"{statistics.median(times):10.3f} {sorted(times)[19]:10.3f} "
+              f"{memory:>10} {exe.stat().st_size:10}")
 
 
 def main():
@@ -37,7 +68,7 @@ def main():
     parser.add_argument("--cc", default="clang")
     parser.add_argument("--lines-only", action="store_true")
     args = parser.parse_args()
-    print("workload   variant    out_bytes  median_ms     p95_ms")
+    print("workload   variant    out_bytes  median_ms     p95_ms   peak_MiB  exe_bytes")
     with tempfile.TemporaryDirectory() as tmp:
         for name, source in [("lines", "benchmarks/runtime/lines.fc"),
                              ("frontend", "selfhost/src/main.fc")]:

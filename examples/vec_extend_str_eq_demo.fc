@@ -1,14 +1,7 @@
 // Stage 1.1 slice 16: `vec::extend` + `str::eq`.
 //
-// `extend(dst, src)` is the natural sibling of `push` — it walks
-// `src` and appends each element to `dst`, exercising mod-internal
-// generic-to-generic dispatch at one more remove (`extend` -> `push`).
-//
-// `str::eq` compares two `Str`s byte-by-byte. The body has to reach
-// through the wrapper to the underlying `Vec[u8]`'s `data` field
-// twice (`(deref(s)).data.data`) — first the embedded vec, then the
-// vec's own raw buffer — which validates the new struct-mono field
-// projection that slice 10 added on top of slice 6's generic structs.
+// `extend(dst, src)` reserves room once and appends the elements in order.
+// `str::eq` checks the lengths before comparing the bytes with `byte_at`.
 
 use vec::new;
 use vec::push;

@@ -4929,7 +4929,27 @@ impl<'a> Lowerer<'a> {
             args.first().map_or(std::ptr::null(), |x| x as *const _),
             arg,
         );
-        if first && (is("vec__push") || is("vec__insert_at")) {
+        if first
+            && direct
+            && key.starts_with("vec__extend_")
+            && self.ctx.is_some_and(|c| c.prelude_fns.contains(key))
+            && args.len() == 2
+            && let Some(Some(Expr::Var(src))) = vargs.get(1)
+            && src.ty == Ty::Int(usize_ty)
+        {
+            // reserve either makes room for both lengths or stops. The
+            // addition cannot wrap: each length is at most isize::MAX.
+            out.push(Stmt::Assign {
+                var: len.clone(),
+                value: Expr::Arith(
+                    ArithOp::Add,
+                    cur(),
+                    Box::new(Expr::Var(src.clone())),
+                    usize_ty,
+                ),
+            });
+            out.push(Stmt::Assume(len_fits_isize(len)));
+        } else if first && (is("vec__push") || is("vec__insert_at")) {
             out.push(Stmt::Assign {
                 var: len.clone(),
                 // A length below `isize::MAX` (assumed below): never

@@ -535,6 +535,8 @@ mod math {
     /// `a + b`, or 255 (the largest `u8`) when the sum doesn't fit.
     @ensures((a > (cast(u8, 255) - b)) || (result == (a + b)))
     @ensures((a <= (cast(u8, 255) - b)) || (result == 255))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_u8(a: u8, b: u8) -> u8 {
         if (a > (cast(u8, 255) - b)) {
             return cast(u8, 255);
@@ -545,6 +547,8 @@ mod math {
     /// `a - b`, or 0 when `b` is larger.
     @ensures((a < b) || (result == (a - b)))
     @ensures((a >= b) || (result == 0))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_u8(a: u8, b: u8) -> u8 {
         if (a < b) {
             return cast(u8, 0);
@@ -555,6 +559,8 @@ mod math {
     /// `a * b`, or 255 (the largest `u8`) when the product doesn't fit.
     @ensures(((b != 0) && (a > (cast(u8, 255) / b))) || (result == (a * b)))
     @ensures(!((b != 0) && (a > (cast(u8, 255) / b))) || (result == 255))
+    @verify(V3)
+    @panics(never)
     pub fn mul_sat_u8(a: u8, b: u8) -> u8 {
         if ((b != cast(u8, 0)) && (a > (cast(u8, 255) / b))) {
             return cast(u8, 255);
@@ -565,6 +571,8 @@ mod math {
     /// `a + b`, or 65535 (the largest `u16`) when the sum doesn't fit.
     @ensures((a > (cast(u16, 65535) - b)) || (result == (a + b)))
     @ensures((a <= (cast(u16, 65535) - b)) || (result == 65535))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_u16(a: u16, b: u16) -> u16 {
         if (a > (cast(u16, 65535) - b)) {
             return cast(u16, 65535);
@@ -575,6 +583,8 @@ mod math {
     /// `a - b`, or 0 when `b` is larger.
     @ensures((a < b) || (result == (a - b)))
     @ensures((a >= b) || (result == 0))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_u16(a: u16, b: u16) -> u16 {
         if (a < b) {
             return cast(u16, 0);
@@ -585,6 +595,8 @@ mod math {
     /// `a * b`, or 65535 (the largest `u16`) when the product doesn't fit.
     @ensures(((b != 0) && (a > (cast(u16, 65535) / b))) || (result == (a * b)))
     @ensures(!((b != 0) && (a > (cast(u16, 65535) / b))) || (result == 65535))
+    @verify(V3)
+    @panics(never)
     pub fn mul_sat_u16(a: u16, b: u16) -> u16 {
         if ((b != cast(u16, 0)) && (a > (cast(u16, 65535) / b))) {
             return cast(u16, 65535);
@@ -595,6 +607,8 @@ mod math {
     /// `a + b`, or 4294967295 (the largest `u32`) when the sum doesn't fit.
     @ensures((a > (cast(u32, 4294967295) - b)) || (result == (a + b)))
     @ensures((a <= (cast(u32, 4294967295) - b)) || (result == 4294967295))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_u32(a: u32, b: u32) -> u32 {
         if (a > (cast(u32, 4294967295) - b)) {
             return cast(u32, 4294967295);
@@ -605,6 +619,8 @@ mod math {
     /// `a - b`, or 0 when `b` is larger.
     @ensures((a < b) || (result == (a - b)))
     @ensures((a >= b) || (result == 0))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_u32(a: u32, b: u32) -> u32 {
         if (a < b) {
             return cast(u32, 0);
@@ -625,6 +641,8 @@ mod math {
     /// `a + b`, or 18446744073709551615 (the largest `u64`) when the sum doesn't fit.
     @ensures((a > (cast(u64, 18446744073709551615) - b)) || (result == (a + b)))
     @ensures((a <= (cast(u64, 18446744073709551615) - b)) || (result == 18446744073709551615))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_u64(a: u64, b: u64) -> u64 {
         if (a > (cast(u64, 18446744073709551615) - b)) {
             return cast(u64, 18446744073709551615);
@@ -635,6 +653,8 @@ mod math {
     /// `a - b`, or 0 when `b` is larger.
     @ensures((a < b) || (result == (a - b)))
     @ensures((a >= b) || (result == 0))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_u64(a: u64, b: u64) -> u64 {
         if (a < b) {
             return cast(u64, 0);
@@ -657,6 +677,8 @@ mod math {
     @ensures(!((b > 0) && (a > (cast(i8, 127) - b))) || (result == 127))
     @ensures(!((b < 0) && (a < ((cast(i8, -127) - b) - 1))) || (result == (cast(i8, -127) - cast(i8, 1))))
     @ensures((((b > 0) && (a > (cast(i8, 127) - b))) || ((b < 0) && (a < ((cast(i8, -127) - b) - 1)))) || (result == (a + b)))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_i8(a: i8, b: i8) -> i8 {
         if ((b > cast(i8, 0)) && (a > (cast(i8, 127) - b))) {
             return cast(i8, 127);
@@ -672,6 +694,8 @@ mod math {
     @ensures(!((b < 0) && (a > (cast(i8, 127) + b))) || (result == 127))
     @ensures(!((b > 0) && (a < ((cast(i8, -127) + b) - 1))) || (result == (cast(i8, -127) - cast(i8, 1))))
     @ensures((((b < 0) && (a > (cast(i8, 127) + b))) || ((b > 0) && (a < ((cast(i8, -127) + b) - 1)))) || (result == (a - b)))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_i8(a: i8, b: i8) -> i8 {
         if ((b < cast(i8, 0)) && (a > (cast(i8, 127) + b))) {
             return cast(i8, 127);
@@ -687,6 +711,8 @@ mod math {
     @ensures(!((b > 0) && (a > (cast(i16, 32767) - b))) || (result == 32767))
     @ensures(!((b < 0) && (a < ((cast(i16, -32767) - b) - 1))) || (result == (cast(i16, -32767) - cast(i16, 1))))
     @ensures((((b > 0) && (a > (cast(i16, 32767) - b))) || ((b < 0) && (a < ((cast(i16, -32767) - b) - 1)))) || (result == (a + b)))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_i16(a: i16, b: i16) -> i16 {
         if ((b > cast(i16, 0)) && (a > (cast(i16, 32767) - b))) {
             return cast(i16, 32767);
@@ -702,6 +728,8 @@ mod math {
     @ensures(!((b < 0) && (a > (cast(i16, 32767) + b))) || (result == 32767))
     @ensures(!((b > 0) && (a < ((cast(i16, -32767) + b) - 1))) || (result == (cast(i16, -32767) - cast(i16, 1))))
     @ensures((((b < 0) && (a > (cast(i16, 32767) + b))) || ((b > 0) && (a < ((cast(i16, -32767) + b) - 1)))) || (result == (a - b)))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_i16(a: i16, b: i16) -> i16 {
         if ((b < cast(i16, 0)) && (a > (cast(i16, 32767) + b))) {
             return cast(i16, 32767);
@@ -717,6 +745,8 @@ mod math {
     @ensures(!((b > 0) && (a > (cast(i32, 2147483647) - b))) || (result == 2147483647))
     @ensures(!((b < 0) && (a < ((cast(i32, -2147483647) - b) - 1))) || (result == (cast(i32, -2147483647) - cast(i32, 1))))
     @ensures((((b > 0) && (a > (cast(i32, 2147483647) - b))) || ((b < 0) && (a < ((cast(i32, -2147483647) - b) - 1)))) || (result == (a + b)))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_i32(a: i32, b: i32) -> i32 {
         if ((b > cast(i32, 0)) && (a > (cast(i32, 2147483647) - b))) {
             return cast(i32, 2147483647);
@@ -732,6 +762,8 @@ mod math {
     @ensures(!((b < 0) && (a > (cast(i32, 2147483647) + b))) || (result == 2147483647))
     @ensures(!((b > 0) && (a < ((cast(i32, -2147483647) + b) - 1))) || (result == (cast(i32, -2147483647) - cast(i32, 1))))
     @ensures((((b < 0) && (a > (cast(i32, 2147483647) + b))) || ((b > 0) && (a < ((cast(i32, -2147483647) + b) - 1)))) || (result == (a - b)))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_i32(a: i32, b: i32) -> i32 {
         if ((b < cast(i32, 0)) && (a > (cast(i32, 2147483647) + b))) {
             return cast(i32, 2147483647);
@@ -747,6 +779,8 @@ mod math {
     @ensures(!((b > 0) && (a > (cast(i64, 9223372036854775807) - b))) || (result == 9223372036854775807))
     @ensures(!((b < 0) && (a < ((cast(i64, -9223372036854775807) - b) - 1))) || (result == (cast(i64, -9223372036854775807) - cast(i64, 1))))
     @ensures((((b > 0) && (a > (cast(i64, 9223372036854775807) - b))) || ((b < 0) && (a < ((cast(i64, -9223372036854775807) - b) - 1)))) || (result == (a + b)))
+    @verify(V3)
+    @panics(never)
     pub fn add_sat_i64(a: i64, b: i64) -> i64 {
         if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
             return cast(i64, 9223372036854775807);
@@ -762,6 +796,8 @@ mod math {
     @ensures(!((b < 0) && (a > (cast(i64, 9223372036854775807) + b))) || (result == 9223372036854775807))
     @ensures(!((b > 0) && (a < ((cast(i64, -9223372036854775807) + b) - 1))) || (result == (cast(i64, -9223372036854775807) - cast(i64, 1))))
     @ensures((((b < 0) && (a > (cast(i64, 9223372036854775807) + b))) || ((b > 0) && (a < ((cast(i64, -9223372036854775807) + b) - 1)))) || (result == (a - b)))
+    @verify(V3)
+    @panics(never)
     pub fn sub_sat_i64(a: i64, b: i64) -> i64 {
         if ((b < cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) + b))) {
             return cast(i64, 9223372036854775807);
@@ -6762,24 +6798,27 @@ mod vec {
         return dst;
     }
 
-    /// Append every element of `src` to `dst`. Equivalent to a hand-
-    /// written push loop but lets the stdlib express the intent at the
-    /// call site. Exercises mod-internal generic-to-generic dispatch
-    /// at one more remove (`extend` -> `push`, both bounded on the
-    /// same `T`).
+    /// Append every element of `src` to `dst`, reserving space once.
+    @verify(V3)
+    @panics(never)
     pub fn extend[T](dst: mref(Vec[T]), src: ref(Vec[T])) -> void {
         let n: usize = (deref(src)).len;
         // Make room first, then read `src`'s buffer: `dst` and `src` may
         // be the same vec, whose buffer a growing push would free (#217).
         reserve(dst, n);
-        let buf: rawm(T) = (deref(src)).data;
+        let base: usize = (deref(dst)).len;
+        if n > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
+            return;
+        }
+        let from: rawm(T) = (deref(src)).data;
+        let to: rawm(T) = (deref(dst)).data;
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                push(dst, at(buf, i));
-            }
+            mem::write_at(to, base + i, mem::read_at(from, i));
             i = (i + cast(usize, 1));
         }
+        (deref(dst)).len = base + n;
     }
 
     /// Sum every element starting from 0. Specialized for `i32` so
@@ -8068,15 +8107,14 @@ mod str {
     /// Return the index of the first occurrence of `byte` in `s`, or
     /// `none(usize)` when not present. Linear scan. Useful for cheap
     /// tokenizers — split on a delimiter, find the next quote, etc.
+    @verify(V3)
+    @panics(never)
     pub fn byte_search(s: ref(Str), byte: u8) -> opt(usize) {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+        let n: usize = byte_count(s);
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                if (at(buf, i) == byte) {
-                    return some(i);
-                }
+            if (byte_at(s, i) == byte) {
+                return some(i);
             }
             i = (i + cast(usize, 1));
         }
@@ -8089,48 +8127,43 @@ mod str {
     /// `some(cast(usize, 0))` — every string contains the empty
     /// string at position 0.
     ///
-    /// Linear-time naive scan — O(haystack.len * needle.len) worst
-    /// case. Acceptable for v1 stdlib workloads; KMP / Boyer-Moore
-    /// is a stage-2 optimization once benchmarks identify a hotspot.
-    // Trusted @terminates (#294): the outer loop moves i up to last_start, the inner one j up to nn.
+    /// Check the endpoints before scanning the interior. Uses constant
+    /// space and O(haystack.len * needle.len) time in the worst case.
+    // Trusted @terminates (#294): end advances to hn, j up to last.
     @terminates
+    @verify(V3)
+    @panics(never)
     pub fn find(haystack: ref(Str), needle: ref(Str)) -> opt(usize) {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn == cast(usize, 0)) {
             return some(cast(usize, 0));
         }
         if (nn > hn) {
             return none(usize);
         }
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
-        let last_start: usize = (hn - nn);
-        let i: usize = cast(usize, 0);
-        let scanning: bool = true;
-        while (scanning) {
-            // Check whether needle matches at offset `i`.
-            let j: usize = cast(usize, 0);
-            let matches: bool = true;
-            while (matches) {
-                if (j >= nn) {
-                    matches = false;
+        let first: u8 = byte_at(needle, 0);
+        if nn == 1 {
+            return byte_search(haystack, first);
+        }
+        let last: usize = nn - 1;
+        let final_byte: u8 = byte_at(needle, last);
+        let end: usize = last;
+        // Each end is in bounds. end >= last, so the start is valid
+        // and every interior index is strictly below end.
+        @invariant(end >= last)
+        while end < hn {
+            if (byte_at(haystack, end) == final_byte) && (byte_at(haystack, end - last) == first) {
+                let i: usize = end - last;
+                let j: usize = 1;
+                while (j < last) && (byte_at(haystack, i + j) == byte_at(needle, j)) {
+                    j += 1;
+                }
+                if j == last {
                     return some(i);
                 }
-                unsafe {
-                    if (at(hbuf, (i + j)) != at(nbuf, j)) {
-                        matches = false;
-                    }
-                }
-                if (matches) {
-                    j = (j + cast(usize, 1));
-                }
             }
-            if (i >= last_start) {
-                scanning = false;
-            } else {
-                i = (i + cast(usize, 1));
-            }
+            end += 1;
         }
         return none(usize);
     }
@@ -8138,6 +8171,8 @@ mod str {
     /// True when `haystack` contains `needle` somewhere. Thin
     /// wrapper around `find` that discards the position. Useful
     /// when you only care about membership.
+    @verify(V3)
+    @panics(never)
     pub fn contains_str(haystack: ref(Str), needle: ref(Str)) -> bool {
         let pos: opt(usize) = find(haystack, needle);
         let found: bool = false;
@@ -8150,21 +8185,19 @@ mod str {
     /// True when `haystack` ends with `needle`'s bytes. Empty needle
     /// returns true vacuously. Mirror of `starts_with` walking from
     /// the end.
+    @verify(V3)
+    @panics(never)
     pub fn ends_with(haystack: ref(Str), needle: ref(Str)) -> bool {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn > hn) {
             return false;
         }
         let offset: usize = (hn - nn);
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
         let i: usize = cast(usize, 0);
         while (i < nn) {
-            unsafe {
-                if (at(hbuf, (offset + i)) != at(nbuf, i)) {
-                    return false;
-                }
+            if (byte_at(haystack, offset + i) != byte_at(needle, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }
@@ -8173,20 +8206,18 @@ mod str {
 
     /// True when `haystack` begins with `needle`'s bytes. An empty
     /// needle returns true vacuously. Linear-time byte compare.
+    @verify(V3)
+    @panics(never)
     pub fn starts_with(haystack: ref(Str), needle: ref(Str)) -> bool {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn > hn) {
             return false;
         }
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
         let i: usize = cast(usize, 0);
         while (i < nn) {
-            unsafe {
-                if (at(hbuf, i) != at(nbuf, i)) {
-                    return false;
-                }
+            if (byte_at(haystack, i) != byte_at(needle, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }
@@ -8480,20 +8511,18 @@ mod str {
     /// Byte-wise equality. Two strings are equal when they have the
     /// same length and every byte matches in order. O(n) compare —
     /// no early hash check yet because str doesn't memoize a hash.
+    @verify(V3)
+    @panics(never)
     pub fn eq(a: ref(Str), b: ref(Str)) -> bool {
-        let na: usize = len(addr((deref(a)).data));
-        let nb: usize = len(addr((deref(b)).data));
+        let na: usize = byte_count(a);
+        let nb: usize = byte_count(b);
         if (na != nb) {
             return false;
         }
-        let ba: rawm(u8) = (deref(a)).data.data;
-        let bb: rawm(u8) = (deref(b)).data.data;
         let i: usize = cast(usize, 0);
         while (i < na) {
-            unsafe {
-                if (at(ba, i) != at(bb, i)) {
-                    return false;
-                }
+            if (byte_at(a, i) != byte_at(b, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }
@@ -8512,25 +8541,7 @@ mod str {
     @verify(V3)
     @panics(never)
     pub fn push_str(s: mref(Str), src: ref(Str)) -> void {
-        let n: usize = (deref(src)).data.len;
-        vec::reserve(addrm((deref(s)).data), n);
-        // Read both buffers after `reserve`: if `src` is `s`, its data
-        // pointer is the one `reserve` may have just moved.
-        let from: rawm(u8) = (deref(src)).data.data;
-        let base: usize = (deref(s)).data.len;
-        let to: rawm(u8) = (deref(s)).data.data;
-        if (n > ((~cast(usize, 0)) - base)) {
-            // `reserve` made room for `base + n` bytes or stopped the
-            // program: not reached.
-            mem::capacity_overflow();
-            return;
-        }
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            mem::write_at(to, (base + i), mem::read_at(from, i));
-            i = (i + cast(usize, 1));
-        }
-        (deref(s)).data.len = (base + n);
+        vec::extend(addrm((deref(s)).data), addr((deref(src)).data));
     }
 
     /// Append the bytes of a slice (for example `bytes("...")`, which,

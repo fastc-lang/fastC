@@ -124,7 +124,12 @@ jobs:
 
       - name: Run tests
         if: env.QUEUE_SKIP != 'true' && (runner.os != 'Windows')
-        run: cargo test --locked --all
+        run: |
+          export FASTC_PRELUDE_REPORT="$RUNNER_TEMP/prelude-coverage.md"
+          rm -f "$FASTC_PRELUDE_REPORT"
+          cargo test --locked --all
+          test -s "$FASTC_PRELUDE_REPORT"
+          cat "$FASTC_PRELUDE_REPORT" >> "$GITHUB_STEP_SUMMARY"
 
       # The differential harness on two compilers at -O0 and -O2, and
       # against the VIR reference evaluator (#187): a short fixed seed here,
@@ -546,8 +551,8 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Install gcc and z3
-        run: sudo apt-get update && sudo apt-get install -y gcc z3
+      - name: Install gcc, z3 and GNU time
+        run: sudo apt-get update && sudo apt-get install -y gcc z3 time
 
       - name: Build fastc (release)
         run: cargo build --locked --release -p fastc
@@ -564,7 +569,11 @@ jobs:
           python3 scripts/check_machine.py scripts/fetch.machine --fastc target/release/fastc --cc gcc
 
       - name: Check generated runtime appends and allocation counts
-        run: python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
+        run: |
+          python3 -B benchmarks/runtime/test_programs.py
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --extend
+          python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
 
       - name: Check package page and pinned Git sources
         run: python3 scripts/package_index.py --check --verify target/release/fastc

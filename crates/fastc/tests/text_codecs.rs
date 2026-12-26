@@ -48,6 +48,9 @@ struct Pair {
 fn ints() -> void {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
+    let other: Vec[i32] = vec::new(0);
+    vec::extend(addrm(v), addr(other));
+    vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), 4));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
@@ -66,6 +69,9 @@ fn ints() -> void {
 fn pairs() -> void {
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+    let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
+    vec::extend(addrm(v), addr(other));
+    vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), Pair { a: 1, b: cast(u8, 2) }));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
@@ -88,6 +94,12 @@ fn text() -> void {
     str::push_bytes(addrm(s), bytes("a\0b"));
     discard(str::byte_at(addr(t), 0));
     discard(str::get_byte(addr(t), 0));
+    discard(str::byte_search(addr(t), 0));
+    discard(str::find(addr(s), addr(t)));
+    discard(str::contains_str(addr(s), addr(t)));
+    discard(str::starts_with(addr(s), addr(t)));
+    discard(str::ends_with(addr(s), addr(t)));
+    discard(str::eq(addr(s), addr(t)));
     str::push_padded(addrm(s), addr(t), cast(usize, 8), cast(u8, 32), true);
     str::dispose(addrm(s));
     str::dispose(addrm(t));
@@ -180,6 +192,10 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
 #[test]
 fn prelude_proven_by_build_functions_are_proven_at_v3() {
     if !z3() {
+        assert!(
+            std::env::var_os("FASTC_PRELUDE_REPORT").is_none(),
+            "coverage requires Z3"
+        );
         return;
     }
     let (failures, trusted) = prove_prelude(PROOF_PROGRAM);
@@ -207,6 +223,9 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "math__add_wrap_u32",
         "vec__push_i32",
         "vec__push_Pair",
+        "vec__extend_i32",
+        "vec__extend_Pair",
+        "vec__extend_u8",
         "vec__reserve_i32",
         "vec__dedup_i32",
         "vec__binary_search_i32",
@@ -220,10 +239,56 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__push_padded",
         "str__byte_at",
         "str__get_byte",
+        "str__byte_search",
+        "str__find",
+        "str__contains_str",
+        "str__starts_with",
+        "str__ends_with",
+        "str__eq",
     ] {
         assert!(trusted.contains(f), "{f} not among {trusted:?}");
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if let Some(path) = std::env::var_os("FASTC_PRELUDE_REPORT") {
+        let report = prelude_coverage(&items, &declared, &generic, &trusted);
+        std::fs::write(path, report).unwrap();
+    }
+}
+
+fn prelude_coverage(
+    items: &[fastc::ast::Item],
+    declared: &BTreeSet<String>,
+    generic: &std::collections::HashSet<String>,
+    trusted: &BTreeSet<String>,
+) -> String {
+    fn count(items: &[fastc::ast::Item], bodies: &mut usize, methods: &mut usize) {
+        use fastc::ast::Item;
+        for item in items {
+            match item {
+                Item::Fn(_) => *bodies += 1,
+                Item::Impl(block) => *methods += block.methods.len(),
+                Item::Mod(m) => count(m.body.as_deref().unwrap_or_default(), bodies, methods),
+                _ => {}
+            }
+        }
+    }
+    let (mut functions, mut methods) = (0, 0);
+    count(items, &mut functions, &mut methods);
+    let names = fastc::prelude::fn_names(items);
+    assert_eq!(functions, names.len(), "ambiguous prelude function names");
+    assert!(declared.iter().all(|name| names.contains(name)));
+    let total = functions + methods;
+    let covered = declared.len();
+    let generic_count = declared.iter().filter(|f| generic.contains(*f)).count();
+    let percentage = 100.0 * covered as f64 / total as f64;
+    format!(
+        "### Prelude V3 coverage\n\n{covered}/{total} source bodies ({percentage:.2}%) covered by build-time proofs.\n\n\
+         Denominator: {functions} functions and {methods} impl methods. Excludes externs and trait signatures.\n\n\
+         {} concrete bodies checked, including specializations of {generic_count} generic declarations. \
+         Each generic counts once with at least one tested specialization. \
+         Raw memory, foreign calls, allocation and termination remain separate assumptions.\n",
+        trusted.len()
+    )
 }
 
 #[test]

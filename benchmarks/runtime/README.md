@@ -10,6 +10,19 @@ The driver calls `str::push_bytes` with dynamic slices. The reference uses
 a capacity check and `memcpy` on the same preallocated string. Both use
 a non-inlined call per append.
 
+Use `--extend` for `vec::extend` with byte vectors. This uses the same
+growth cases, counters and reference. On Windows x64 with Clang 23.1.7,
+an 8 MiB append in 4096-byte chunks took 6.458 ms median at `3b0e96a7`
+and 0.389 ms with a single length update. At eight bytes per call the
+medians were 11.116 and 6.585 ms. The executable grew by 512 bytes.
+Timings vary with host load; the byte and allocation checks are required.
+
+[Linux run 51959926842](https://github.com/fastc-lang/fastC/actions/runs/51959926842)
+compared extension at `e3d4472e` and through `173508cc`. With 4096-byte
+chunks GCC went from 6.708 to 0.336 ms (C reference 0.338 ms) and Clang
+from 6.661 to 0.347 ms (C reference 0.343 ms). In the same run, Clang
+frontend medians changed by less than 2% in each mode.
+
 Each sample appends 8 MiB in equal chunks. One warm-up precedes 21 timed
 samples per size. Report median, nearest-rank p95 and median throughput.
 The clock excludes compilation, setup and byte-for-byte validation.
@@ -37,6 +50,26 @@ timing remains informational. The V3 prelude test checks arithmetic and
 input indexing. Destination writes still rely on `vec::reserve` providing
 room and the trusted raw-memory helper `mem::write_at`.
 
+## Linux x64
+
+[Ubuntu run 51957190180](https://github.com/fastc-lang/fastC/actions/runs/51957190180)
+compared `27a62c48` with its parent. Median milliseconds per 8 MiB:
+
+| Compiler | Chunk bytes | Previous | Single length update | C reference |
+|---|---:|---:|---:|---:|
+| GCC | 8 | 12.488 | 5.906 | 5.567 |
+| GCC | 64 | 11.647 | 0.684 | 0.628 |
+| GCC | 512 | 11.212 | 0.206 | 0.219 |
+| GCC | 4096 | 11.194 | 0.168 | 0.158 |
+| Clang | 8 | 12.248 | 4.911 | 5.238 |
+| Clang | 64 | 11.356 | 0.621 | 0.581 |
+| Clang | 512 | 11.185 | 0.190 | 0.185 |
+| Clang | 4096 | 11.161 | 0.178 | 0.151 |
+
+The GCC executable grew from 17,136 to 17,152 bytes. Both Clang
+executables were 17,024 bytes. The repeated input and destination can
+stay in cache; these rates do not measure sustained main-memory bandwidth.
+
 ## Whole programs
 
 ```sh
@@ -47,6 +80,22 @@ With Z3 available, compile both workloads at V3 and build their C at
 `-O3`. The runner alternates execution order, discards one warm-up per
 binary and reports 21 wall-time samples as median and p95, including
 process startup and pipe I/O. `--lines-only` skips the frontend.
+
+Each variant also reports executable bytes and one separate, untimed
+run's peak resident memory in MiB. This run reads the same input from a
+temporary file and must reproduce every output byte. Windows measures
+peak working set using the original child handle. On Linux install GNU
+`time` at `/usr/bin/time` (Ubuntu package `time`). It runs the program
+from a small parent so Python's retained output buffers cannot set the
+child's peak RSS. Other Unix platforms use `wait4` directly and may
+include memory inherited at startup. Unavailable counters appear as `n/a`. Compare these
+values only within one platform and launcher configuration.
+
+Windows x64 Clang `-O3`, `e3d4472e` to `0b889e0f`: the line workload
+peaked at 3.86 and 3.85 MiB respectively. The frontend executable shrank
+from 358,912 to 354,816 bytes. Peak MiB for tokens, syntax and pretty
+were 5.30/6.53/6.15 before and 5.29/6.52/6.11 after. These single samples
+do not establish a memory improvement.
 
 The line workload checks all 4,195,328 output bytes against a separately
 constructed buffer, including embedded zeros. On Windows x64 with Clang
@@ -59,3 +108,25 @@ Each mode must match the baseline byte for byte. With the append change
 alone, Windows median times moved from 14.759 to 14.333 ms for tokens,
 17.174 to 17.274 ms for syntax, and 16.228 to 16.372 ms for pretty output.
 These measurements show no consistent end-to-end frontend improvement.
+
+## Substring search
+
+```sh
+python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc clang
+```
+
+The driver compares `str::find` against the first matching `memcmp`
+window for 129,921 pairs of binary strings (haystacks through nine bytes
+and needles through six), plus longer cases where both endpoints match
+and the interior differs. It checks the empty needle, overlaps, embedded
+zeros, longer needles and the last possible start. Each pair also checks
+prefix, suffix and equality against the corresponding `memcmp` windows.
+Single-byte needles additionally exercise `str::byte_search` directly.
+
+Add `--baseline /path/to/previous/fastc` for a comparison. The timed
+workload searches a 1 MiB buffer filled with `a` for a match near the
+end. The needle starts with either `b` or a shared prefix of `a` bytes
+and ends in `z`. One-byte needles are identical in both columns. Each
+cell is the median of 11 searches after warm-up. This stresses late
+matches with a rare final byte. If endpoints are common and the interior
+differs near its end, the worst case remains quadratic.

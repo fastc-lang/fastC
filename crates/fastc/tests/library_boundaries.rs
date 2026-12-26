@@ -421,6 +421,46 @@ fn saturating_functions_are_proven_at_v3() {
 }
 
 #[test]
+fn proven_saturating_prelude_calls_are_trap_free() {
+    if !z3() {
+        return;
+    }
+    let mut src = String::from("@panics(never)\nfn main() -> i32 {\n");
+    let mut names = Vec::new();
+    for t in ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"] {
+        for op in ["add", "sub", "mul"] {
+            if op == "mul" && !matches!(t, "u8" | "u16") {
+                continue;
+            }
+            let name = format!("{op}_sat_{t}");
+            src.push_str(&format!(
+                "    discard(math::{name}(cast({t}, 1), cast({t}, 2)));\n"
+            ));
+            names.push(format!("math__{name}"));
+        }
+    }
+    src.push_str("    return 0;\n}\n");
+    let (c, _) = compile_at(&src, VerifyLevel::V3);
+    for name in names {
+        let code = body(&c, &name);
+        assert!(
+            !code.contains("fc_trap")
+                && !code.contains("fc_contract")
+                && !code.contains("_overflow("),
+            "{code}"
+        );
+    }
+    for t in ["u32", "u64"] {
+        let src = format!(
+            "fn main() -> i32 {{ discard(math::mul_sat_{t}(cast({t}, 1), cast({t}, 2))); return 0; }}"
+        );
+        let (c, _) = compile_at(&src, VerifyLevel::V2);
+        let code = body(&c, &format!("math__mul_sat_{t}"));
+        assert!(code.contains("fc_contract_fail"), "{code}");
+    }
+}
+
+#[test]
 fn saturating_functions_match_rust() {
     let mut checks = Vec::new();
     for (t, bits, signed) in [
