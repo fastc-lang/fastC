@@ -37,6 +37,26 @@ timing remains informational. The V3 prelude test checks arithmetic and
 input indexing. Destination writes still rely on `vec::reserve` providing
 room and the trusted raw-memory helper `mem::write_at`.
 
+## Linux x64
+
+[Ubuntu run 51957190180](https://github.com/fastc-lang/fastC/actions/runs/51957190180)
+compared `27a62c48` with its parent. Median milliseconds per 8 MiB:
+
+| Compiler | Chunk bytes | Previous | Single length update | C reference |
+|---|---:|---:|---:|---:|
+| GCC | 8 | 12.488 | 5.906 | 5.567 |
+| GCC | 64 | 11.647 | 0.684 | 0.628 |
+| GCC | 512 | 11.212 | 0.206 | 0.219 |
+| GCC | 4096 | 11.194 | 0.168 | 0.158 |
+| Clang | 8 | 12.248 | 4.911 | 5.238 |
+| Clang | 64 | 11.356 | 0.621 | 0.581 |
+| Clang | 512 | 11.185 | 0.190 | 0.185 |
+| Clang | 4096 | 11.161 | 0.178 | 0.151 |
+
+The GCC executable grew from 17,136 to 17,152 bytes. Both Clang
+executables were 17,024 bytes. The repeated input and destination can
+stay in cache; these rates do not measure sustained main-memory bandwidth.
+
 ## Whole programs
 
 ```sh
