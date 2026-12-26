@@ -8470,20 +8470,10 @@ mod str {
         return s;
     }
 
-    /// Write every byte of `s` to stdout followed by a newline. Uses
-    /// `io::put_char` rather than `puts` because `Str` is not null-
-    /// terminated — a future zero-copy `as_cstr` that appends a nul
-    /// before returning would let `puts` substitute back in.
+    /// Write every byte of `s` to stdout, including embedded NUL bytes,
+    /// followed by one newline.
     pub fn write_line(s: ref(Str)) -> void {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            unsafe {
-                put_char(cast(i32, at(buf, i)));
-            }
-            i = (i + cast(usize, 1));
-        }
+        io::print_str(s);
         put_char(cast(i32, 10));
     }
 

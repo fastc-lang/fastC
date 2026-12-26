@@ -36,3 +36,26 @@ Host load varied across runs. CI checks output and allocation counts;
 timing remains informational. The V3 prelude test checks arithmetic and
 input indexing. Destination writes still rely on `vec::reserve` providing
 room and the trusted raw-memory helper `mem::write_at`.
+
+## Whole programs
+
+```sh
+python3 -B benchmarks/runtime/programs.py --baseline /path/to/previous/fastc --fastc target/release/fastc
+```
+
+With Z3 available, compile both workloads at V3 and build their C at
+`-O3`. The runner alternates execution order, discards one warm-up per
+binary and reports 21 wall-time samples as median and p95, including
+process startup and pipe I/O. `--lines-only` skips the frontend.
+
+The line workload checks all 4,195,328 output bytes against a separately
+constructed buffer, including embedded zeros. On Windows x64 with Clang
+23.1.7, switching `write_line` from individual byte writes to the counted
+stdout writer reduced the median from 151.321 to 32.671 ms and p95 from
+165.002 to 38.783 ms. Both compilers already included the append change.
+
+The frontend tokenizes, parses and pretty-prints `selfhost/src/parser.fc`.
+Each mode must match the baseline byte for byte. With the append change
+alone, Windows median times moved from 14.759 to 14.333 ms for tokens,
+17.174 to 17.274 ms for syntax, and 16.228 to 16.372 ms for pretty output.
+These measurements show no consistent end-to-end frontend improvement.
