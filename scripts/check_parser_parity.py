@@ -19,6 +19,8 @@ CORE = {
     "two-parameters": "fn sum(x: i32, y: i32) -> i32 { return x + y; }",
     "contract": "@requires(x > 0) fn id(x: i32) -> i32 { return x; }",
     "implication": "@requires(x > 0 ==> y > 0 ==> z == 1) fn f() {}",
+    "membership": "@requires(x in 0..=3 ==> y in {0, 1, 2, 3}) fn f() {}",
+    "predicate-set": "pred space(x: u8) = x in {0x09, 10, 32};",
     "predicate-arrow": "pred p(a: bool, b: bool) = a && b && a ==> (b ==> a);",
     "predicate-quantifier": "pred p(a: bool, b: bool) = forall(i in 0..3, a && b && a ==> b);",
     "grouped-implication": "fn f() { @assert((a ==> b) ==> c); }",
@@ -34,6 +36,10 @@ NEGATIVE = {
     "contract-chain": "@requires(a && b && c) fn flag(a: bool, b: bool, c: bool) -> void {}",
     "nested-chain": "@requires((a && b && c)) fn f() {}",
     "body-implication": "fn f() { return a ==> b; }",
+    "body-set": "fn f() { return x in {1}; }",
+    "empty-set": "@requires(x in {}) fn f() {}",
+    "trailing-set": "@requires(x in {1,}) fn f() {}",
+    "open-range": "@requires(x in 0..3) fn f() {}",
     "body-quantifier-arrow": "fn f() { return forall(i in 0..3, a ==> b); }",
     "split-implication": "@requires(a == > b) fn f() {}",
     "ghost-type": "fn f() -> void { ghost let y = 1; }",
@@ -63,6 +69,7 @@ SPECS = {
     "refinement": "type N = i32 where self >= 0; spec fn next(x: N) -> N;",
     "predicate": "pred positive(x: i32) = x > 0; @requires(positive(x)) spec fn f(x: i32) -> void;",
     "implied-result": "@ensures(x > 0 ==> result > 0) spec fn id(x: i32) -> i32;",
+    "member-result": "@ensures(result in {1, 2}) spec fn id(x: i32) -> i32;",
     "predicate-chain": "pred all(a: bool, b: bool) = a && b && a; spec fn f() -> void;",
     "predicate-implication": "pred p(a: bool, b: bool) = a ==> b; spec fn f() -> void;",
     "postcondition": "@ensures(result == (x + 1)) spec fn next(x: i32) -> i32;",
@@ -122,6 +129,20 @@ def editor_nodes(text, source):
         b = starts[int(end_row)] + int(end_col)
         if kind in KINDS:
             yield KINDS[kind], a, b
+        elif kind == "membership_expression":
+            # The compiler emits one comparison per literal and a
+            # left-associated join after each subsequent literal.
+            ends = [starts[int(er)] + int(ec) for k, sr, sc, er, ec in nodes
+                    if k == "integer_literal" and a <= starts[int(sr)] + int(sc)
+                    and starts[int(er)] + int(ec) <= b]
+            if not ends:
+                raise ValueError("membership without literals")
+            yield "bin", a, b
+            if len(ends) > 1:
+                for end in ends:
+                    yield "bin", a, end
+                for end in ends[1:-1]:
+                    yield "bin", a, end
         elif kind == "assignment_statement":
             # The compiler expands a simple compound assignment to a
             # binary expression spanning the statement up to its semicolon.
@@ -291,7 +312,7 @@ def inventory(fc, grammar, work):
     # No productions yet: the editor accepts these via identifier / attribute.
     generic = annotations | set("capture dyn frozen view unwrap unwrap_err to_raw to_rawm "
                                 "from_raw from_rawm from_raw_unchecked from_rawm_unchecked".split())
-    contextual = set("==> O always arena bounded effect embed exists forall ghost in io match never "
+    contextual = set("==> ..= O always arena bounded effect embed exists forall ghost in io match never "
                      "no_explicit null on pred pure spec test type where wrap".split())
     strings = set(literals(json.loads((grammar / "src/grammar.json").read_text(encoding="utf-8"))))
     check("editor grammar", strings, (expected - generic) | contextual | {'"', '/*', '//', '//!', '///', '////'})
