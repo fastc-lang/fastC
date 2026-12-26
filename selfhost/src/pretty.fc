@@ -1571,21 +1571,59 @@ fn enum_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
     }
 }
 
-/// `(params[, ...]) -> T`
-fn signature(
+/// Count Unicode scalar values back to the start of the current line.
+fn too_wide(text: ref(Str), reserve: usize) -> bool {
+    let n = str::byte_count(text);
+    let i = n;
+    let width = reserve;
+    @invariant(i <= n)
+    while (i > 0) && (width <= 100) {
+        i -= 1;
+        let b = str::byte_at(text, i);
+        if b == '\n' {
+            break;
+        }
+        if (b < 128) || (b >= 192) {
+            width += 1;
+        }
+    }
+    return width > 100;
+}
+
+fn params_layout(
     p: ref(Parser),
     out: mref(Render),
     params: List,
     variadic: bool,
-    ret: usize,
-    end: usize,
+    indent: usize,
+    wrap: bool,
 ) {
     byte(out, '(');
-    param_list(p, out, params);
-    if variadic {
-        push(out, bytes(", ..."));
+    if wrap {
+        let inner = nested(indent, 1);
+        for (let i: usize = 0; i < params.len; i += 1) {
+            nl(out, inner);
+            param(p, out, render_entry(p, out, params, i));
+            byte(out, ',');
+        }
+        if variadic {
+            nl(out, inner);
+            push(out, bytes("..."));
+        }
+        nl(out, indent);
+    } else {
+        param_list(p, out, params);
+        if variadic {
+            if params.len > 0 {
+                push(out, bytes(", "));
+            }
+            push(out, bytes("..."));
+        }
     }
     byte(out, ')');
+}
+
+fn return_type(p: ref(Parser), out: mref(Render), ret: usize, end: usize) {
     if before(p, end) == T_RPAREN {
         if let some(t) = lookup(addr(p.ast.types), ret) {
             if is(t, Type_Void) {
@@ -1595,6 +1633,27 @@ fn signature(
     }
     push(out, bytes(" -> "));
     ty(p, out, ret);
+}
+
+/// Try the complete signature before reserving room for `;` or ` {`.
+fn signature(
+    p: ref(Parser),
+    out: mref(Render),
+    params: List,
+    variadic: bool,
+    ret: usize,
+    end: usize,
+    indent: usize,
+    reserve: usize,
+) {
+    let mark = str::byte_count(addr(out.text));
+    params_layout(p, out, params, variadic, indent, false);
+    return_type(p, out, ret, end);
+    if ((params.len > 0) || variadic) && too_wide(addr(out.text), reserve) {
+        vec::truncate(addrm(out.text.data), mark);
+        params_layout(p, out, params, variadic, indent, true);
+        return_type(p, out, ret, end);
+    }
 }
 
 fn proto(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
@@ -1610,7 +1669,7 @@ fn proto(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
         if end > 0 {
             end -= 1;
         }
-        signature(p, out, f.params, f.variadic, f.ret, end);
+        signature(p, out, f.params, f.variadic, f.ret, end, indent, 1);
         byte(out, ';');
     } else {
         out.failed = true;
@@ -1649,13 +1708,43 @@ fn annotation(p: ref(Parser), out: mref(Render), code: usize, indent: usize) {
 }
 
 /// `@kw(e)` and a new line for each expression of `l`.
-fn clauses(p: ref(Parser), out: mref(Render), kw: slice(u8), l: List, indent: usize) {
+/// A comment between clauses belongs to the gap before the next `@`.
+/// Read only the bytes between parser tokens, never the expression text.
+fn clause_gap(p: ref(Parser), out: mref(Render), id: usize, indent: usize) {
+    if let some(e) = lookup(addr(p.ast.exprs), id) {
+        let open = prior(p, e.start);
+        let attr = prior(p, open.start);
+        if (open.kind == T_LPAREN) && ((attr.kind == T_AT_REQUIRES) || (attr.kind == T_AT_ENSURES)) {
+            let start = horizontal(p.src, prior(p, attr.start).end);
+            if plain_line(p.src, start) {
+                byte(out, ' ');
+                discard(line_comment(out, p.src, start));
+            }
+            discard(gap_comments(p, out, attr.start, indent, true, false));
+        }
+    } else {
+        out.failed = true;
+    }
+    nl(out, indent);
+}
+
+fn clauses(
+    p: ref(Parser),
+    out: mref(Render),
+    kw: slice(u8),
+    l: List,
+    indent: usize,
+    after_clause: bool,
+) {
     for (let j: usize = 0; j < l.len; j += 1) {
+        let id = render_entry(p, out, l, j);
+        if after_clause || (j > 0) {
+            clause_gap(p, out, id, indent);
+        }
         push(out, kw);
         byte(out, '(');
-        expr(p, out, render_entry(p, out, l, j), indent);
+        expr(p, out, id, indent);
         byte(out, ')');
-        nl(out, indent);
     }
 }
 
@@ -1774,9 +1863,13 @@ fn pred_decl(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize, spec: 
     }
     push(out, bytes("pred "));
     push_tok(p, out, f.name);
-    byte(out, '(');
-    param_list(p, out, f.params);
-    push(out, bytes(") = "));
+    let mark = str::byte_count(addr(out.text));
+    params_layout(p, out, f.params, false, indent, false);
+    if (f.params.len > 0) && too_wide(addr(out.text), 3) {
+        vec::truncate(addrm(out.text.data), mark);
+        params_layout(p, out, f.params, false, indent, true);
+    }
+    push(out, bytes(" = "));
     if let some(b) = lookup(addr(p.ast.blocks), f.body) {
         if let some(s) = lookup(addr(p.ast.stmts), render_entry(p, out, b.stmts, 0)) {
             if let StmtKind_Return(v, tail) = s.kind {
@@ -1813,8 +1906,11 @@ fn verify_attr(out: mref(Render), level: u8, indent: usize) {
 /// The annotation block of a function, each clause on its own line.
 fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
     flags(p, out, f.annotations, indent);
-    clauses(p, out, bytes("@requires"), f.requires, indent);
-    clauses(p, out, bytes("@ensures"), f.ensures, indent);
+    clauses(p, out, bytes("@requires"), f.requires, indent, false);
+    clauses(p, out, bytes("@ensures"), f.ensures, indent, f.requires.len > 0);
+    if (f.requires.len > 0) || (f.ensures.len > 0) {
+        nl(out, indent);
+    }
     if let some(m) = f.mem {
         push(out, bytes("@mem(arena = "));
         push_tok(p, out, m);
@@ -1844,7 +1940,10 @@ fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
         byte(out, ')');
         nl(out, indent);
     }
-    clauses(p, out, bytes("@example"), f.examples, indent);
+    clauses(p, out, bytes("@example"), f.examples, indent, false);
+    if f.examples.len > 0 {
+        nl(out, indent);
+    }
     if let some(dc) = f.decreases {
         decreases(p, out, dc, indent);
         nl(out, indent);
@@ -1866,7 +1965,7 @@ fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize, spec: boo
             fn_attrs(p, out, f, indent);
             push(out, bytes("spec fn "));
             push_tok(p, out, f.name);
-            signature(p, out, f.params, false, f.ret, f.end);
+            signature(p, out, f.params, false, f.ret, f.end, indent, 1);
             byte(out, ';');
             return;
         }
@@ -1886,7 +1985,7 @@ fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize, spec: boo
         push_tok(p, out, f.name);
         generics(p, out, f.generics);
         if let some(body) = lookup(addr(p.ast.blocks), f.body) {
-            signature(p, out, f.params, false, f.ret, body.start);
+            signature(p, out, f.params, false, f.ret, body.start, indent, 2);
         } else {
             out.failed = true;
             return;
