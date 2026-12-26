@@ -8092,31 +8092,32 @@ mod str {
     /// space and O(haystack.len * needle.len) time in the worst case.
     // Trusted @terminates (#294): end advances to hn, j up to last.
     @terminates
+    @verify(V3)
+    @panics(never)
     pub fn find(haystack: ref(Str), needle: ref(Str)) -> opt(usize) {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn == cast(usize, 0)) {
             return some(cast(usize, 0));
         }
         if (nn > hn) {
             return none(usize);
         }
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
-        let first: u8 = mem::read_at(nbuf, 0);
+        let first: u8 = byte_at(needle, 0);
         if nn == 1 {
             return byte_search(haystack, first);
         }
         let last: usize = nn - 1;
-        let final_byte: u8 = mem::read_at(nbuf, last);
+        let final_byte: u8 = byte_at(needle, last);
         let end: usize = last;
         // Each end is in bounds. end >= last, so the start is valid
         // and every interior index is strictly below end.
+        @invariant(end >= last)
         while end < hn {
-            if (mem::read_at(hbuf, end) == final_byte) && (mem::read_at(hbuf, end - last) == first) {
+            if (byte_at(haystack, end) == final_byte) && (byte_at(haystack, end - last) == first) {
                 let i: usize = end - last;
                 let j: usize = 1;
-                while (j < last) && (mem::read_at(hbuf, i + j) == mem::read_at(nbuf, j)) {
+                while (j < last) && (byte_at(haystack, i + j) == byte_at(needle, j)) {
                     j += 1;
                 }
                 if j == last {
@@ -8131,6 +8132,8 @@ mod str {
     /// True when `haystack` contains `needle` somewhere. Thin
     /// wrapper around `find` that discards the position. Useful
     /// when you only care about membership.
+    @verify(V3)
+    @panics(never)
     pub fn contains_str(haystack: ref(Str), needle: ref(Str)) -> bool {
         let pos: opt(usize) = find(haystack, needle);
         let found: bool = false;

@@ -89,6 +89,8 @@ fn text() -> void {
     discard(str::byte_at(addr(t), 0));
     discard(str::get_byte(addr(t), 0));
     discard(str::byte_search(addr(t), 0));
+    discard(str::find(addr(s), addr(t)));
+    discard(str::contains_str(addr(s), addr(t)));
     discard(str::starts_with(addr(s), addr(t)));
     discard(str::ends_with(addr(s), addr(t)));
     discard(str::eq(addr(s), addr(t)));
@@ -229,6 +231,8 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__byte_at",
         "str__get_byte",
         "str__byte_search",
+        "str__find",
+        "str__contains_str",
         "str__starts_with",
         "str__ends_with",
         "str__eq",

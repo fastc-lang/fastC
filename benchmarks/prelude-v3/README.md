@@ -19,6 +19,8 @@ With `str::byte_search`, `starts_with`, `ends_with` and `eq` using
 `str::byte_at`, the same suite covered 71/565 bodies (12.57%) and
 checked 90 concrete bodies. The proof establishes that the indexes are
 in bounds. The search benchmark independently checks returned values.
+Adding `find` and `contains_str` brought this to 73/565 (12.92%) and
+92 concrete bodies. `find` still has a trusted termination annotation.
 
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no

@@ -1505,7 +1505,7 @@ prelude function's generated C has no trap at all
 ([Annotations](annotations.md)). Of the 1.5 additions, these
 qualify: `str::push_i64`, `push_u64`, `push_hex_u64`, `push_str`,
 `push_padded`, `from_i64`, and in the 2.1 preview `push_bytes`,
-`byte_search`, `starts_with`, `ends_with` and `eq`;
+`byte_search`, `starts_with`, `ends_with`, `eq`, `find` and `contains_str`;
 `deque::new`, `push_back`, `push_front`,
 `pop_back`, `pop_front`, `front`, `back`; `vec::truncate`, `reserve`,
 `dedup`, `binary_search`. So do `vec::push` and `str::push_byte`, and

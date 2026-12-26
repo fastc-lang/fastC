@@ -17,6 +17,7 @@ static void check(Str h, Str n) {
     fc_opt_size_t got = str__find(&h, &n);
     if (got.has_value != (i + n.data.len <= h.data.len) ||
         (got.has_value && got.value != i)) abort();
+    if (str__contains_str(&h, &n) != got.has_value) abort();
     bool fits = h.data.len >= n.data.len;
     bool prefix = fits && !memcmp(h.data.data, n.data.data, n.data.len);
     bool suffix = fits && !memcmp(h.data.data + (h.data.len - n.data.len), n.data.data, n.data.len);
