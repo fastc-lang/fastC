@@ -543,12 +543,16 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         "fn a() {}\n// next\n@requires(x > 0)\nfn b(x: i32) {}",
         "const A: i32 = 1; // trailing\n// next\nconst B: i32 = 2;",
         "mod foo { fn a() {}\n// next\nfn b() {} }",
+        "extern \"C\" {\n// first\nunsafe fn f(x: i32) -> i32;\n}",
+        "//! Header\n\n/// Docs\nenum E { A,\n// second\nB, }",
         "fn a() {}\n// section\n\n/// documentation\npub fn b() {}",
         "fn a() {}\n// next\nfn b() { discard(bytes(\"//\")); }",
         "struct Pair {\n// first\nx: i32,\n// second\ny: i32,\n}",
         "@verify(V3)\n@requires(x > 0)\nfn f(x: i32) {}",
         "@overflow(wrap)\n@verify(V3)\n@ensures(result > x)\nfn f(x: u32) -> u32 { return x; }",
         "@requires(x > 0)\n@verify(V2)\nfn f(x: i32) {}",
+        "@verify(V3)\n@ensures(result > x)\n@requires(x < 100)\nfn f(x: i32) -> i32 { return x + 1; }",
+        "@requires(x > 0)\n@ensures(result > 0)\n// upper\n@requires(x < 100)\n@ensures(result < 100)\nfn f(x: i32) -> i32 { return x; }",
     ] {
         let expected = fastc::fmt::format(src, "comments.fc").unwrap();
         let printed = run(&exe, Some("--pretty"), src);
