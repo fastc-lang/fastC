@@ -141,17 +141,17 @@ fn push(p: mref(Parser), e: Expr) -> usize {
     return i;
 }
 
-fn eval(p: ref(Parser), i: usize, depth: i32) -> i64 {
-    if (depth > 64) || (i >= vec::len(addr(p.nodes))) {
+fn eval(nodes: ref(Vec[Expr]), i: usize, depth: i32) -> i64 {
+    if (depth > 64) || (i >= vec::len(nodes)) {
         return 0;
     }
-    match vec::get(addr(p.nodes), i) {
+    match vec::get(nodes, i) {
         Expr_Num(n) => {
             return n;
         }
         Expr_Add(a, b) => {
-            let l = eval(p, a, depth + 1);
-            let r = eval(p, b, depth + 1);
+            let l = eval(nodes, a, depth + 1);
+            let r = eval(nodes, b, depth + 1);
             if (l > 1000000) || (r > 1000000) || (l < -1000000) || (r < -1000000) {
                 return 0;
             }
@@ -165,7 +165,7 @@ fn main() -> i32 {
     let a = push(addrm(p), Expr_Num(40));
     let b = push(addrm(p), Expr_Num(2));
     let sum = push(addrm(p), Expr_Add(a, b));
-    let v = eval(addr(p), sum, 0);
+    let v = eval(addr(p.nodes), sum, 0);
     vec::release(addrm(p.nodes));
     if p.failed || (v != 42) {
         return 1;
