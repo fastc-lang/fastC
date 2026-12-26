@@ -153,6 +153,40 @@ fn main() -> i32 { return 0; }
 }
 
 #[test]
+fn slice_store_uses_the_index_before_rhs_mutation() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@ensures(result == 7)
+@ensures(deref(p) == 1)
+fn change(p: mref(usize)) -> i32 { deref(p) = 1; return 7; }
+@requires(s.len == 2)
+@ensures(at(s, 0) == 7)
+fn first_slot(s: slice(i32)) -> void {
+    let i: usize = 0;
+    at(s, i) = change(addrm(i));
+}
+@requires(s.len == 2)
+@ensures(at(s, 1) == 7)
+fn second_slot(s: slice(i32)) -> void {
+    let i: usize = 0;
+    at(s, i) = change(addrm(i));
+}
+fn main() -> i32 { return 0; }
+"#;
+    let r = report(src);
+    assert_eq!(
+        word(of(&r, "first_slot", ObligationKind::Ensures)[0]),
+        "proven"
+    );
+    assert_ne!(
+        word(of(&r, "second_slot", ObligationKind::Ensures)[0]),
+        "proven"
+    );
+}
+
+#[test]
 fn earlier_operands_survive_later_mutable_calls() {
     if !z3() {
         return;

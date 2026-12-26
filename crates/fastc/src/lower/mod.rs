@@ -2287,6 +2287,15 @@ impl Lower {
         // preserved so the first declared requires checks first.
         let prev_saw_unsafe = std::mem::replace(&mut self.saw_unsafe, false);
         let mut body = self.lower_block(&fn_decl.body);
+        // Falling off a void body is a return. The block has already
+        // emitted its deferred statements; check the final state now,
+        // before collecting panic facts and restoring the caller.
+        if matches!(self.current_return_type, Some(CType::Void))
+            && !self.current_ensures.is_empty()
+            && !ends_in_return(&body)
+        {
+            self.void_postconditions(&mut body);
+        }
         let saw_unsafe = std::mem::replace(&mut self.saw_unsafe, prev_saw_unsafe);
         // The body proper, before the entry checks are put in front of it.
         let mut facts = crate::panics::CFacts {
@@ -2673,6 +2682,24 @@ impl Lower {
         Some(CStmt::SourceMark { line, file })
     }
 
+    fn void_postconditions(&mut self, out: &mut Vec<CStmt>) {
+        use crate::discharge::ObligationKind::Ensures;
+        for (idx, cond) in self.current_ensures.clone().iter().enumerate() {
+            if self.elide_check(&self.current_fn_name, Ensures, idx) {
+                continue;
+            }
+            let test = self.lower_clause(cond, out);
+            out.push(CStmt::If {
+                cond: CExpr::Unary {
+                    op: CUnaryOp::Not,
+                    operand: Box::new(test),
+                },
+                then: vec![self.contract_fail_stmt(Ensures, &self.current_fn_name, cond)],
+                else_: None,
+            });
+        }
+    }
+
     fn lower_stmt(&mut self, stmt: &ast::Stmt) -> Vec<CStmt> {
         match stmt {
             ast::Stmt::GhostLet { .. } if !self.keep_ghosts => Vec::new(),
@@ -2718,38 +2745,22 @@ impl Lower {
                 }
                 // `at(buf, i) = g(f(...))`: the call hoisted out of the
                 // right-hand side must not run before the index is read.
-                // Re-lower the target with its index captured first.
-                if stmts_call_user_fn(&rhs_pre)
-                    && let ast::Expr::At { base, index, span } = lhs
-                    && !self.is_stable(index)
+                // A call left inside the target can also mutate a value
+                // the RHS reads. Sequence that call before any RHS checks.
+                // Keep the lowered base, checks and index together. A
+                // generated temporary is a C name, not a source identifier.
+                if let ast::Expr::At { index, .. } = lhs
+                    && let CExpr::Index { index: lowered, .. } = &mut c_lhs
+                    && (expr_calls_user_fn(lowered)
+                        || (!self.is_stable(index)
+                            && (stmts_call_user_fn(&rhs_pre) || expr_calls_user_fn(&c_rhs))))
                 {
-                    let ty = self.infer_expr_type(index);
-                    if !matches!(ty, CType::Void | CType::Array(..)) {
-                        pre_stmts.clear();
-                        let c_index = self.lower_expr(index, &mut pre_stmts);
-                        let tmp = match c_index {
-                            CExpr::Ident(name) if name.starts_with("__tmp") => name,
-                            c_index => {
-                                let tmp = self.fresh_temp();
-                                pre_stmts.push(CStmt::VarDecl {
-                                    name: tmp.clone(),
-                                    ty: ty.clone(),
-                                    init: Some(c_index),
-                                });
-                                tmp
-                            }
-                        };
-                        self.var_types.insert(tmp.clone(), ty);
-                        let captured = ast::Expr::At {
-                            base: base.clone(),
-                            index: Box::new(ast::Expr::Ident {
-                                name: tmp,
-                                span: span.clone(),
-                            }),
-                            span: span.clone(),
-                        };
-                        c_lhs = self.lower_expr(&captured, &mut pre_stmts);
-                    }
+                    **lowered = self.capture_value(
+                        index,
+                        (**lowered).clone(),
+                        Some(CType::SizeT),
+                        &mut pre_stmts,
+                    );
                 }
                 pre_stmts.extend(rhs_pre);
                 // Nor assign one: copy (#153).
@@ -2824,7 +2835,6 @@ impl Lower {
                 // the clause resolves to the temp; the variable's
                 // C name has to match exactly what `rewrite_result`
                 // substitutes — `__ensures_result`.
-                let ensures = self.current_ensures.clone();
                 if let Some(cv) = c_value {
                     let ret_ty = self.current_return_type.clone().unwrap_or(CType::Int32);
                     pre_stmts.push(CStmt::VarDecl {
@@ -2833,7 +2843,7 @@ impl Lower {
                         init: Some(cv),
                     });
                     self.var_types.insert(ENSURES_RESULT.to_string(), ret_ty);
-                    for (idx, cond) in ensures.iter().enumerate() {
+                    for (idx, cond) in self.current_ensures.clone().iter().enumerate() {
                         // Stage 2.1: elide the runtime trap for any
                         // ensures clause the discharge pass proved.
                         if self.elide_check(
@@ -2867,31 +2877,7 @@ impl Lower {
                 } else {
                     // void return: no `result` to capture; just
                     // emit the checks then `return;`.
-                    for (idx, cond) in ensures.iter().enumerate() {
-                        if self.elide_check(
-                            &self.current_fn_name,
-                            crate::discharge::ObligationKind::Ensures,
-                            idx,
-                        ) {
-                            continue;
-                        }
-                        let mut pre: Vec<CStmt> = Vec::new();
-                        let c_cond = self.lower_clause(cond, &mut pre);
-                        pre_stmts.extend(pre);
-                        let negated = CExpr::Unary {
-                            op: CUnaryOp::Not,
-                            operand: Box::new(c_cond),
-                        };
-                        pre_stmts.push(CStmt::If {
-                            cond: negated,
-                            then: vec![self.contract_fail_stmt(
-                                crate::discharge::ObligationKind::Ensures,
-                                &self.current_fn_name,
-                                cond,
-                            )],
-                            else_: None,
-                        });
-                    }
+                    self.void_postconditions(&mut pre_stmts);
                     pre_stmts.push(CStmt::Return(None));
                 }
                 pre_stmts

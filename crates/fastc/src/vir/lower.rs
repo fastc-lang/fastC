@@ -3248,6 +3248,9 @@ impl<'a> Lowerer<'a> {
 
     fn stmt(&mut self, s: &AStmt, out: &mut Vec<Stmt>) -> Result<(), String> {
         match s {
+            // A target index is evaluated before the value. A call in
+            // that index can change the value of a refined field.
+            AStmt::Assign { lhs, .. } if contains_call(lhs) => {}
             AStmt::Let { init: e, .. }
             | AStmt::Assign { rhs: e, .. }
             | AStmt::Return { value: Some(e), .. }
@@ -6558,10 +6561,13 @@ impl<'a> Lowerer<'a> {
                 out.extend(lifted);
                 // A store into a slice whose elements VIR models (RFC 0012):
                 // the C evaluates the value after the target, then stores.
-                if let (Some((len, elems)), Some(index)) = (self.tracked_elems(base), index) {
+                if let (Some((len, elems)), Some(mut index)) = (self.tracked_elems(base), index) {
                     let t = elems_ty(&elems);
                     let saved = self.lifted.replace(Vec::new());
                     let value = self.expr(rhs);
+                    // Bounds were checked on the original index. Use that
+                    // same value for the store even if the RHS rewrites it.
+                    self.capture_before_writes(&mut index, 0);
                     let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
                     match value {
                         Ok(value) if value.ty() == Ty::Int(t) => {

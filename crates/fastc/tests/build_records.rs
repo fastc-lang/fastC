@@ -297,6 +297,44 @@ pub fn caller(v: ref(Vec[i32])) -> usize { return size(v); }
 }
 
 #[test]
+fn changing_the_store_postcondition_rechecks_the_original_index() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod buffer;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/buffer.fc",
+            r#"
+@ensures(result == 7)
+@ensures(deref(p) == 1)
+fn change(p: mref(usize)) -> i32 { deref(p) = 1; return 7; }
+@requires(s.len == 2)
+@ensures(at(s, 0) == 7)
+pub fn put(s: slice(i32)) {
+    let i: usize = 0;
+    at(s, i) = change(addrm(i));
+}
+"#,
+        ),
+    ]);
+    let (_, first) = p.agree(VerifyLevel::V3);
+    assert!(first.starts_with("--- main.c"), "{first}");
+    assert_eq!(p.agree(VerifyLevel::V3).1, first);
+    p.edit("src/buffer.fc", "at(s, 0)", "at(s, 1)");
+    let (_, changed) = p.agree(VerifyLevel::V3);
+    assert!(
+        changed.starts_with("error:") && changed.contains("at(s, 1)"),
+        "{changed}"
+    );
+    p.edit("src/buffer.fc", "at(s, 1)", "at(s, 0)");
+    assert_eq!(p.agree(VerifyLevel::V3).1, first);
+}
+
+#[test]
 fn changing_slice_effects_invalidates_cached_c_and_verdict() {
     if !z3_available() {
         return;
