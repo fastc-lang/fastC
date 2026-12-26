@@ -8,17 +8,23 @@ how many repository programs meet V3 as written (before) or after
 project examples are proven through their `main.fc`) and every
 documentation block with a `main` that is meant to compile (blocks
 under `documentation/docs/` and `docs/`) with `fastc prove --level V3`,
-then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
+then runs `fastc fix --v3 --write` on a copy of each eligible program
+with blockers and proves that copy again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
-## Windows replay through #575
+## Windows and Linux replay through #575
 
 With compiler and corpus `468eb3a0`, Windows x64, Z3 4.13.3, two workers
 and 64 trials, 116/125 examples and 166/188 documentation programs passed
 unchanged (282/313). Running `fix --v3` on copies added 42 clauses to 31
 programs. All 125 examples and 188 documentation programs then passed.
-All 22 excluded intentional traps still had blockers after fixes.
+The runner checked that each of the 22 excluded intentional traps had
+a blocker and skipped the fixer for those programs.
+
+[Linux release validation](https://github.com/fastc-lang/fastC/actions/runs/51978292785/job/160708631912)
+at `2da339d4` reported the same counts for each corpus, including the
+number of changed programs, added clauses and excluded traps.
 
 This repeats the #574 result with the operand-order correction. The
 measurement covers the selected programs and their obligations; prelude
