@@ -339,6 +339,86 @@ fn malformed_arena_handles_discard_partial_output() {
     }
 }
 
+/// Remove each token once, including delimiters and operators. Some edits
+/// remain valid; compare their trees too, without assuming rejection.
+fn deletion_cases(exe: &Path, problems: &mut Vec<String>) {
+    let mut total = 0;
+    for (spec, source) in [
+        (
+            false,
+            "mod a { pub struct Pair[T] { left: T, right: T, } } use a::Pair;",
+        ),
+        (
+            false,
+            "fn f(x: opt(i32)) -> i32 { match x { some(v) => { return v; }, none => { return 0; } } }",
+        ),
+        (
+            false,
+            "@requires(n > 0) fn f(n: i32) -> i32 { let i = 0; while i < n { i += 1; } return i; }",
+        ),
+        (
+            false,
+            "enum Color { Red, Blue(u8), } test \"sample\"(i in -1..3) { @assert(i < 3); }",
+        ),
+        (
+            true,
+            "type Store; @requires(x > 0) @ensures(result == x) spec fn get(s: ref(Store), x: i32) -> i32;",
+        ),
+        (
+            true,
+            "type Pos = i32 where self > 0; pred positive(x: i32) = x > 0;",
+        ),
+    ] {
+        let parse = |text: &str| {
+            if spec {
+                fastc::specfile::parse(text, "<dump>")
+            } else {
+                fastc::parse(text, "<dump>")
+            }
+        };
+        assert!(parse(source).is_ok(), "{source}");
+        for token in fastc::lexer::Lexer::new(source) {
+            if token.span.is_empty() {
+                continue;
+            }
+            total += 1;
+            let mut text = source.to_string();
+            text.replace_range(token.span.clone(), "");
+            let flags: &[&str] = if spec { &["--spec"] } else { &[] };
+            let expected = if spec {
+                dump_spec_ast(&text, true)
+            } else {
+                dump_ast(&text, true)
+            };
+            let actual = run_flags(exe, flags, &text);
+            if actual != expected {
+                problems.push(format!(
+                    "delete {:?}: {}: {text}",
+                    token.node,
+                    first_difference(&actual, &expected)
+                ));
+            } else if let Err(error) = parse(&text) {
+                let flags: &[&str] = if spec {
+                    &["--spec", "--diagnostic"]
+                } else {
+                    &["--diagnostic"]
+                };
+                let expected = diagnostic(&error);
+                let actual = run_flags(exe, flags, &text);
+                if actual != expected {
+                    problems.push(format!(
+                        "delete {:?}: {} vs {}: {error}: {text}",
+                        token.node,
+                        actual.trim(),
+                        expected.trim()
+                    ));
+                }
+            }
+        }
+    }
+    eprintln!("compared {total} single-token deletions");
+}
+
 #[test]
 fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     let Some(cc) = common::compilers().into_iter().next() else {
@@ -379,6 +459,7 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     );
 
     let mut problems = Vec::new();
+    deletion_cases(&exe, &mut problems);
     let mut diagnostics = 0;
     assert_eq!(run(&exe, Some("--diagnostic"), "fn ok_fn() {}"), "ok\n");
     let (mut tokens_same, mut trees_same, mut parsed, mut printed) = (0, 0, 0, 0);
