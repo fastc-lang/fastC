@@ -76,7 +76,10 @@ depth-first order, excluding the input. It tries `name.fc` and then
 `name/mod.fc` relative to the importing file, then the same two paths
 relative to `src`. A failure prints `error` without a partial list.
 The test compares this output with `ModuleLoader` on the frontend's own
-sources and temporary projects.
+sources and temporary projects. `--load --spans` prefixes each path with
+`base:eof ` in decimal bytes. Both endpoints belong to the file, even
+when it is empty. Given an offset in this interval from `--expand`,
+subtract `base` to recover its byte offset in the original file.
 
 `path/to/selfhost --expand < main.fc` instead prints the syntax tree
 with each external module's items nested under its declaration. The
