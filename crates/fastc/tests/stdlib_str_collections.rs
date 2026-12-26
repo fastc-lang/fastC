@@ -1266,9 +1266,8 @@ fn have_z3() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// The 1.5 functions the CHANGELOG lists as trap-free in their generated
-/// C can be called from `@panics(never)` code (#179); one that keeps a
-/// check (`str::parse_i64`'s runtime `@ensures`) is rejected. Needs Z3.
+/// Build-proven integer parsers can be called from `@panics(never)`
+/// code (#179); a byte read without a length guard still cannot. Needs Z3.
 #[test]
 fn trap_free_additions_are_callable_from_panics_never_code() {
     if !have_z3() {
@@ -1296,6 +1295,8 @@ fn text(s: mref(Str), t: ref(Str), n: i64) -> void {
     str::push_str(s, t);
     str::push_bytes(s, bytes("a\0b"));
     discard(str::byte_search(t, 0));
+    discard(str::parse_i64(t));
+    discard(str::parse_u64(t));
     discard(str::eq(t, t));
     discard(str::starts_with(t, t));
     discard(str::ends_with(t, t));
@@ -1359,8 +1360,8 @@ fn main() -> i32 {
     );
     let bad = r#"
 @panics(never)
-fn parse(s: ref(Str)) -> bool {
-    return is_ok(str::parse_i64(s));
+fn first(s: ref(Str)) -> u8 {
+    return str::byte_at(s, 0);
 }
 fn main() -> i32 {
     return 0;
