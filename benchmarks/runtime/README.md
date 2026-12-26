@@ -137,6 +137,36 @@ the same 4096-byte workload took 0.998, 0.167 and 0.169 ms with GCC.
 Clang already optimized the previous version: 0.166, 0.165 and
 0.167 ms respectively. Both passed the byte and allocation checks.
 
+## CSS input preprocessing
+
+```sh
+python3 -B benchmarks/runtime/css.py --fastc target/release/fastc --cc clang \
+  --baseline /path/to/previous/fastc --css-dir ../rbrowse/tests/fixtures/sites
+```
+
+Both optional arguments can be omitted. The driver snapshots local `*.css`
+files in filename order with LF separators and checks for valid UTF-8.
+The timed operation handles the CSS Syntax input preprocessing rules for
+CRLF, CR, form feed and NUL. It copies other UTF-8 bytes unchanged. Decoding
+malformed input, tokenization and rendering are outside this measurement.
+
+Both compilers build `css.fc` at V3. The C comparison uses `memcpy` for
+ordinary runs. Each run reserves the expected output size before timing,
+then checks all bytes against Python replacements and releases the string.
+The driver requires one allocation for nonempty output, no resize and a
+matching release. Peak bytes count the output buffer alone. One warmup
+precedes 21 samples; file reads and validation are outside the timer.
+CI runs synthetic clean and mixed inputs plus six boundary cases.
+
+On Windows x64 with Clang `-O3`, 37 local rbrowse fixtures (4,220,112
+input bytes) took 5.712 ms median at `e3d4472e`, 1.994 ms through
+`43b639c8` and 3.284 ms in C. Respective p95 times were 7.855, 2.087
+and 3.436 ms. Each allocated 4,219,904 output bytes once. On mixed
+synthetic input the candidate took 2.813 ms and C took 2.660 ms.
+On a second run with the same local corpus the medians were 8.824,
+3.462 and 3.565 ms. Timings are informational and depend on the
+corpus and machine load.
+
 ## Substring search
 
 ```sh

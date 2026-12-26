@@ -1,0 +1,44 @@
+// CSS Syntax 3, input preprocessing after UTF-8 decoding. Copy ordinary
+// runs intact and normalize CRLF, CR, form feed and NUL.
+fn css_normalize(src: slice(u8), out: mref(Str)) -> void {
+    let start: usize = 0;
+    let i: usize = 0;
+    @invariant(start <= i)
+    @invariant(i <= src.len)
+    @decreases(src.len - i)
+    while (i < src.len) {
+        let b = at(src, i);
+        if ((b != 0) && (b != 12) && (b != 13)) {
+            i += 1;
+            continue;
+        }
+        if (start < i) {
+            str::push_bytes(out, at(src, start..i));
+        }
+        i += 1;
+        if (b == 0) {
+            // UTF-8 for U+FFFD.
+            str::push_byte(out, 239);
+            str::push_byte(out, 191);
+            str::push_byte(out, 189);
+        } else {
+            if ((b == 13) && (i < src.len)) {
+                if (at(src, i) == 10) {
+                    i += 1;
+                }
+            }
+            str::push_byte(out, 10);
+        }
+        start = i;
+    }
+    if (start < i) {
+        str::push_bytes(out, at(src, start..i));
+    }
+}
+
+fn main() -> i32 {
+    let out = str::with_cap(16);
+    css_normalize(bytes("a\r\nb\0"), addrm(out));
+    str::dispose(addrm(out));
+    return 0;
+}

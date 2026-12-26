@@ -581,6 +581,7 @@ jobs:
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --extend
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-slice
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-bytes
+          python3 -B benchmarks/runtime/css.py --fastc target/release/fastc --cc gcc
           python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
 
       - name: Check package page and pinned Git sources
