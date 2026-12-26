@@ -1,0 +1,38 @@
+name: Roadmap Linux validation
+on:
+  push:
+    branches: [ci/roadmap-linux]
+permissions:
+  contents: read
+concurrency:
+  group: roadmap-linux
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FASTC_TEST_CC: gcc
+      RUST_MIN_STACK: "67108864"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - run: cargo build --locked --release -p fastc --bin fastc
+      - name: Daemon, modules and refinement checks
+        run: |
+          cargo test --locked --release -p fastc --bin fastc --test build_records --test refinements --test module_queries --no-fail-fast -- --test-threads=2
+          python3 -B benchmarks/scale/test_matrix.py
+      - name: Compare resident and fresh checks
+        if: '!cancelled()'
+        run: |
+          python3 -B benchmarks/scale/matrix.py --fastc fresh=target/release/fastc --fastc resident+daemon=target/release/fastc --sizes 10k,100k --commands check --edits cold,noop,body --runs 2 --work "$RUNNER_TEMP" > "$RUNNER_TEMP/scale.json"
+          python3 -B benchmarks/scale/matrix.py --report "$RUNNER_TEMP/scale.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check adoption on examples and documentation separately
+        if: '!cancelled()'
+        run: python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 2 --trials 64 --check benchmarks/v3-adoption/baseline.json --tolerance 10 --min-percent 90
