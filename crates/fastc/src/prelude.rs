@@ -7738,6 +7738,8 @@ mod deque {
 
     /// An empty deque. `seed` only fixes `T` (like `vec::new`). Free with
     /// `deque::release`.
+    @verify(V3)
+    @panics(never)
     pub fn new[T](seed: T) -> Deque[T] {
         discard(seed);
         // No buffer until the first push (like `vec::new`, #269).
@@ -7750,11 +7752,15 @@ mod deque {
     }
 
     /// Number of elements.
+    @verify(V3)
+    @panics(never)
     pub fn len[T](d: ref(Deque[T])) -> usize {
         return (deref(d)).len;
     }
 
     /// True when the deque holds no elements.
+    @verify(V3)
+    @panics(never)
     pub fn is_empty[T](d: ref(Deque[T])) -> bool {
         return ((deref(d)).len == cast(usize, 0));
     }
@@ -7887,23 +7893,21 @@ mod deque {
     /// Element `i`, counting from the front (0). `i` must be below
     /// `deque::len(d)`.
     @requires(i < (deref(d)).len)
+    @verify(V3)
+    @panics(never)
     pub fn get[T](d: ref(Deque[T]), i: usize) -> T {
         let k: usize = slot(d, i);
-        let buf: rawm(T) = (deref(d)).data;
-        unsafe {
-            return at(buf, k);
-        }
+        return mem::read_at((deref(d)).data, k);
     }
 
     /// The front element without removing it, or `none` when empty.
+    @verify(V3)
+    @panics(never)
     pub fn front[T](d: ref(Deque[T])) -> opt(T) {
         if ((deref(d)).len == cast(usize, 0)) {
             return none(T);
         }
-        let buf: rawm(T) = (deref(d)).data;
-        unsafe {
-            return some(at(buf, (deref(d)).head));
-        }
+        return some(mem::read_at((deref(d)).data, (deref(d)).head));
     }
 
     /// The back element without removing it, or `none` when empty.
@@ -7920,6 +7924,8 @@ mod deque {
     }
 
     /// Remove every element. The buffer is kept for reuse.
+    @verify(V3)
+    @panics(never)
     pub fn clear[T](d: mref(Deque[T])) -> void {
         (deref(d)).len = cast(usize, 0);
         (deref(d)).head = cast(usize, 0);
@@ -8101,8 +8107,10 @@ mod str {
         return vec::view_u8((deref(s)).data.data, (deref(s)).data.len);
     }
 
-    /// Byte length (not character count — Str is byte-oriented in v1).
+    /// Byte length (not character count - Str is byte-oriented in v1).
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn byte_count(s: ref(Str)) -> usize {
         return len(addr((deref(s)).data));
     }
@@ -8130,6 +8138,8 @@ mod str {
     }
 
     /// True when the Str has zero bytes.
+    @verify(V3)
+    @panics(never)
     pub fn empty(s: ref(Str)) -> bool {
         return is_empty(addr((deref(s)).data));
     }

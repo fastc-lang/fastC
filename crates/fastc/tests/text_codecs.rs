@@ -81,9 +81,14 @@ fn ints() -> void {
     let d: Deque[i32] = deque::new(0);
     deque::push_back(addrm(d), 1);
     deque::push_front(addrm(d), 2);
+    discard(deque::len(addr(d)));
+    discard(deque::is_empty(addr(d)));
+    discard(deque::get(addr(d), 1));
+    discard(deque::front(addr(d)));
     discard(deque::pop_back(addrm(d)));
     discard(deque::pop_front(addrm(d)));
     discard(deque::back(addr(d)));
+    deque::clear(addrm(d));
     deque::release(addrm(d));
 }
 fn pairs() -> void {
@@ -114,13 +119,20 @@ fn pairs() -> void {
     let d: Deque[Pair] = deque::new(Pair { a: 0, b: cast(u8, 0) });
     deque::push_back(addrm(d), Pair { a: 1, b: cast(u8, 2) });
     deque::push_front(addrm(d), Pair { a: 1, b: cast(u8, 2) });
+    discard(deque::len(addr(d)));
+    discard(deque::is_empty(addr(d)));
+    discard(deque::get(addr(d), 1));
+    discard(deque::front(addr(d)));
     discard(deque::pop_back(addrm(d)));
     discard(deque::pop_front(addrm(d)));
     discard(deque::back(addr(d)));
+    deque::clear(addrm(d));
     deque::release(addrm(d));
 }
 fn text() -> void {
     let binary = str::from_bytes(bytes("a\0b"));
+    discard(str::empty(addr(binary)));
+    discard(str::byte_count(addr(binary)));
     if let ok(buf) = str::try_with_cap(1) {
         str::push_byte_within(addrm(buf), 65);
         vec::truncate(addrm(buf.data), 0);
@@ -356,6 +368,20 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "vec__swap_Pair",
         "vec__reverse_i32",
         "vec__reverse_Pair",
+        "str__empty",
+        "str__byte_count",
+        "deque__new_i32",
+        "deque__new_Pair",
+        "deque__len_i32",
+        "deque__len_Pair",
+        "deque__is_empty_i32",
+        "deque__is_empty_Pair",
+        "deque__get_i32",
+        "deque__get_Pair",
+        "deque__front_i32",
+        "deque__front_Pair",
+        "deque__clear_i32",
+        "deque__clear_Pair",
         "deque__release_i32",
         "deque__release_Pair",
         "vec__copy_range_u8",
