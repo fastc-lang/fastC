@@ -830,7 +830,8 @@ pub fn review_source(
         .or_else(|| crate::prove::cache_root_for(std::path::Path::new(filename)))
     {
         let ctx = crate::mutate::record_context(filename, req.budget, req.level);
-        let recorded = crate::mutate::recorded(&root, source, &ctx);
+        let recorded =
+            crate::mutate::recorded(&root, &crate::mutate::record_text(source, filename), &ctx);
         for e in &mut m.entries {
             e.strength.mutation = recorded.get(&e.name).cloned();
         }

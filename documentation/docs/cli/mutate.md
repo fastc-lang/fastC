@@ -8,13 +8,13 @@ fastc mutate [FILE] [--function NAME] [--max N] [--jobs N] [--prove-rlimit N] [-
 
 A proof is only as good as its specification. `@ensures(result >= 0)` on a function that should return a sum is true, so it is proven, but it is also true of `return a;`. `fastc prove` cannot tell you that; `fastc mutate` can. Each changed body is a *mutant*. A mutant whose `@ensures` still verify **survived**: it is a spec gap, a wrong body the contract does not rule out.
 
-`FILE` defaults to the project's `src/main.fc` (or `src/lib.fc`) when run inside a project. Z3 must be on `PATH`: without it few `@ensures` are proven, and only functions whose `@ensures` are all proven are mutated.
+Without `FILE`, inside a project, it mutates the whole project (since 1.6): `src/main.fc` (or `src/lib.fc`) and every module file it loads (`mod port;` loads `src/port.fc`), like `fastc verify`, `fix` and `fmt`. A module function's mutants are proven in the whole program, with the mutated module text in place of the file on disk, so their obligation IDs and verdicts are the ones `fastc verify` reports, and a survivor's line is in the module file (`SURVIVED port::parse_port#3 flip-comparison (src/port.fc line 15)`). With `FILE`, only that file's own functions are mutated, the file compiled on its own (before 1.6, the no-argument run did this for `src/main.fc` and skipped module files). Z3 must be on `PATH`: without it few `@ensures` are proven, and only functions whose `@ensures` are all proven are mutated.
 
 ## Options
 
 | Option | Description |
 |---|---|
-| `--function NAME` | Only this function (`f`, or `mod::f` inside a module) |
+| `--function NAME` | Only this function (`f`, or `mod::f` inside a module). A bare `f` also finds the one `mod::f` of that name. Since 1.6 a name that matches no function is an error that lists the closest names (`did you mean `port::parse_port`?`), instead of an empty run |
 | `--max N` | At most `N` mutants per function: the first `N` in source order |
 | `--jobs N` | Threads proving mutants. Default: the number of CPUs |
 | `--prove-rlimit N` | Z3 resource limit per query, the deterministic proof budget (default 10000000, or `prove_rlimit` in fastc.toml) |
@@ -106,7 +106,7 @@ Only functions whose `@ensures` (and the loop `@invariant`s their proofs rely on
 
 The **mutation score** of a function is `killed / (killed + survived)`. 100% means every mutant the verifier could judge was rejected.
 
-A survivor is not always a bug in the contract. Some mutants are *equivalent*: they compute the same function (`x > y` and `x >= y` choose the same value when both branches return equal results). And some behaviour is deliberately unspecified. Read each survivor's diff and decide; for an agent, a survivor is a question for the user, not a licence to change the contract.
+A survivor is not always a bug in the contract. Some mutants are *equivalent*: they compute the same function (`x > y` and `x >= y` choose the same value when both branches return equal results). And some behaviour is deliberately unspecified. Read each survivor's diff and decide; for an agent, a survivor is a question for the user, not a licence to change the contract. For a function that implements a spec (`@implements`), the contract is the spec's: the report says to propose the stronger clause to the spec's owner.
 
 ## JSON
 
@@ -121,6 +121,7 @@ A survivor is not always a bug in the contract. Some mutants are *equivalent*: t
   "functions": [
     {
       "function": "add",
+      "file": "main.fc",
       "ensures": [{"id": "PO-d378e29d7c", "goal": "result >= 0"}],
       "generated": 6, "killed": 2, "survived": 4, "inconclusive": 0, "stillborn": 0,
       "score": 0.3333333333333333,
@@ -135,7 +136,7 @@ A survivor is not always a bug in the contract. Some mutants are *equivalent*: t
 }
 ```
 
-(abridged; keys are printed in alphabetical order). A killed mutant has `killed_by` (each clause with its `counterexample`), an inconclusive one `not_proven` (with each clause's `reason`), and a stillborn one `error`. `score` is `null` when no mutant counts.
+(abridged; keys are printed in alphabetical order). Each function has the `file` it is in (since 1.6; a module file in a project-wide run), which its mutants' `line` and `diff` refer to. A killed mutant has `killed_by` (each clause with its `counterexample`), an inconclusive one `not_proven` (with each clause's `reason`), and a stillborn one `error`. `score` is `null` when no mutant counts.
 
 ## Cost
 
@@ -143,7 +144,7 @@ Each mutant costs one front-end run and the proof of one function, not a whole-p
 
 ## In review
 
-*Since 1.4.* Each run records every mutated function's killed and survived counts under `.fastc/cache/mutate/`, keyed by the exact source text. [`fastc review`](review.md) shows them in the function's spec-strength line ("mutation: 22 killed, 0 survived"). Any edit to the file makes the record stale, and review then says "mutation: not run on this source". A `--function` run updates only that function's record. `fastc cache clean --proofs` removes the records.
+*Since 1.4.* Each run records every mutated function's killed and survived counts under `.fastc/cache/mutate/`, keyed by the exact source text (since 1.6, that of the module files the input loads too). [`fastc review`](review.md) shows them in the function's spec-strength line ("mutation: 22 killed, 0 survived"). Any edit to the file makes the record stale, and review then says "mutation: not run on this source". A `--function` run updates only that function's record. `fastc cache clean --proofs` removes the records.
 
 ## In CI and for agents
 
@@ -155,7 +156,7 @@ The MCP server's `mutate` tool (`path`, `function`, `max`) returns the JSON repo
 
 ## Limitations
 
-- Free functions and functions in inline `mod` blocks of the file are mutated; `impl` methods, generic functions and functions in other module files are not.
+- Free functions and functions in inline `mod` blocks are mutated (in a project-wide run, those of every module file too); `impl` methods and generic functions are not.
 - A function without `@ensures` is not mutated.
 - In a loop, a mutant that makes an invariant non-inductive is usually `inconclusive`, not `killed`: Z3's model is a loop state the invariants allow, which may not be reachable, so it is not a counterexample.
 - The operator set is small and syntactic. A score of 100% means these mutants are caught, not that the contract is complete.

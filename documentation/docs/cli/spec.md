@@ -122,13 +122,15 @@ Records the current specs as approved in `specs.lock`. **This is a human action:
 | Option | Description |
 |---|---|
 | `--item NAME` | Approve only this item (`module::name`, or `policy` for the gate's settings, since 1.5). Repeatable. Default: every unapproved item |
-| `--yes` | Don't ask for confirmation. Without a terminal, `approve` refuses unless this is given; use it only in a script a person runs. Anything that can run commands can pass `--yes`, so the prompt is not the control: list approvers so approvals must be signed ([Signed approvals](#signed-approvals)), and keep the CI check (THREAT_MODEL known hole 12) |
+| `--yes` | Don't ask for confirmation. Without a terminal, `approve` refuses unless this is given; use it only in a script a person runs (never from a coding agent). Anything that can run commands can pass `--yes`, so the prompt is not the control: list approvers so approvals must be signed ([Signed approvals](#signed-approvals)), and keep the CI check (THREAT_MODEL known hole 12) |
 | `--key PATH` | Since 1.5. Sign each approval with this SSH key: a private key file, or a public key whose private half is in `ssh-agent`. Default, when the project lists `[specs] approvers`: git's `user.signingkey` if `gpg.format = ssh`. Without approvers, the signature is recorded but nothing checks it |
 | `--as IDENTITY` | Since 1.5. The identity to sign as, as `[specs] approvers` lists it. Default: git's `user.email` |
 
 It prints `Nothing to approve` when every item is approved. Items that are already approved keep their entries and signatures.
 
 When the project lists approvers, `approve` refuses without a key (nothing is written). With a key and identity that are not a listed pair, it writes the lock and warns that `fastc spec check` and `fastc build` will reject the approval.
+
+Without a terminal and without `--yes` (a coding agent's shell), `approve` refuses before anything else, with nothing written: "spec approval is a human step: run it in a terminal". Since 1.6 that refusal comes first, ahead of the key check, and neither it nor the refusal for a missing key under `--yes` names a flag (`--key`, `--as`, `--yes`) or git setting that would get a non-interactive caller further; at a terminal, the missing-key refusal says how to sign. The build's "spec changes need approval" error names no `approve` flag either. `--yes` stays the one documented non-interactive path, for a script a person runs (such as the CI signing step below); the controls against an agent passing it are signed approvals and CI, not the prompt.
 
 ## specs.lock
 
@@ -345,7 +347,13 @@ Two caveats. A push made with the workflow's `GITHUB_TOKEN` does not start other
 
 ## fastc new --specs
 
-`fastc new NAME --specs` adds `specs/clamp.fcs` (one spec), `src/clamp.fc` (its implementation), `mod clamp;` in the entry file and a `specs.lock` approving the example.
+`fastc new NAME --specs` adds `specs/clamp.fcs` (one spec), `src/clamp.fc` (its implementation), `mod clamp;` in the entry file and a `specs.lock` approving the example. Since 1.6 it also scaffolds the gate around it, as the recipe below describes:
+
+- `[verification]` (`default` and `release` at V3) and `[specs]` (`weakened`, `changed` and `unimplemented` at `"deny"`, an empty `approvers` list) in `fastc.toml`, each setting commented. They are the gate's settings, so `specs.lock` records them as approved (its `[policy]`), like the example spec.
+- `.github/workflows/specs.yml`: on every push to `main` and pull request, install fastc (the release the project was created with) and Z3, then `fastc verify --level V3`, `fastc spec check --level V3`, and, unless the pull request has the `spec-approved` label, `fastc spec check --since` the base branch and `fastc diff --deny-weakening` on every changed spec file. Make the `specs` job a required check.
+- `.github/CODEOWNERS`: `/specs/`, `/specs.lock`, `/fastc.toml` and `/.github/` owned by `@OWNER`. Replace it with whoever approves spec changes and turn on "Require review from Code Owners".
+
+Files that exist are left alone, and so is a `fastc.toml` that already has a `[verification]` or `[specs]` table. To require signed approvals, add approvers' keys to `[specs] approvers` and approve that change ([Signed approvals](#signed-approvals)).
 
 ## CI recipe
 

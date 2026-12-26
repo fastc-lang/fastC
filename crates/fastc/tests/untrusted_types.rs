@@ -1077,11 +1077,50 @@ fn main() -> i32 {{
 
 #[test]
 fn keyword_migration_handles_specs_and_skips_partial_edits() {
-    use fastc::fixit::{apply_all, rename_untrusted};
+    use fastc::fixit::{apply_all, rename_keywords};
     let spec = "spec fn echo(untrusted: untrusted(i32)) -> untrusted(i32);";
     assert_eq!(
-        apply_all(spec, rename_untrusted(spec, "echo.fcs")),
+        apply_all(spec, rename_keywords(spec, "echo.fcs")),
         "spec fn echo(untrusted_2: untrusted(i32)) -> untrusted(i32);"
     );
-    assert!(rename_untrusted("fn untrusted() -> void {", "broken.fc").is_empty());
+    assert!(rename_keywords("fn untrusted() -> void {", "broken.fc").is_empty());
+}
+
+#[test]
+fn fix_migrates_become_without_changing_tail_calls() {
+    use fastc::fixit::{apply_all, rename_keywords};
+    let source = r#"// become
+const become_2: i32 = 0;
+fn become(x: i32) { let s = bytes("become"); }
+fn forward(x: i32) { become(x); become become(2); }
+fn main() -> i32 { let become = 1; become += 1; return become; }
+"#;
+    let expected = source
+        .replace("become(", "become_3(")
+        .replace("let become =", "let become_3 =")
+        .replace("become +=", "become_3 +=")
+        .replace("return become;", "return become_3;");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("main.fc");
+    std::fs::write(&path, source).unwrap();
+    let dry = fastc_cli(dir.path(), &["fix", "main.fc", "--dry-run"]);
+    assert!(dry.status.success() && text(&dry).contains("become_3"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    let out = fastc_cli(dir.path(), &["fix", "main.fc"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let fixed = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(fixed, fastc::format(&expected, "main.fc").unwrap());
+    accepted(&fixed);
+    assert!(rename_keywords(&fixed, "main.fc").is_empty());
+    let spec = "spec fn become(untrusted: untrusted(i32)) -> i32;";
+    assert_eq!(
+        apply_all(spec, rename_keywords(spec, "echo.fcs")),
+        "spec fn become_2(untrusted_2: untrusted(i32)) -> i32;"
+    );
+    assert!(rename_keywords("fn become() {", "broken.fc").is_empty());
+    let test = r#"test "domain"(become in -1..2) { discard(become); }"#;
+    assert_eq!(
+        apply_all(test, rename_keywords(test, "domain.fc")),
+        test.replace("become", "become_2")
+    );
 }

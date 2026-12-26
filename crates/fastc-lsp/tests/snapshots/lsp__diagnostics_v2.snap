@@ -5,4 +5,4 @@ expression: render_diags(&diags)
 3:9-3:20 warning [fastc::verify::disproved] PO-40be07478c fn `transfer` ensures `result >= 0`: disproved (counterexample amount=1 balance=0 result=-1)
 help: add `@requires(amount <= balance)` to `transfer`; Z3 confirmed it makes the goal hold
 11:9-11:20 warning [fastc::verify::disproved] PO-0bd2da439b fn `pin` ensures `result == 1`: disproved (counterexample result=0 x=0)
-help: strengthen @requires to exclude the counterexample, or weaken @ensures to what the body computes
+help: fix the body for the counterexample's inputs, or exclude them with a @requires if the function should not accept them. If the contract itself is wrong, ask before changing it

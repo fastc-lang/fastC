@@ -254,7 +254,11 @@ pub fn write_agent_files(project_dir: &Path, which: AgentFiles) -> Result<()> {
 /// Add an example spec file to a new project (`fastc new --specs`, #24):
 /// `specs/clamp.fcs` with one `spec fn`, `src/clamp.fc` implementing it,
 /// a `mod clamp;` in the entry file, and a `specs.lock` approving the
-/// example (the person running `fastc new` is its author).
+/// example (the person running `fastc new` is its author). Since 1.6 it
+/// also writes the gate the docs describe: `[verification]` (V3) and
+/// `[specs]` in fastc.toml, approved in specs.lock, a CI workflow running
+/// `fastc verify --level V3` and the spec checks, and CODEOWNERS for the
+/// specification ([`add_spec_gate`]).
 pub fn add_specs(project_dir: &Path, project_type: ProjectType) -> Result<()> {
     fs::create_dir_all(project_dir.join("specs")).into_diagnostic()?;
     fs::write(project_dir.join("specs/clamp.fcs"), templates::clamp_fcs()).into_diagnostic()?;
@@ -269,14 +273,73 @@ pub fn add_specs(project_dir: &Path, project_type: ProjectType) -> Result<()> {
         _ => templates::with_clamp_mod(&text),
     };
     fs::write(&entry, text).into_diagnostic()?;
+    let written = add_spec_gate(project_dir)?;
     let specs = crate::specfile::SpecSet::load_detached(project_dir)
         .map_err(|e| miette::miette!("{}", crate::specgate::render_error(&e)))?;
-    crate::specgate::Lock::from_specs(&specs)
+    // The example and the gate's settings, approved by whoever ran
+    // `fastc new` (as `fastc spec approve` would record them).
+    let cfg = crate::deps::Manifest::load(&project_dir.join("fastc.toml"))
+        .map(|m| m.specs)
+        .unwrap_or_default();
+    let report = crate::specgate::gate_report(project_dir, None, &specs, false, &cfg)
+        .map_err(|e| miette::miette!("{}", e))?;
+    crate::specgate::Lock::default()
+        .approve(&specs, &report, &[])
+        .map_err(|e| miette::miette!("{}", e))?
         .write(project_dir)
         .map_err(|e| miette::miette!("{}", e))?;
     eprintln!("Added specs/clamp.fcs (a spec), src/clamp.fc (its implementation) and specs.lock.");
+    if !written.is_empty() {
+        eprintln!(
+            "Added the spec gate: {}. Replace @OWNER in .github/CODEOWNERS and make the \
+             `specs` job a required check.",
+            written.join(", ")
+        );
+    }
     eprintln!("  fastc spec check   # every spec implemented, met and approved");
     Ok(())
+}
+
+/// The gate around the specs (since 1.6): `[verification]` and `[specs]`
+/// in fastc.toml (unless it has them), `.github/workflows/specs.yml` and
+/// `.github/CODEOWNERS` (unless they exist). Returns what it wrote.
+pub fn add_spec_gate(project_dir: &Path) -> Result<Vec<String>> {
+    let mut written = Vec::new();
+    let manifest_path = project_dir.join("fastc.toml");
+    let manifest = fs::read_to_string(&manifest_path).into_diagnostic()?;
+    let has_table = |t: &str| manifest.lines().any(|l| l.trim() == t);
+    if !has_table("[verification]") && !has_table("[specs]") {
+        let mut text = manifest;
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&templates::gate_manifest());
+        fs::write(&manifest_path, text).into_diagnostic()?;
+        written.push("[verification] and [specs] in fastc.toml".to_string());
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    let tag = format!(
+        "v{}",
+        version.splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
+    );
+    for (rel, text) in [
+        (
+            ".github/workflows/specs.yml",
+            templates::specs_workflow(&tag),
+        ),
+        (".github/CODEOWNERS", templates::codeowners()),
+    ] {
+        let path = project_dir.join(rel);
+        if path.exists() {
+            continue;
+        }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).into_diagnostic()?;
+        }
+        fs::write(&path, text).into_diagnostic()?;
+        written.push(rel.to_string());
+    }
+    Ok(written)
 }
 
 /// Tell the user what to run next. `fastc run` / `fastc build` work

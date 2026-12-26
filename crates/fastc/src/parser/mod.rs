@@ -429,6 +429,15 @@ impl<'a> Parser<'a> {
     }
 
     fn error(&self, message: &str) -> CompileError {
+        if matches!(self.current(), Token::Become) {
+            return CompileError::parse_with_hint(
+                message,
+                self.current_span(),
+                self.source,
+                "`become` is a keyword since 1.6 (RFC 0024: guaranteed tail calls); rename it, \
+                 `fastc fix` can do it",
+            );
+        }
         // `untrusted` (RFC 0025) is a keyword since 1.6 and was a name
         // before: whatever the parser expected there, say so, like the
         // float keywords in `expect_ident`.

@@ -1,0 +1,6 @@
+[package]
+name = "p"
+version = "0.1.0"
+
+[specs]
+approvers = ["lead@example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGg9bJt3kFQ2hQ4n3pV8n7m0QX0cQb5o3cX2wq0v1r3X"]

@@ -2,4 +2,4 @@
 source: crates/fastc/tests/error_golden.rs
 expression: error_str
 ---
-Verification { message: "`wrapper` is @panics(never), but a trap may be reachable: callee `helper`: it calls `helper`, which is not @panics(never): add the annotation there too, so its trap sites are proven as well", span: 98..107, src: "fn helper(x: i32) -> i32 {\n    return x;\n}\n\n@panics(never)\nfn wrapper(x: i32) -> i32 {\n    return helper(x);\n}\n\nfn main() -> i32 {\n    return wrapper(0);\n}\n", hint: Some("mark the callee @panics(never) (it is then proven too), or drop the claim here"), file: None }
+Verification { message: "`wrapper` is @panics(never), but a trap may be reachable: callee `helper`: it calls `helper`, which is not @panics(never): add the annotation there too, so its trap sites are proven as well", span: 98..107, src: "fn helper(x: i32) -> i32 {\n    return x;\n}\n\n@panics(never)\nfn wrapper(x: i32) -> i32 {\n    return helper(x);\n}\n\nfn main() -> i32 {\n    return wrapper(0);\n}\n", hint: Some("mark the callee @panics(never) (it is then proven too); dropping @panics(never) is a contract change: ask before you do"), file: None }

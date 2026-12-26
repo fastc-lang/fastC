@@ -12,17 +12,86 @@ pub struct Bound {
 }
 pub type Report = BTreeMap<String, Bound>;
 type Bounds = BTreeMap<String, Result<u64, String>>;
+type Graph = BTreeMap<String, Frame>;
+
+// A strictly decreasing unsigned parameter can take at most 2^width
+// distinct values, including zero. Only use unconditional termination
+// proofs: an unchecked entry must not invalidate the activation bound.
+fn bound_self_calls(
+    graph: &mut Graph,
+    facts: &BTreeMap<String, CFacts>,
+    items: &[crate::ast::Item],
+    prefix: &str,
+    verdicts: &[crate::termination::FnTermination],
+) {
+    use crate::ast::{Expr, Item, PrimitiveType, TypeExpr};
+    for item in items {
+        if let Item::Mod(m) = item
+            && let Some(body) = &m.body
+        {
+            bound_self_calls(
+                graph,
+                facts,
+                body,
+                &format!("{prefix}{}__", m.name),
+                verdicts,
+            );
+        }
+        let Item::Fn(f) = item else { continue };
+        let Some(measure) = &f.decreases else {
+            continue;
+        };
+        let [Expr::Ident { name, .. }] = measure.exprs.as_slice() else {
+            continue;
+        };
+        let Some(param) = f.params.iter().find(|p| p.name == *name) else {
+            continue;
+        };
+        let depth = match param.ty {
+            TypeExpr::Primitive(PrimitiveType::U8) => 1u64 << 8,
+            TypeExpr::Primitive(PrimitiveType::U16) => 1u64 << 16,
+            TypeExpr::Primitive(PrimitiveType::U32) => 1u64 << 32,
+            _ => continue,
+        };
+        let key = format!("{prefix}{}", f.name);
+        if !f.requires.is_empty()
+            || f.implements.is_some()
+            || !crate::termination::verdict(verdicts, &key).is_some_and(|v| {
+                v.user && v.recursive && v.proven && !v.trusted && v.assumes.is_empty()
+            })
+        {
+            continue;
+        }
+        let Some(fact) = facts.get(&key) else {
+            continue;
+        };
+        let Some(frame) = graph.get_mut(&fact.c_name) else {
+            continue;
+        };
+        // At peak, every active invocation holds its own frame, but
+        // only the deepest can be inside another callee. Keep all other
+        // edges, including mutual cycles, for the ordinary solver.
+        if frame.calls.contains(&fact.c_name) {
+            frame.calls.retain(|target| target != &fact.c_name);
+            frame.size = frame.size.and_then(|n| n.checked_mul(depth));
+        }
+    }
+}
 
 pub(crate) fn analyze(
     c: &str,
     facts: &BTreeMap<String, CFacts>,
+    file: &crate::ast::File,
+    verdicts: &[crate::termination::FnTermination],
     source: &str,
 ) -> Result<Report, CompileError> {
-    let bounds = tempfile::tempdir()
+    let mut graph = tempfile::tempdir()
         .and_then(|tmp| compile(c, tmp.path()))
         .map_err(|e| {
             CompileError::type_error(format!("cannot measure stack frames: {e}"), 0..0, source)
         })?;
+    bound_self_calls(&mut graph, facts, &file.items, "", verdicts);
+    let bounds = solve(graph);
     let mut report = Report::new();
     for (name, f) in facts {
         if !f.user && f.stack_limit.is_none() {
@@ -58,13 +127,32 @@ pub(crate) fn analyze(
     Ok(report)
 }
 
-fn compile(c: &str, dir: &std::path::Path) -> io::Result<Bounds> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        return Err(io::Error::other("stack analysis requires Linux x86-64 cc"));
+fn compiler() -> Command {
+    if cfg!(windows) {
+        let mut cmd = Command::new("clang");
+        cmd.arg("--target=x86_64-pc-windows-msvc");
+        cmd
+    } else {
+        Command::new("cc")
+    }
+}
+
+fn compile(c: &str, dir: &std::path::Path) -> io::Result<Graph> {
+    if !cfg!(all(
+        any(target_os = "linux", windows),
+        target_arch = "x86_64"
+    )) {
+        return Err(io::Error::other(
+            "stack analysis requires x86-64 Linux cc or Windows clang",
+        ));
     }
     crate::runtime::write_into(dir)?;
     fs::write(dir.join("unit.c"), c)?;
-    let output = Command::new("cc")
+    let mut cmd = compiler();
+    if cfg!(windows) {
+        cmd.arg("-fverbose-asm");
+    }
+    let output = cmd
         .current_dir(dir)
         .args([
             "-O0",
@@ -83,10 +171,61 @@ fn compile(c: &str, dir: &std::path::Path) -> io::Result<Bounds> {
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ));
     }
-    bounds(
-        &fs::read_to_string(dir.join("unit.su"))?,
-        &fs::read_to_string(dir.join("unit.s"))?,
-    )
+    let asm = fs::read_to_string(dir.join("unit.s"))?;
+    let asm = if cfg!(windows) {
+        coff_functions(&asm)?
+    } else {
+        asm
+    };
+    frames(&fs::read_to_string(dir.join("unit.su"))?, &asm)
+}
+
+// Normalize Clang's COFF function boundaries for the shared AT&T call
+// scanner. Leaf functions may have no .seh_proc. Require the matching
+// label and both verbose assembly markers, even for a zero-byte frame.
+fn coff_functions(asm: &str) -> io::Result<String> {
+    use std::fmt::Write;
+    let bad = || io::Error::other("unsupported Clang COFF function boundaries");
+    let mut text = String::new();
+    let mut current = None;
+    let mut labelled = false;
+    for line in asm.lines() {
+        let (code, comment) = line.split_once('#').unwrap_or((line, ""));
+        let code = code.trim();
+        if let Some(name) = comment.trim().strip_prefix("-- Begin function ") {
+            if current.is_some()
+                || name.is_empty()
+                || !matches!(
+                    code.split_whitespace().next(),
+                    None | Some(".globl" | ".p2align")
+                )
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return Err(bad());
+            }
+            current = Some(name);
+            labelled = false;
+            writeln!(text, ".type {name}, @function").unwrap();
+        } else if comment.trim() == "-- End function" {
+            let name = current.take().ok_or_else(bad)?;
+            if !labelled || !code.is_empty() {
+                return Err(bad());
+            }
+            writeln!(text, ".size {name}, .-{name}").unwrap();
+        } else if let Some(name) = current {
+            if code.strip_suffix(':') == Some(name) {
+                if labelled {
+                    return Err(bad());
+                }
+                labelled = true;
+            }
+            writeln!(text, "{code}").unwrap();
+        }
+    }
+    if current.is_some() || text.is_empty() {
+        return Err(bad());
+    }
+    Ok(text)
 }
 
 #[derive(Default)]
@@ -95,7 +234,7 @@ struct Frame {
     calls: Vec<String>,
 }
 
-fn bounds(usage: &str, asm: &str) -> io::Result<Bounds> {
+fn frames(usage: &str, asm: &str) -> io::Result<Graph> {
     let mut sizes = BTreeMap::new();
     for line in usage.lines() {
         let fields: Vec<_> = line.split('\t').collect();
@@ -159,7 +298,7 @@ fn bounds(usage: &str, asm: &str) -> io::Result<Bounds> {
     if graph.is_empty() || current.is_some() {
         return Err(io::Error::other("unsupported assembly format"));
     }
-    Ok(solve(graph))
+    Ok(graph)
 }
 
 // Resolve leaves first. Each call site contributes one pending edge,
@@ -224,6 +363,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn coff_checks_leaf_labels_edges_and_complete_boundaries() {
+        let usage = "C:\\dir\\u.c:1:root\t40\tstatic\nu.c:2:leaf\t0\tstatic\n";
+        let asm = ".globl root # -- Begin function root\nroot: # @root\n.seh_proc root\n\
+                   callq leaf\nretq\n.seh_endproc\n# -- End function\n\
+                   .p2align 4 # -- Begin function leaf\nleaf: # @leaf\nretq\n# -- End function\n";
+        let analyze = |text: &str| frames(usage, &coff_functions(text)?).map(solve);
+        let map = analyze(asm).unwrap();
+        assert_eq!(map["leaf"], Ok(8));
+        assert_eq!(map["root"], Ok(56));
+        for target in ["*%rax", "__chkstk", "root"] {
+            let graph = analyze(&asm.replace("callq leaf", &format!("callq {target}"))).unwrap();
+            assert!(graph["root"].is_err());
+        }
+        assert!(analyze(&asm.replace("leaf:", "wrong:")).is_err());
+        assert!(analyze(&asm.replace(".globl root", "callq leaf")).is_err());
+        assert!(analyze(&asm.replacen("# -- End function", "", 1)).is_err());
+        assert!(
+            analyze(&asm.replace("# -- End function", "callq leaf # -- End function")).is_err()
+        );
+        assert!(analyze(&asm.repeat(2)).is_err());
+    }
+
+    #[test]
     fn frames_and_edges() {
         let mut asm = String::new();
         let mut usage = String::new();
@@ -244,7 +406,7 @@ mod tests {
                 ".type {name}, @function\n{name}:\n{calls}\n.size {name}, .-{name}\n"
             ));
         }
-        let map = bounds(&usage, &asm).unwrap();
+        let map = solve(frames(&usage, &asm).unwrap());
         assert_eq!(map["root"], Ok(32 + 16 + 48));
         for name in [
             "cycle", "other", "indirect", "foreign", "dynamic", "caller", "huge",
@@ -257,7 +419,7 @@ mod tests {
     // call, starting just before entry and including a large local array.
     // Keep this synthetic leaf closed even with distro stack protectors.
     // A call to __stack_chk_fail would correctly make the bound unknown.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
     #[test]
     fn measured_peak_fits() {
         let c = r#"
@@ -275,16 +437,18 @@ uintptr_t entry(void) { return leaf(); }
 int main(void) {
     uintptr_t start;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(start));
-    printf("%lu", start - entry());
+    printf("%llu", (unsigned long long)(start - entry()));
     return 0;
 }
 "#;
         let tmp = tempfile::tempdir().unwrap();
-        let exe = tmp.path().join("measure");
-        let bound = compile(c, tmp.path()).unwrap()["entry"].clone().unwrap();
+        let exe = tmp.path().join("measure.exe");
+        let bound = solve(compile(c, tmp.path()).unwrap())["entry"]
+            .clone()
+            .unwrap();
         // Link exactly the assembly whose call edges were counted.
         assert!(
-            Command::new("cc")
+            compiler()
                 .current_dir(tmp.path())
                 .args(["unit.s", "-o"])
                 .arg(&exe)

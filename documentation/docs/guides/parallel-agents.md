@@ -34,7 +34,10 @@ After a spec change, `fastc plan --since BASE` identifies affected orders.
 Give each agent the order and its own workspace. Require the emitted gate,
 for example `fastc verify --level V3 --only frame::payload_end`, before
 handoff. The plan's static status cannot tell you whether tests passed.
-Recheck the approved hash and run the complete merge gate below.
+That gate is the agent's own loop, not a merge gate: it verifies one order
+and does not compare the specs or `specs.lock` with the base, so an agent
+that weakened its spec and re-approved it with its own key still passes it.
+Recheck the approved hash and run the merge gate below.
 
 ## With agentvfs
 
@@ -81,11 +84,17 @@ diff -ruN -x .fastc -x build /tmp/base-42 /tmp/out-42 > task-42.patch || true
 grep -E '^\+\+\+ /tmp/out-42/(specs/|specs\.lock|fastc\.toml)' task-42.patch && echo "needs a human"
 ```
 
-Apply the patch to the main checkout and run the gate there:
+Apply the patch to the main checkout and run the merge gate there, with the
+base branch as the reference:
 
 ```bash
-fastc build --level V3 && fastc spec check --since main && fastc test
+fastc spec check --since main   # approvals unchanged, or signed by a human approver
+git show main:specs/port.fcs > /tmp/base.fcs   # each changed spec file
+fastc diff /tmp/base.fcs specs/port.fcs --deny-weakening
+fastc verify --level V3         # the whole project: check, prove, build, test
 ```
+
+A `fastc merge-gate` command that runs these in one step is planned for 2.0.
 
 Then unmount (`fusermount3 -u /tmp/task-42`, or `umount` on macOS) and
 `avfs vault delete task-42 -y`.

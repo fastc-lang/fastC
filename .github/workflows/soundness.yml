@@ -38,7 +38,12 @@ jobs:
   soundness:
     if: github.event.schedule != '41 4 * * 0' && !inputs.faults
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        # Small manual reproductions only need one runner.
+        shard: ${{ fromJSON(inputs.programs && inputs.programs < 64 && '[0]' || '[0,1,2,3,4,5,6,7]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -65,15 +70,21 @@ jobs:
         env:
           PROGRAMS: ${{ github.event.inputs.programs || '3000' }}
           SEED: ${{ github.event.inputs.seed || github.run_number }}
-        run: >-
-          bash scripts/soundness.sh "$PROGRAMS" "$SEED"
-          --compilers gcc,clang,zigcc --opt O0,O2
+          FASTC_SOUNDNESS_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          set -eu
+          [[ "$PROGRAMS" =~ ^[1-9][0-9]*$ ]]
+          gcc --version
+          clang --version
+          zig cc --version
+          bash scripts/soundness.sh "$PROGRAMS" "$SEED" \
+            --compilers gcc,clang,zigcc --opt O0,O2
 
       - name: Upload failing programs
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: soundness-failures
+          name: soundness-failures-${{ matrix.shard }}
           path: target/soundness-failures/
           if-no-files-found: ignore
 

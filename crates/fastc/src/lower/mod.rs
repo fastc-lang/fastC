@@ -3651,7 +3651,12 @@ impl Lower {
                 }
                 let mut index_pre = Vec::new();
                 let mut c_index = self.lower_expr(index, &mut index_pre);
-                if checked && self.has_side_effects(index) {
+                // A cast literal compared with a fixed array length makes
+                // MSVC diagnose a constant `if` (C4127). Keep the check
+                // and use the cast's own type for both the guard and access.
+                let fixed_index = matches!(base_ty, CType::Array(..))
+                    && matches!(strip_casts(index), ast::Expr::IntLit { .. });
+                if checked && (self.has_side_effects(index) || fixed_index) {
                     c_index =
                         self.capture_value(index, c_index, Some(CType::SizeT), &mut index_pre);
                 }

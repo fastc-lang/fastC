@@ -497,7 +497,7 @@ class SignedApprovals(unittest.TestCase):
             # ...and `--yes` without a key is refused outright,
             rc, out, err = h._run(["fastc", "spec", "approve", "--yes"], cwd=proj, env=env)
             self.assertNotEqual(rc, 0)
-            self.assertIn("requires signed spec approvals", out + err)
+            self.assertIn("requires spec approvals signed by a listed approver", out + err)
             self.assertEqual((proj / "specs.lock").read_text(), signed)
             # while with a key the agent holds, as itself or as the
             # maintainer, the approval is written but `spec check` rejects it.
