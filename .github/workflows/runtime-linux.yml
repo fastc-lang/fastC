@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 3
+          fetch-depth: 16
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
@@ -30,9 +30,14 @@ jobs:
           cargo clean -p fastc
           cargo build --locked -p fastc --bin fastc
       - name: Prove prelude and check runtime
-        run: cargo test --locked -p fastc --test text_codecs --test runtime_regressions --test stdlib_str_collections -- --test-threads=2
+        run: |
+          export FASTC_PRELUDE_REPORT="$RUNNER_TEMP/coverage.md"
+          cargo test --locked -p fastc --test text_codecs --test runtime_regressions --test stdlib_str_collections -- --test-threads=2
+          cat "$FASTC_PRELUDE_REPORT"
       - name: Compare generated appends
         run: |
           for cc in gcc clang; do
             python3 -B benchmarks/runtime/run.py --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
+            python3 -B benchmarks/runtime/search.py --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
           done
+          python3 -B benchmarks/runtime/programs.py --cc clang --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
