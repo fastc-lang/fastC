@@ -127,7 +127,7 @@ jobs:
   pancake:
     name: Pancake proofs (formal-hol4/pancake)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -192,5 +192,17 @@ jobs:
           ) &
           reporter=$!
           trap 'kill "$reporter" 2>/dev/null || true' EXIT
-          HOLDIR="$HOME/hol4full/HOL" CAKEMLDIR="$HOME/hol4full/cakeml" \
-            formal-hol4/pancake/check.sh
+          export HOLDIR="$HOME/hol4full/HOL" CAKEMLDIR="$HOME/hol4full/cakeml"
+          # Keep the whole trace from the failing theory, including markers
+          # displaced by later proof output. A timeout fails this job.
+          timeout --kill-after=30s 15m formal-hol4/pancake/check.sh || {
+            result=$?
+            for log in formal-hol4/pancake/.hol/logs/*; do
+              if [[ -f "$log" ]]; then
+                echo "$log"
+                grep -F 'compile_exp_correct:' "$log" | tail -n 30 || true
+                tail -n 20 "$log"
+              fi
+            done
+            exit "$result"
+          }
