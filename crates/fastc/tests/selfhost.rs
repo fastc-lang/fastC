@@ -62,8 +62,15 @@ fn run(exe: &Path, flag: Option<&str>, input: &str) -> String {
 }
 
 fn run_flags(exe: &Path, flags: &[&str], input: &str) -> String {
+    run_in(exe, flags, input, None)
+}
+
+fn run_in(exe: &Path, flags: &[&str], input: &str, cwd: Option<&Path>) -> String {
     use std::io::Write;
     let mut cmd = Command::new(exe);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     cmd.args(flags);
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -352,6 +359,85 @@ fn malformed_arena_handles_discard_partial_output() {
     }
 }
 
+fn local_files(exe: &Path, project: &Path, source: &str) {
+    let src = project.join("src");
+    let mut ast = fastc::parse(source, "main.fc").unwrap();
+    let mut loader = fastc::deps::ModuleLoader::new(project);
+    let expected = if loader.expand_modules(&mut ast, &src).is_err() {
+        "error\n".to_string()
+    } else {
+        loader
+            .files()
+            .iter()
+            .map(|file| {
+                let path = Path::new(&file.path).strip_prefix(&src).unwrap();
+                format!("{}\n", path.to_string_lossy().replace('\\', "/"))
+            })
+            .collect()
+    };
+    assert_eq!(
+        run_in(exe, &["--load"], source, Some(&src)),
+        expected,
+        "{source}"
+    );
+}
+
+fn module_loading(exe: &Path, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("nested")).unwrap();
+    std::fs::create_dir_all(src.join("a")).unwrap();
+    for (path, text) in [
+        ("nested/mod.fc", "mod child; mod common;"),
+        ("nested/child.fc", "fn nested() {}"),
+        ("child.fc", "invalid"),
+        ("common.fc", "pub fn common() {}"),
+        ("a.fc", "mod common;"),
+        ("a/mod.fc", "invalid"),
+        ("cycle.fc", "mod other;"),
+        ("other.fc", "mod cycle;"),
+        ("broken.fc", "mod broken {"),
+    ] {
+        std::fs::write(src.join(path), text).unwrap();
+    }
+    std::fs::write(src.join("invalid.fc"), [0xff]).unwrap();
+    for source in [
+        "fn main() {}",
+        "pub mod a;",
+        "mod nested;",
+        "mod inline_mod { mod a; }",
+        "mod a; mod missing;",
+        "mod cycle;",
+        "mod common; mod common;",
+        "mod nested; mod a;",
+        "mod broken;",
+        "mod invalid;",
+    ] {
+        local_files(exe, tmp.path(), source);
+    }
+    // The probe has an explicit depth budget. A failure after loading
+    // the first 64 files must discard the whole list.
+    for i in 0..64 {
+        std::fs::write(
+            src.join(format!("unit{i}.fc")),
+            format!("mod unit{};", i + 1),
+        )
+        .unwrap();
+    }
+    std::fs::write(src.join("unit64.fc"), "").unwrap();
+    let paths: String = (1..=64).map(|i| format!("unit{i}.fc\n")).collect();
+    assert_eq!(run_in(exe, &["--load"], "mod unit1;", Some(&src)), paths);
+    for input in ["mod unit0;", "mod common; /*"] {
+        assert_eq!(run_in(exe, &["--load"], input, Some(&src)), "error\n");
+    }
+    let project = root.join("selfhost");
+    local_files(
+        exe,
+        &project,
+        &std::fs::read_to_string(project.join("src/main.fc")).unwrap(),
+    );
+}
+
 fn module_headers(exe: &Path) {
     let module = |name: &str, owns: &str, layer: &str, deps: &str, body: &str| {
         format!(
@@ -507,6 +593,7 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     eprintln!("self-hosted differential test: {level}");
     let exe = build_selfhost(&cc, &root, dir.path(), level);
     module_headers(&exe);
+    module_loading(&exe, &root);
 
     // Syntax dumps normalize values. Compare the printed bytes too, so
     // decimalizing a mask or an escaped character cannot go unnoticed.

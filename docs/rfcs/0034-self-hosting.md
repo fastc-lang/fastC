@@ -69,6 +69,20 @@ test compares these decisions with `module_graph::validate` and
 `module_graph::check_strict`. This mode treats the input as project source.
 It does not open external modules, resolve imported symbols or read manifests.
 
+**Local module discovery.** From a trusted project's `src` directory,
+run `path/to/selfhost --load < main.fc`. Only this mode requests file
+access. It parses each local source, then prints the paths it loaded in
+depth-first order, excluding the input. It tries `name.fc` and then
+`name/mod.fc` relative to the importing file, then the same two paths
+relative to `src`. A failure prints `error` without a partial list.
+The test compares this output with `ModuleLoader` on the frontend's own
+sources and temporary projects.
+
+Use ordinary UTF-8 files with distinct paths. The probe limits inline
+nesting and external import depth to 64 each and rejects repeated paths.
+It does not canonicalize aliases, support linked module files, read
+dependency manifests, merge ASTs or resolve symbols. It is not a sandbox.
+
 **First diagnostic.** `selfhost --diagnostic` reads source from stdin;
 add `--spec` for specifications. It prints `ok` on success or a rule ID
 and a half-open byte range on rejection, for example `E_PARSE 6 7`.

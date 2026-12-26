@@ -1,0 +1,215 @@
+//! Local source discovery. Only --load receives a filesystem capability.
+//! The working directory is the project's source directory.
+
+use ast::*;
+use parser::Parser;
+
+fn candidate(dir: ref(Str), name: ref(Str), suffix: slice(u8)) -> Str {
+    let path = str::concat_str(dir, name);
+    str::push_bytes(addrm(path), suffix);
+    return path;
+}
+
+/// Prefer a sibling file, then a directory module. A present but
+/// unreadable file must prevent fallback to a different declaration.
+fn locate(
+    rd: ref(CapFsRead),
+    dir: ref(Str),
+    name: ref(Str),
+    path: mref(Str),
+    child: mref(Str),
+) -> bool {
+    let direct = candidate(dir, name, bytes(".fc"));
+    if !is_none(fs::stat(rd, addr(direct))) {
+        str::push_str(path, addr(direct));
+        str::dispose(addrm(direct));
+        str::push_str(child, dir);
+        return true;
+    }
+    str::dispose(addrm(direct));
+    let sub = candidate(dir, name, bytes("/mod.fc"));
+    let found = !is_none(fs::stat(rd, addr(sub)));
+    if found {
+        str::push_str(path, addr(sub));
+        str::push_str(child, dir);
+        str::push_str(child, name);
+        str::push_byte(child, '/');
+    }
+    str::dispose(addrm(sub));
+    return found;
+}
+
+fn load_file(
+    rd: ref(CapFsRead),
+    files: mref(Vec[Str]),
+    path: ref(Str),
+    dir: ref(Str),
+    depth: usize,
+) -> bool {
+    if vec::contains(files, path) {
+        return false;
+    }
+    if let some(st) = fs::stat(rd, path) {
+        if st.kind != FileKind_File {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let some(src) = fs::read_to_str(rd, path) {
+        vec::push(files, str::clone_str(path));
+        let imports = parse_source(str::as_bytes(addrm(src)));
+        str::dispose(addrm(src));
+        if let some(names) = imports {
+            return expand(rd, files, names, dir, depth);
+        }
+    }
+    return false;
+}
+
+fn external(
+    rd: ref(CapFsRead),
+    files: mref(Vec[Str]),
+    dir: ref(Str),
+    name: ref(Str),
+    depth: usize,
+) -> bool {
+    let path = str::make();
+    let child = str::make();
+    let found = locate(rd, dir, name, addrm(path), addrm(child));
+    if !found && !str::empty(dir) {
+        let root = str::make();
+        found = locate(rd, addr(root), name, addrm(path), addrm(child));
+        str::dispose(addrm(root));
+    }
+    let loaded = found && load_file(rd, files, addr(path), addr(child), depth);
+    str::dispose(addrm(path));
+    str::dispose(addrm(child));
+    return loaded;
+}
+
+fn visit(names: mref(Vec[Vec[u8]]), p: ref(Parser), m: ModDecl, depth: usize) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    if m.inline {
+        return walk(names, p, m.items, depth - 1);
+    }
+    let t = parser::tok(p, m.name);
+    return copy_name(names, p.src, t.start, t.end);
+}
+
+fn copy_name(names: mref(Vec[Vec[u8]]), src: slice(u8), start: usize, end: usize) -> bool {
+    if (start >= end) || (end > src.len) {
+        return false;
+    }
+    vec::push(names, vec::from_slice(at(src, start..end)));
+    return true;
+}
+
+fn walk(names: mref(Vec[Vec[u8]]), p: ref(Parser), items: List, depth: usize) -> bool {
+    // Stack the names in reverse declaration order for consuming pops.
+    let i = items.len;
+    while i > 0 {
+        i -= 1;
+        if let some(id) = list_entry(addr(p.ast.lists), items, i) {
+            if let some(it) = lookup(addr(p.ast.items), id) {
+                match it {
+                    Item_ModItem(mi) => {
+                        if let some(m) = lookup(addr(p.ast.mods), mi) {
+                            if !visit(names, p, m, depth) {
+                                return false;
+                            }
+                        } else {
+                            return false;
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn drop_name(name: mref(Vec[u8])) {
+    vec::release(name);
+}
+
+/// Copy just the external names, so no view into the source survives
+/// parsing. Release each parser before descending into the next file.
+fn parse_source(src: slice(u8)) -> opt(Vec[Vec[u8]]) {
+    if !utf8::is_valid(src) {
+        return none(Vec[Vec[u8]]);
+    }
+    let toks = lexer::lex(src);
+    let p = parser::new_parser(src, lexer::strip_comments(src, addr(toks)));
+    vec::release(addrm(toks));
+    parser::parse_file(addrm(p));
+    let names = vec::new(vec::new(cast(u8, 0)));
+    let valid = !p.failed && walk(addrm(names), addr(p), p.ast.root, 64);
+    parser::release_parser(addrm(p));
+    if !valid {
+        vec::release_with(addrm(names), drop_name);
+        return none(Vec[Vec[u8]]);
+    }
+    return some(names);
+}
+
+fn expand(
+    rd: ref(CapFsRead),
+    files: mref(Vec[Str]),
+    names: Vec[Vec[u8]],
+    dir: ref(Str),
+    depth: usize,
+) -> bool {
+    let valid = true;
+    while !vec::is_empty(addr(names)) {
+        if depth == 0 {
+            valid = false;
+            break;
+        }
+        if let some(data) = vec::pop(addrm(names)) {
+            let name = Str { data: data };
+            valid = external(rd, files, dir, addr(name), depth - 1);
+            str::dispose(addrm(name));
+        } else {
+            valid = false;
+        }
+        if !valid {
+            break;
+        }
+    }
+    vec::release_with(addrm(names), drop_name);
+    return valid;
+}
+
+fn print_paths(files: ref(Vec[Str])) {
+    let n = vec::len(files);
+    for (let i: usize = 0; i < n; i += 1) {
+        let file = vec::get_clone(files, i);
+        io::print_str(addr(file));
+        str::dispose(addrm(file));
+        io::put_char(10);
+    }
+}
+
+pub fn paths(rd: ref(CapFsRead), src: slice(u8)) {
+    let root = str::make();
+    let files = vec::new(str::make());
+    let valid = false;
+    if let some(names) = parse_source(src) {
+        valid = expand(rd, addrm(files), names, addr(root), 64);
+    }
+    if valid {
+        print_paths(addr(files));
+    } else {
+        io::println(cstr("error"));
+    }
+    vec::release_with(addrm(files), str::dispose);
+    str::dispose(addrm(root));
+}
