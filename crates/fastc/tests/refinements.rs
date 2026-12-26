@@ -826,6 +826,107 @@ fn weakening_a_predicate_invalidates_cached_proofs() {
 }
 
 #[test]
+fn field_owner_lookup_keeps_alias_names_globally_unique() {
+    let error = rejected(
+        "mod a { type N = i32 where self > 0; pub struct Point { x: N, } }
+         mod b { type N = i32 where self < 0; pub struct Point { x: N, } }
+         fn main() -> i32 { return 0; }",
+    );
+    assert!(error.contains("declared twice"), "{error}");
+}
+
+#[test]
+fn qualified_struct_literals_follow_the_nearest_module_and_its_field_rules() {
+    let src = r#"
+type Pos = i32 where self > 0;
+type Neg = i32 where self < 0;
+mod local { pub struct Point { x: Neg, } }
+mod outer {
+    pub mod local { pub struct Point { x: Pos, } }
+    pub fn read() -> i32 { let p = local::Point { x: 3 }; return p.x; }
+}
+fn main() -> i32 {
+    let n = local::Point { x: -4 };
+    let p = outer::local::Point { x: 1 };
+    return (outer::read() + n.x) + p.x;
+}
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, count) in [("main", 2), ("outer__read", 1)] {
+        let checks = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(checks.len(), count);
+        if prove {
+            assert!(checks.into_iter().all(proven));
+        }
+    }
+    if let Some(code) = run_c("qualified_points", &c) {
+        assert_eq!(code, Some(0));
+        let (bad, _) = compile(&src.replace("x: 3", "x: -3"), false);
+        assert_ne!(run_c("wrong_point", &bad).unwrap(), Some(0));
+    }
+    assert!(
+        rejected(&src.replace("outer::local::Point", "outer::missing::Point")).contains("missing")
+    );
+}
+
+#[test]
+fn same_named_struct_fields_use_the_declaring_modules_refinement() {
+    let src = r#"
+type Pos = i32 where self > 0;
+type Neg = i32 where self < 0;
+mod a {
+    pub struct Point { x: Pos, }
+    pub fn make() -> Point { return Point { x: 5 }; }
+    pub fn write(p: mref(Point)) { p.x = -2; }
+}
+mod b {
+    pub struct Point { x: Neg, }
+    pub fn make() -> Point { return Point { x: -6 }; }
+    pub fn write(p: mref(Point)) { deref(p).x = 3; }
+}
+mod plain {
+    pub struct Point { x: i32, }
+    pub fn make() -> Point { let p = Point { x: 0 }; p.x = 0; return p; }
+}
+use a::Point;
+fn imported() -> Point { return Point { x: -7 }; }
+fn main() -> i32 { discard(a::make()); discard(b::make()); discard(plain::make()); return 0; }
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, valid) in [
+        ("a__make", true),
+        ("b__make", true),
+        ("a__write", false),
+        ("b__write", false),
+        ("imported", false),
+    ] {
+        let checks = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(checks.len(), 1, "{name}");
+        if prove {
+            assert_eq!(proven(checks[0]), valid, "{name}: {:?}", checks[0]);
+        }
+    }
+    assert!(status(&report, "plain__make", ObligationKind::Refinement).is_empty());
+    assert_eq!(run_c("field_paths", &c), c_compiler().map(|_| Some(0)));
+    for module in ["a", "b"] {
+        let bad = src.replace(
+            "discard(plain::make());",
+            &format!("let p = {module}::make(); {module}::write(addrm(p));"),
+        );
+        let (c, _) = compile(&bad, false);
+        if let Some(code) = run_c("wrong_field", &c) {
+            assert_ne!(
+                code,
+                Some(0),
+                "{module}::write accepted the other predicate"
+            );
+        }
+    }
+}
+
+#[test]
 fn refined_fields_of_module_structs_are_checked_through_references() {
     let src = r#"
 use link::Conn;

@@ -134,7 +134,7 @@ pub struct Refinements {
     pub defs: BTreeMap<String, RefineDef>,
     /// Functions with a refined parameter or return type, by mangled name.
     pub fns: HashMap<String, FnRefine>,
-    /// `(struct name, field)` -> refined alias.
+    /// `(qualified struct path, field)` -> refined alias.
     pub fields: HashMap<(String, String), String>,
     /// `(function, value span)` -> flow. Arguments are not in here: they
     /// are found at each call from the callee's [`FnRefine`].
@@ -485,6 +485,7 @@ struct AliasDecl {
 pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), CompileError> {
     let mut p = Prep {
         source,
+        field_resolver: None,
         aliases: HashMap::new(),
         resolved: HashMap::new(),
         out: Refinements::default(),
@@ -532,6 +533,9 @@ pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), Comp
     }
     // Signatures and struct fields first: bodies need them.
     p.signatures(&file.items, &mut Vec::new());
+    if !p.out.fields.is_empty() {
+        p.field_resolver = Some(crate::resolve::Resolver::field_scopes(source, &file));
+    }
     p.items(&mut file.items, &mut Vec::new());
     if p.errors.is_empty() {
         Ok((file, p.out))
@@ -664,6 +668,8 @@ enum Ctx {
 
 struct Prep<'s> {
     source: &'s str,
+    /// Resolve literal owners only. Alias names remain globally unique in 1.6.
+    field_resolver: Option<crate::resolve::Resolver<'s>>,
     /// Declared aliases by bare name.
     aliases: HashMap<String, AliasDecl>,
     /// Bare alias name -> (expanded base type, refinement chain).
@@ -897,7 +903,7 @@ impl Prep<'_> {
                         if let Some(r) = self.refined_name(&field.ty) {
                             self.out
                                 .fields
-                                .insert((s.name.clone(), field.name.clone()), r);
+                                .insert((display(path, &s.name), field.name.clone()), r);
                         }
                     }
                 }
@@ -1042,6 +1048,7 @@ impl Prep<'_> {
         let name = mangle(path, &f.name);
         let mut w = FnWalk {
             fn_name: name,
+            module_path: path,
             generic,
             ret: None,
             scopes: vec![HashMap::new()],
@@ -1380,8 +1387,9 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
 }
 
 /// The scoped walk over one function body.
-struct FnWalk {
+struct FnWalk<'a> {
     fn_name: String,
+    module_path: &'a [String],
     generic: bool,
     /// The function's refined return type.
     ret: Option<String>,
@@ -1392,7 +1400,7 @@ struct FnWalk {
     calls: Vec<(String, Span)>,
 }
 
-impl FnWalk {
+impl FnWalk<'_> {
     fn lookup(&self, name: &str) -> Option<&Binding> {
         self.scopes.iter().rev().find_map(|s| s.get(name))
     }
@@ -1767,10 +1775,15 @@ impl FnWalk {
                 p.expand(ty, false, span);
             }
             Expr::StructLit { name, fields, .. } => {
-                let s = bare(name).to_string();
+                let owner = p
+                    .field_resolver
+                    .as_ref()
+                    .and_then(|r| r.visible_type(self.module_path, name))
+                    .unwrap_or(name)
+                    .to_string();
                 for f in fields {
                     if ctx == Ctx::Exec
-                        && let Some(r) = p.out.fields.get(&(s.clone(), f.name.clone())).cloned()
+                        && let Some(r) = p.out.fields.get(&(owner.clone(), f.name.clone())).cloned()
                     {
                         p.record(&self.fn_name, &f.value, r, FlowKind::Field);
                     }
