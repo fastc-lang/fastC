@@ -2,8 +2,8 @@
 //!
 //! The output is one canonical layout (four-space indentation, one item
 //! or statement per line, source grouping on conditions). It is not
-//! `fastc fmt`: it keeps docs, leading line comments and trailing
-//! statement line comments, but can still drop other comments.
+//! `fastc fmt`: it keeps docs, leading line comments and line comments
+//! around statements, but can still drop other comments.
 //! Integer and character expressions keep
 //! their source spelling, including base prefixes, separators and escapes.
 //! What it guarantees is that the Rust parser reads the output back to
@@ -584,8 +584,14 @@ fn expr_3(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
 fn block(p: ref(Parser), out: mref(Render), b: usize, indent: usize) {
     if let some(bl) = lookup(addr(p.ast.blocks), b) {
         byte(out, '{');
-        if bl.stmts.len > 0 {
-            stmt_lines(p, out, bl.stmts, nested(indent, 1));
+        let inner = nested(indent, 1);
+        stmt_lines(p, out, bl.stmts, inner);
+        let comments = false;
+        let end = bl.end;
+        if end > 0 {
+            comments = gap_comments(p, out, end - 1, inner, bl.stmts.len > 0, true);
+        }
+        if (bl.stmts.len > 0) || comments {
             nl(out, indent);
         }
         byte(out, '}');
@@ -597,15 +603,18 @@ fn block(p: ref(Parser), out: mref(Render), b: usize, indent: usize) {
 
 fn stmt_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
-        nl(out, indent);
         let id = render_entry(p, out, l, i);
-        stmt(p, out, id, indent);
         if let some(s) = lookup(addr(p.ast.stmts), id) {
+            discard(gap_comments(p, out, s.start, indent, i > 0, false));
+            nl(out, indent);
+            stmt(p, out, id, indent);
             let start = horizontal(p.src, s.end);
             if plain_line(p.src, start) {
                 byte(out, ' ');
                 line_comment(out, p.src, start);
             }
+        } else {
+            out.failed = true;
         }
     }
 }
@@ -629,18 +638,26 @@ fn plain_line(src: slice(u8), pos: usize) -> bool {
     return !lexer::is_doc_or_inner(src, Token { kind: T_LINE_COMMENT, start: pos, end: src.len });
 }
 
-fn line_comment(out: mref(Render), src: slice(u8), start: usize) -> usize {
+fn line_end(src: slice(u8), start: usize) -> usize {
     let i = start;
-    let end = start;
     while i < src.len {
-        let b = at(src, i);
-        if b == '\n' {
+        if at(src, i) == '\n' {
             break;
         }
         i += 1;
+    }
+    return i;
+}
+
+fn line_comment(out: mref(Render), src: slice(u8), start: usize) -> usize {
+    let i = line_end(src, start);
+    let end = i;
+    while end > start {
+        let b = lexer::byte(src, end - 1);
         if (b != '\r') && (b != ' ') && (b != '\t') {
-            end = i;
+            break;
         }
+        end -= 1;
     }
     lexer::push_text(addrm(out.text), src, start, end);
     return i;
@@ -680,7 +697,7 @@ fn header_comments(out: mref(Render), src: slice(u8)) {
 
 /// Find the token just before a source boundary. The syntax dump drops
 /// surface details such as an optional pair of condition parentheses.
-fn before(p: ref(Parser), boundary: usize) -> u8 {
+fn prior(p: ref(Parser), boundary: usize) -> Token {
     let lo: usize = 0;
     let hi = vec::len(addr(p.toks));
     while lo < hi {
@@ -692,9 +709,55 @@ fn before(p: ref(Parser), boundary: usize) -> u8 {
         }
     }
     if lo == 0 {
-        return T_EOF;
+        return Token { kind: T_EOF, start: 0, end: 0 };
     }
-    return tok(p, lo - 1).kind;
+    return tok(p, lo - 1);
+}
+
+fn before(p: ref(Parser), boundary: usize) -> u8 {
+    return prior(p, boundary).kind;
+}
+
+/// Look only between adjacent parser tokens. A comment after the
+/// preceding statement on its own line was already emitted with it.
+fn gap_comments(
+    p: ref(Parser),
+    out: mref(Render),
+    stop: usize,
+    indent: usize,
+    trailing: bool,
+    close: bool,
+) -> bool {
+    let i = horizontal(p.src, prior(p, stop).end);
+    if trailing && plain_line(p.src, i) {
+        i = line_end(p.src, i);
+    }
+    let printed = false;
+    let blank = false;
+    while (i < stop) && (i < p.src.len) {
+        if lexer::byte(p.src, i) == '\n' {
+            blank = printed;
+            i = horizontal(p.src, i + 1);
+            continue;
+        }
+        if !plain_line(p.src, i) {
+            break;
+        }
+        if blank && !close {
+            byte(out, '\n');
+        }
+        nl(out, indent);
+        i = line_comment(out, p.src, i);
+        printed = true;
+        blank = false;
+        if i < p.src.len {
+            i = horizontal(p.src, i + 1);
+        }
+    }
+    if blank && !close {
+        byte(out, '\n');
+    }
+    return printed;
 }
 
 fn visibility(p: ref(Parser), out: mref(Render), start: usize) {

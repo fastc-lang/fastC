@@ -463,6 +463,8 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         "// Header\n// continuation\n\nfn f() { return; // tail\n}",
         "//// ordinary\n/// Docs\nfn f() {}",
         "// Only a comment\n",
+        "fn f() { // first\nlet x = 1; // tail\n// second\n\nreturn;\n// end\n}",
+        "fn f() { if x { // empty\n} else {\n// nested\nreturn; } }",
         "fn f() { let x = bytes(\"//\"); // literal\n}",
         "pub struct Point { x: i32, }",
         "pub enum E { A, B, }",
