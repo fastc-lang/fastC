@@ -457,6 +457,24 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         }
     }
 
+    // Visibility and omitted return types are not always present in
+    // normalized syntax dumps. Check their source spelling directly.
+    for src in [
+        "pub struct Point { x: i32, }",
+        "pub enum E { A, B, }",
+        "pub type Count = i32;",
+        "pub const X: i32 = 3;",
+        "pub use a::b;",
+        "pub trait Show { fn show(x: i32); }",
+        "pub opaque Data;",
+        "fn f() { if x {} while (x) {} }",
+        "fn f() -> void { if ((x)) {} else if y {} }",
+        "fn f() { if (p == P { x: 1 }) {} }",
+    ] {
+        let expected = fastc::fmt::format(src, "surface.fc").unwrap();
+        assert_eq!(run(&exe, Some("--pretty"), src), expected, "{src}");
+    }
+
     for op in ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"] {
         let src = format!("fn change() -> void {{ x {op}= 2; x = (x {op} 2); }}");
         let expected = fastc::fmt::format(&src, "assign.fc").unwrap();

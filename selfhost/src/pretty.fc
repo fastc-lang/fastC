@@ -1,7 +1,7 @@
 //! The pretty-printer: the syntax tree back to fastC source.
 //!
 //! The output is one canonical layout (four-space indentation, one item
-//! or statement per line, every condition in parentheses). It is not
+//! or statement per line, source grouping on conditions). It is not
 //! `fastc fmt`: comments other than `///` and `//!` are gone.
 //! Integer and character expressions keep
 //! their source spelling, including base prefixes, separators and escapes.
@@ -583,8 +583,10 @@ fn expr_3(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
 fn block(p: ref(Parser), out: mref(Render), b: usize, indent: usize) {
     if let some(bl) = lookup(addr(p.ast.blocks), b) {
         byte(out, '{');
-        stmt_lines(p, out, bl.stmts, nested(indent, 1));
-        nl(out, indent);
+        if bl.stmts.len > 0 {
+            stmt_lines(p, out, bl.stmts, nested(indent, 1));
+            nl(out, indent);
+        }
         byte(out, '}');
     } else {
         out.failed = true;
@@ -599,11 +601,41 @@ fn stmt_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     }
 }
 
-/// `(e)`: a condition.
+/// Find the token just before a source boundary. The syntax dump drops
+/// surface details such as an optional pair of condition parentheses.
+fn before(p: ref(Parser), boundary: usize) -> u8 {
+    let lo: usize = 0;
+    let hi = vec::len(addr(p.toks));
+    while lo < hi {
+        let mid = lo + ((hi - lo) / 2);
+        if tok(p, mid).start < boundary {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo == 0 {
+        return T_EOF;
+    }
+    return tok(p, lo - 1).kind;
+}
+
+fn visibility(p: ref(Parser), out: mref(Render), start: usize) {
+    if before(p, start) == T_PUB {
+        push(out, bytes("pub "));
+    }
+}
+
 fn cond(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
-    byte(out, '(');
+    if let some(node) = lookup(addr(p.ast.exprs), e) {
+        if before(p, node.start) == T_LPAREN {
+            byte(out, '(');
+            expr(p, out, e, indent);
+            byte(out, ')');
+            return;
+        }
+    }
     expr(p, out, e, indent);
-    byte(out, ')');
 }
 
 fn decreases(p: ref(Parser), out: mref(Render), di: usize, indent: usize) {
@@ -1083,6 +1115,7 @@ fn item(p: ref(Parser), out: mref(Render), it: usize, indent: usize, spec: bool)
             Item_ConstItem(i) => {
                 if let some(c) = lookup(addr(p.ast.consts), i) {
                     docs(p, out, c.docs, indent);
+                    visibility(p, out, c.start);
                     push(out, bytes("const "));
                     push_tok(p, out, c.name);
                     push(out, bytes(": "));
@@ -1098,6 +1131,7 @@ fn item(p: ref(Parser), out: mref(Render), it: usize, indent: usize, spec: bool)
             Item_OpaqueItem(i) => {
                 if let some(o) = lookup(addr(p.ast.opaques), i) {
                     docs(p, out, o.docs, indent);
+                    visibility(p, out, o.start);
                     push(out, bytes("opaque "));
                     push_tok(p, out, o.name);
                     byte(out, ';');
@@ -1119,6 +1153,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
     match node {
         Item_ExternItem(i) => {
             if let some(x) = lookup(addr(p.ast.externs), i) {
+                visibility(p, out, x.start);
                 push(out, bytes("extern "));
                 push_tok(p, out, x.abi);
                 item_block(p, out, x.items, indent);
@@ -1136,6 +1171,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
         Item_ImplItem(i) => {
             if let some(b) = lookup(addr(p.ast.impls), i) {
                 docs(p, out, b.docs, indent);
+                visibility(p, out, b.start);
                 push(out, bytes("impl "));
                 if let some(t) = b.trait_name {
                     push_tok(p, out, t);
@@ -1151,6 +1187,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
         Item_TraitItem(i) => {
             if let some(t) = lookup(addr(p.ast.traits), i) {
                 docs(p, out, t.docs, indent);
+                visibility(p, out, t.start);
                 push(out, bytes("trait "));
                 push_tok(p, out, t.name);
                 item_block(p, out, t.methods, indent);
@@ -1162,6 +1199,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
         Item_AliasItem(i) => {
             if let some(a) = lookup(addr(p.ast.aliases), i) {
                 docs(p, out, a.docs, indent);
+                visibility(p, out, a.start);
                 push(out, bytes("type "));
                 push_tok(p, out, a.name);
                 if spec && is_infer(p, out, a.ty) {
@@ -1186,6 +1224,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
 
 fn use_decl(p: ref(Parser), out: mref(Render), i: usize) {
     if let some(u) = lookup(addr(p.ast.uses), i) {
+        visibility(p, out, u.start);
         push(out, bytes("use "));
         push_name(p, addrm(out.text), u.path);
         match u.kind {
@@ -1255,6 +1294,7 @@ fn struct_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
     if let some(s) = lookup(addr(p.ast.structs), i) {
         docs(p, out, s.docs, indent);
         repr(out, s.repr, indent);
+        visibility(p, out, s.start);
         push(out, bytes("struct "));
         push_tok(p, out, s.name);
         generics(p, out, s.generics);
@@ -1284,6 +1324,7 @@ fn enum_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
     if let some(e) = lookup(addr(p.ast.enums), i) {
         docs(p, out, e.docs, indent);
         repr(out, e.repr, indent);
+        visibility(p, out, e.start);
         push(out, bytes("enum "));
         push_tok(p, out, e.name);
         generics(p, out, e.generics);
@@ -1313,13 +1354,28 @@ fn enum_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
 }
 
 /// `(params[, ...]) -> T`
-fn signature(p: ref(Parser), out: mref(Render), params: List, variadic: bool, ret: usize) {
+fn signature(
+    p: ref(Parser),
+    out: mref(Render),
+    params: List,
+    variadic: bool,
+    ret: usize,
+    end: usize,
+) {
     byte(out, '(');
     param_list(p, out, params);
     if variadic {
         push(out, bytes(", ..."));
     }
-    push(out, bytes(") -> "));
+    byte(out, ')');
+    if before(p, end) == T_RPAREN {
+        if let some(t) = lookup(addr(p.ast.types), ret) {
+            if is(t, Type_Void) {
+                return;
+            }
+        }
+    }
+    push(out, bytes(" -> "));
     ty(p, out, ret);
 }
 
@@ -1332,7 +1388,11 @@ fn proto(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
         push(out, bytes("fn "));
         push_tok(p, out, f.name);
         generics(p, out, f.generics);
-        signature(p, out, f.params, f.variadic, f.ret);
+        let end = f.end;
+        if end > 0 {
+            end -= 1;
+        }
+        signature(p, out, f.params, f.variadic, f.ret, end);
         byte(out, ';');
     } else {
         out.failed = true;
@@ -1588,7 +1648,7 @@ fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize, spec: boo
             fn_attrs(p, out, f, indent);
             push(out, bytes("spec fn "));
             push_tok(p, out, f.name);
-            signature(p, out, f.params, false, f.ret);
+            signature(p, out, f.params, false, f.ret, f.end);
             byte(out, ';');
             return;
         }
@@ -1607,7 +1667,12 @@ fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize, spec: boo
         push(out, bytes("fn "));
         push_tok(p, out, f.name);
         generics(p, out, f.generics);
-        signature(p, out, f.params, false, f.ret);
+        if let some(body) = lookup(addr(p.ast.blocks), f.body) {
+            signature(p, out, f.params, false, f.ret, body.start);
+        } else {
+            out.failed = true;
+            return;
+        }
         byte(out, ' ');
         block(p, out, f.body, indent);
     } else {
