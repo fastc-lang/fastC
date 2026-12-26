@@ -242,6 +242,7 @@ Each of these can make a program or build that passed 1.5 fail. Where `fastc fix
 
 ### Fixed
 
+- Refinements on `a__Value` and `a::Value` now keep separate predicates. Distinct functions that would emit the same C name, such as `a__f` and `a::f`, produce a diagnostic; rename one function or module (#511, #512).
 - Re-run verification after upgrading. Earlier builds could use stale facts after a mutable call in a later operand, a field initializer or an array index. Slice stores now use the original index, and implicit void returns check postconditions after deferred statements (#329, #575, #641, #645).
 - Incremental proofs now account for reassigned parameters and direct or transitive writes to slices. Previous module and function proof records are invalidated (#608, #609).
 - Literal integer `bit_cast` comparisons build under MSVC with warnings as errors. Windows tests recognize safety traps by both message and exit status and probe clang-cl for guaranteed tail calls.

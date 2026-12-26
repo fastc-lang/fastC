@@ -80,6 +80,7 @@ finding a bug already there, before a release).
 | 45 | [#641](https://github.com/fastc-lang/fastC/pull/641), [#645](https://github.com/fastc-lang/fastC/pull/645) | A field refinement could be checked before a preceding field or target index changed its value. Regression: `field_refinements_observe_earlier_writes_only`. | F | lowering to VIR and C | Field checks since 1.2 (#135); first affected release under review | 1.6 | review |
 | 46 | [#645](https://github.com/fastc-lang/fastC/pull/645) | A slice store could use the index after a mutation in the right-hand side, although the original index had passed the bounds check. | F | lowering to VIR and C | 1.6 (slice element tracking, #238) | 1.6 | review |
 | 47 | [#645](https://github.com/fastc-lang/fastC/pull/645) | An implicit void return omitted runtime postconditions. The checks now follow deferred statements. | U | lowering to C | 1.0 (runtime postconditions) | 1.6 | review |
+| 48 | [#511](https://github.com/fastc-lang/fastC/pull/511) | A root alias such as `a__Value` could inherit the predicate of `a::Value`, proving an invalid return or dropping a division guard. Refinement keys now preserve module boundaries. | F | refinement predicates | 1.2 (#135) | 1.6 | review |
 
 Among the false proofs found during 1.6 development were #32, a
 shape the syntactic tier took for a tautology without asking the type;
@@ -106,6 +107,7 @@ own nothing).
 | 0.1 (prototype) | 1 | 9 | 0 | 3 |
 | 1.0 | 8 | 3 | 2 | 1 |
 | 1.1 | 0 | 0 | 3 | 0 |
+| 1.2 | 1 | 0 | 0 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
 | 1.6 (fixed before release) | 7 | 2 | 2 | 0 |
@@ -115,7 +117,7 @@ own nothing).
 
 | Net | Bugs found |
 |---|---|
-| review | 31 |
+| review | 32 |
 | harness | 5 |
 | tutorial | 3 |
 | corpus | 4 |
