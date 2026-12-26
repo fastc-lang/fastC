@@ -28,7 +28,8 @@ jobs:
         run: |
           target/release/fastc compile --level V3 selfhost/src/main.fc -o "$RUNNER_TEMP/frontend.c"
           gcc -O2 -I runtime "$RUNNER_TEMP/frontend.c" -o "$RUNNER_TEMP/frontend"
-          python3 -B scripts/check_selfhost_fmt.py --fastc target/release/fastc --selfhost "$RUNNER_TEMP/frontend"
+          python3 -B scripts/check_selfhost_fmt.py --strict --fastc target/release/fastc --selfhost "$RUNNER_TEMP/frontend"
+          cargo test --locked --release -p fastc --test fmt_roundtrip -- --test-threads=2
           cargo test --locked --release -p fastc --test reservations_2_0 --test quantifiers -- --test-threads=2
       - name: Daemon, modules and refinement checks
         run: |
