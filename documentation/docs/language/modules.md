@@ -12,6 +12,11 @@ declare every required key.
 
 ## Basic module shapes
 
+The compiler joins function path components with `__` for verification
+and C emission. Declaring both `legacy::helper` and a top-level
+`legacy__helper` would give them the same generated name. The resolver
+reports both paths so you can rename one of the functions or modules.
+
 `use inventory::Event;` imports the enum and its variants (since 1.6), so
 `Event_Added(4)` works as in `inventory` itself. Without importing the enum,
 name the variant by its path, `inventory::Event_Added(4)`; see

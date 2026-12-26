@@ -80,6 +80,8 @@ pub struct Resolver<'a> {
     /// visible only inside that module and the modules nested in it
     /// (#45).
     private_fns: HashMap<String, Vec<String>>,
+    /// Function keys shared by verification and C emission, before imports.
+    function_paths: HashMap<String, String>,
     /// Every function of an `extern` block inside a module, by the scope
     /// it is declared in and its name, with the path of that module.
     /// Extern items have no `pub`: they are private to the module like a
@@ -229,6 +231,7 @@ impl<'a> Resolver<'a> {
             module_variant_enums: HashMap::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
+            function_paths: HashMap::new(),
             private_externs: HashMap::new(),
             in_extern: false,
             canonical: HashMap::new(),
@@ -467,8 +470,24 @@ impl<'a> Resolver<'a> {
             self.error_redefinition(&sym.name, &sym.span);
         } else {
             self.record_canonical(&fn_decl.name);
+            // The existing ABI joins path components with `__`. Distinct
+            // source paths must never share a proof record or C definition.
+            let canonical = self
+                .canonical_of(self.symbols.current_scope(), &fn_decl.name)
+                .expect("just recorded the function's canonical path")
+                .clone();
+            let key = canonical.replace("::", "__");
+            if let Some(previous) = self.function_paths.get(&key) {
+                self.errors.push(CompileError::resolve_with_hint(
+                    format!("functions `{previous}` and `{canonical}` share the generated name `{key}`"),
+                    fn_decl.span.clone(),
+                    self.source,
+                    "rename a function or module so joining the path components with `__` gives distinct names",
+                ));
+            } else {
+                self.function_paths.insert(key, canonical.clone());
+            }
             if !fn_decl.is_pub && !self.module_path.is_empty() && !self.in_extern {
-                let canonical = format!("{}::{}", self.module_path.join("::"), fn_decl.name);
                 self.private_fns.insert(canonical, self.module_path.clone());
             }
         }
