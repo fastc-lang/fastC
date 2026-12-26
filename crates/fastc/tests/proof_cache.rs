@@ -531,6 +531,34 @@ fn caller(s: slice(u8)) -> i32 {
 }
 
 #[test]
+fn length_accessor_body_is_part_of_the_callee_interface() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("length_accessor");
+    for body in ["(deref(v)).len", "0", "(deref(v)).len"] {
+        let src = format!(
+            "fn size(v: ref(Vec[i32])) -> usize {{ return {body}; }}
+@requires((deref(v)).len > 0)
+@ensures(result > 0)
+fn caller(v: ref(Vec[i32])) -> usize {{ return size(v); }}
+"
+        );
+        let (report, _) = run(&src, Some(dir.path().to_path_buf()));
+        assert_matches_uncached(&src, &report);
+        let o = report
+            .obligations
+            .iter()
+            .find(|o| o.function == "caller" && o.kind == fastc::discharge::ObligationKind::Ensures)
+            .unwrap();
+        assert_eq!(
+            matches!(o.status, fastc::discharge::Status::Proven { .. }),
+            body != "0"
+        );
+    }
+}
+
+#[test]
 fn changing_range_inclusivity_invalidates_the_proof() {
     use fastc::discharge::{ObligationKind, Status};
     if !z3_available() {
