@@ -2,23 +2,27 @@
 
 *Since 1.6, [RFC 0029](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0029-stack.md).* Check how many bytes a function and its callees can use in a Linux or Windows x86-64 analysis build.
 
-On Linux save this as `entry.fc`. On Windows omit the limit on `main`
-and keep the limit on `answer`: the entry wrapper calls the Windows CRT
-and `GetCommandLineW`, whose frame sizes are unavailable. Its bound is
-unknown, so any limit on the wrapper fails.
+Save this as `entry.fc`. The limit on `entry` includes its call to `answer`.
 
 ```fastc
 @stack(<= 256)
 fn answer() -> i32 { return 42; }
 
 @stack(<= 1024)
-fn main() -> i32 { return answer(); }
+fn entry() -> i32 { return answer(); }
+
+fn main() -> i32 { return entry(); }
 ```
 
 ```bash
 fastc stack entry.fc
 fastc stack entry.fc --output-format json
 ```
+
+On Linux you can also put a limit on `main` to include the C entry wrapper.
+On Windows the wrapper calls the CRT and `GetCommandLineW`, whose frame
+sizes are unavailable. Expect `bytes: null` for `main` on Windows. Any
+limit on that wrapper fails.
 
 Each row gives an inclusive upper bound in bytes or explains why the bound is unknown. JSON keys are function names. Each value contains `bytes` (null if unknown), `limit` (null without a claim) and `reason` (null on success). A bound above the requested limit or an unknown bound for an annotated function fails compilation. Use `fastc stack` or compile the file to check the limit. A syntax and type check alone cannot measure frames.
 
