@@ -44,6 +44,69 @@ fn json(o: &Output) -> serde_json::Value {
     serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", text(o)))
 }
 
+#[test]
+fn diagnostic_tests_report_unproven_claims_and_still_trap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        &root.join("trap.fc"),
+        r#"
+@panics(never)
+fn increment(x: i32) -> i32 { return x + 1; }
+test "ordinary" { discard(increment(1)); }
+test "overflow" { discard(increment(2147483647)); }
+"#,
+    );
+    let invoke = |args: &[&str]| {
+        fastc(root)
+            .args(["test", "trap.fc"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let strict = invoke(&["--list"]);
+    assert!(!strict.status.success(), "{}", text(&strict));
+    assert!(
+        text(&strict).contains("@panics(never)"),
+        "{}",
+        text(&strict)
+    );
+    let listed = invoke(&["--ignore-claims", "--list"]);
+    assert!(listed.status.success(), "{}", text(&listed));
+    assert!(
+        text(&listed).contains("increment: @panics(never) not proven"),
+        "{}",
+        text(&listed)
+    );
+    let v3 = invoke(&["--ignore-claims", "--list", "--level", "V3"]);
+    assert!(!v3.status.success(), "{}", text(&v3));
+    if !have_cc() && !cfg!(windows) {
+        return;
+    }
+    let cc = if cfg!(windows) { "clang-cl" } else { "cc" };
+    if !Command::new(cc)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let run = invoke(&[
+        "--ignore-claims",
+        "--compiler",
+        cc,
+        "--output-format",
+        "json",
+    ]);
+    let result = json(&run);
+    assert!(!run.status.success(), "{result}");
+    assert_eq!(result["summary"]["passed"], 1, "{result}");
+    assert_eq!(result["summary"]["failed"], 1, "{result}");
+    assert_eq!(result["unproven_claims"][0]["function"], "increment");
+    assert_eq!(result["unproven_claims"][0]["status"], "not_proven");
+    assert!(!invoke(&["--list"]).status.success());
+}
+
 const MIXED: &str = r#"
 fn add(a: i32, b: i32) -> i32 {
     return a + b;
