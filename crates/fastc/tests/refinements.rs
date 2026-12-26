@@ -789,6 +789,39 @@ fn main() -> i32 {
 }
 
 #[test]
+fn field_refinements_observe_earlier_writes_only() {
+    if !z3_available() {
+        return;
+    }
+    for (fields, safe) in [
+        ("a: reset(addrm(x)), b: x", false),
+        ("b: x, a: reset(addrm(x))", true),
+    ] {
+        let src = format!(
+            r#"
+type Pos = i32 where self > 0;
+struct Pair {{ a: i32, b: Pos, }}
+fn reset(p: mref(i32)) -> i32 {{ deref(p) = 0; return 1; }}
+fn main() -> i32 {{
+    let x: i32 = 1;
+    let pair = Pair {{ {fields} }};
+    return pair.b;
+}}
+"#
+        );
+        let (c, report) = compile(&src, true);
+        let checks = status(&report, "main", ObligationKind::Refinement);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(proven(checks[0]), safe, "{fields}: {checks:?}");
+        assert_eq!(c.contains("refinement Pos"), !safe);
+        if let Some(exit) = run_c("field_order", &c) {
+            let trap = if cfg!(windows) { Some(3) } else { None };
+            assert_eq!(exit, if safe { Some(1) } else { trap });
+        }
+    }
+}
+
+#[test]
 fn locals_cannot_hide_a_refined_callee() {
     let e = rejected(
         r#"
