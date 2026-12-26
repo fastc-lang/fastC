@@ -6643,6 +6643,12 @@ mod vec {
         let na: usize = (deref(a)).len;
         let nb: usize = (deref(b)).len;
         let n: usize = (na + nb);
+        if (n == cast(usize, 0)) {
+            return Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
+        }
+        if (n > ((~cast(usize, 0)) / cast(usize, 2))) {
+            mem::capacity_overflow();
+        }
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
@@ -6671,6 +6677,9 @@ mod vec {
     @panics(never)
     pub fn clone[T](src: ref(Vec[T])) -> Vec[T] {
         let n: usize = (deref(src)).len;
+        if (n == cast(usize, 0)) {
+            return Vec { data: cast(rawm(T), null(rawm(u8))), len: cast(usize, 0), cap: cast(usize, 0) };
+        }
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
@@ -8350,24 +8359,11 @@ mod str {
     /// `impl Clone for Str` will route `s.clone()` through this same
     /// code path once mod-scoped impl blocks are fully wired through
     /// the desugar+mono pipeline.
+    @ensures(result.data.len == s.len)
+    @verify(V3)
+    @panics(never)
     pub fn clone_str(s: ref(Str)) -> Str {
-        let n: usize = len(addr((deref(s)).data));
-        let src_buf: rawm(u8) = (deref(s)).data.data;
-        let raw_buf: rawm(u8) = mem::alloc_array(n, cast(usize, 1));
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            unsafe {
-                at(raw_buf, i) = at(src_buf, i);
-            }
-            i = (i + cast(usize, 1));
-        }
-        return Str {
-            data: Vec {
-                data: cast(rawm(u8), raw_buf),
-                len: n,
-                cap: n,
-            },
-        };
+        return Str { data: vec::clone(addr((deref(s)).data)) };
     }
 
     /// Concatenate `a` and `b` into a fresh `Str`. Allocates exactly
@@ -8375,27 +8371,11 @@ mod str {
     /// slack). Source strings are unchanged. Named `concat_str` to
     /// avoid the same mono naming-collision the hashmap rename did:
     /// `vec::concat[T]` already owns the bare name in `generic_fns`.
+    @ensures(result.data.len == (a.len + b.len))
+    @verify(V3)
+    @panics(never)
     pub fn concat_str(a: ref(Str), b: ref(Str)) -> Str {
-        let out: Str = make();
-        let na: usize = len(addr((deref(a)).data));
-        let nb: usize = len(addr((deref(b)).data));
-        let ab: rawm(u8) = (deref(a)).data.data;
-        let bb: rawm(u8) = (deref(b)).data.data;
-        let i: usize = cast(usize, 0);
-        while (i < na) {
-            unsafe {
-                push_byte(addrm(out), at(ab, i));
-            }
-            i = (i + cast(usize, 1));
-        }
-        let j: usize = cast(usize, 0);
-        while (j < nb) {
-            unsafe {
-                push_byte(addrm(out), at(bb, j));
-            }
-            j = (j + cast(usize, 1));
-        }
-        return out;
+        return Str { data: vec::concat(addr((deref(a)).data), addr((deref(b)).data)) };
     }
 
     /// Split a Str on newline (`\n` = 10) into a `Vec[Str]`. Thin

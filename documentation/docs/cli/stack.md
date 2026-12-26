@@ -2,17 +2,20 @@
 
 *Since 1.6, [RFC 0029](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0029-stack.md).* Check how many bytes a function and its callees can use in a Linux or Windows x86-64 analysis build.
 
-On Linux save this as `entry.fc`. On Windows omit the limit on `main`
-and keep the limit on `answer`: the entry wrapper calls the Windows CRT
-and `GetCommandLineW`, whose frame sizes are unavailable. Its bound is
-unknown, so any limit on the wrapper fails.
+Save this as `entry.fc`. The 1024-byte limit on `entry` includes
+its call to `answer`. On Linux you can also put `@stack(<= 1024)` above
+`main` to check the whole entry path. On Windows the wrapper calls the CRT
+and `GetCommandLineW`, whose frame sizes are unavailable. A limit on
+`main` therefore fails even when `entry` fits.
 
 ```fastc
 @stack(<= 256)
 fn answer() -> i32 { return 42; }
 
 @stack(<= 1024)
-fn main() -> i32 { return answer(); }
+fn entry() -> i32 { return answer(); }
+
+fn main() -> i32 { return entry(); }
 ```
 
 ```bash

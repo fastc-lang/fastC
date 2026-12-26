@@ -57,6 +57,11 @@ concrete bodies and 23 generic declarations. The proof of
 postcondition. Replacing its argument with an empty slice fails replay.
 Byte content is checked separately by `benchmarks/runtime/run.py --from-bytes`.
 
+`str::clone_str` and `str::concat_str` also prove their returned lengths
+via `vec::clone` and `vec::concat`. Including their `u8` specializations,
+the suite covers 109/565 declarations (19.29%) and 154 concrete bodies.
+The `--concat` workload checks byte order, allocation and release counts.
+
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no
 fastC body. The numerator counts declarations marked for build-time V3

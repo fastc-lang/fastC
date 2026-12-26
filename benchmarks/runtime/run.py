@@ -8,12 +8,18 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
+COPY_MODES = ("from_slice", "from_bytes", "concat")
 
 
 def measure(work, cc, label, mode, reference=False):
-    copy = mode in ("from_slice", "from_bytes")
+    copy = mode in COPY_MODES
     exe = work / ("append.exe" if os.name == "nt" else "append")
     flags = ["-DREFERENCE"] if reference else []
+    old_concat = mode == "concat" and label == "baseline"
+    if mode == "concat":
+        flags.append("-DCONCAT")
+    if old_concat:
+        flags.append("-DOLD_CONCAT")
     if mode == "extend" and not reference:
         flags.append("-DEXTEND")
     if mode == "from_bytes" and not reference:
@@ -24,11 +30,15 @@ def measure(work, cc, label, mode, reference=False):
     output = subprocess.check_output([exe], cwd=work, text=True)
     sizes = (64, 512, 4096, 32768) if copy else (8, 64, 512, 4096)
     samples = {n: [] for n in sizes}
+    counters = {}
     for line in output.splitlines():
         n, ns, allocs, resizes, peak = map(int, line.split())
         total = 8 * 1024 * 1024
         expected = (total // n, 0, n) if copy else (1, 0, total)
-        if (allocs, resizes, peak) != expected or ns <= 0:
+        actual = (allocs, resizes, peak)
+        if old_concat:
+            expected = (total // n, resizes, n)
+        if actual != expected or ns <= 0 or counters.setdefault(n, actual) != actual:
             raise ValueError(f"unexpected runtime counters: {line}")
         samples[n].append(ns)
     for n, times in samples.items():
@@ -37,7 +47,8 @@ def measure(work, cc, label, mode, reference=False):
         median = statistics.median(times)
         p95 = sorted(times)[19]
         print(f"{label:10} {n:5} {median / 1e6:10.3f} {p95 / 1e6:10.3f}"
-              f" {8e9 / median:10.1f} {exe.stat().st_size:10}")
+              f" {8e9 / median:10.1f} {exe.stat().st_size:10}"
+              f" {counters[n][0]:8} {counters[n][1]:8} {counters[n][2]:10}")
 
 
 def main():
@@ -52,15 +63,17 @@ def main():
                        help="measure vec::from_slice on bytes")
     modes.add_argument("--from-bytes", dest="mode", action="store_const", const="from_bytes",
                        help="measure str::from_bytes")
+    modes.add_argument("--concat", dest="mode", action="store_const", const="concat",
+                       help="measure str::concat_str on two binary strings")
     args = parser.parse_args()
-    print("variant    bytes  median_ms     p95_ms      MiB/s  exe_bytes")
+    print("variant    bytes  median_ms     p95_ms      MiB/s  exe_bytes   allocs  resizes peak_bytes")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         for name, compiler in [("baseline", args.baseline), ("candidate", args.fastc)]:
             if not compiler:
                 continue
             path = Path(shutil.which(compiler) or compiler).resolve()
-            source = HERE / ("slice.fc" if args.mode in ("from_slice", "from_bytes") else "append.fc")
+            source = HERE / ("slice.fc" if args.mode in COPY_MODES else "append.fc")
             subprocess.run([path, "compile", source, "-o", work / "generated.c"],
                            cwd=work, check=True)
             measure(work, args.cc, name, args.mode)

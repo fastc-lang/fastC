@@ -127,6 +127,18 @@ Use `--from-bytes` instead of `--from-slice` to measure `str::from_bytes`
 under the same checks. The driver transfers ownership of the returned
 string's backing vector and releases it after the comparison.
 
+`--concat` splits each binary input at one third of its length, joins
+the two parts with `str::concat_str` and compares against two `memcpy`
+calls. Empty output needs no allocation. Nonempty output must be packed
+in one allocation without resizes. The previous runtime is allowed to
+grow its buffer; the table reports resize counts across 8 MiB per sample.
+`peak_bytes` is the largest single output allocation, excluding inputs.
+
+On Windows x64 with Clang `-O3`, 2,048 joins producing 4,096 bytes
+each went from 20,480 resizes at `e3d4472e` to zero. Two runs measured
+7.231 and 9.957 ms baseline medians, 0.503 and 0.477 ms with packed
+copies and 1.106 and 0.628 ms for C. Timing is informational.
+
 On Windows with Clang `-O3`, 4096-byte chunks took 0.617 ms median
 with the seed-and-push implementation, 0.461 ms with a single copy
 and 0.448 ms in the C reference. At 64 bytes the corresponding medians
@@ -136,6 +148,36 @@ On [Ubuntu through #550](https://github.com/fastc-lang/fastC/actions/runs/519668
 the same 4096-byte workload took 0.998, 0.167 and 0.169 ms with GCC.
 Clang already optimized the previous version: 0.166, 0.165 and
 0.167 ms respectively. Both passed the byte and allocation checks.
+
+## CSS input preprocessing
+
+```sh
+python3 -B benchmarks/runtime/css.py --fastc target/release/fastc --cc clang \
+  --baseline /path/to/previous/fastc --css-dir ../rbrowse/tests/fixtures/sites
+```
+
+Both optional arguments can be omitted. The driver snapshots local `*.css`
+files in filename order with LF separators and checks for valid UTF-8.
+The timed operation handles the CSS Syntax input preprocessing rules for
+CRLF, CR, form feed and NUL. It copies other UTF-8 bytes unchanged. Decoding
+malformed input, tokenization and rendering are outside this measurement.
+
+Both compilers build `css.fc` at V3. The C comparison uses `memcpy` for
+ordinary runs. Each run reserves the expected output size before timing,
+then checks all bytes against Python replacements and releases the string.
+The driver requires one allocation for nonempty output, no resize and a
+matching release. Peak bytes count the output buffer alone. One warmup
+precedes 21 samples; file reads and validation are outside the timer.
+CI runs synthetic clean and mixed inputs plus six boundary cases.
+
+On Windows x64 with Clang `-O3`, 37 local rbrowse fixtures (4,220,112
+input bytes) took 5.712 ms median at `e3d4472e`, 1.994 ms through
+`43b639c8` and 3.284 ms in C. Respective p95 times were 7.855, 2.087
+and 3.436 ms. Each allocated 4,219,904 output bytes once. On mixed
+synthetic input the candidate took 2.813 ms and C took 2.660 ms.
+On a second run with the same local corpus the medians were 8.824,
+3.462 and 3.565 ms. Timings are informational and depend on the
+corpus and machine load.
 
 ## Substring search
 
