@@ -1198,6 +1198,38 @@ fn ensures_status(src: &str) -> Status {
 }
 
 #[test]
+fn implication_is_contract_only_and_right_associative() {
+    let src = "@ensures(x > 0 ==> result == x)\nfn id(x: i32) -> i32 { return x; }";
+    let explicit = src.replace("x > 0 ==> result == x", "!(x > 0) || (result == x)");
+    assert_eq!(
+        fastc::compile(src, "id.fc").unwrap(),
+        fastc::compile(&explicit, "id.fc").unwrap()
+    );
+    for invalid in [
+        "fn f() { return true ==> true; }",
+        "@requires(a == > b) fn f() {}",
+        "@requires(a && b && c ==> d) fn f() {}",
+    ] {
+        assert!(fastc::parse(invalid, "bad.fc").is_err());
+    }
+    let chain = "@ensures(false ==> true ==> false) fn f() {}";
+    for text in [src, chain, "@requires((a ==> b) ==> c) fn f() {}"] {
+        let printed = fastc::fmt::format(text, "test.fc").unwrap();
+        assert!(printed.contains(" ==> "), "{printed}");
+        assert_eq!(fastc::fmt::format(&printed, "test.fc").unwrap(), printed);
+    }
+    if z3_available() {
+        for text in [src, chain] {
+            assert!(matches!(ensures_status(text), Status::Proven { .. }));
+        }
+        assert!(matches!(
+            ensures_status(&src.replace("result == x", "result < x")),
+            Status::Disproved { .. }
+        ));
+    }
+}
+
+#[test]
 fn bv_unsigned_wrap_is_disproved_with_a_real_counterexample() {
     if !z3_available() {
         eprintln!("skipping: z3 not on PATH");

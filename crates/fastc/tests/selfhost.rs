@@ -189,6 +189,10 @@ const EDGE_CASES: &[&str] = &[
     "fn f() { a && b && c || d; }",
     "@requires(a + b + c) fn f() {}",
     "@requires((a + b) + c) fn f() {}",
+    "@requires(x > 0 ==> y > 0 ==> z == 1) fn f() {}",
+    "fn f() { @assert((a ==> b) ==> c); }",
+    "fn f() { return a ==> b; }",
+    "@requires(a == > b) fn f() {}",
     "fn f(...) {}",
     "fn f(a: i32, ...) {}",
     "extern \"C\" { fn f(a: i32, ..., b: i32); }",
@@ -515,6 +519,10 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     let mut spec_tokens_same = 0;
     for (valid, text) in [
         (true, "/// Handle\ntype Store; spec fn open() -> Store;"),
+        (
+            true,
+            "@ensures(x > 0 ==> result > 0) spec fn id(x: i32) -> i32;",
+        ),
         (
             true,
             "/// limit\nconst K: i32 = 1;\n/// predicate\npred positive(x: i32) = x > 0;\n/// signature\nspec fn get() -> i32;",

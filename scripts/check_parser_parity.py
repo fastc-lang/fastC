@@ -18,6 +18,8 @@ CORE = {
     "right-group": "fn pick(x: i32) -> i32 { return x + (1 * 2); }",
     "two-parameters": "fn sum(x: i32, y: i32) -> i32 { return x + y; }",
     "contract": "@requires(x > 0) fn id(x: i32) -> i32 { return x; }",
+    "implication": "@requires(x > 0 ==> y > 0 ==> z == 1) fn f() {}",
+    "grouped-implication": "fn f() { @assert((a ==> b) ==> c); }",
     "nested": "mod a { mod b { fn zero() -> i32 { return 0; } } }",
 }
 NEGATIVE = {
@@ -28,6 +30,9 @@ NEGATIVE = {
     "trailing-junk": "fn zero() -> i32 { return 0; } )",
     "bad-parameter": "fn id(x:) -> i32 { return x; }",
     "contract-chain": "@requires(a && b && c) fn flag(a: bool, b: bool, c: bool) -> void {}",
+    "nested-chain": "@requires((a && b && c)) fn f() {}",
+    "body-implication": "fn f() { return a ==> b; }",
+    "split-implication": "@requires(a == > b) fn f() {}",
     "ghost-type": "fn f() -> void { ghost let y = 1; }",
     "empty-array": "fn f() -> void { let a: arr(i32, 0) = []; }",
 }
@@ -54,6 +59,8 @@ SPECS = {
     "opaque": "type Store; spec fn size(s: ref(Store)) -> usize;",
     "refinement": "type N = i32 where self >= 0; spec fn next(x: N) -> N;",
     "predicate": "pred positive(x: i32) = x > 0; @requires(positive(x)) spec fn f(x: i32) -> void;",
+    "implied-result": "@ensures(x > 0 ==> result > 0) spec fn id(x: i32) -> i32;",
+    "predicate-chain": "pred all(a: bool, b: bool) = a && b && a; spec fn f() -> void;",
     "postcondition": "@ensures(result == (x + 1)) spec fn next(x: i32) -> i32;",
 }
 BAD_SPECS = {
@@ -63,6 +70,8 @@ BAD_SPECS = {
     "spec-return": "spec fn f(x: i32);",
     "spec-semicolon": "spec fn f(x: i32) -> void",
     "spec-chain": "@requires(a && b && c) spec fn f(a: bool, b: bool, c: bool) -> void;",
+    "nested-spec-chain": "@requires(p(a && b && c)) spec fn f() -> void;",
+    "predicate-implication": "pred p(a: bool, b: bool) = a ==> b; spec fn f() -> void;",
 }
 for i, attribute in enumerate(("@stack(<= 64)", "@implements(a::b)", "@test",
                                "@panics(no_explicit)", "@panics(always)", "@pure")):
@@ -118,12 +127,11 @@ def editor_nodes(text, source):
 
 def compiler_nodes(text):
     nodes = re.findall(r"\((\w+)@(\d+):(\d+)", text)
-    # The compiler folds a chain left and adds a synthetic parenthesis
-    # exactly coextensive with its inner binary node. Real parens extend
-    # beyond that node, and remain part of the comparison.
-    binaries = {(a, b) for k, a, b in nodes if k == "bin"}
-    return sorted((k, int(a), int(b)) for k, a, b in nodes if k in KINDS.values()
-                  and not (k == "paren" and (a, b) in binaries))
+    # Chain and implication lowering add synthetic parens coextensive
+    # with their operands. Real parens include two extra delimiter bytes.
+    return sorted((k, int(a), int(b)) for i, (k, a, b) in enumerate(nodes)
+                  if k in KINDS.values() and not (
+                      k == "paren" and i + 1 < len(nodes) and nodes[i + 1][1:] == (a, b)))
 
 
 def compare(fc, ts, grammar, path, valid):
@@ -271,7 +279,7 @@ def inventory(fc, grammar, work):
     # No productions yet: the editor accepts these via identifier / attribute.
     generic = annotations | set("capture dyn frozen view unwrap unwrap_err to_raw to_rawm "
                                 "from_raw from_rawm from_raw_unchecked from_rawm_unchecked".split())
-    contextual = set("O always arena bounded effect embed exists forall ghost in io match never "
+    contextual = set("==> O always arena bounded effect embed exists forall ghost in io match never "
                      "no_explicit null on pred pure spec test type where wrap".split())
     strings = set(literals(json.loads((grammar / "src/grammar.json").read_text(encoding="utf-8"))))
     check("editor grammar", strings, (expected - generic) | contextual | {'"', '/*', '//', '//!', '///', '////'})
