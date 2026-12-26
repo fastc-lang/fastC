@@ -139,9 +139,13 @@ fn specialise_user_types(
 ) {
     for (mangled, generic, subst) in instances {
         if !crate::prelude::is_prelude_fn(&prelude.0, &prelude.1, mangled)
-            && subst
-                .values()
-                .all(|ty| matches!(ty, crate::ast::TypeExpr::Primitive(_)))
+            && subst.values().all(|ty| match ty {
+                crate::ast::TypeExpr::Primitive(_) => true,
+                // Use the checker's type identity and pointer metadata.
+                // Compound substitutions still need separate modelling.
+                crate::ast::TypeExpr::Named(name) => !types.holds_rawm(name),
+                _ => false,
+            })
             && types.function(mangled).is_none()
         {
             types.specialise(mangled, generic, subst);
