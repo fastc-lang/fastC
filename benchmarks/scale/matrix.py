@@ -38,6 +38,7 @@ import contextlib
 import json
 import os
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -59,29 +60,9 @@ def cc_version():
     return None
 
 
-def windows_peak_mb(process):
-    """Peak working set of the child, using the original handle after exit."""
-    import ctypes as ct
-    from ctypes import wintypes as wt
-
-    class Counters(ct.Structure):
-        # PROCESS_MEMORY_COUNTERS: two DWORDs followed by eight SIZE_Ts.
-        _fields_ = [("cb", wt.DWORD), ("faults", wt.DWORD),
-                    ("peak", ct.c_size_t), ("rest", ct.c_size_t * 7)]
-
-    handle = getattr(process, "_handle", None)
-    if handle is None:
-        return None
-    try:
-        read = ct.WinDLL("kernel32").K32GetProcessMemoryInfo
-        read.argtypes = [wt.HANDLE, ct.POINTER(Counters), wt.DWORD]
-        read.restype = wt.BOOL
-        counters = Counters(cb=ct.sizeof(Counters))
-        if read(int(handle), ct.byref(counters), counters.cb) and counters.peak:
-            return counters.peak / (1024.0 ** 2)
-    except (AttributeError, OSError):
-        pass
-    return None
+_memory = runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "process_memory.py"))
+wait_usage = _memory["wait_usage"]
+windows_peak_mb = _memory["windows_peak_mb"]
 
 
 def run(cmd, cwd, env):
@@ -89,19 +70,11 @@ def run(cmd, cwd, env):
     start = time.perf_counter()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)
-    if not hasattr(os, "wait4"):
-        output, _ = p.communicate()
-        elapsed = time.perf_counter() - start
-        peak = windows_peak_mb(p) if os.name == "nt" else None
-        return p.returncode, elapsed, None, peak, output.decode(errors="replace")
     with p.stdout:
-        text = p.stdout.read().decode(errors="replace")
-    _, status, usage = os.wait4(p.pid, 0)
-    p.returncode = os.waitstatus_to_exitcode(status)
+        output = p.stdout.read()
+    cpu, peak = wait_usage(p)
     elapsed = time.perf_counter() - start
-    scale = 1024.0 ** 2 if sys.platform == "darwin" else 1024.0
-    return (p.returncode, elapsed,
-            usage.ru_utime + usage.ru_stime, usage.ru_maxrss / scale, text)
+    return p.returncode, elapsed, cpu, peak, output.decode(errors="replace")
 
 COMMANDS = {
     "check": (False, ["check", "src/main.fc"]),
