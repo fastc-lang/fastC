@@ -170,6 +170,9 @@ fn text() -> void {
     discard(str::byte_at(addr(t), 0));
     discard(str::get_byte(addr(t), 0));
     discard(str::byte_search(addr(t), 0));
+    discard(str::parse_i64(addr(t)));
+    discard(str::parse_u64(addr(t)));
+    discard(str::parse_error_message(ParseIntError_Overflow));
     discard(str::find(addr(s), addr(t)));
     discard(str::contains_str(addr(s), addr(t)));
     discard(str::starts_with(addr(s), addr(t)));
@@ -215,6 +218,16 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
         }),
         "missing nested string length postcondition"
     );
+    for name in ["str__parse_i64", "str__parse_u64"] {
+        assert!(trusted.contains(name));
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| { fastc::verify::owner(o) == name && o.kind == ObligationKind::Ensures }),
+            "missing empty-input postcondition for {name}"
+        );
+    }
     for name in ["vec__reverse_i32", "vec__reverse_Pair"] {
         assert!(
             report
