@@ -458,6 +458,26 @@ fn start_server(server: &Path, extra: &[&str]) -> (std::process::Child, u16) {
 }
 
 #[test]
+fn echo_example_meets_v3() {
+    if !fastc::discharge::SmtBackend::detect().is_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["compile", "--level", "V3"])
+        .arg(workspace_root().join("examples/tcp_echo_server.fc"))
+        .arg("-o")
+        .arg(dir.path().join("server.c"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn echo_server_example_serves_fastc_and_rust_clients() {
     if compilers().is_empty() {
         eprintln!("skipping: no C compiler");
