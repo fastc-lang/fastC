@@ -227,7 +227,9 @@ fn guide_embeds_current_sources() {
             .unwrap();
     let sources: Vec<String> = ["parse_int", "format_int", "file_io", "snprintf"]
         .iter()
-        .map(|n| example(n))
+        // `page.lines()` removes CRLF. Compare the same line endings on
+        // Windows while preserving all other bytes of each example.
+        .map(|n| example(n).replace("\r\n", "\n"))
         .collect();
     let mut prev = "";
     let mut checked = 0;
