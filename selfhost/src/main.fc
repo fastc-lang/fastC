@@ -9,6 +9,7 @@
 //! - `--diagnostic`: `ok` or `rule_id start end` in source byte offsets;
 //! - `--modules`: validate module headers in this file (`--strict` requires them);
 //! - `--load`: list local module files in loading order from the source directory;
+//! - `--expand`: dump the expanded local module tree without spans;
 //! - `--pretty`: the source printed back from the syntax tree.
 
 mod tokens;
@@ -115,9 +116,10 @@ fn main() -> i32 {
         str::dispose(addrm(src));
         src = text;
     }
-    if cli::has_flag(cstr("load")) {
+    let render = cli::has_flag(cstr("expand"));
+    if render || cli::has_flag(cstr("load")) {
         let bundle = caps::init();
-        loader::paths(addr(bundle.fs_read), str::as_bytes(addrm(src)));
+        loader::load(addr(bundle.fs_read), str::as_bytes(addrm(src)), render);
         str::dispose(addrm(src));
         return 0;
     }

@@ -75,19 +75,22 @@ fn dump_tree(source: &str, spans: bool, spec: bool) -> String {
     };
     crate::fixit::registry::clear();
     match parsed {
-        Ok(file) => {
-            let mut d = Dumper {
-                out: String::new(),
-                spans,
-            };
-            for item in &file.items {
-                d.item(item, 0);
-                d.out.push('\n');
-            }
-            d.out
-        }
+        Ok(file) => dump_file(&file, spans),
         Err(_) => "error\n".to_string(),
     }
+}
+
+/// Also used after module expansion, when an AST spans multiple sources.
+pub fn dump_file(file: &File, spans: bool) -> String {
+    let mut d = Dumper {
+        out: String::new(),
+        spans,
+    };
+    for item in &file.items {
+        d.item(item, 0);
+        d.out.push('\n');
+    }
+    d.out
 }
 
 struct Dumper {
