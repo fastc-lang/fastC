@@ -134,6 +134,10 @@ fn ty(p: ref(Parser), out: mref(Render), t: usize) {
 }
 
 fn cexpr(p: ref(Parser), out: mref(Render), c: usize) {
+    const_at(p, out, c, 0);
+}
+
+fn const_at(p: ref(Parser), out: mref(Render), c: usize, indent: usize) {
     if let some(node) = lookup(addr(p.ast.cexprs), c) {
         match node {
             CExpr_CInt(v) => {
@@ -186,18 +190,7 @@ fn cexpr(p: ref(Parser), out: mref(Render), c: usize) {
                 byte(out, ')');
             }
             CExpr_CArray(elems, count, has_count) => {
-                byte(out, '[');
-                for (let i: usize = 0; i < elems.len; i += 1) {
-                    if i > 0 {
-                        push(out, bytes(", "));
-                    }
-                    cexpr(p, out, render_entry(p, out, elems, i));
-                }
-                if has_count {
-                    push(out, bytes("; "));
-                    cexpr(p, out, count);
-                }
-                byte(out, ']');
+                array_literal(p, out, elems, count, has_count, indent, true);
             }
             CExpr_CEmbed(s) => {
                 push(out, bytes("embed("));
@@ -292,6 +285,96 @@ fn list_overflow(text: ref(Str), mark: usize) -> bool {
         start += 1;
     }
     return width >= 100;
+}
+
+fn simple_element(p: ref(Parser), out: mref(Render), id: usize) -> bool {
+    if let some(x) = lookup(addr(p.ast.exprs), id) {
+        match x.kind {
+            ExprKind_Int(_) => {
+                return true;
+            }
+            ExprKind_Float(_) => {
+                return true;
+            }
+            ExprKind_Bool(_) => {
+                return true;
+            }
+            ExprKind_Ident(_) => {
+                return true;
+            }
+            ExprKind_Unary(op, a) => {
+                discard(op);
+                return simple_element(p, out, a);
+            }
+            _ => {
+                return false;
+            }
+        }
+    }
+    out.failed = true;
+    return false;
+}
+
+fn array_element(p: ref(Parser), out: mref(Render), id: usize, indent: usize, constant: bool) {
+    if constant {
+        const_at(p, out, id, indent);
+    } else {
+        expr(p, out, id, indent);
+    }
+}
+
+/// Keep repeat syntax intact. Fill rows of literals, but give complex
+/// expressions a line each when the compact form does not fit.
+fn array_literal(
+    p: ref(Parser),
+    out: mref(Render),
+    elems: List,
+    count: usize,
+    has_count: bool,
+    indent: usize,
+    constant: bool,
+) {
+    byte(out, '[');
+    let mark = str::byte_count(addr(out.text));
+    let fill = true;
+    for (let i: usize = 0; i < elems.len; i += 1) {
+        if i > 0 {
+            push(out, bytes(", "));
+        }
+        let id = render_entry(p, out, elems, i);
+        if !constant && !simple_element(p, out, id) {
+            fill = false;
+        }
+        array_element(p, out, id, indent, constant);
+    }
+    if has_count {
+        push(out, bytes("; "));
+        cexpr(p, out, count);
+    }
+    byte(out, ']');
+    if has_count || (elems.len == 0) || !list_overflow(addr(out.text), mark) {
+        return;
+    }
+    vec::truncate(addrm(out.text.data), mark);
+    let inner = nested(indent, 1);
+    for (let j: usize = 0; j < elems.len; j += 1) {
+        let id = render_entry(p, out, elems, j);
+        let start = str::byte_count(addr(out.text));
+        if fill && (j > 0) {
+            byte(out, ' ');
+            array_element(p, out, id, inner, constant);
+            byte(out, ',');
+            if !too_wide(addr(out.text), 0) {
+                continue;
+            }
+            vec::truncate(addrm(out.text.data), start);
+        }
+        nl(out, inner);
+        array_element(p, out, id, inner, constant);
+        byte(out, ',');
+    }
+    nl(out, indent);
+    byte(out, ']');
 }
 
 fn call_args(p: ref(Parser), out: mref(Render), args: List, indent: usize) {
@@ -614,13 +697,7 @@ fn expr_3(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
                 struct_fields(p, out, fields, indent);
             }
             ExprKind_ArrayLit(elems, count, has_count) => {
-                byte(out, '[');
-                expr_list(p, out, elems, indent);
-                if has_count {
-                    push(out, bytes("; "));
-                    cexpr(p, out, count);
-                }
-                byte(out, ']');
+                array_literal(p, out, elems, count, has_count, indent, false);
             }
             ExprKind_Quant(exists, var, lo, hi, body) => {
                 if exists {
@@ -1492,7 +1569,7 @@ fn item(p: ref(Parser), out: mref(Render), it: usize, indent: usize, spec: bool)
                     push(out, bytes(": "));
                     ty(p, out, c.ty);
                     push(out, bytes(" = "));
-                    cexpr(p, out, c.value);
+                    const_at(p, out, c.value, indent);
                     byte(out, ';');
                 } else {
                     out.failed = true;

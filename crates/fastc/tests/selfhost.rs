@@ -563,6 +563,21 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         assert_eq!(printed, expected, "{src}");
         assert_eq!(run(&exe, Some("--pretty"), &printed), printed);
     }
+    for len in [8, 22, 25, 52] {
+        let values = vec!["-12"; len].join(", ");
+        let calls = vec!["f(123)"; len].join(", ");
+        for src in [
+            format!("const A: arr(i32, {len}) = [{values}];"),
+            format!("fn f() {{ return [{values}]; }}"),
+            format!("fn f() {{ return [{calls}]; }}"),
+            format!("fn f() {{ return [0; {len}]; }}"),
+        ] {
+            let expected = fastc::fmt::format(&src, "array.fc").unwrap();
+            let printed = run(&exe, Some("--pretty"), &src);
+            assert_eq!(printed, expected, "{src}");
+            assert_eq!(run(&exe, Some("--pretty"), &printed), printed);
+        }
+    }
     for len in 74..=92 {
         let value = "x".repeat(len);
         for expr in [
