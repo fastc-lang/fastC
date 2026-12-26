@@ -201,7 +201,9 @@ impl Formatter {
             return;
         }
         let gap = self.source.get(end..c.span.start).unwrap_or("\n");
-        if gap.contains('\n') {
+        // A closing brace on the same line belongs to an enclosing
+        // statement. Let that statement attach its own trailing comment.
+        if gap.contains(['\n', '}']) {
             return;
         }
         let text = c.text.clone();
@@ -465,6 +467,9 @@ impl Formatter {
         // Inside an impl block `unsafe` must precede the attributes.
         let unsafe_first = self.in_impl && decl.is_unsafe;
         let wrote_attrs = self.format_fn_attrs(decl, &clauses, unsafe_first);
+        // A comment after the last attribute still precedes the
+        // declaration. Do not move it inside the function body.
+        self.flush_before(decl.span.start);
         self.write_indent();
         if self.spec_mode {
             self.write("spec fn ");
@@ -1395,7 +1400,9 @@ impl Formatter {
     fn format_stmt(&mut self, stmt: &Stmt) {
         let span = stmt_span(stmt);
         self.flush_before(span.start);
-        self.flush_before(stmt_header_end(stmt));
+        if self.has_comment_before(span.end) {
+            self.flush_before(stmt_header_end(stmt));
+        }
         let outer = std::mem::replace(&mut self.scope, span.clone());
         self.format_stmt_body(stmt);
         self.scope = outer;
@@ -2367,7 +2374,25 @@ fn stmt_span(stmt: &Stmt) -> Span {
 /// Where a statement's header ends: the start of its first nested block,
 /// or its end if it has none.
 fn stmt_header_end(stmt: &Stmt) -> usize {
+    fn first_closure(expr: &Expr) -> Option<usize> {
+        match expr {
+            Expr::Closure { body, .. } => Some(body.span.start),
+            _ => expr.children().into_iter().filter_map(first_closure).min(),
+        }
+    }
     match stmt {
+        Stmt::Let { init, span, .. }
+        | Stmt::GhostLet { init, span, .. }
+        | Stmt::Assign {
+            rhs: init, span, ..
+        }
+        | Stmt::Expr { expr: init, span }
+        | Stmt::Discard { expr: init, span }
+        | Stmt::Return {
+            value: Some(init),
+            span,
+            ..
+        } => first_closure(init).unwrap_or(span.end),
         Stmt::If { then_block, .. } | Stmt::IfLet { then_block, .. } => then_block.span.start,
         Stmt::While { body, .. }
         | Stmt::For { body, .. }
