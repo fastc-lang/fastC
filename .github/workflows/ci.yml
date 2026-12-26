@@ -574,6 +574,13 @@ jobs:
           python3 scripts/test_machine.py
           python3 scripts/check_machine.py scripts/fetch.machine --fastc target/release/fastc --cc gcc
 
+      - name: Compare the V3 selfhost printer with Rust fmt
+        run: |
+          target/release/fastc compile --level V3 selfhost/src/main.fc -o "$RUNNER_TEMP/frontend.c"
+          gcc -O2 -I runtime "$RUNNER_TEMP/frontend.c" -o "$RUNNER_TEMP/frontend"
+          python3 -B scripts/check_selfhost_fmt.py --fastc target/release/fastc --selfhost "$RUNNER_TEMP/frontend" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
       - name: Check generated runtime appends and allocation counts
         run: |
           python3 -B benchmarks/runtime/test_programs.py
