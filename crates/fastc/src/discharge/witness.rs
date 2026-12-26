@@ -33,6 +33,9 @@ fn replay(lw: &Lowered<'_>, index: usize) -> Option<String> {
     let mut eval = Evaluator::new(std::slice::from_ref(f)).with_fuel(1024);
     let target = Outcome::Contract(format!("{} @ensures[{index}]", f.name));
     if let [left, right] = lw.decl.params.as_slice() {
+        if matches!(left.ty, TypeExpr::Slice(_)) || matches!(right.ty, TypeExpr::Slice(_)) {
+            return replay_indexed(lw, &mut eval, target);
+        }
         let [x, y] = f.params.as_slice() else {
             return None;
         };
@@ -112,6 +115,67 @@ fn replay(lw: &Lowered<'_>, index: usize) -> Option<String> {
             }
         }
         _ => {}
+    }
+    None
+}
+
+/// Try an index or limit alongside a short byte slice. Slice length and
+/// elements share one source position, even when the slice comes second.
+fn replay_indexed(lw: &Lowered<'_>, eval: &mut Evaluator<'_>, target: Outcome) -> Option<String> {
+    use crate::vir::Ty;
+    let params = &lw.decl.params;
+    let slice = params.iter().position(|p| {
+        matches!(&p.ty, TypeExpr::Slice(t) if matches!(**t, TypeExpr::Primitive(PrimitiveType::U8)))
+    })?;
+    let scalar = 1 - slice;
+    let Ty::Int(int) = Ty::of(&params[scalar].ty)? else {
+        return None;
+    };
+    let f = &lw.vir;
+    if f.params.len() != 3
+        || !f
+            .params
+            .iter()
+            .any(|p| p.index == slice && matches!(p.var.ty, Ty::Elems(_)))
+        || !f
+            .params
+            .iter()
+            .any(|p| p.index == scalar && p.var.ty == Ty::Int(int))
+    {
+        return None;
+    }
+    // At most 180 executions. Include the one-past-end value for
+    // functions accepting a limit. The evaluator checks all preconditions.
+    for len in 0_usize..=8 {
+        let n = len as i128;
+        let mut indices = vec![0, 1, n - 1, n];
+        indices.sort_unstable();
+        indices.dedup();
+        for i in indices {
+            if !(int.min()..=int.max()).contains(&i) {
+                continue;
+            }
+            for byte in [0, 1, 48, 56, 255] {
+                let mut bytes = vec![48; len];
+                if let Some(slot) = bytes.get_mut(i as usize) {
+                    *slot = byte;
+                } else {
+                    bytes.fill(byte);
+                }
+                let mut args = [Value::Int(i); 2];
+                args[slice] = Value::Int(n);
+                let mut elems = [None, None];
+                elems[slice] = Some(bytes);
+                if eval.run_with_elems(&f.name, &args, &elems) == target && !eval.unsure() {
+                    let mut values = [i.to_string(), i.to_string()];
+                    values[slice] = format!("{:?}", elems[slice].as_ref()?);
+                    return Some(format!(
+                        "{}={}, {}={}",
+                        params[0].name, values[0], params[1].name, values[1]
+                    ));
+                }
+            }
+        }
     }
     None
 }

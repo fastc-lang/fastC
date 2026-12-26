@@ -1123,6 +1123,39 @@ fn replay_does_not_attribute_an_earlier_failure_to_a_later_clause() {
 }
 
 #[test]
+fn replay_indexed_bytes_in_either_parameter_order() {
+    if !z3_available() {
+        return;
+    }
+    let src = r#"
+        @requires(s.len == 3)
+        @requires(k == 2)
+        @requires(at(s, k) == 56)
+        @ensures(result == 0)
+        fn scan(s: slice(u8), k: usize) -> i32 {
+            let found: i32 = 0;
+            for (let i: usize = 0; i < s.len; i += 1) {
+                if (i == k) && (at(s, i) == 56) { found = 1; }
+            }
+            return found;
+        }
+    "#;
+    for (signature, expected) in [
+        ("s: slice(u8), k: usize", "s=[48, 48, 56], k=2"),
+        ("k: usize, s: slice(u8)", "k=2, s=[48, 48, 56]"),
+    ] {
+        let input = src.replace("s: slice(u8), k: usize", signature);
+        let status = ensures_status(&input);
+        assert!(
+            matches!(&status, Status::Runtime { reason } if reason.contains(expected)),
+            "{status:?}"
+        );
+        let safe = ensures_status(&input.replace("result == 0", "result == 1"));
+        assert!(!matches!(safe, Status::Runtime { reason } if reason.contains("reproduced")));
+    }
+}
+
+#[test]
 fn replay_loop_uses_concrete_byte_slice_contents() {
     if !z3_available() {
         return;
