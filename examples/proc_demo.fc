@@ -17,7 +17,7 @@ fn greet(c: ref(CapProcSpawn)) -> opt(Str) {
     let args: Vec[Str] = vec::new(str::make());
     vec::push(addrm(args), str::from_cstr(cstr("hello")));
     vec::push(addrm(args), str::from_cstr(cstr("; rm -rf ~")));
-    if let out = unwrap_checked(proc::output(c, addr(program), addr(args))) {
+    if let some(out) = proc::output(c, addr(program), addr(args)) {
         if (proc::success(out.status)) {
             return some(out.stdout);
         }
@@ -27,7 +27,7 @@ fn greet(c: ref(CapProcSpawn)) -> opt(Str) {
 
 fn main() -> i32 {
     let caps: Caps = init();
-    if let text = unwrap_checked(greet(addr(caps.proc_spawn))) {
+    if let some(text) = greet(addr(caps.proc_spawn)) {
         io::print_str(addr(text));
         return 0;
     }

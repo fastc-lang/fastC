@@ -68,7 +68,7 @@ fn count_file(rd: ref(CapFsRead), path: raw(u8)) -> opt(Counts) {
     // Up to 1 GiB; the C original streams, the port reads whole files.
     let read: opt(Vec[u8]) = fs::read_bytes_max(rd, addr(name), cast(usize, 1073741824));
     str::dispose(addrm(name));
-    if let data = unwrap_checked(read) {
+    if let some(data) = read {
         let c: Counts = count_bytes(addr(data));
         vec::release(addrm(data));
         return some(c);
@@ -134,7 +134,7 @@ fn main() -> i32 {
     let i: i32 = 1;
     while (i < argc) {
         let path: raw(u8) = cli::arg_at(i);
-        if let c = unwrap_checked(count_file(addr(caps.fs_read), path)) {
+        if let some(c) = count_file(addr(caps.fs_read), path) {
             print_counts(c);
             put_char(32);
             println(path);

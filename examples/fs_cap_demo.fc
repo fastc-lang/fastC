@@ -23,7 +23,7 @@ fn probe(rd: ref(CapFsRead)) -> i64 {
 // Copy `src` to `dst` (whole file, up to fs::read_limit() bytes). On
 // failure, says why on stderr and returns false.
 fn copy_file(rd: ref(CapFsRead), wr: ref(CapFsWrite), src: ref(Str), dst: ref(Str)) -> bool {
-    if let data = unwrap_checked(fs::read_bytes(rd, src)) {
+    if let some(data) = fs::read_bytes(rd, src) {
         let written: bool = fs::write_bytes(wr, dst, addr(data));
         vec::release(addrm(data));
         if (written) {
@@ -66,7 +66,7 @@ fn main() -> i32 {
     let status: i32 = 1;
     if (make_source(addr(bundle.fs_write), addr(a))) {
         if (copy_file(addr(bundle.fs_read), addr(bundle.fs_write), addr(a), addr(b))) {
-            if let copy = unwrap_checked(fs::read_to_str(addr(bundle.fs_read), addr(b))) {
+            if let some(copy) = fs::read_to_str(addr(bundle.fs_read), addr(b)) {
                 io::print_str(addr(copy));
                 status = 0;
             }
