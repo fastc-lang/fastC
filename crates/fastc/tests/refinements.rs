@@ -822,6 +822,37 @@ fn main() -> i32 {{
 }
 
 #[test]
+fn a_store_index_can_mutate_a_refined_initializer() {
+    let src = r#"
+type Pos = i32 where self > 0;
+struct Pair { b: Pos, }
+@ensures(result == 0)
+fn reset(p: mref(i32)) -> usize { deref(p) = 0; return 0; }
+fn main() -> i32 {
+    let x: i32 = 1;
+    let a: arr(Pair, 1) = [Pair { b: 1 }];
+    at(a, reset(addrm(x))) = Pair { b: x };
+    return x;
+}
+"#;
+    let (c, report) = compile(src, z3_available());
+    let field = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Refinement && &src[o.span.clone()] == "x")
+        .expect("field flow for x");
+    assert!(!proven(&field.status));
+    let body = fn_body(&c, "fc_user_main");
+    assert!(
+        body.find("reset(").unwrap() < body.rfind("refinement Pos").unwrap(),
+        "{body}"
+    );
+    if let Some(exit) = run_c("store_field", &c) {
+        assert_eq!(exit, if cfg!(windows) { Some(3) } else { None });
+    }
+}
+
+#[test]
 fn locals_cannot_hide_a_refined_callee() {
     let e = rejected(
         r#"
