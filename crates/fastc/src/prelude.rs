@@ -2827,7 +2827,7 @@ mod fs {
     /// Read the whole file at `path` as a `Str` (bytes, not checked
     /// for UTF-8). Same rules as `read_bytes`.
     pub fn read_to_str(c: ref(CapFsRead), path: ref(Str)) -> opt(Str) {
-        if let v = unwrap_checked(read_bytes(c, path)) {
+        if let some(v) = read_bytes(c, path) {
             return some(Str { data: v });
         }
         return none(Str);
@@ -2922,7 +2922,7 @@ mod fs {
     /// True if `path` is a directory (not a symlink to one). False if
     /// it is anything else or cannot be reached. Requires `CapFsRead`.
     pub fn is_dir(c: ref(CapFsRead), path: ref(Str)) -> bool {
-        if let st = unwrap_checked(stat(c, path)) {
+        if let some(st) = stat(c, path) {
             return (st.kind == FileKind_Dir);
         }
         return false;
@@ -8141,7 +8141,7 @@ mod str {
     pub fn contains_str(haystack: ref(Str), needle: ref(Str)) -> bool {
         let pos: opt(usize) = find(haystack, needle);
         let found: bool = false;
-        if let _idx = unwrap_checked(pos) {
+        if let some(_idx) = pos {
             found = true;
         }
         return found;

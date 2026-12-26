@@ -26,7 +26,7 @@ use hashmap::count_map;
 use hashmap::release_map;
 
 fn or_zero(o: opt(i32)) -> i32 {
-    if let value = unwrap_checked(o) {
+    if let some(value) = o {
         return value;
     }
     return 0;

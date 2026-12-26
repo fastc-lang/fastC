@@ -8,7 +8,7 @@
 // - some(value): create an optional with a value
 // - none(T): create an empty optional of type T
 // - if let: safely unwrap and use an optional
-// - unwrap_checked(opt): unwrap in if-let context
+// - if let some(value) = opt: bind the payload when present
 
 // Function that may or may not find a value
 fn find_positive(value: i32) -> opt(i32) {
@@ -44,7 +44,7 @@ fn safe_divide(a: i32, b: i32) -> opt(i32) {
 
 // Use if-let to safely handle optionals
 fn process_optional(maybe_value: opt(i32)) -> i32 {
-    if let value = unwrap_checked(maybe_value) {
+    if let some(value) = maybe_value {
         // Use the same fallback for an unrepresentable double.
         if ((value < -1073741824) || (value > 1073741823)) {
             return -1;
@@ -59,7 +59,7 @@ fn process_optional(maybe_value: opt(i32)) -> i32 {
 // Chain optional operations
 fn double_if_positive(x: i32) -> opt(i32) {
     let maybe: opt(i32) = find_positive(x);
-    if let value = unwrap_checked(maybe) {
+    if let some(value) = maybe {
         if ((value < 1) || (value > 1073741823)) {
             return none(i32);
         }
@@ -76,12 +76,12 @@ fn main() -> i32 {
 
     // Use if-let to safely unwrap
     let result1: i32 = 0;
-    if let val = unwrap_checked(present) {
+    if let some(val) = present {
         result1 = val;  // 42
     }
 
     let result2: i32 = -1;
-    if let other = unwrap_checked(absent) {
+    if let some(other) = absent {
         result2 = other;  // Won't execute
     }
 

@@ -29,7 +29,7 @@ fn main() -> i32 {
     let matched: i32 = 1;
     let reading: bool = true;
     while (reading) {
-        if let line = unwrap_checked(io::read_line()) {
+        if let some(line) = io::read_line() {
             if (n == cast(i64, 9223372036854775807)) {
                 str::dispose(addrm(line));
                 str::dispose(addrm(pattern));

@@ -65,7 +65,7 @@ fn main() -> i32 {
     let bang_idx: opt(usize) = byte_search(addr(needle), cast(u8, 33));    // '!' — absent
 
     let space_pos: i32 = 0;
-    if let pos = unwrap_checked(space_idx) {
+    if let some(pos) = space_idx {
         space_pos = cast(i32, pos);   // 5
     }
     let bang_found: bool = is_some(bang_idx);
