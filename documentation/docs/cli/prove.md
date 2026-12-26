@@ -30,7 +30,13 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 3 obligations: 0 proven, 2 runtime, 0 unknown, 1 disproved
 ```
 
-`balance - amount` can be negative even when both inputs are non-negative, and Z3 shows how. Since 1.3, the counterexample's inputs are kept as close to zero as Z3 can find, so it reads `amount=1 balance=0` rather than 19-digit values, and the text report names functions as written (`account::withdraw`); the JSON keeps the mangled `account__withdraw` in `function`. fastC proposes the weakest precondition that makes the postcondition hold, and Z3 checks it before it is offered. Adding `@requires(amount <= balance)` turns the obligation `proven`. A guard in the body (`if (amount > balance) { return 0; }`) works too: the verifier follows `if`/`else` and every `return`, so the obligation is then `proven` as well. An `if` guard around a call likewise proves the callee's `@requires` at that call site. Bodies with loops, `switch` or stores through pointers are not modelled yet, and their obligations stay `runtime`. A weaker postcondition is not the fix, unless the specification really was wrong.
+`balance - amount` can be negative even when both inputs are non-negative, and Z3 shows how. Since 1.3, the counterexample's inputs are kept as close to zero as Z3 can find, so it reads `amount=1 balance=0` rather than 19-digit values, and the text report names functions as written (`account::withdraw`); the JSON keeps the mangled `account__withdraw` in `function`. fastC proposes the weakest precondition that makes the postcondition hold, and Z3 checks it before it is offered. Adding `@requires(amount <= balance)` turns the obligation `proven`. A guard in the body (`if (amount > balance) { return 0; }`) works too: the verifier follows `if`/`else` and every `return`, so the obligation is then `proven` as well. An `if` guard around a call likewise proves the callee's `@requires` at that call site.
+
+## Reproducing a loop failure
+
+A solver model can describe a loop state that the invariants allow but execution never reaches. For an inconclusive `@ensures`, fastC also tries running the function from entry in its reference evaluator. This bounded search covers functions without calls that take one integer or one `slice(u8)`. It tries small and boundary integers, and selected byte patterns up to eight bytes long.
+
+If the same clause fails, the reason includes the input, for example `s=[56, 48]` (ASCII `80`). Use it in a regression test. The status stays `runtime`, the check remains in the executable, and `solver_model` in JSON still describes the solver's original state. If replay finds no failure, the original diagnostic remains. The search is incomplete.
 
 ## Statuses
 

@@ -1405,7 +1405,7 @@ const CALL_MODEL: &str = concat!(
 );
 
 /// Why a model of a VC through a loop proves nothing.
-const LOOP_MODEL: &str = "the model is a loop state the invariants allow, which may not be \
+pub(crate) const LOOP_MODEL: &str = "the model is a loop state the invariants allow, which may not be \
                           reachable; strengthen the @invariant clauses";
 
 /// Does the `Assert` at `site` hold whenever it is reached, given the
