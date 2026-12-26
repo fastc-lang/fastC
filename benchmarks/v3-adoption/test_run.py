@@ -1,3 +1,4 @@
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -7,6 +8,21 @@ import run
 
 
 class Adoption(unittest.TestCase):
+    def test_filtered_baseline_must_cover_the_selection(self):
+        selected = [{"name": "slot_map"}]
+        base = {"summary": {"example": {"pass_after": 1}}}
+        with patch.object(Path, "read_text", return_value=json.dumps(base)):
+            self.assertEqual(run.baseline_counts("base", None, selected), base["summary"])
+            with self.assertRaisesRegex(ValueError, "same selected programs"):
+                run.baseline_counts("base", "slot", selected)
+        for rows in [selected, [{"name": "other"}], selected + [{"name": "other"}]]:
+            with patch.object(Path, "read_text", return_value=json.dumps(dict(base, programs=rows))):
+                if rows == selected:
+                    self.assertEqual(run.baseline_counts("base", "slot", selected), base["summary"])
+                else:
+                    with self.assertRaises(ValueError):
+                        run.baseline_counts("base", "slot", selected)
+
     def test_percentage_does_not_round_or_pool_corpora(self):
         stats = {"example": dict(programs=124, pass_after=111),
                  "docs": dict(programs=188, pass_after=188)}
