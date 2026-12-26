@@ -83,45 +83,34 @@ impl ModuleLoader {
     /// This modifies the AST in place, replacing external module declarations
     /// with inline modules containing the loaded content.
     pub fn expand_modules(&mut self, ast: &mut File, source_dir: &Path) -> Result<(), LoaderError> {
-        let mut new_items = Vec::new();
+        // Expansion replaces declarations one for one. Retain the parser's
+        // allocation and keep partial results out of the AST on error.
+        let mut items = std::mem::take(&mut ast.items);
+        self.expand_items(&mut items, source_dir)?;
+        ast.items = items;
+        Ok(())
+    }
 
-        for item in std::mem::take(&mut ast.items) {
-            match item {
-                Item::Mod(mod_decl) if mod_decl.body.is_none() => {
-                    // External module - load and expand
-                    self.modpath.push(mod_decl.name.clone());
-                    let expanded = self.load_and_expand_module(&mod_decl, source_dir);
-                    self.modpath.pop();
-                    new_items.push(Item::Mod(expanded?));
-                }
-                Item::Mod(mut mod_decl) if mod_decl.body.is_some() => {
-                    // Inline module - recursively expand nested modules
-                    if let Some(ref mut body) = mod_decl.body {
-                        let mut inner_ast = File {
-                            items: std::mem::take(body),
-                        };
-                        self.modpath.push(mod_decl.name.clone());
-                        let expanded = self.expand_modules(&mut inner_ast, source_dir);
-                        self.modpath.pop();
-                        expanded?;
-                        *body = inner_ast.items;
-                    }
-                    new_items.push(Item::Mod(mod_decl));
-                }
-                other => new_items.push(other),
-            }
+    fn expand_items(&mut self, items: &mut [Item], source_dir: &Path) -> Result<(), LoaderError> {
+        for item in items {
+            let Item::Mod(decl) = item else { continue };
+            self.modpath.push(decl.name.clone());
+            let result = match &mut decl.body {
+                Some(body) => self.expand_items(body, source_dir),
+                None => self.load_and_expand_module(decl, source_dir),
+            };
+            self.modpath.pop();
+            result?;
         }
-
-        ast.items = new_items;
         Ok(())
     }
 
     /// Load a module file and expand any nested modules
     fn load_and_expand_module(
         &mut self,
-        mod_decl: &ModDecl,
+        mod_decl: &mut ModDecl,
         source_dir: &Path,
-    ) -> Result<ModDecl, LoaderError> {
+    ) -> Result<(), LoaderError> {
         // Resolve module to file path
         let module_path = self.resolve_module_path(&mod_decl.name, source_dir)?;
 
@@ -135,10 +124,10 @@ impl ModuleLoader {
                 path: module_path,
             });
         }
-        self.loaded.insert(canonical.clone());
-
         // Load and parse the module file
-        let source = match overlay_text(&canonical) {
+        let overlay = overlay_text(&canonical);
+        self.loaded.insert(canonical);
+        let source = match overlay {
             Some(text) => Ok(text),
             None => std::fs::read_to_string(&module_path),
         }
@@ -153,17 +142,10 @@ impl ModuleLoader {
         let module_dir = module_path.parent().unwrap_or(source_dir);
 
         // Recursively expand any nested modules
-        self.expand_modules(&mut ast, module_dir)?;
-
-        // Create an inline module with the loaded content
-        Ok(ModDecl {
-            is_pub: mod_decl.is_pub,
-            name: mod_decl.name.clone(),
-            body: Some(ast.items),
-            span: mod_decl.span.clone(),
-            header: mod_decl.header.clone(),
-            inline: false,
-        })
+        self.expand_items(&mut ast.items, module_dir)?;
+        mod_decl.body = Some(ast.items);
+        mod_decl.inline = false;
+        Ok(())
     }
 
     /// Resolve a module name to its file path
@@ -492,5 +474,7 @@ mod tests {
         let result = loader.expand_modules(&mut ast, &project.path().join("src"));
 
         assert!(matches!(result, Err(LoaderError::CircularImport { .. })));
+        assert!(ast.items.is_empty());
+        assert!(loader.modpath.is_empty());
     }
 }
