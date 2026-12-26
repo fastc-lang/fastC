@@ -1240,7 +1240,28 @@ fn header_lines(p: ref(Parser), out: mref(Render), lines: List) {
     }
 }
 
-fn mod_decl(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+/// Render one declaration for the loader. Module bodies and the closing
+/// parenthesis are emitted by the loader after it expands their children.
+pub fn declaration(p: ref(Parser), out: mref(Render), id: usize, indent: usize) {
+    let d = D { spans: false };
+    if indent > 0 {
+        line(out, indent);
+    }
+    if let some(node) = lookup(addr(p.ast.items), id) {
+        match node {
+            Item_ModItem(i) => {
+                mod_start(p, out, d, i, indent);
+            }
+            _ => {
+                item(p, out, d, id, indent);
+            }
+        }
+    } else {
+        out.failed = true;
+    }
+}
+
+fn mod_start(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
     if let some(m) = lookup(addr(p.ast.mods), i) {
         open(out, d.spans, bytes("mod"), m.start, m.end);
         str::push_byte(addrm(out.text), ' ');
@@ -1274,6 +1295,14 @@ fn mod_decl(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
                 return;
             }
         }
+    } else {
+        out.failed = true;
+    }
+}
+
+fn mod_decl(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    mod_start(p, out, d, i, indent);
+    if let some(m) = lookup(addr(p.ast.mods), i) {
         item_lines(p, out, d, m.items, nested(indent, 1));
         str::push_byte(addrm(out.text), ')');
     } else {

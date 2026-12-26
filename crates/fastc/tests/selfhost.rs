@@ -363,7 +363,8 @@ fn local_files(exe: &Path, project: &Path, source: &str) {
     let src = project.join("src");
     let mut ast = fastc::parse(source, "main.fc").unwrap();
     let mut loader = fastc::deps::ModuleLoader::new(project);
-    let expected = if loader.expand_modules(&mut ast, &src).is_err() {
+    let failed = loader.expand_modules(&mut ast, &src).is_err();
+    let expected = if failed {
         "error\n".to_string()
     } else {
         loader
@@ -378,6 +379,16 @@ fn local_files(exe: &Path, project: &Path, source: &str) {
     assert_eq!(
         run_in(exe, &["--load"], source, Some(&src)),
         expected,
+        "{source}"
+    );
+    let tree = if failed {
+        "error\n".to_string()
+    } else {
+        fastc::syntax_dump::dump_file(&ast, false)
+    };
+    assert_eq!(
+        run_in(exe, &["--expand"], source, Some(&src)),
+        tree,
         "{source}"
     );
 }
@@ -397,6 +408,7 @@ fn module_loading(exe: &Path, root: &Path) {
         ("cycle.fc", "mod other;"),
         ("other.fc", "mod cycle;"),
         ("broken.fc", "mod broken {"),
+        ("blank.fc", ""),
     ] {
         std::fs::write(src.join(path), text).unwrap();
     }
@@ -406,6 +418,7 @@ fn module_loading(exe: &Path, root: &Path) {
         "pub mod a;",
         "mod nested;",
         "mod inline_mod { mod a; }",
+        "fn before() {} pub mod outer { mod blank; pub mod nested; fn inner() {} } fn after() {}",
         "mod a; mod missing;",
         "mod cycle;",
         "mod common; mod common;",
@@ -429,6 +442,7 @@ fn module_loading(exe: &Path, root: &Path) {
     assert_eq!(run_in(exe, &["--load"], "mod unit1;", Some(&src)), paths);
     for input in ["mod unit0;", "mod common; /*"] {
         assert_eq!(run_in(exe, &["--load"], input, Some(&src)), "error\n");
+        assert_eq!(run_in(exe, &["--expand"], input, Some(&src)), "error\n");
     }
     let project = root.join("selfhost");
     local_files(
