@@ -6084,6 +6084,9 @@ mod vec {
     /// `str::make()` or `vec::new(0)` owns no memory, and
     /// `vec::new(str::make())` builds a `Vec[Str]` without leaking (#269).
     /// The seed itself is never stored or released: pass an empty value.
+    @ensures(result.len == 0)
+    @verify(V3)
+    @panics(never)
     pub fn with_capacity[T](seed: T, cap: usize) -> Vec[T] {
         if (cap == cast(usize, 0)) {
             return Vec {
@@ -6096,9 +6099,7 @@ mod vec {
         let buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < cap) {
-            unsafe {
-                at(buf, i) = seed;
-            }
+            mem::write_at(buf, i, seed);
             i = (i + cast(usize, 1));
         }
         // Explicit cast on `data` so the struct-mono pass can infer T from
@@ -6113,6 +6114,8 @@ mod vec {
     /// Build an empty vec. `seed` exists only to fix `T` at the call site;
     /// the vec allocates nothing until the first `push`, so an empty seed
     /// (`str::make()`, `vec::new(0)`) leaks nothing (#269).
+    @verify(V3)
+    @panics(never)
     pub fn new[T](seed: T) -> Vec[T] {
         return with_capacity(seed, cast(usize, 0));
     }
@@ -6356,12 +6359,16 @@ mod vec {
     }
 
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn len[T](v: ref(Vec[T])) -> usize {
         return (deref(v)).len;
     }
 
     /// True when the vec holds zero elements. Cheaper than `len(v) == 0`
     /// at the call site because callers don't have to write the cast.
+    @verify(V3)
+    @panics(never)
     pub fn is_empty[T](v: ref(Vec[T])) -> bool {
         return ((deref(v)).len == cast(usize, 0));
     }
@@ -6384,6 +6391,8 @@ mod vec {
 
     /// Reset the vec to empty without freeing the buffer. Subsequent
     /// pushes reuse the existing allocation up to `cap`.
+    @verify(V3)
+    @panics(never)
     pub fn clear[T](v: mref(Vec[T])) -> void {
         (deref(v)).len = cast(usize, 0);
     }
@@ -8002,17 +8011,23 @@ mod str {
 
     /// Construct an empty Str. Equivalent to `vec::new(0u8)` wrapped; it
     /// allocates nothing until the first byte is pushed (#269).
+    @verify(V3)
+    @panics(never)
     pub fn make() -> Str {
         return Str { data: new(cast(u8, 0)) };
     }
 
     /// Pre-allocate `cap` bytes so subsequent pushes don't reallocate
     /// until exceeding that ceiling.
+    @verify(V3)
+    @panics(never)
     pub fn with_cap(cap: usize) -> Str {
         return Str { data: with_capacity(cast(u8, 0), cap) };
     }
 
     /// Append a single byte. Grows the backing vec when necessary.
+    @verify(V3)
+    @panics(never)
     pub fn push_byte(s: mref(Str), b: u8) -> void {
         push(addrm((deref(s)).data), b);
     }
