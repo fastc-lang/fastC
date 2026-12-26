@@ -262,6 +262,41 @@ fn edits(level: VerifyLevel, header: bool) {
 }
 
 #[test]
+fn length_accessor_edit_cannot_leave_a_v3_build_accepted() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/a.fc",
+            "pub fn size(v: ref(Vec[i32])) -> usize { return (deref(v)).len; }\n",
+        ),
+        (
+            "src/b.fc",
+            "use a::size;
+@requires((deref(v)).len > 0)
+@ensures(result > 0)
+pub fn caller(v: ref(Vec[i32])) -> usize { return size(v); }
+",
+        ),
+    ]);
+    let (_, first) = p.agree(VerifyLevel::V3);
+    assert!(first.starts_with("--- main.c"), "{first}");
+    p.edit("src/a.fc", "(deref(v)).len", "0");
+    let (_, changed) = p.agree(VerifyLevel::V3);
+    assert!(
+        changed.starts_with("error:") && changed.contains("result > 0"),
+        "{changed}"
+    );
+    p.edit("src/a.fc", "return 0;", "return (deref(v)).len;");
+    assert_eq!(p.agree(VerifyLevel::V3).1, first);
+}
+
+#[test]
 fn changing_slice_effects_invalidates_cached_c_and_verdict() {
     if !z3_available() {
         return;
