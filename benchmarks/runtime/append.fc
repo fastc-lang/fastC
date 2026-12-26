@@ -1,0 +1,7 @@
+// Keep the public append operation live in the generated translation unit.
+fn main() -> i32 {
+    let out = str::with_cap(64);
+    str::push_bytes(addrm(out), bytes("color: red;"));
+    str::dispose(addrm(out));
+    return 0;
+}

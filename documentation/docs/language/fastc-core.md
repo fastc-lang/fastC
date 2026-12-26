@@ -1417,8 +1417,8 @@ number too large or too small to fit in target type
 - `push_padded` pads on the left when `right_align` is true (numbers in a
   column), on the right otherwise, and never cuts a longer `src`. Widths
   are bytes, not characters.
-- The source of `push_str` / `push_padded` may be the destination string
-  itself (`push_str(addrm(a), addr(a))` doubles `a`).
+- Since 1.6 the destination is exclusively borrowed. To double a string,
+  use `str::clone_str` to copy the source, append that copy, then dispose of it.
 - `parse_i64` and `parse_u64` take the whole string: an optional sign
   (`+` or `-`; `-` only for `parse_i64`), then one or more ASCII digits.
   Leading zeros are allowed; spaces, `_`, `0x` and trailing text are not.
@@ -1504,7 +1504,8 @@ A `@panics(never)` function may call a prelude function only if the
 prelude function's generated C has no trap at all
 ([Annotations](annotations.md)). Of the 1.5 additions, these
 qualify: `str::push_i64`, `push_u64`, `push_hex_u64`, `push_str`,
-`push_padded`, `from_i64`; `deque::new`, `push_back`, `push_front`,
+`push_padded`, `from_i64`, and in the 2.1 preview `push_bytes`;
+`deque::new`, `push_back`, `push_front`,
 `pop_back`, `pop_front`, `front`, `back`; `vec::truncate`, `reserve`,
 `dedup`, `binary_search`. So do `vec::push` and `str::push_byte`, and
 the 1.6 `vec::try_push` and `try_reserve`. The ones with an index
