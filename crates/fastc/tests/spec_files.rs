@@ -29,6 +29,17 @@ fn write(dir: &Path, rel: &str, text: &str) {
     std::fs::write(dir.join(rel), text).unwrap();
 }
 
+#[test]
+fn specifications_cannot_take_the_prelude_slot() {
+    use fastc::diag::files::{PRELUDE_BASE, SourceFiles};
+    let dir = project(&[("specs/math.fcs", "")]);
+    let mut files = SourceFiles::default();
+    files.add(PRELUDE_BASE - 4096, "last.fc", "");
+    let error = fastc::specfile::SpecSet::load(dir.path(), &mut files).unwrap_err();
+    assert!(error.to_string().contains("source span range"), "{error}");
+    assert_eq!(files.iter().count(), 1);
+}
+
 fn read(dir: &Path, rel: &str) -> String {
     std::fs::read_to_string(dir.join(rel)).unwrap()
 }
