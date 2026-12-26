@@ -29,6 +29,14 @@ fn module_slot(len: usize) -> usize {
     (len + 1 + len / 4).next_power_of_two().max(4096)
 }
 
+/// Reserve the complete slot before shifting spans or looking up a
+/// blanked parse. The prelude's offset range is reserved for builtins.
+pub(crate) fn module_fits(base: usize, len: usize) -> bool {
+    (MODULE_BASE..PRELUDE_BASE).contains(&base)
+        && len < PRELUDE_BASE - base
+        && module_slot(len) <= PRELUDE_BASE - base
+}
+
 /// One file parsed at a base offset.
 #[derive(Debug, Clone)]
 pub struct SourceFile {
@@ -251,6 +259,16 @@ mod tests {
                 assert_eq!(files.locate(MODULE_BASE).unwrap().path, "0");
             }
         }
+    }
+
+    #[test]
+    fn source_layout_reserves_eof_padding_and_prelude() {
+        let last = PRELUDE_BASE - 4096;
+        assert!(module_fits(last, 3276));
+        assert!(!module_fits(last, 3277));
+        assert!(!module_fits(PRELUDE_BASE, 0));
+        assert!(!module_fits(MODULE_BASE - 1, 0));
+        assert!(!module_fits(MODULE_BASE, usize::MAX));
     }
 
     #[test]

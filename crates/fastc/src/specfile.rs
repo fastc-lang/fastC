@@ -198,6 +198,13 @@ impl SpecSet {
                 CompileError::parse(format!("failed to read {}: {}", rel, e), 0..0, "")
             })?;
             let base = files.next_module_base();
+            if !crate::diag::files::module_fits(base, text.len()) {
+                return Err(CompileError::parse(
+                    format!("{rel} does not fit in the source span range before the prelude"),
+                    0..0,
+                    "",
+                ));
+            }
             let mut tokens = strip_comments(Lexer::new(&text).collect());
             shift_tokens(&mut tokens, base);
             let parsed = Parser::new(&tokens, &text, &rel)
