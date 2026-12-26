@@ -21,7 +21,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-      - run: sudo apt-get update && sudo apt-get install -y z3
+      - run: sudo apt-get update && sudo apt-get install -y z3 time
       - name: Build baseline and candidate
         run: |
           git worktree add --detach "$RUNNER_TEMP/before" 27a62c48^
@@ -34,6 +34,8 @@ jobs:
           export FASTC_PRELUDE_REPORT="$RUNNER_TEMP/coverage.md"
           python3 -B benchmarks/runtime/test_programs.py
           python3 -B benchmarks/scale/test_matrix.py
+          cargo test --locked -p fastc --lib stack::tests
+          cargo test --locked -p fastc --test stack
           cargo test --locked -p fastc --test text_codecs --test runtime_regressions --test stdlib_str_collections --test v3_counters --test v3_stateful -- --test-threads=2
           cat "$FASTC_PRELUDE_REPORT"
           cargo test --locked -p fastc --test library_boundaries saturating -- --test-threads=1
