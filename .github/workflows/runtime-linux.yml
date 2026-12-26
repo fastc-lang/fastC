@@ -48,6 +48,7 @@ jobs:
             python3 -B benchmarks/runtime/run.py --extend --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
             python3 -B benchmarks/runtime/run.py --from-slice --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
             python3 -B benchmarks/runtime/run.py --from-bytes --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
+            python3 -B benchmarks/runtime/run.py --concat --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
             python3 -B benchmarks/runtime/css.py --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
             python3 -B benchmarks/runtime/search.py --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
           done
