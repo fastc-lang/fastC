@@ -440,7 +440,11 @@ fn check(b: &Block, work: &Path, cc: Option<&str>, z3: bool) -> Option<String> {
     let mut cc_cmd = Command::new(cc);
     cc_cmd.args(["-std=c11", "-Wall", "-Werror"]).arg(&c_file);
     if has_main {
-        cc_cmd.arg("-o").arg(&exe).arg("-lm");
+        cc_cmd.arg("-o").arg(&exe);
+        // The MSVC CRT includes math; clang targeting it cannot link m.lib.
+        if !cfg!(target_env = "msvc") {
+            cc_cmd.arg("-lm");
+        }
     } else {
         cc_cmd.arg("-c").arg("-o").arg(work.join("main.o"));
     }
