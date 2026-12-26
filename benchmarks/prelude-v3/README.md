@@ -49,8 +49,13 @@ Replaying vector construction, length, emptiness and clearing plus
 `str::make`, `with_cap` and `push_byte` raises coverage to 106/565
 (18.76%), with 149 concrete bodies and 23 generic declarations.
 `vec::with_capacity` proves an initial length of zero. Its raw writes
-and allocation remain trusted. `str::from_bytes` retains the runtime
-check for `result.data.len == b.len`.
+and allocation remain trusted.
+
+`str::from_bytes` brings coverage to 107/565 (18.94%), with 150
+concrete bodies and 23 generic declarations. The proof of
+`result.data.len == b.len` uses the backing vector constructor's
+postcondition. Replacing its argument with an empty slice fails replay.
+Byte content is checked separately by `benchmarks/runtime/run.py --from-bytes`.
 
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no

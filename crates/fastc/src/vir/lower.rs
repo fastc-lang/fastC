@@ -1624,7 +1624,8 @@ fn lower_function_with(
         Binding::Opaque
             if f.span.start >= crate::diag::files::PRELUDE_BASE
                 && !f.ensures.is_empty()
-                && has_len_field(&f.return_type, prelude) =>
+                && (has_len_field(&f.return_type, prelude)
+                    || matches!(&f.return_type, TypeExpr::Named(n) if n == ast::STR_TYPE)) =>
         {
             lw.result_container = true;
             Some(Var {
@@ -3420,9 +3421,21 @@ impl<'a> Lowerer<'a> {
                             let ast::Expr::StructLit { fields, .. } = strip_parens(v) else {
                                 return Err("container result is not a literal".into());
                             };
+                            // For Str, the view is the length of its backing
+                            // vector. Only project a modelled call result.
+                            let string = matches!(self.types.get(v), Some(TypeExpr::Named(n)) if n == ast::STR_TYPE);
+                            let length_field = if string { "data" } else { "len" };
                             let mut length = None;
                             for field in fields {
-                                if field.name == "len" {
+                                if field.name == length_field {
+                                    if string
+                                        && !matches!(
+                                            strip_parens(&field.value),
+                                            ast::Expr::Call { .. }
+                                        )
+                                    {
+                                        return Err("string data is not a returned vector".into());
+                                    }
                                     let tmp = self.fresh("returned_len", Ty::Int(IntTy::USIZE));
                                     self.assign(&tmp, &field.value, out)?;
                                     length = Some(Expr::Var(tmp));
@@ -4518,6 +4531,19 @@ impl<'a> Lowerer<'a> {
             Some(t) => Some(t),
             None if is_tagged(t) => Some(Ty::Bool),
             None if is_slice(t) => Some(Ty::Int(IntTy::USIZE)),
+            // A projected container length gets its value only from
+            // the direct prelude callee's actual postconditions.
+            None if dest.is_some()
+                && direct
+                && self.ctx.is_some_and(|c| {
+                    c.prelude_fns.contains(&key) && has_len_field(t, Some(&c.prelude))
+                })
+                && ensures
+                    .and_then(|e| e.result.as_ref())
+                    .is_some_and(|v| v.name.ends_with(super::LEN_SUFFIX)) =>
+            {
+                Some(Ty::Int(IntTy::USIZE))
+            }
             None => None,
         });
         let dest = match (dest, ret) {

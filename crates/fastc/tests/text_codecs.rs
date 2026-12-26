@@ -106,6 +106,8 @@ fn pairs() -> void {
     deque::release(addrm(d));
 }
 fn text() -> void {
+    let binary = str::from_bytes(bytes("a\0b"));
+    str::dispose(addrm(binary));
     let s: Str = str::make();
     let t: Str = str::from_i64(cast(i64, -42));
     str::push_u64(addrm(s), cast(u64, 7));
@@ -155,6 +157,12 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
     assert!(report.prelude_proved);
     let trusted = report.proven_by_build.clone();
     let mut failures = Vec::new();
+    assert!(
+        report.obligations.iter().any(|o| {
+            fastc::verify::owner(o) == "str__from_bytes" && o.kind == ObligationKind::Ensures
+        }),
+        "missing nested string length postcondition"
+    );
     for op in ["copy_range", "clone", "concat"] {
         for ty in ["i32", "Pair"] {
             let name = format!("vec__{op}_{ty}");
@@ -264,6 +272,7 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__make",
         "str__with_cap",
         "str__push_byte",
+        "str__from_bytes",
         "vec__push_i32",
         "vec__push_Pair",
         "vec__extend_i32",
