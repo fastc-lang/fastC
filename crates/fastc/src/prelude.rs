@@ -458,6 +458,9 @@ mod math {
 
     /// `a + b`, or `none` when it doesn't fit a `u64` (where `+` would
     /// trap). Since 1.6.
+    @ensures(is_some(result) == (a <= (cast(u64, 18446744073709551615) - b)))
+    @verify(V3)
+    @panics(never)
     pub fn checked_add_u64(a: u64, b: u64) -> opt(u64) {
         if (a > (cast(u64, 18446744073709551615) - b)) {
             return none(u64);
@@ -475,6 +478,9 @@ mod math {
 
     /// `a + b`, or `none` when it doesn't fit an `i64` (where `+` would
     /// trap). Since 1.6.
+    @ensures(is_some(result) == (((b <= 0) || (a <= (cast(i64, 9223372036854775807) - b))) && ((b >= 0) || (a >= ((cast(i64, -9223372036854775807) - 1) - b)))))
+    @verify(V3)
+    @panics(never)
     pub fn checked_add_i64(a: i64, b: i64) -> opt(i64) {
         if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
             return none(i64);
