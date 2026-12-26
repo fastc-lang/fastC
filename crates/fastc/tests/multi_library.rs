@@ -9,8 +9,8 @@
 //! link into one C host (which includes both headers) and one Rust host,
 //! built and run under AddressSanitizer.
 //!
-//! Skipped (with a message) without a GNU-style C compiler, and the Rust
-//! host without `rustc`; AddressSanitizer only where it links (Linux).
+//! The Rust host needs `rustc` and a compatible object format. Linux
+//! builds also exercise AddressSanitizer where its runtime is available.
 
 mod common;
 
@@ -26,12 +26,16 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// The C compilers taking GNU-style flags.
-fn gnu_compilers() -> Vec<common::Cc> {
-    common::compilers()
-        .into_iter()
-        .filter(|c| !c.is_msvc_like())
-        .collect()
+fn link_host(cc: &common::Cc, host: &Path, inputs: &[&Path], exe: &Path) {
+    let dir = exe.parent().unwrap();
+    let mut cmd = cc.command(host, &[dir]);
+    cmd.current_dir(dir).args(inputs);
+    if cc.is_msvc_like() {
+        cmd.arg("/MD").arg(format!("/Fe{}", exe.display()));
+    } else {
+        cmd.args(asan()).arg("-o").arg(exe).arg("-lm");
+    }
+    run_ok(&mut cmd, &format!("{} {}", cc.name, host.display()));
 }
 
 fn asan() -> &'static [&'static str] {
@@ -50,7 +54,7 @@ fn run_ok(cmd: &mut Command, what: &str) -> String {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
 }
 
 /// `fastc compile <lib>.fc -o <dir>/<lib>.c --emit-header`.
@@ -103,9 +107,9 @@ fn defined_globals(obj: &Path) -> Option<Vec<String>> {
 
 #[test]
 fn two_libraries_link_into_a_c_host_and_a_rust_host() {
-    let ccs = gnu_compilers();
+    let ccs = common::compilers();
     if ccs.is_empty() {
-        eprintln!("skipping: no GNU-style C compiler");
+        eprintln!("skipping: no C compiler");
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -123,15 +127,15 @@ fn two_libraries_link_into_a_c_host_and_a_rust_host() {
 
     for cc in &ccs {
         let obj = |c: &Path| {
-            let o = c.with_extension(format!("{}.o", cc.name));
-            let mut cmd = Command::new(&cc.name);
-            cmd.args(["-std=c11", "-Wall", "-Wpedantic", "-Werror", "-c"])
-                .args(asan())
-                .arg("-I")
-                .arg(dir.path())
-                .arg(c)
-                .arg("-o")
-                .arg(&o);
+            let ext = if cc.is_msvc_like() { "obj" } else { "o" };
+            let o = c.with_extension(format!("{}.{ext}", cc.name));
+            let mut cmd = cc.command(c, &[dir.path()]);
+            if cc.is_msvc_like() {
+                // Match the dynamic CRT used by the default Rust MSVC target.
+                cmd.args(["/MD", "/c"]).arg(format!("/Fo{}", o.display()));
+            } else {
+                cmd.args(asan()).arg("-c").arg("-o").arg(&o);
+            }
             run_ok(&mut cmd, &format!("{} -c {}", cc.name, c.display()));
             o
         };
@@ -146,25 +150,16 @@ fn two_libraries_link_into_a_c_host_and_a_rust_host() {
 
         // A C host that includes both headers.
         let exe = common::exe_path(dir.path(), &format!("host_c_{}", cc.name));
-        let mut cmd = Command::new(&cc.name);
-        cmd.args(["-std=c11", "-Wall", "-Wpedantic", "-Werror"])
-            .args(asan())
-            .arg("-I")
-            .arg(dir.path())
-            .arg(fixture("host.c"))
-            .arg(&css_o)
-            .arg(&html_o)
-            .arg("-o")
-            .arg(&exe)
-            .arg("-lm");
-        run_ok(&mut cmd, &format!("{} host.c", cc.name));
+        link_host(cc, &fixture("host.c"), &[&css_o, &html_o], &exe);
         assert_eq!(run_ok(&mut Command::new(&exe), "C host"), EXPECTED);
 
         // A Rust host, linking the same objects. rustc links with
         // `-nodefaultlibs`, so the sanitizer runtime is linked by name and
         // preloaded, which needs gcc's `libasan.so`.
         // (On Windows rustc's MSVC target does not link mingw objects.)
-        if cfg!(windows) || Command::new("rustc").arg("--version").output().is_err() {
+        if (cfg!(windows) && cfg!(target_env = "msvc") != cc.is_msvc_like())
+            || Command::new("rustc").arg("--version").output().is_err()
+        {
             eprintln!("skipping the Rust host: no rustc for this C compiler");
             continue;
         }
@@ -186,15 +181,16 @@ fn two_libraries_link_into_a_c_host_and_a_rust_host() {
             .arg("-o")
             .arg(&rs_exe)
             .arg("-C")
-            .arg(format!("linker={}", cc.name))
-            .arg("-C")
             .arg(format!("link-arg={}", css_o.display()))
             .arg("-C")
             .arg(format!("link-arg={}", html_o.display()));
         if libasan.is_some() {
             cmd.arg("-C").arg("link-arg=-lasan");
         }
-        cmd.arg("-C").arg("link-arg=-lm");
+        if !cc.is_msvc_like() {
+            cmd.arg("-C").arg(format!("linker={}", cc.name));
+            cmd.arg("-C").arg("link-arg=-lm");
+        }
         run_ok(&mut cmd, "rustc host.rs");
         let mut run = Command::new(&rs_exe);
         if let Some(lib) = &libasan {
@@ -227,7 +223,7 @@ fn only_root_pub_functions_and_main_are_global() {
 /// `static` like the rest.
 #[test]
 fn data_enums_in_the_interface() {
-    let ccs = gnu_compilers();
+    let ccs = common::compilers();
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("shapes.fc");
     std::fs::write(
@@ -259,7 +255,7 @@ fn data_enums_in_the_interface() {
         "constructor in the header:\n{h}"
     );
     if ccs.is_empty() {
-        eprintln!("skipping the C host: no GNU-style C compiler");
+        eprintln!("skipping the C host: no C compiler");
         return;
     }
     let host = dir.path().join("host.c");
@@ -272,16 +268,7 @@ fn data_enums_in_the_interface() {
     .unwrap();
     for cc in &ccs {
         let exe = common::exe_path(dir.path(), &format!("shapes_{}", cc.name));
-        let mut cmd = Command::new(&cc.name);
-        cmd.args(["-std=c11", "-Wall", "-Wpedantic", "-Werror"])
-            .arg("-I")
-            .arg(dir.path())
-            .arg(&host)
-            .arg(&c)
-            .arg("-o")
-            .arg(&exe)
-            .arg("-lm");
-        run_ok(&mut cmd, &format!("{} host.c shapes.c", cc.name));
+        link_host(cc, &host, &[&c], &exe);
         assert_eq!(run_ok(&mut Command::new(&exe), "C host"), "12\n");
     }
 }
