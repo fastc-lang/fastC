@@ -9,7 +9,7 @@
 //! - `--diagnostic`: `ok` or `rule_id start end` in source byte offsets;
 //! - `--modules`: validate module headers in this file (`--strict` requires them);
 //! - `--load`: list local module files in loading order from the source directory;
-//! - `--expand`: dump the expanded local module tree without spans;
+//! - `--expand`: dump the expanded local module tree (`--no-spans` omits offsets);
 //! - `--pretty`: the source printed back from the syntax tree.
 
 mod tokens;

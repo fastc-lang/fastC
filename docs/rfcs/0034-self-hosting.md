@@ -80,8 +80,11 @@ sources and temporary projects.
 
 `path/to/selfhost --expand < main.fc` instead prints the syntax tree
 with each external module's items nested under its declaration. The
-test compares this byte for byte with Rust's expanded tree without
-spans. Each file's parser is released before descending into its
+test compares this byte for byte with Rust's expanded tree both with
+merged byte offsets and with `--no-spans`. The entry starts at zero;
+external files use Rust's power-of-two slots starting at 256 MiB.
+The probe rejects layouts that cross the 1 GiB prelude boundary.
+Each file's parser is released before descending into its
 imports; the loader retains owned tree fragments and module names.
 This checks expansion order and contents. A shared arena and source
 map for subsequent compiler passes are still needed.
