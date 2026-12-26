@@ -1139,6 +1139,10 @@ pub struct PreludeTypes {
     /// The structs with a `len: usize` field (`Vec_i32`, `Deque_u8`): a
     /// `ref` to one is modelled by its length.
     pub with_len: std::collections::HashSet<String>,
+    /// Concrete prelude containers with both length and capacity fields.
+    pub with_cap: std::collections::HashSet<String>,
+    /// The concrete backing vector of the prelude string, when resolved.
+    pub str_data: Option<crate::ast::TypeExpr>,
 }
 
 impl<'a> Ctx<'a> {
@@ -1417,6 +1421,18 @@ fn collect_prelude_types(items: &[crate::ast::Item], out: &mut PreludeTypes) {
                     .any(|f| f.name == "len" && f.ty == TypeExpr::Primitive(PrimitiveType::Usize))
                 {
                     out.with_len.insert(s.name.clone());
+                    if s.fields.iter().any(|f| {
+                        f.name == "cap" && f.ty == TypeExpr::Primitive(PrimitiveType::Usize)
+                    }) {
+                        out.with_cap.insert(s.name.clone());
+                    }
+                }
+                if s.name == "Str" {
+                    out.str_data = s
+                        .fields
+                        .iter()
+                        .find(|f| f.name == "data")
+                        .map(|f| f.ty.clone());
                 }
             }
             Item::Opaque(o) if prelude(&o.span) => {
