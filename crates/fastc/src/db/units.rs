@@ -1930,7 +1930,7 @@ impl Session {
             let record = CheckRecord { fns, deps };
             self.store("modules", key, &record);
             if super::memo::enabled() {
-                super::memo::put(format!("{FORMAT}/modules/{key}"), Arc::new(record));
+                super::memo::refresh(&format!("{FORMAT}/modules/{key}"), record);
             }
         }
     }
