@@ -347,6 +347,30 @@ fn builds_through_the_daemon_match_fresh_builds() {
     }
     assert!(sock.exists(), "the daemon did not start");
 
+    // Compare the same checks in fresh processes and on the live socket.
+    // A failing JSON check must leave the daemon ready for the repair.
+    for broken in [false, true, false] {
+        p.write("src/b.fc", B);
+        if broken {
+            p.edit("src/b.fc", "return x + 1;", "return false;");
+        }
+        let check = |mode: &str| {
+            Command::new(fastc)
+                .args(["check", "src/main.fc", "--output-format", "json"])
+                .current_dir(root)
+                .env("XDG_CACHE_HOME", xdg.path())
+                .env("FASTC_DAEMON", mode)
+                .output()
+                .unwrap()
+        };
+        let served = check("1");
+        let fresh = check("0");
+        assert_eq!(served.status.success(), !broken);
+        assert_eq!(served.status, fresh.status);
+        assert_eq!(served.stdout, fresh.stdout);
+        assert_eq!(served.stderr, fresh.stderr);
+    }
+
     let mut served = Vec::new();
     for step in 0..2 {
         if step == 1 {
@@ -359,7 +383,7 @@ fn builds_through_the_daemon_match_fresh_builds() {
     assert!(fastc::daemon::stop(root), "the daemon stops");
     let out = daemon.wait_with_output().unwrap();
     let log = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(log.matches("fastc daemon: served").count(), 2, "{log}");
+    assert_eq!(log.matches("fastc daemon: served").count(), 5, "{log}");
 
     // The same two builds in fresh processes, from scratch.
     p.write("src/b.fc", B);
