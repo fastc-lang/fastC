@@ -1,6 +1,28 @@
 """Peak memory counters for one benchmark subprocess."""
 import os
+from pathlib import Path
+import subprocess
 import sys
+import tempfile
+
+
+def measured_output(cmd, stdin=None):
+    """Drain stdout and measure peak MiB, excluding the Python parent's heap."""
+    # Linux wait4 may include the resident set inherited at fork. GNU time
+    # forks from a smaller process without the driver's retained inputs.
+    linux = sys.platform.startswith("linux")
+    with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp, "rss")
+        measure = ["/usr/bin/time", "-f", "%M", "-o", report, "--", *cmd] if linux else cmd
+        with subprocess.Popen(measure, stdin=stdin, stdout=subprocess.PIPE) as child:
+            output = child.stdout.read()
+            _, peak = wait_usage(child)
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, cmd)
+            if linux:
+                kib = int(report.read_text().strip())
+                peak = kib / 1024 if kib > 0 else None
+            return output, peak
 
 
 def windows_peak_mb(process):

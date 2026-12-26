@@ -1,7 +1,18 @@
 /* Validate binary strings, including empty needles and overlapping matches. */
+#define FC_CUSTOM_ALLOC
 #define main generated_main
 #include "generated.c"
 #undef main
+
+/* The driver owns both input buffers. Search and the related predicates
+   must not allocate, resize, or release anything, even on a miss. */
+static _Noreturn void unexpected_allocator_call(const char *name) {
+    fprintf(stderr, "unexpected fastC %s during search\n", name);
+    exit(EXIT_FAILURE);
+}
+void *fc_custom_malloc(size_t n) { (void)n; unexpected_allocator_call("allocation"); }
+void *fc_custom_realloc(void *p, size_t n) { (void)p; (void)n; unexpected_allocator_call("resize"); }
+void fc_custom_free(void *p) { (void)p; unexpected_allocator_call("release"); }
 
 #ifdef REFERENCE
 /* Use libc to skip windows with the wrong final byte. Remember the
