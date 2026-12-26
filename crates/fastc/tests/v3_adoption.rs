@@ -798,7 +798,7 @@ fn main() -> i32 {
 }
 
 /// #285: the elements of a local `Vec` changed only through the prelude's
-/// value operations are known exactly; one that reorders them forgets
+/// value operations are known exactly; an unmodelled reordering forgets
 /// them, and a vector handed to anything else is not tracked.
 #[test]
 fn local_vec_elements_are_tracked_soundly() {
@@ -825,6 +825,48 @@ fn local_vec_elements_are_tracked_soundly() {
          return r + s;",
     ));
     assert!(passes, "{blocking:?}");
+    // Replacement updates exactly one slot. Its returned old value is
+    // still unknown, so callers cannot confuse it with the new value.
+    let replaced = prog(
+        "let old = vec::replace(addrm(v), 0, 9);\n\
+         let n = vec::len(addr(v));\n\
+         let first = vec::get(addr(v), cast(usize, 0));\n\
+         let second = vec::get(addr(v), cast(usize, 1));\n\
+         @assert(n == cast(usize, 2));\n\
+         @assert(first == 9);\n\
+         @assert(second == 1);\n\
+         vec::release(addrm(v));\n\
+         return old;",
+    );
+    let (passes, blocking) = v3_blocking(&replaced);
+    assert!(passes, "{blocking:?}");
+    for bad in [
+        replaced.replace("== 9", "== 5"),
+        replaced.replace("== 1", "== 9"),
+        replaced.replace("addrm(v), 0, 9", "addrm(v), 2, 9"),
+        replaced.replace("return old;", "@assert(old == 9); return old;"),
+    ] {
+        assert!(!v3_blocking(&bad).0, "{bad}");
+    }
+    let swapped = prog(
+        "vec::swap(addrm(v), 0, 1);\n\
+         vec::swap(addrm(v), 1, 1);\n\
+         let a = vec::get(addr(v), 0);\n\
+         let b = vec::get(addr(v), 1);\n\
+         @assert(a == 1);\n\
+         @assert(b == 5);\n\
+         vec::release(addrm(v));\n\
+         return 0;",
+    );
+    let (passes, blocking) = v3_blocking(&swapped);
+    assert!(passes, "{blocking:?}");
+    for bad in [
+        swapped.replace("a == 1", "a == 5"),
+        swapped.replace("b == 5", "b == 1"),
+        swapped.replace("0, 1);", "0, 2);"),
+    ] {
+        assert!(!v3_blocking(&bad).0, "{bad}");
+    }
     // A real trap on the second element is still found.
     let (passes, blocking) = v3_blocking(&prog(
         "let d: i32 = vec::get(addr(v), cast(usize, 1)) - 1;\n\
