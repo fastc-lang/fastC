@@ -2466,6 +2466,12 @@ fn for_each_stmt<'s>(s: &'s AStmt, f: &mut dyn FnMut(&'s AStmt)) {
     }
 }
 
+fn contains_call(e: &ast::Expr) -> bool {
+    let mut found = false;
+    visit(e, &mut |x| found |= matches!(x, ast::Expr::Call { .. }));
+    found
+}
+
 /// Visit `e` and every sub-expression.
 pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
     use ast::Expr as E;
@@ -3083,7 +3089,11 @@ impl<'a> Lowerer<'a> {
         // A struct literal (`return Point { x: a + 1, y: 0 };`): its field
         // values, in order, each for its traps and calls.
         if let ast::Expr::StructLit { fields, .. } = strip_parens(e) {
+            let ordered = self.ctx.is_some() && contains_call(e);
             for f in fields {
+                if ordered && !contains_call(&f.value) {
+                    self.field_flow(&f.value, out);
+                }
                 self.effect(&f.value, out)?;
             }
             return Ok(());
@@ -3193,32 +3203,46 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Struct-literal fields of a refined type in `e` (#22): each value
-    /// that VIR can express without a call is captured and checked before
-    /// the statement. The C evaluates it as part of the statement, and a
-    /// check placed earlier is only stronger.
+    /// Only hoist field checks across call-free expressions. An earlier
+    /// operand can write through a mutable argument before C reads a field.
+    /// `effect` handles direct effectful literals in field order; leave
+    /// other unmodelled flows to their runtime checks.
     fn struct_flows(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) {
-        let mut values = Vec::new();
+        // A top-level call runs after all its arguments. Only nested
+        // calls can change the state used by an argument's fields.
+        let root = strip_parens(e);
+        let mut nested_call = false;
+        let mut literal = false;
+        visit(root, &mut |x| {
+            nested_call |= matches!(x, ast::Expr::Call { .. }) && !std::ptr::eq(x, root);
+            literal |= matches!(x, ast::Expr::StructLit { .. });
+        });
+        if !literal || nested_call {
+            return;
+        }
         visit(e, &mut |x| {
             if let ast::Expr::StructLit { fields, .. } = x {
-                values.extend(fields.iter().map(|f| f.value.clone()));
+                for field in fields {
+                    self.field_flow(&field.value, out);
+                }
             }
         });
-        for v in values {
-            let Some(alias) = self.flow_at(&v) else {
-                continue;
-            };
-            let saved = self.lifted.take();
-            let lowered = self.expr(&v);
-            self.lifted = saved;
-            if let Ok(value) = lowered {
-                let tmp = self.fresh("field", value.ty());
-                out.push(Stmt::Assign {
-                    var: tmp.clone(),
-                    value,
-                });
-                self.assert_flow(&alias, &tmp, &v, out);
-            }
+    }
+
+    fn field_flow(&mut self, v: &ast::Expr, out: &mut Vec<Stmt>) {
+        let Some(alias) = self.flow_at(v) else {
+            return;
+        };
+        let saved = self.lifted.take();
+        let lowered = self.expr(v);
+        self.lifted = saved;
+        if let Ok(value) = lowered {
+            let tmp = self.fresh("field", value.ty());
+            out.push(Stmt::Assign {
+                var: tmp.clone(),
+                value,
+            });
+            self.assert_flow(&alias, &tmp, v, out);
         }
     }
 
