@@ -6312,11 +6312,10 @@ mod vec {
     /// (an out-of-range index traps, like `at()` on a slice).
     @requires(i < (deref(v)).len)
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn get[T](v: ref(Vec[T]), i: usize) -> T {
-        let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            return at(buf, i);
-        }
+        return mem::read_at((deref(v)).data, i);
     }
 
     /// A copy of element `i`, made by its `Clone` impl. `vec::get` copies
@@ -6339,16 +6338,15 @@ mod vec {
     /// (a `Str`, a `Vec`) `set` is not available: use `vec::replace`,
     /// which hands the old element back to be released. Since 1.6 (#250).
     @requires(i < (deref(v)).len)
+    @verify(V3)
+    @panics(never)
     pub fn set[T](v: mref(Vec[T]), i: usize, x: T) -> void {
         let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            // A copy of the old element, never used: it makes `set` a
-            // function that copies `T`, so the ownership check rejects it
-            // for an owning `T` (whose old element would leak).
-            let old: T = at(buf, i);
-            discard(old);
-            at(buf, i) = x;
-        }
+        // Keep the copy visible to ownership checking: overwriting an
+        // owning T would leak its old storage. Use replace for that case.
+        let old: T = mem::read_at(buf, i);
+        discard(old);
+        mem::write_at(buf, i, x);
     }
 
     /// Put `x` at index `i`, which must be below `vec::len(v)`, and
@@ -6357,13 +6355,13 @@ mod vec {
     /// too (release what it returns, e.g. with `str::dispose`). Since 1.6
     /// (#250).
     @requires(i < (deref(v)).len)
+    @verify(V3)
+    @panics(never)
     pub fn replace[T](v: mref(Vec[T]), i: usize, x: T) -> T {
         let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            let old: T = at(buf, i);
-            at(buf, i) = x;
-            return old;
-        }
+        let old: T = mem::read_at(buf, i);
+        mem::write_at(buf, i, x);
+        return old;
     }
 
     @alloc(none)
@@ -6384,6 +6382,8 @@ mod vec {
     /// Drop the last element and return it. Returns `none(T)` when the
     /// vec was empty. The backing buffer is *not* shrunk — keeping the
     /// capacity around makes a subsequent `push` allocation-free.
+    @verify(V3)
+    @panics(never)
     pub fn pop[T](v: mref(Vec[T])) -> opt(T) {
         let cur: usize = (deref(v)).len;
         if (cur == cast(usize, 0)) {
@@ -6392,9 +6392,7 @@ mod vec {
         let new_len: usize = (cur - cast(usize, 1));
         let buf: rawm(T) = (deref(v)).data;
         (deref(v)).len = new_len;
-        unsafe {
-            return some(at(buf, new_len));
-        }
+        return some(mem::read_at(buf, new_len));
     }
 
     /// Reset the vec to empty without freeing the buffer. Subsequent
