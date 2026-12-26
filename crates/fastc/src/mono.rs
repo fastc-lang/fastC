@@ -3167,7 +3167,12 @@ fn rewrite_block(
     env: &mut HashMap<String, TypeExpr>,
     drop_stack: &mut Vec<Vec<DropEntry>>,
 ) -> Block {
-    let saved = env.clone();
+    if block.stmts.is_empty() {
+        return block.clone();
+    }
+    // A function owns its environment and discards it on return. Nested
+    // blocks must restore their parent's bindings, including shadowed ones.
+    let saved = (!drop_stack.is_empty()).then(|| env.clone());
     drop_stack.push(Vec::new());
 
     let mut stmts: Vec<Stmt> = block
@@ -3184,7 +3189,9 @@ fn rewrite_block(
     }
 
     drop_stack.pop();
-    *env = saved;
+    if let Some(saved) = saved {
+        *env = saved;
+    }
     Block {
         stmts,
         span: block.span.clone(),
