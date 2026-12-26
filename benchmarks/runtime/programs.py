@@ -5,6 +5,7 @@ import runpy
 import shutil
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -15,16 +16,25 @@ wait_usage = runpy.run_path(str(ROOT / "benchmarks/process_memory.py"))["wait_us
 def memory_run(cmd, data, expected):
     # Use a separate run so collecting memory does not change the pipe timings.
     # File-backed stdin avoids blocking on two full pipes before wait4.
-    with tempfile.TemporaryFile() as source:
+    # Linux wait4 may include Python's resident set inherited at fork.
+    # GNU time forks from a much smaller process, isolating the workload
+    # from buffers retained by the benchmark driver.
+    linux = sys.platform.startswith("linux")
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryDirectory() as tmp:
         source.write(data)
         source.seek(0)
-        with subprocess.Popen(cmd, stdin=source, stdout=subprocess.PIPE) as child:
+        report = Path(tmp, "rss")
+        measure = ["/usr/bin/time", "-f", "%M", "-o", report, "--", *cmd] if linux else cmd
+        with subprocess.Popen(measure, stdin=source, stdout=subprocess.PIPE) as child:
             output = child.stdout.read()
             _, peak = wait_usage(child)
             if child.returncode:
                 raise subprocess.CalledProcessError(child.returncode, cmd)
             if output != expected:
                 raise ValueError(f"memory run output mismatch in {cmd[0]}")
+            if linux:
+                kib = int(report.read_text().strip())
+                return kib / 1024 if kib > 0 else None
             return peak
 
 

@@ -8,6 +8,15 @@ memory_run = runpy.run_path(str(Path(__file__).with_name("programs.py")))["memor
 
 
 class ProgramMemory(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux RSS isolation")
+    def test_parent_buffers_do_not_set_the_child_peak(self):
+        retained = b"x" * (48 * 1024 * 1024)
+        small = memory_run([sys.executable, "-I", "-S", "-c", "pass"], b"", b"")
+        large = memory_run([sys.executable, "-I", "-S", "-c",
+                            "buf = b'x' * (32 * 1024 * 1024)"], b"", b"")
+        self.assertGreater(large, small + 24)
+        self.assertEqual(retained[0], ord("x"))
+
     def test_binary_input_and_output_larger_than_a_pipe(self):
         data = bytes(range(256)) * 4096
         cmd = [sys.executable, "-c",

@@ -936,7 +936,7 @@ fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
             byte(out, '\n');
         }
         nl(out, indent);
-        item(p, out, render_entry(p, out, l, i), indent);
+        item(p, out, render_entry(p, out, l, i), indent, false);
     }
 }
 
@@ -948,11 +948,11 @@ fn item_block(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     byte(out, '}');
 }
 
-fn item(p: ref(Parser), out: mref(Render), it: usize, indent: usize) {
+fn item(p: ref(Parser), out: mref(Render), it: usize, indent: usize, spec: bool) {
     if let some(node) = lookup(addr(p.ast.items), it) {
         match node {
             Item_FnItem(i) => {
-                fn_decl(p, out, i, indent);
+                fn_decl(p, out, i, indent, spec);
             }
             Item_ProtoItem(i) => {
                 proto(p, out, i, indent);
@@ -990,7 +990,7 @@ fn item(p: ref(Parser), out: mref(Render), it: usize, indent: usize) {
                 }
             }
             _ => {
-                item_rest(p, out, node, indent);
+                item_rest(p, out, node, indent, spec);
             }
         }
     } else {
@@ -998,7 +998,7 @@ fn item(p: ref(Parser), out: mref(Render), it: usize, indent: usize) {
     }
 }
 
-fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize) {
+fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec: bool) {
     match node {
         Item_ExternItem(i) => {
             if let some(x) = lookup(addr(p.ast.externs), i) {
@@ -1047,6 +1047,10 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize) {
                 docs(p, out, a.docs, indent);
                 push(out, bytes("type "));
                 push_tok(p, out, a.name);
+                if spec && is_infer(p, out, a.ty) {
+                    byte(out, ';');
+                    return;
+                }
                 push(out, bytes(" = "));
                 ty(p, out, a.ty);
                 if let some(r) = a.refinement {
@@ -1369,8 +1373,8 @@ fn test_domains(p: ref(Parser), out: mref(Render), f: FnDecl) {
 }
 
 /// `pred name(params) = e;`
-fn pred_decl(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
-    if f.is_pub {
+fn pred_decl(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize, spec: bool) {
+    if f.is_pub && !spec {
         push(out, bytes("pub "));
     }
     push(out, bytes("pred "));
@@ -1452,7 +1456,7 @@ fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
     }
 }
 
-fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
+fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize, spec: bool) {
     if let some(f) = lookup(addr(p.ast.fns), i) {
         docs(p, out, f.docs, indent);
         if f.name == NO_TOK {
@@ -1460,7 +1464,15 @@ fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
             return;
         }
         if is_pred(p, out, f.annotations) {
-            pred_decl(p, out, f, indent);
+            pred_decl(p, out, f, indent, spec);
+            return;
+        }
+        if spec {
+            fn_attrs(p, out, f, indent);
+            push(out, bytes("spec fn "));
+            push_tok(p, out, f.name);
+            signature(p, out, f.params, false, f.ret);
+            byte(out, ';');
             return;
         }
         // `unsafe` comes before the annotations of an impl method (which
@@ -1488,7 +1500,7 @@ fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
 }
 
 /// The source of a parsed file, or `error` when it did not parse.
-pub fn print_file(p: ref(Parser), out: mref(Render)) {
+pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     if p.failed {
         push(out, bytes("error\n"));
         return;
@@ -1498,7 +1510,7 @@ pub fn print_file(p: ref(Parser), out: mref(Render)) {
         if i > 0 {
             byte(out, '\n');
         }
-        item(p, out, render_entry(p, out, root, i), 0);
+        item(p, out, render_entry(p, out, root, i), 0, spec);
         byte(out, '\n');
     }
 }
