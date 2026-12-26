@@ -531,6 +531,24 @@ test {
 "#;
 
 #[test]
+fn comments_stay_with_their_declaration_block_or_closure() {
+    let src = "@requires(x > 0)\n// inactive contract\nfn f(x: i32) {\n\
+               if x > 1 { return; } // outer\n\
+               let a = map(x, |n: i32| -> i32 { return n; // inner\n});\n}";
+    let formatted = fastc::fmt::format(src, "ownership.fc").unwrap();
+    assert!(
+        formatted.contains("// inactive contract\nfn f"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("} // outer"), "{formatted}");
+    assert!(formatted.contains("return n; // inner"), "{formatted}");
+    assert_eq!(
+        fastc::fmt::format(&formatted, "ownership.fc").unwrap(),
+        formatted
+    );
+}
+
+#[test]
 fn fmt_round_trips_comments_and_layout_in_awkward_places() {
     assert_round_trip("tricky.fc", TRICKY).unwrap();
     let out = fastc::format(TRICKY, "tricky.fc").expect("fmt");
