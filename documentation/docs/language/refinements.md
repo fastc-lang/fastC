@@ -31,7 +31,8 @@ can declare its own `struct CodePoint` while a decoder imports
 predicate. If two glob imports supply the same name, select the intended
 type with an explicit `use`. A unique alias remains available by its
 bare name for compatibility; importing it explicitly avoids depending
-on that shorthand.
+on that shorthand. A double underscore in an alias name is literal:
+`net__Port` and `net::Port` can have different predicates.
 
 ```fastc
 type Count = i32;
