@@ -6225,8 +6225,15 @@ impl<'a> Lowerer<'a> {
     /// The length of the array or slice `base`, if VIR knows it, as a
     /// `usize`, with what lowering to C must see to remove its bounds
     /// check: `len N` for an array, `slice s` for the slice named `s`
-    /// (a local, a parameter or a constant; #155).
+    /// (a local, a parameter or a constant; #155), `bytes N` for a literal.
     fn known_len(&self, base: &ast::Expr) -> Option<(Expr, String)> {
+        if let ast::Expr::Bytes { value, .. } = strip_parens(base) {
+            let n = u32::try_from(value.len()).ok()?;
+            return Some((
+                int_lit(i128::from(n), IntTy::USIZE).ok()?,
+                format!("bytes {n}"),
+            ));
+        }
         if let ast::Expr::Ident { name, .. } = strip_parens(base) {
             match self.lookup(name) {
                 Some(Binding::Slice(v, _)) => {
