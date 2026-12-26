@@ -79,3 +79,23 @@ Each mode must match the baseline byte for byte. With the append change
 alone, Windows median times moved from 14.759 to 14.333 ms for tokens,
 17.174 to 17.274 ms for syntax, and 16.228 to 16.372 ms for pretty output.
 These measurements show no consistent end-to-end frontend improvement.
+
+## Substring search
+
+```sh
+python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc clang
+```
+
+The driver compares `str::find` against the first matching `memcmp`
+window for 129,921 pairs of binary strings (haystacks through nine bytes
+and needles through six), plus longer cases where both endpoints match
+and the interior differs. It checks the empty needle, overlaps, embedded
+zeros, longer needles and the last possible start.
+
+Add `--baseline /path/to/previous/fastc` for a comparison. The timed
+workload searches a 1 MiB buffer filled with `a` for a match near the
+end. The needle starts with either `b` or a shared prefix of `a` bytes
+and ends in `z`. One-byte needles are identical in both columns. Each
+cell is the median of 11 searches after warm-up. This stresses late
+matches with a rare final byte. If endpoints are common and the interior
+differs near its end, the worst case remains quadratic.

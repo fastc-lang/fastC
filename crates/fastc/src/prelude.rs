@@ -8089,10 +8089,9 @@ mod str {
     /// `some(cast(usize, 0))` — every string contains the empty
     /// string at position 0.
     ///
-    /// Linear-time naive scan — O(haystack.len * needle.len) worst
-    /// case. Acceptable for v1 stdlib workloads; KMP / Boyer-Moore
-    /// is a stage-2 optimization once benchmarks identify a hotspot.
-    // Trusted @terminates (#294): the outer loop moves i up to last_start, the inner one j up to nn.
+    /// Check the endpoints before scanning the interior. Uses constant
+    /// space and O(haystack.len * needle.len) time in the worst case.
+    // Trusted @terminates (#294): end advances to hn, j up to last.
     @terminates
     pub fn find(haystack: ref(Str), needle: ref(Str)) -> opt(usize) {
         let hn: usize = len(addr((deref(haystack)).data));
@@ -8105,32 +8104,27 @@ mod str {
         }
         let hbuf: rawm(u8) = (deref(haystack)).data.data;
         let nbuf: rawm(u8) = (deref(needle)).data.data;
-        let last_start: usize = (hn - nn);
-        let i: usize = cast(usize, 0);
-        let scanning: bool = true;
-        while (scanning) {
-            // Check whether needle matches at offset `i`.
-            let j: usize = cast(usize, 0);
-            let matches: bool = true;
-            while (matches) {
-                if (j >= nn) {
-                    matches = false;
+        let first: u8 = mem::read_at(nbuf, 0);
+        if nn == 1 {
+            return byte_search(haystack, first);
+        }
+        let last: usize = nn - 1;
+        let final_byte: u8 = mem::read_at(nbuf, last);
+        let end: usize = last;
+        // Each end is in bounds. end >= last, so the start is valid
+        // and every interior index is strictly below end.
+        while end < hn {
+            if (mem::read_at(hbuf, end) == final_byte) && (mem::read_at(hbuf, end - last) == first) {
+                let i: usize = end - last;
+                let j: usize = 1;
+                while (j < last) && (mem::read_at(hbuf, i + j) == mem::read_at(nbuf, j)) {
+                    j += 1;
+                }
+                if j == last {
                     return some(i);
                 }
-                unsafe {
-                    if (at(hbuf, (i + j)) != at(nbuf, j)) {
-                        matches = false;
-                    }
-                }
-                if (matches) {
-                    j = (j + cast(usize, 1));
-                }
             }
-            if (i >= last_start) {
-                scanning = false;
-            } else {
-                i = (i + cast(usize, 1));
-            }
+            end += 1;
         }
         return none(usize);
     }
