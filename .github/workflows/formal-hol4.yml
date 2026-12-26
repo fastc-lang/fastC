@@ -156,5 +156,20 @@ jobs:
       - name: Check the Pancake proofs
         run: |
           export PATH="$HOME/hol4full/polyml/bin:$PATH"
+          # Parallel Holmake buffers each theory's output until it finishes.
+          # Keep the last proof messages visible even if the job times out.
+          (
+            while sleep 120; do
+              date -u
+              for log in formal-hol4/pancake/.hol/logs/*; do
+                if [[ -f "$log" ]]; then
+                  echo "$log"
+                  tail -n 4 "$log"
+                fi
+              done
+            done
+          ) &
+          reporter=$!
+          trap 'kill "$reporter" 2>/dev/null || true' EXIT
           HOLDIR="$HOME/hol4full/HOL" CAKEMLDIR="$HOME/hol4full/cakeml" \
             formal-hol4/pancake/check.sh
