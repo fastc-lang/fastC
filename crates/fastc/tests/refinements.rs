@@ -627,6 +627,56 @@ fn main() -> i32 { return 0; }
 }
 
 #[test]
+fn qualified_predicates_never_share_an_underscore_key() {
+    let src = r#"
+type a__Value = i32 where self < 0;
+mod a { pub type Value = i32 where self > 0; }
+use a::Value;
+type Negative = a__Value;
+fn pos() -> Value { return 1; }
+fn neg() -> Negative { return -1; }
+fn wrong_pos() -> Value { return -1; }
+fn wrong_neg() -> Negative { return 1; }
+fn main() -> i32 { return pos() + neg(); }
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, valid) in [
+        ("pos", true),
+        ("neg", true),
+        ("wrong_pos", false),
+        ("wrong_neg", false),
+    ] {
+        let obligations = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(obligations.len(), 1, "{name}");
+        if prove {
+            if valid {
+                assert!(proven(obligations[0]), "{name}");
+            } else {
+                assert!(matches!(obligations[0], Status::Disproved { .. }), "{name}");
+            }
+        }
+    }
+    assert_eq!(run_c("alias_keys", &c), c_compiler().map(|_| Some(0)));
+    for name in ["wrong_pos", "wrong_neg"] {
+        let (c, _) = compile(
+            &src.replace(
+                "return pos() + neg();",
+                &format!("discard({name}()); return 0;"),
+            ),
+            false,
+        );
+        if let Some(code) = run_c(name, &c) {
+            assert_ne!(
+                code,
+                Some(0),
+                "{name} returned without a refinement failure"
+            );
+        }
+    }
+}
+
+#[test]
 fn two_glob_imports_cannot_choose_a_refinement_by_order() {
     let e = rejected(
         r#"

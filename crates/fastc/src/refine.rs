@@ -49,19 +49,19 @@ use crate::ast::{
 use crate::diag::CompileError;
 
 /// Prefix of the type-table entry holding the types of an alias's
-/// predicate: `type#net__Port`.
+/// predicate: `type#net::Port`.
 pub const PRED_TABLE_PREFIX: &str = "type#";
 
-/// The type-table key for alias `mangled`'s predicate.
-pub fn pred_table_key(mangled: &str) -> String {
-    format!("{}{}", PRED_TABLE_PREFIX, mangled)
+/// Qualified source paths distinguish `net::Port` from `net__Port`.
+pub fn pred_table_key(qualified: &str) -> String {
+    format!("{}{}", PRED_TABLE_PREFIX, qualified)
 }
 
 /// A refined alias (one whose chain of aliases carries at least one
 /// `where` predicate).
 #[derive(Debug, Clone)]
 pub struct RefineDef {
-    /// Mangled name, `net__Port`.
+    /// Qualified identity, `net::Port`.
     pub name: String,
     /// Source path, `net::Port`.
     pub display: String,
@@ -82,7 +82,7 @@ pub struct RefineDef {
 /// The refinements in one function's signature.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FnRefine {
-    /// Per parameter, the refined alias (mangled) it has, if any.
+    /// Per parameter, the qualified refined alias it has, if any.
     pub params: Vec<Option<String>>,
     /// The refined alias of the return type, if any.
     pub ret: Option<String>,
@@ -119,7 +119,7 @@ impl FlowKind {
 /// alias.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flow {
-    /// The refined alias (mangled).
+    /// The qualified refined alias.
     pub refinement: String,
     pub kind: FlowKind,
     /// Inside a `defer` body, which lowering emits at each exit of its
@@ -130,7 +130,7 @@ pub struct Flow {
 /// Everything later passes need to know about aliases and refinements.
 #[derive(Debug, Clone, Default)]
 pub struct Refinements {
-    /// Refined aliases by mangled name.
+    /// Refined aliases by qualified source path.
     pub defs: BTreeMap<String, RefineDef>,
     /// Functions with a refined parameter or return type, by mangled name.
     pub fns: HashMap<String, FnRefine>,
@@ -178,7 +178,7 @@ impl Refinements {
                 match item {
                     Item::TypeAlias(a) => {
                         if let Some(p) = &a.refinement {
-                            out.insert(mangle(path, &a.name), p.clone());
+                            out.insert(display(path, &a.name), p.clone());
                         }
                     }
                     Item::Mod(m) => {
@@ -404,7 +404,7 @@ fn mangle(path: &[String], name: &str) -> String {
     }
 }
 
-fn display(path: &[String], name: &str) -> String {
+pub(crate) fn display(path: &[String], name: &str) -> String {
     if path.is_empty() {
         name.to_string()
     } else {
@@ -474,7 +474,6 @@ pub fn implies_nonzero(pred: &Expr) -> bool {
 /// A declared alias before resolution.
 #[derive(Debug, Clone)]
 struct AliasDecl {
-    mangled: String,
     display: String,
     module: Vec<String>,
     decl: TypeAliasDecl,
@@ -620,7 +619,6 @@ fn collect(
     for item in items {
         match item {
             Item::TypeAlias(a) => out.push(AliasDecl {
-                mangled: mangle(path, &a.name),
                 display: display(path, &a.name),
                 module: path.clone(),
                 decl: a.clone(),
@@ -778,7 +776,7 @@ impl Prep<'_> {
         self.scope = previous;
         let (base, mut chain) = result?;
         if a.decl.refinement.is_some() {
-            chain.push(a.mangled.clone());
+            chain.push(a.display.clone());
         }
         if !chain.is_empty() {
             let ok = matches!(
@@ -811,15 +809,14 @@ impl Prep<'_> {
             }
             let nonzero = chain.iter().any(|owner| {
                 self.aliases
-                    .values()
-                    .find(|d| &d.mangled == owner)
+                    .get(owner)
                     .and_then(|d| d.decl.refinement.as_ref())
                     .is_some_and(implies_nonzero)
             });
             self.out.defs.insert(
-                a.mangled.clone(),
+                a.display.clone(),
                 RefineDef {
-                    name: a.mangled.clone(),
+                    name: a.display.clone(),
                     display: a.display.clone(),
                     base: base.clone(),
                     chain: chain.clone(),
@@ -843,7 +840,7 @@ impl Prep<'_> {
     }
 
     /// Replace aliases in `ty` by their base types. Returns the refined
-    /// alias (mangled) when `ty` itself is one and `top_ok`; a refined
+    /// alias (qualified) when `ty` itself is one and `top_ok`; a refined
     /// alias anywhere else is an error.
     fn expand(&mut self, ty: &mut TypeExpr, top_ok: bool, span: &Span) -> Option<String> {
         match ty {
@@ -855,7 +852,7 @@ impl Prep<'_> {
                     return None;
                 }
                 if top_ok {
-                    return Some(a.mangled);
+                    return Some(a.display);
                 }
                 self.error(
                     format!(
@@ -910,7 +907,7 @@ impl Prep<'_> {
         };
         let a = self.alias_of(n)?;
         let (_, chain) = self.resolved.get(&a.display)?;
-        (!chain.is_empty()).then(|| a.mangled.clone())
+        (!chain.is_empty()).then(|| a.display.clone())
     }
 
     /// Function signatures and struct fields with refinements.
