@@ -10,8 +10,8 @@
 //! loop ends and every function returns at once with a dummy index (0,
 //! which each arena holds a placeholder for). fastC has no `?` operator,
 //! and threading `res(usize, ParseError)` through ~150 functions would
-//! put a `match` after every call. Only whether a file parses is
-//! compared with the Rust parser, not the message.
+//! put a `match` after every call. Record the first failing token for
+//! diagnostics before unwinding through the enclosing productions.
 //!
 //! Child lists are collected on `p.scratch` and copied into
 //! `p.ast.lists` when complete (`mark` / `finish`), so a list nested in
@@ -22,6 +22,10 @@ use tokens::*;
 use lexer::Token;
 use ast::*;
 
+pub const ERROR_PARSE: u8 = 0;
+pub const ERROR_TYPE: u8 = 1;
+pub const ERROR_CONTRACT: u8 = 2;
+
 pub struct Parser {
     src: slice(u8),
     toks: Vec[Token],
@@ -29,6 +33,8 @@ pub struct Parser {
     ast: Ast,
     scratch: Vec[usize],
     failed: bool,
+    error_span: Span,
+    error_kind: u8,
     /// Parsing a bare condition, where `name {` is a name and a block.
     no_struct_lit: bool,
     /// Parsing a contract clause, where operator chains need parentheses.
@@ -44,7 +50,7 @@ pub struct Parser {
 pub fn new_parser(src: slice(u8), toks: Vec[Token]) -> Parser {
     let p = Parser { src: src, toks: toks, pos: 0, ast: new_ast(), scratch: vec::new(
         cast(usize, 0),
-    ), failed: false, no_struct_lit: false, spec_expr: false, in_fn: false, test_blocks: 0 };
+    ), failed: false, error_span: Span { start: 0, end: 0 }, error_kind: ERROR_PARSE, no_struct_lit: false, spec_expr: false, in_fn: false, test_blocks: 0 };
     // Index 0 of the arenas a parser reads back holds a placeholder, so
     // the dummy index returned after an error is always valid.
     let l = empty_list();
@@ -152,7 +158,27 @@ fn advance(p: mref(Parser)) {
 }
 
 fn fail(p: mref(Parser)) {
-    p.failed = true;
+    fail_token(p, p.pos);
+}
+
+fn fail_token(p: mref(Parser), i: usize) {
+    let t = tok(p, i);
+    fail_at(p, t.start, t.end);
+}
+
+fn fail_at(p: mref(Parser), start: usize, end: usize) {
+    if !p.failed {
+        p.error_span = Span { start: start, end: end };
+        p.error_kind = ERROR_PARSE;
+        p.failed = true;
+    }
+}
+
+fn void_type_error(p: mref(Parser), start: usize) {
+    if !p.failed {
+        fail_at(p, start, prev_end(p));
+        p.error_kind = ERROR_TYPE;
+    }
 }
 
 /// Consume a `k` token, or fail.
@@ -332,7 +358,7 @@ fn expect_type_binding(p: mref(Parser)) -> usize {
         i,
         bytes("CapHandleTransfer"),
     ) || tok_is(p, i, bytes("CapSignalWatch")) || tok_is(p, i, bytes("CapExecMemory")) {
-        fail(p);
+        fail_token(p, i);
     }
     return i;
 }
@@ -502,10 +528,11 @@ pub fn parse_type(p: mref(Parser)) -> usize {
 /// The rest of `parse_type`: `slice`, `opt`, `arr`, `res`, function
 /// types, `untrusted` and names.
 fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
+    let start = cur_start(p);
     if (k == T_SLICE) || (k == T_OPT) {
         let t = paren_type(p);
         if is_void(p, t) {
-            fail(p);
+            void_type_error(p, start);
         }
         if k == T_SLICE {
             return add_type(p, Type_Slice(t));
@@ -520,7 +547,7 @@ fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
         let size = parse_const_expr(p);
         consume(p, T_RPAREN);
         if is_void(p, elem) {
-            fail(p);
+            void_type_error(p, start);
         }
         return add_type(p, Type_Arr(elem, size));
     }
@@ -532,7 +559,7 @@ fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
         let err_t = parse_type(p);
         consume(p, T_RPAREN);
         if is_void(p, ok_t) || is_void(p, err_t) {
-            fail(p);
+            void_type_error(p, start);
         }
         return add_type(p, Type_Res(ok_t, err_t));
     }
@@ -549,7 +576,7 @@ fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
     if (k == T_UNTRUSTED) && (peek(p, 1) == T_LPAREN) {
         let t = paren_type(p);
         if is_void(p, t) {
-            fail(p);
+            void_type_error(p, start);
         }
         // `untrusted(untrusted(T))` is `untrusted(T)`.
         if let Type_Untrusted(inner) = get_type(p, t) {
@@ -1060,7 +1087,7 @@ fn parse_path(p: mref(Parser)) -> Name {
 fn parse_array_literal(p: mref(Parser), start: usize) -> usize {
     advance(p);
     if check(p, T_RBRACKET) {
-        fail(p);
+        fail_at(p, start, cur_end(p));
         return 0;
     }
     let first = parse_expr(p);
@@ -1145,6 +1172,29 @@ fn parse_closure(p: mref(Parser), start: usize) -> usize {
 
 // ---- statements ---------------------------------------------------------
 
+/// Include the entire parenthesized clause in the diagnostic.
+fn misplaced_contract(p: mref(Parser)) {
+    let start = cur_start(p);
+    advance(p);
+    if accept(p, T_LPAREN) {
+        let depth: usize = 1;
+        while depth > 0 {
+            if at_end(p) {
+                fail(p);
+                return;
+            }
+            if check(p, T_LPAREN) {
+                depth = nested(depth, 1);
+            } else if check(p, T_RPAREN) {
+                depth -= 1;
+            }
+            advance(p);
+        }
+    }
+    fail_at(p, start, prev_end(p));
+    p.error_kind = ERROR_CONTRACT;
+}
+
 /// Annotations that belong above a `fn` line, never in a body.
 fn is_declaration_annotation(k: u8) -> bool {
     if (k == T_AT_ASSERT) || (k == T_AT_INVARIANT) || (k == T_AT_DECREASES) {
@@ -1159,9 +1209,7 @@ pub fn parse_block(p: mref(Parser)) -> usize {
     let m = mark(p);
     while !check(p, T_RBRACE) && !at_end(p) {
         if p.in_fn && is_declaration_annotation(cur(p)) {
-            // A misplaced contract: an error (the Rust parser reports it
-            // once the file is parsed).
-            fail(p);
+            misplaced_contract(p);
             break;
         }
         push_s(p, parse_stmt(p));
@@ -1252,15 +1300,11 @@ fn parse_let(p: mref(Parser), ghost: bool, start: usize) -> usize {
     consume(p, T_LET);
     let name = expect_ident(p);
     if tok_is(p, name, bytes("mut")) && check(p, T_IDENT) {
-        fail(p);
+        fail_token(p, name);
         return 0;
     }
     let ty: usize = 0;
     if check(p, T_EQ) {
-        if ghost {
-            fail(p);
-            return 0;
-        }
         ty = add_type(p, Type_Infer);
     } else if accept(p, T_COLON) {
         ty = parse_type(p);
@@ -1272,6 +1316,9 @@ fn parse_let(p: mref(Parser), ghost: bool, start: usize) -> usize {
     let init = parse_expr(p);
     consume(p, T_SEMI);
     if ghost {
+        if is(get_type(p, ty), Type_Infer) {
+            fail_at(p, start, prev_end(p));
+        }
         return add_stmt(p, StmtKind_GhostLet(name, ty, init), start, prev_end(p));
     }
     return add_stmt(p, StmtKind_Let(name, ty, init), start, prev_end(p));
@@ -1283,7 +1330,7 @@ fn parse_decreases(p: mref(Parser)) -> usize {
     consume(p, T_AT_DECREASES);
     consume(p, T_LPAREN);
     if check(p, T_RPAREN) {
-        fail(p);
+        fail_at(p, start, cur_end(p));
         return 0;
     }
     let m = mark(p);
@@ -1310,9 +1357,10 @@ fn parse_invariant_loop(p: mref(Parser)) -> usize {
             push_s(p, parse_spec_expr(p));
             consume(p, T_RPAREN);
         } else if check(p, T_AT_DECREASES) {
+            let clause = cur_start(p);
             let d = parse_decreases(p);
             if is_some(dec) {
-                fail(p);
+                fail_at(p, clause, prev_end(p));
             }
             dec = some(d);
         } else {
@@ -1403,7 +1451,7 @@ fn parse_switch(p: mref(Parser)) -> usize {
             let stmts = case_body(p);
             // Cases don't fall through, so an empty one does nothing.
             if stmts.len == 0 {
-                fail(p);
+                fail_at(p, cstart, prev_end(p));
             }
             let ci = vec::len(addr(p.ast.cases));
             let c = Case { value: value, stmts: stmts, start: cstart, end: prev_end(p) };
@@ -1481,13 +1529,16 @@ fn compound_op(k: u8) -> u8 {
     return 0;
 }
 
-/// Does expression `e` contain a call or a closure?
+/// Reject the first call or closure in a compound assignment target.
 fn contains_call(p: mref(Parser), e: usize) -> bool {
-    match get_expr(p, e).kind {
+    let node = get_expr(p, e);
+    match node.kind {
         ExprKind_Call(c, args) => {
+            fail_at(p, node.start, node.end);
             return true;
         }
         ExprKind_Closure(ps, r, b) => {
+            fail_at(p, node.start, node.end);
             return true;
         }
         ExprKind_Binary(op, l, r) => {
@@ -1581,13 +1632,13 @@ fn list_contains_call(p: mref(Parser), items: List, fields: bool) -> bool {
 /// `lhs = (lhs op e)`, with `e` parenthesised when it is a binary
 /// expression; both parentheses take their contents' span.
 fn parse_compound_rhs(p: mref(Parser), lhs: usize, op: u8) -> usize {
+    let operator = p.pos;
     if contains_call(p, lhs) {
-        fail(p);
         return 0;
     }
     advance(p);
     if check(p, T_SEMI) || check(p, T_RPAREN) {
-        fail(p);
+        fail_token(p, operator);
         return 0;
     }
     let value = parse_expr(p);
@@ -1715,7 +1766,7 @@ fn store_pattern(p: mref(Parser), pat: Pattern) -> usize {
 fn parse_if_let_variant(p: mref(Parser), start: usize) -> usize {
     let pattern = parse_pattern(p);
     if is(pattern.kind, PatKind_Wild) {
-        fail(p);
+        fail_at(p, pattern.start, pattern.end);
         return 0;
     }
     let pat = store_pattern(p, pattern);
@@ -1772,10 +1823,19 @@ fn try_parse_match(p: mref(Parser)) -> opt(usize) {
     let scrutinee = parse_condition(p);
     consume(p, T_LBRACE);
     let m = mark(p);
-    let tags = Tags { first: 0, positive: false, negative: false, wildcard: false, variant: false };
+    let empty = Span { start: 0, end: 0 };
+    let tags = Tags {
+        first: 0,
+        positive: false,
+        negative: false,
+        wildcard: false,
+        variant: false,
+        variant_span: empty,
+        last: empty,
+    };
     while !check(p, T_RBRACE) && !at_end(p) {
         let pattern = parse_pattern(p);
-        tags = check_pattern(p, tags, pattern.kind);
+        tags = check_pattern(p, tags, pattern);
         let pat = store_pattern(p, pattern);
         consume(p, T_FATARROW);
         if !check(p, T_LBRACE) {
@@ -1789,10 +1849,10 @@ fn try_parse_match(p: mref(Parser)) -> opt(usize) {
     let arms = finish(p, m);
     consume(p, T_RBRACE);
     if arms.len == 0 {
-        fail(p);
+        fail_at(p, start, prev_end(p));
     }
     if (tags.first != 0) && (tags.wildcard == (tags.positive && tags.negative)) {
-        fail(p);
+        fail_at(p, tags.last.start, tags.last.end);
     }
     return some(add_stmt(p, StmtKind_Match(scrutinee, arms, false), start, prev_end(p)));
 }
@@ -1870,36 +1930,46 @@ struct Tags {
     negative: bool,
     wildcard: bool,
     variant: bool,
+    variant_span: Span,
+    last: Span,
 }
 
 /// Validate option/result tags while the pattern is still in hand.
 /// A match without tags leaves enum coverage to the type checker.
-fn check_pattern(p: mref(Parser), tags: Tags, kind: PatKind) -> Tags {
+fn check_pattern(p: mref(Parser), tags: Tags, pattern: Pattern) -> Tags {
+    tags.last = Span { start: pattern.start, end: pattern.end };
     if (tags.first != 0) && tags.wildcard {
-        fail(p);
+        fail_at(p, pattern.start, pattern.end);
         return tags;
     }
-    match kind {
+    match pattern.kind {
         PatKind_Wild => {
             tags.wildcard = true;
         }
         PatKind_Variant(n, h, bs) => {
+            if !tags.variant {
+                tags.variant_span = tags.last;
+            }
             tags.variant = true;
             if tags.first != 0 {
-                fail(p);
+                fail_at(p, pattern.start, pattern.end);
             }
         }
         PatKind_Tag(t, b) => {
             if tags.first == 0 {
                 tags.first = t;
             }
-            if tags.variant || tags.wildcard || (tag_is_opt(t) != tag_is_opt(tags.first)) {
-                fail(p);
+            if tags.variant {
+                fail_at(p, tags.variant_span.start, tags.variant_span.end);
+                return tags;
+            }
+            if tags.wildcard || (tag_is_opt(t) != tag_is_opt(tags.first)) {
+                fail_at(p, pattern.start, pattern.end);
                 return tags;
             }
             let positive = (t == T_SOME) || (t == T_OK);
             if (positive && tags.positive) || (!positive && tags.negative) {
-                fail(p);
+                fail_at(p, pattern.start, pattern.end);
             }
             if positive {
                 tags.positive = true;
@@ -1961,12 +2031,29 @@ fn parse_repr(p: mref(Parser)) -> u8 {
     return r;
 }
 
-fn validate_tokens(p: mref(Parser)) {
+fn validate_tokens(p: mref(Parser), spec: bool) {
     let n = vec::len(addr(p.toks));
+    let invalid_char = false;
     for (let i: usize = 0; i < n; i += 1) {
-        let k = tok(p, i).kind;
-        if (k == T_INVALID_STRING) || (k == T_INVALID_CHAR) {
-            fail(p);
+        let token = tok(p, i);
+        let k = token.kind;
+        // Source files diagnose invalid strings before invalid characters,
+        // then reservations. Specifications only pre-scan reservations.
+        if !spec && (k == T_INVALID_STRING) {
+            p.failed = true;
+            p.error_span = Span { start: token.start, end: token.end };
+            return;
+        }
+        if !spec && (k == T_INVALID_CHAR) && !invalid_char {
+            p.failed = true;
+            p.error_span = Span { start: token.start, end: token.end };
+            invalid_char = true;
+        }
+        let keyword = (k >= T_CAPTURE) && (k <= T_VIEW);
+        let annotation = (k >= T_AT_PRIVATE) && (k <= T_AT_STEPS);
+        if !p.failed && (keyword || annotation) {
+            p.failed = true;
+            p.error_span = Span { start: token.start, end: token.end };
         }
     }
 }
@@ -1974,7 +2061,7 @@ fn validate_tokens(p: mref(Parser)) {
 /// Parse every item up to the end of the file. The file's items end up
 /// in `p.ast.root`; `p.failed` says whether it parses.
 pub fn parse_file(p: mref(Parser)) {
-    validate_tokens(p);
+    validate_tokens(p, false);
     let m = mark(p);
     while !at_end(p) {
         if cur_is(p, bytes("test")) {
@@ -2142,10 +2229,6 @@ fn parse_item_in(p: mref(Parser), in_test: bool) -> usize {
         p,
         2,
     ) == T_LBRACKET));
-    if in_test && (k != T_FN) && (k != T_UNSAFE) && !pred {
-        fail(p);
-        return 0;
-    }
     if (k == T_FN) || (k == T_UNSAFE) {
         let is_unsafe = accept(p, T_UNSAFE);
         if !check(p, T_FN) {
@@ -2188,6 +2271,9 @@ fn parse_item_in(p: mref(Parser), in_test: bool) -> usize {
     } else {
         fail(p);
         return 0;
+    }
+    if in_test && (k != T_FN) && (k != T_UNSAFE) && !pred {
+        fail(p);
     }
     drop_to(p, outer.mark);
     return it;
@@ -2545,7 +2631,7 @@ fn parse_implements(p: mref(Parser)) -> Implements {
         }
     }
     if n < 2 {
-        fail(p);
+        fail_at(p, start, cur_end(p));
     }
     consume(p, T_RPAREN);
     return Implements { path: Name { tok: first, n: n }, start: start, end: prev_end(p) };
@@ -2614,10 +2700,11 @@ fn parse_single_attrs(p: mref(Parser), a: Attrs) -> Attrs {
         a.panics = parse_panics(p);
     }
     if check(p, T_AT_PURITY) {
+        let purity = parse_purity(p);
         if a.purity != PURITY_NONE {
             fail(p);
         }
-        a.purity = parse_purity(p);
+        a.purity = purity;
     }
     if check(p, T_AT_COMPLEXITY) {
         if !is(a.complexity, BigO_NoBigO) {
@@ -2696,9 +2783,11 @@ fn parse_params(p: mref(Parser), allow_variadic: bool) -> Params {
     }
     if !check(p, T_RPAREN) {
         while !at_end(p) {
-            if accept(p, T_ELLIPSIS) {
+            if check(p, T_ELLIPSIS) {
+                let ellipsis = p.pos;
+                advance(p);
                 if !check(p, T_RPAREN) || !allow_variadic {
-                    fail(p);
+                    fail_token(p, ellipsis);
                 }
                 variadic = true;
                 break;
@@ -2994,19 +3083,20 @@ fn parse_enum(p: mref(Parser), repr: u8, item_docs: List) -> usize {
 
 /// A specification owns signatures and contracts, never executable bodies.
 pub fn parse_spec_file(p: mref(Parser)) {
-    validate_tokens(p);
+    validate_tokens(p, true);
     let m = mark(p);
     while !at_end(p) {
         let docs = collect_docs(p);
         if at_end(p) {
             break;
         }
+        let attr_pos = p.pos;
         let a = parse_attrs(p);
         let it: usize = 0;
         if cur_is(p, bytes("spec")) && (peek(p, 1) == T_FN) {
-            it = parse_spec_fn(p, a, docs);
+            it = parse_spec_fn(p, a, docs, attr_pos);
         } else if !attrs_empty(p, a) {
-            fail(p);
+            fail_token(p, attr_pos);
         } else if check(p, T_CONST) {
             it = parse_const_decl(p, docs);
         } else if cur_is(p, bytes("pred")) {
@@ -3049,7 +3139,7 @@ fn parse_spec_opaque(p: mref(Parser), docs: List) -> usize {
     return add_item(p, Item_AliasItem(i));
 }
 
-fn parse_spec_fn(p: mref(Parser), a: Attrs, docs: List) -> usize {
+fn parse_spec_fn(p: mref(Parser), a: Attrs, docs: List, attr_pos: usize) -> usize {
     let f = empty_fn();
     f.docs = docs;
     f.start = cur_start(p);
@@ -3059,7 +3149,12 @@ fn parse_spec_fn(p: mref(Parser), a: Attrs, docs: List) -> usize {
     f.name = expect_ident(p);
     let generics = parse_type_params(p);
     if generics.len != 0 {
-        fail(p);
+        let index = entry(p, generics, 0);
+        if let some(param) = lookup(addr(p.ast.tparams), index) {
+            fail_at(p, param.start, param.end);
+        } else {
+            fail(p);
+        }
         return 0;
     }
     consume(p, T_LPAREN);
@@ -3072,23 +3167,26 @@ fn parse_spec_fn(p: mref(Parser), a: Attrs, docs: List) -> usize {
     f.body = vec::len(addr(p.ast.blocks));
     vec::push(addrm(p.ast.blocks), Block { stmts: empty_list(), start: f.end, end: f.end });
     f = merge_outer_attrs(p, f, a);
-    if is_some(f.implements) || is_some(f.mem) || f.is_test || (f.purity != PURITY_NONE) {
-        fail(p);
+    if let some(imp) = f.implements {
+        fail_at(p, imp.start, imp.end);
+    }
+    if is_some(f.mem) || f.is_test || (f.purity != PURITY_NONE) {
+        fail_token(p, attr_pos);
     }
     if !is(f.complexity, BigO_NoBigO) || (!is(f.panics, Panics_NoPanics) && !is(
         f.panics,
         Panics_Never,
     )) {
-        fail(p);
+        fail_token(p, attr_pos);
     }
-    check_spec_annotations(p, f.annotations);
+    check_spec_annotations(p, f.annotations, attr_pos);
     return add_item(p, Item_FnItem(add_fn(p, f)));
 }
 
-fn check_spec_annotations(p: mref(Parser), annotations: List) {
+fn check_spec_annotations(p: mref(Parser), annotations: List, attr_pos: usize) {
     for (let i: usize = 0; i < annotations.len; i += 1) {
         if entry(p, annotations, i) != ANN_VALIDATOR {
-            fail(p);
+            fail_token(p, attr_pos);
         }
     }
 }
@@ -3473,6 +3571,8 @@ fn parse_header(p: mref(Parser)) -> usize {
     for (let li: usize = first; li < p.pos; li += 1) {
         h = header_line(p, h, li);
         if p.failed {
+            let t = tok(p, li);
+            p.error_span = Span { start: t.start, end: t.end };
             break;
         }
     }
