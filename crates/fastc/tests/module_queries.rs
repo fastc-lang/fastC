@@ -890,6 +890,40 @@ fn claims_that_hold_keep_holding_from_records() {
 }
 
 #[test]
+fn blank_callee_retains_parameter_mutation_after_spec_inlining() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\npred four(x: i32) = x == 4;\n@ensures(four(result))\nfn main() -> i32 {\n    return a::reset(5);\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@ensures(result == x)\npub fn reset(x: i32) -> i32 {\n    x = 0;\n    return x;\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"meets_v3\": false"), "{first}");
+    p.edit("src/main.fc", "reset(5)", "reset(4)");
+    let (elided, wrong) = p.prove_agree();
+    assert_eq!(elided, 1);
+    assert!(wrong.contains("\"meets_v3\": false"), "{wrong}");
+    // The callee returns zero. Its postcondition compares against the
+    // reassigned x, so it cannot imply four(result) for this call.
+    assert!(
+        wrong.lines().any(|line| {
+            line.contains("\"function\": \"main\"") && line.contains("\"runtime_check\": true")
+        }),
+        "{wrong}"
+    );
+    assert_eq!(p.prove_agree().1, wrong);
+    p.edit("src/main.fc", "reset(4)", "reset(5)");
+    assert_eq!(p.prove_agree().1, first);
+}
+
+#[test]
 fn blank_callee_keeps_its_contract_when_the_caller_changes() {
     if !z3_available() {
         return;
