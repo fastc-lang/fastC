@@ -18,6 +18,25 @@ and widths below and above the source length. On Windows x64 with Clang,
 with direct writes and 0.625 ms in C. For 8-byte fields the corresponding
 times were 24.513, 11.990 and 6.053 ms. These are single-host measurements.
 
+`--hex` measures `str::push_hex_u64` with an eight-digit number and
+minimum widths of 8, 64, 512 and 4096. Before timing, `snprintf` checks
+1,300 number/width combinations including zero, powers of two, the
+maximum `u64` and widths shorter than the digits. The generated code
+starts with a one-byte buffer holding a NUL, so each case forces growth.
+The timed runs use a preallocated 8 MiB output and check every field.
+
+Windows x64, Clang `-O3`, median milliseconds for 8 MiB:
+
+| Width | `3b38937c` | Direct writes | C reference |
+|---:|---:|---:|---:|
+| 8 | 39.743 | 13.677 | 11.034 |
+| 64 | 16.057 | 1.943 | 1.590 |
+| 512 | 12.838 | 0.433 | 0.380 |
+| 4096 | 7.881 | 0.405 | 0.351 |
+
+Each timed variant allocated once and never resized. Large widths
+primarily measure zero filling. Timings are informational.
+
 Use `--trim` to measure `str::trim` against a C whitespace scan and
 `memcpy`. Each timed input has a leading tab, a binary payload ending in
 NUL and a trailing CR. Sizes and throughput count retained bytes. The
