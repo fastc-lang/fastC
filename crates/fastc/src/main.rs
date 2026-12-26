@@ -3739,8 +3739,12 @@ fn run_spec(action: SpecAction) -> Result<()> {
             let runs_fail = runs
                 .as_ref()
                 .is_some_and(|r| r.iter().any(|o| o.outcome != "pass"));
+            let drafts = fastc::specfile::drafts(&root);
             if json {
                 let mut v = check.to_json();
+                if !drafts.is_empty() {
+                    v["drafts"] = serde_json::json!(drafts);
+                }
                 if since.is_some() {
                     v["since"] = serde_json::json!(since);
                     v["approved_in_change"] = serde_json::json!(approvals);
@@ -3760,6 +3764,16 @@ fn run_spec(action: SpecAction) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
             } else {
                 print!("{}", check.to_markdown());
+                if !drafts.is_empty() {
+                    println!("\n## Drafts (syntax only, excluded from builds and approvals)\n");
+                    for draft in drafts {
+                        let detail = match draft.error {
+                            Some(e) => format!("draft error: {e}"),
+                            None => format!("{} function(s)", draft.functions.len()),
+                        };
+                        println!("- {:?}: {}", draft.path, detail);
+                    }
+                }
                 if let Some(r) = &since {
                     println!("\n## Approvals since `{}`\n", r);
                     if let Some(why) = &approvers_changed {

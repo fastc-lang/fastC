@@ -458,6 +458,9 @@ mod math {
 
     /// `a + b`, or `none` when it doesn't fit a `u64` (where `+` would
     /// trap). Since 1.6.
+    @ensures(is_some(result) == (a <= (cast(u64, 18446744073709551615) - b)))
+    @verify(V3)
+    @panics(never)
     pub fn checked_add_u64(a: u64, b: u64) -> opt(u64) {
         if (a > (cast(u64, 18446744073709551615) - b)) {
             return none(u64);
@@ -475,6 +478,9 @@ mod math {
 
     /// `a + b`, or `none` when it doesn't fit an `i64` (where `+` would
     /// trap). Since 1.6.
+    @ensures(is_some(result) == (((b <= 0) || (a <= (cast(i64, 9223372036854775807) - b))) && ((b >= 0) || (a >= ((cast(i64, -9223372036854775807) - 1) - b)))))
+    @verify(V3)
+    @panics(never)
     pub fn checked_add_i64(a: i64, b: i64) -> opt(i64) {
         if ((b > cast(i64, 0)) && (a > (cast(i64, 9223372036854775807) - b))) {
             return none(i64);
@@ -6549,16 +6555,15 @@ mod vec {
     @requires(start <= end)
     @requires(end <= (deref(v)).len)
     @ensures(result.len == (end - start))
+    @verify(V3)
+    @panics(never)
     pub fn copy_range[T](v: ref(Vec[T]), start: usize, end: usize) -> Vec[T] {
         let n: usize = (end - start);
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst: rawm(T) = cast(rawm(T), raw_buf);
-        let src: rawm(T) = (deref(v)).data;
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                at(dst, i) = at(src, (start + i));
-            }
+            mem::write_at(dst, i, get(v, start + i));
             i = (i + cast(usize, 1));
         }
         return Vec {
@@ -6622,26 +6627,23 @@ mod vec {
     /// returned vec is packed (cap = a.len + b.len). Useful for
     /// non-destructive concatenation — `extend(dst, src)` is the
     /// in-place sibling.
+    @ensures(result.len == ((deref(a)).len + (deref(b)).len))
+    @verify(V3)
+    @panics(never)
     pub fn concat[T](a: ref(Vec[T]), b: ref(Vec[T])) -> Vec[T] {
         let na: usize = (deref(a)).len;
         let nb: usize = (deref(b)).len;
         let n: usize = (na + nb);
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
-        let ab: rawm(T) = (deref(a)).data;
-        let bb: rawm(T) = (deref(b)).data;
         let i: usize = cast(usize, 0);
         while (i < na) {
-            unsafe {
-                at(dst_buf, i) = at(ab, i);
-            }
+            mem::write_at(dst_buf, i, get(a, i));
             i = (i + cast(usize, 1));
         }
         let j: usize = cast(usize, 0);
         while (j < nb) {
-            unsafe {
-                at(dst_buf, (na + j)) = at(bb, j);
-            }
+            mem::write_at(dst_buf, na + j, get(b, j));
             j = (j + cast(usize, 1));
         }
         return Vec {
@@ -6655,16 +6657,16 @@ mod vec {
     /// is set to `len` (packed) rather than copied from the source so
     /// the clone doesn't carry over any slack. The clone is fully
     /// independent — `release`ing either does not affect the other.
+    @ensures(result.len == (deref(src)).len)
+    @verify(V3)
+    @panics(never)
     pub fn clone[T](src: ref(Vec[T])) -> Vec[T] {
         let n: usize = (deref(src)).len;
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
-        let src_buf: rawm(T) = (deref(src)).data;
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                at(dst_buf, i) = at(src_buf, i);
-            }
+            mem::write_at(dst_buf, i, get(src, i));
             i = (i + cast(usize, 1));
         }
         return Vec {

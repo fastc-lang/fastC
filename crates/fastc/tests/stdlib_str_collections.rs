@@ -437,15 +437,22 @@ fn main() -> i32 {
     vec::extend(addrm(dst), addr(src));
     vec::extend(addrm(dst), addr(src));
     if (vec::len(addr(src)) != 37) || (vec::len(addr(dst)) != 75) { return 1; }
+    let copied: Vec[Row] = vec::clone(addr(src));
+    let joined: Vec[Row] = vec::concat(addr(src), addr(copied));
+    vec::release(addrm(copied));
     vec::release(addrm(src));
+    if vec::len(addr(joined)) != 74 { return 4; }
     if vec::get(addr(dst), 0).y != 0 { return 2; }
     let j: usize = 0;
     while j < 74 {
         let row = vec::get(addr(dst), j + 1);
+        let other = vec::get(addr(joined), j);
+        if (row.x != other.x) || (row.y != other.y) { return 5; }
         let k = j % 37;
         if (row.x != cast(i32, k)) || (row.y != cast(u8, 255 - k)) { return 3; }
         j += 1;
     }
+    vec::release(addrm(joined));
     vec::release(addrm(dst));
     return 0;
 }
@@ -1067,6 +1074,13 @@ fn append(v: mref(Vec[i32]), src: ref(Vec[i32])) -> void {
     vec::extend(v, src);
 }
 @panics(never)
+fn copies(src: ref(Vec[i32])) -> Vec[i32] {
+    let copied: Vec[i32] = vec::clone(src);
+    let joined: Vec[i32] = vec::concat(src, addr(copied));
+    vec::release(addrm(copied));
+    return joined;
+}
+@panics(never)
 fn edit(v: mref(Vec[i32])) -> void {
     vec::reserve(v, cast(usize, 4));
     vec::dedup(v);
@@ -1198,6 +1212,12 @@ fn main() -> i32 {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
     vec::reserve(addrm(v), cast(usize, 4));
+    let copied: Vec[i32] = vec::clone(addr(v));
+    let part: Vec[i32] = vec::copy_range(addr(v), 0, 1);
+    vec::release(addrm(part));
+    let joined: Vec[i32] = vec::concat(addr(v), addr(copied));
+    vec::release(addrm(copied));
+    vec::release(addrm(joined));
     discard(vec::try_push(addrm(v), 4));
     discard(vec::try_reserve(addrm(v), cast(usize, 4)));
     vec::dedup(addrm(v));
@@ -1246,6 +1266,8 @@ fn main() -> i32 {
         "deque__slot_i32",
         "vec__push_i32",
         "vec__reserve_i32",
+        "vec__clone_i32",
+        "vec__concat_i32",
         "vec__dedup_i32",
         "vec__truncate_i32",
         "vec__binary_search_i32",
@@ -1266,6 +1288,13 @@ fn main() -> i32 {
     }
     // Growth past the limit is an allocation failure, not a trap.
     assert!(body("vec__push_i32").contains("mem__capacity_overflow()"));
+    // A verified implementation still checks both range limits on entry.
+    let range = body("vec__copy_range_i32");
+    assert_eq!(range.matches("fc_contract_fail(").count(), 2, "{range}");
+    assert!(
+        !range.contains("@ensures") && !range.contains("_overflow("),
+        "{range}"
+    );
 }
 
 /// The `test "..." { }` blocks in the four 1.5 examples (one per type,

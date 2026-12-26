@@ -24,9 +24,13 @@ be mixed.
 | `if x > 0 { }`, `while i < n { }`, `switch k { }` | `if (x > 0) { }`, ... | 1.6 |
 
 ```fastc
+@requires(v.len <= 1000000)
 fn sum(v: ref(Vec[i32])) -> i64 {
     let total: i64 = 0;
     let i: usize = 0;
+    @invariant(i <= v.len)
+    @invariant(total >= (cast(i64, i) * (-2147483648)))
+    @invariant(total <= (cast(i64, i) * 2147483648))
     while i < vec::len(v) {
         total += cast(i64, vec::get(v, i));
         i += 1;
@@ -43,6 +47,7 @@ fn main() -> i32 {
     vec::push(addrm(v), 4);
     vec::push(addrm(v), 5);
     let s = sum(addr(v));
+    vec::release(addrm(v));
     report(s);
     if (s > 8) && (s < 10) {
         return 0;
@@ -50,6 +55,10 @@ fn main() -> i32 {
     return 1;
 }
 ```
+
+Each `i32` has magnitude at most 2³¹. After `i` additions the sum is
+between `-i * 2³¹` and `i * 2³¹`. The length limit keeps both bounds
+within `i64`.
 
 The `cast(i64, vec::get(v, i))` stays: it converts a value, and that is a
 width decision a reader should see. The `cast(usize, 1)` of the long form
