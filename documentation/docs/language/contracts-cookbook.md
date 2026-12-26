@@ -1243,7 +1243,8 @@ Since 1.2: refinement types and loop invariants
 [#23](https://github.com/fastc-lang/fastC/issues/23); recipes 18 and 19).
 Since 1.3: `is_some` / `is_ok` in clauses
 ([#137](https://github.com/fastc-lang/fastC/issues/137); recipe 13).
-Still planned: `old(...)` and implication; see
+The 2.1 preview supports `a ==> b` in contracts and named predicates.
+It evaluates `b` only when `a` holds. `old(...)` is still planned; see
 [DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going).
 New tiers only turn `runtime` into `proven` or `disproved`. A contract
 written against 1.0 keeps its meaning, unless it is one 1.1 rejects:

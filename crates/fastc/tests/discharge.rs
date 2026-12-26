@@ -1234,6 +1234,32 @@ fn ensures_status(src: &str) -> Status {
 }
 
 #[test]
+fn predicate_implication_preserves_chains_and_stays_local() {
+    let src = "pred guard(a: bool, b: bool) = a && b && a ==> (b ==> a);\n\
+               @ensures(guard(x, result)) fn id(x: bool) -> bool { return x; }";
+    for format in [fastc::fmt::format, fastc::fmt::format_compact] {
+        let printed = format(src, "pred.fc").unwrap();
+        assert!(printed.contains(" ==> "), "{printed}");
+        assert_eq!(format(&printed, "pred.fc").unwrap(), printed);
+    }
+    for extra in [
+        "fn bad() { return true ==> true; }",
+        "@requires(a && b && c) fn bad() {}",
+    ] {
+        assert!(fastc::parse(&format!("{src}\n{extra}"), "pred.fc").is_err());
+    }
+    if z3_available() {
+        let guard = "pred guard(a: bool, b: bool) = a ==> b;\n\
+                     @ensures(guard(x, result)) fn id(x: bool) -> bool { return x; }";
+        assert!(matches!(ensures_status(guard), Status::Proven { .. }));
+        assert!(matches!(
+            ensures_status(&guard.replace("return x", "return false")),
+            Status::Disproved { .. }
+        ));
+    }
+}
+
+#[test]
 fn implication_is_contract_only_and_right_associative() {
     let src = "@ensures(x > 0 ==> result == x)\nfn id(x: i32) -> i32 { return x; }";
     let explicit = src.replace("x > 0 ==> result == x", "!(x > 0) || (result == x)");

@@ -15,7 +15,7 @@ impl Parser<'_> {
         // call arguments, a struct literal's braces), where a struct
         // literal is unambiguous again.
         let outer = std::mem::replace(&mut self.no_struct_lit, false);
-        let e = if self.spec_expr {
+        let e = if self.spec_expr || self.pred_expr {
             self.parse_implication(0)
         } else {
             self.parse_binary()
@@ -91,7 +91,7 @@ impl Parser<'_> {
     // Keep the lexer unchanged: only contiguous `==` and `>` inside a
     // contract are an implication. A spaced pair remains a syntax error.
     fn at_implication(&self) -> bool {
-        self.spec_expr
+        (self.spec_expr || self.pred_expr)
             && self.check(&Token::EqEq)
             && self.peek_at(1) == &Token::Gt
             && self.tokens[self.pos + 1].span.start == self.current_span().end
