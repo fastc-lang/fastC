@@ -1018,6 +1018,8 @@ use fs::read_limit;      // () -> usize: 67108864 (64 MiB)
 use fs::write_bytes;     // (c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool
 use fs::write_str;       // (c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool
 use fs::append_bytes;    // (c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool
+use fs::write_bytes_sync;  // same arguments as write_bytes, since 1.6
+use fs::append_bytes_sync; // same arguments as append_bytes, since 1.6
 use fs::append_str;      // (c: ref(CapFsWrite), path: ref(Str), data: ref(Str)) -> bool
 use fs::list_dir;        // (c: ref(CapFsRead), path: ref(Str)) -> opt(Vec[Str])
 use fs::list_dir_res;    // (c: ref(CapFsRead), path: ref(Str)) -> res(Vec[Str], FsError), since 1.3
@@ -1037,10 +1039,17 @@ use fs::error_message;   // (e: FsError) -> raw(u8)
 - **Reads are bounded.** `read_bytes` and `read_to_str` refuse a file
   larger than `fs::read_limit()` (64 MiB) with `TooLarge` before
   allocating anything; `read_bytes_max` takes another limit.
-- **Writes are all or nothing to the caller.** `write_*` creates or
+- **Writes can leave partial data on failure.** `write_*` creates or
   truncates, `append_*` creates or appends; both loop until every byte
   is written and return `true` only then. New files get mode 0666 and
   new directories 0777, minus the umask.
+- **File synchronization.** `write_bytes_sync` and `append_bytes_sync`
+  require `CapFsWrite`. They return `true` only after writing all bytes,
+  syncing the open file (`fsync` on POSIX, `_commit` on Windows) and
+  closing it successfully. On `false`, check `fs::last_error()` before
+  another file operation. Retrying an append can duplicate data. These
+  calls do not provide atomic replacement or sync the parent directory;
+  a new filename may still be lost after a crash.
 - **`list_dir`** returns entry names (not paths), sorted by byte value,
   without `.` and `..`, so output is the same on every platform.
 - **`stat` does not follow symlinks** (`lstat`): a link is

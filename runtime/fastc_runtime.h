@@ -1259,8 +1259,9 @@ static inline int32_t fc_fs_read_file(const uint8_t* p, size_t n, size_t max, ui
 
 /* Write `len` bytes to a file: `append` 0 creates or truncates, 1
  * creates or appends. New files get mode 0666 & ~umask (Windows: a
- * normal, writable file). */
-static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t* data, size_t len, int32_t append) {
+ * normal, writable file). Sync the same descriptor before close when
+ * requested, including for an empty file. */
+static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t* data, size_t len, int32_t append, int32_t durable) {
 #if defined(_WIN32)
     wchar_t* path = fc_fs_wpath(p, n);
     if (path == NULL) return -1;
@@ -1278,13 +1279,20 @@ static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t
         size_t chunk = len - done;
         if (chunk > (size_t)0x40000000) chunk = (size_t)0x40000000;
         int w = _write(fd, data + done, (unsigned int)chunk);
-        if (w < 0) {
-            int e = errno;
+        if (w <= 0) {
+            int e = w == 0 ? EIO : errno;
             _close(fd);
             errno = e;
             return fc_fs_done(0);
         }
         done += (size_t)w;
+    }
+    /* _commit calls FlushFileBuffers on the underlying file handle. */
+    if (durable && _commit(fd) != 0) {
+        int e = errno;
+        _close(fd);
+        errno = e;
+        return fc_fs_done(0);
     }
     if (_close(fd) != 0) return fc_fs_done(0);
     return fc_fs_done(1);
@@ -1298,14 +1306,23 @@ static inline int32_t fc_fs_write_file(const uint8_t* p, size_t n, const uint8_t
     size_t done = 0;
     while (done < len) {
         ssize_t w = write(fd, data + done, len - done);
-        if (w < 0) {
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
+            int e = w == 0 ? EIO : errno;
+            close(fd);
+            errno = e;
+            return fc_fs_done(0);
+        }
+        done += (size_t)w;
+    }
+    if (durable) {
+        while (fsync(fd) != 0) {
             if (errno == EINTR) continue;
             int e = errno;
             close(fd);
             errno = e;
             return fc_fs_done(0);
         }
-        done += (size_t)w;
     }
     if (close(fd) != 0) return fc_fs_done(0);
     return fc_fs_done(1);

@@ -420,6 +420,28 @@ so these calls are the only way its length changes. A `main` that pushes
 and then reads what it pushed is proven; a loop that pushes needs an
 `@invariant` relating `v.len` to its counter.
 
+**Local hash maps** (since 1.6, #333). For a local `HashMap` with a
+fixed-width integer or `usize` key, VIR tracks `m.len`, `count_map` and
+`empty_map` from `new_map`, `seeded_map`, `with_cap_map` or `random_map`.
+The map must be declared once and used only for `.len` or borrowed
+directly as the first argument of a supported prelude call. Passing it
+to a helper or storing a reference disables tracking for that map.
+
+On normal return `put` adds one on a miss and `drop_key` subtracts one
+on a hit. Their `some` tags report the prior membership. `try_insert`
+applies the insertion only on `ok`. VIR remembers the last updated
+key's **value** and whether it is present, so a subsequent `has_key`
+or `is_some(lookup(...))` can use that fact. An empty table has no hits;
+if the remembered key is the sole entry, every other key misses. Other
+probes may give either answer. For integer values, `get_mut` reports a
+hit without changing size, and `entry` and `remove_with` report membership
+after insertion or removal. `release_map` empties the table.
+
+This relies on the trusted prelude preserving integer keys during rehash,
+probing through tombstones and using stable hashing and integer equality.
+User `Hash` and `Eq` implementations have no such proof obligations, so
+the model does not extend to arbitrary keys. Stored values are not modelled.
+
 ### Vectors and strings (RFC 0017, since 1.6)
 
 A `ref(Vec[T])` or `ref(Str)` parameter is a **view**: a length

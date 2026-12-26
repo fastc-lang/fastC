@@ -2713,7 +2713,7 @@ mod fs {
         // records an FC_FS_* code for `fc_fs_last_error`.
         unsafe fn fc_fs_last_error() -> i32;
         unsafe fn fc_fs_read_file(p: rawm(u8), n: usize, max: usize, out: mref(rawm(u8)), out_len: mref(usize)) -> i32;
-        unsafe fn fc_fs_write_file(p: rawm(u8), n: usize, data: rawm(u8), len: usize, append: i32) -> i32;
+        unsafe fn fc_fs_write_file(p: rawm(u8), n: usize, data: rawm(u8), len: usize, append: i32, durable: i32) -> i32;
         unsafe fn fc_fs_stat(p: rawm(u8), n: usize, size: mref(u64), kind: mref(i32)) -> i32;
         unsafe fn fc_fs_mkdir(p: rawm(u8), n: usize) -> i32;
         unsafe fn fc_fs_rmdir(p: rawm(u8), n: usize) -> i32;
@@ -2833,7 +2833,15 @@ mod fs {
     /// (see `last_error`). New files get mode 0666 minus the umask.
     pub fn write_bytes(_c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool {
         unsafe {
-            return (fc_fs_write_file((deref(path)).data.data, (deref(path)).data.len, (deref(data)).data, (deref(data)).len, 0) == 0);
+            return (fc_fs_write_file((deref(path)).data.data, (deref(path)).data.len, (deref(data)).data, (deref(data)).len, 0, 0) == 0);
+        }
+    }
+
+    /// Like `write_bytes`, syncing the file before close. A failure can
+    /// leave partial data. The parent directory is not synced.
+    pub fn write_bytes_sync(_c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool {
+        unsafe {
+            return (fc_fs_write_file((deref(path)).data.data, (deref(path)).data.len, (deref(data)).data, (deref(data)).len, 0, 1) == 0);
         }
     }
 
@@ -2846,7 +2854,15 @@ mod fs {
     /// `CapFsWrite`. True when every byte was written.
     pub fn append_bytes(_c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool {
         unsafe {
-            return (fc_fs_write_file((deref(path)).data.data, (deref(path)).data.len, (deref(data)).data, (deref(data)).len, 1) == 0);
+            return (fc_fs_write_file((deref(path)).data.data, (deref(path)).data.len, (deref(data)).data, (deref(data)).len, 1, 0) == 0);
+        }
+    }
+
+    /// Like `append_bytes`, syncing the file before close. A failure can
+    /// leave partial data. The parent directory is not synced.
+    pub fn append_bytes_sync(_c: ref(CapFsWrite), path: ref(Str), data: ref(Vec[u8])) -> bool {
+        unsafe {
+            return (fc_fs_write_file((deref(path)).data.data, (deref(path)).data.len, (deref(data)).data, (deref(data)).len, 1, 1) == 0);
         }
     }
 

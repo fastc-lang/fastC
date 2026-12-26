@@ -300,6 +300,89 @@ fn fs_whole_file_read_write_append_and_errors() {
     }
 }
 
+#[test]
+fn fs_sync_writes_truncate_append_and_report_errors() {
+    let src = r#"
+fn main() -> i32 {
+    let caps: Caps = caps::init();
+    let wr = addr(caps.fs_write);
+    let p = s(cstr("record.bin"));
+    let dir = s(cstr("."));
+    let data: Vec[u8] = vec::new(cast(u8, 0));
+    show_bool(cstr("truncate"), fs::write_bytes_sync(wr, addr(p), addr(data)));
+    vec::push(addrm(data), cast(u8, 0));
+    vec::push(addrm(data), cast(u8, 255));
+    show_bool(cstr("append"), fs::append_bytes_sync(wr, addr(p), addr(data)));
+    show_bool(cstr("dir"), fs::write_bytes_sync(wr, addr(dir), addr(data)));
+    show_bool(cstr("error"), fs::last_error() == FsError_IsDirectory);
+    return 0;
+}
+"#;
+    let (_tmp, runs) = build_and_run("sync", &format!("{HELPERS}{src}"), b"", |cwd| {
+        std::fs::write(cwd.join("record.bin"), b"old").unwrap();
+    });
+    for r in &runs {
+        assert_lines(
+            "sync",
+            r,
+            &["truncate true", "append true", "dir false", "error true"],
+        );
+        assert_eq!(std::fs::read(r.cwd.join("record.bin")).unwrap(), [0, 255]);
+    }
+}
+
+#[test]
+fn fs_sync_failure_is_reported_even_after_a_successful_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("sync.c");
+    std::fs::write(
+        &source,
+        r#"
+#if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#include <errno.h>
+#ifdef _WIN32
+#include <io.h>
+#define _commit(fd) fail_sync(fd)
+#else
+#include <unistd.h>
+#define fsync(fd) fail_sync(fd)
+#endif
+static int calls;
+static int fail_sync(int fd) {
+    (void)fd;
+    ++calls;
+    errno = EIO;
+    return -1;
+}
+#include "fastc_runtime.h"
+int main(void) {
+    const uint8_t p[] = "file";
+    if (fc_fs_write_file(p, 4, p, 4, 0, 0) != 0 || calls != 0) return 1;
+    if (fc_fs_write_file(p, 4, p, 4, 1, 1) == 0 || calls != 1) return 2;
+    if (fc_fs_last_error() == FC_FS_OK) return 3;
+    if (fc_fs_write_file(p, 4, p, 0, 0, 1) == 0 || calls != 2) return 4;
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    for cc in compilers() {
+        let bin = exe_path(tmp.path(), &format!("sync_{}", cc.name));
+        cc.must_build(
+            "sync",
+            &source,
+            &[&workspace_root().join("runtime")],
+            &bin,
+            &[],
+        );
+        let out = run_in(&bin, tmp.path(), b"");
+        assert!(out.status.success(), "{}: {out:?}", cc.name);
+    }
+}
+
+#[cfg(unix)]
 const PERMISSIONS: &str = r#"
 fn main() -> i32 {
     let caps: Caps = caps::init();
@@ -698,6 +781,7 @@ fn io_stderr_is_separate_from_stdout() {
 
 // ---------------------------------------------------------------- proc
 
+#[cfg(unix)]
 const PROC: &str = r#"
 fn args_of(a: raw(u8), b: raw(u8)) -> Vec[Str] {
     let v: Vec[Str] = vec::new(str::make());
@@ -977,6 +1061,16 @@ fn functions_without_the_capability_cannot_call_these() {
             "read without CapFsRead",
             "fn peek(p: ref(Str)) -> opt(Str) { return fs::read_to_str(p); }",
             "takes 2 arguments but 1 was given",
+        ),
+        (
+            "sync write with CapFsRead",
+            "fn save(c: ref(CapFsRead), p: ref(Str), d: ref(Vec[u8])) -> bool { return fs::write_bytes_sync(c, p, d); }",
+            "expected `ref(CapFsWrite)`",
+        ),
+        (
+            "sync append with CapFsRead",
+            "fn save(c: ref(CapFsRead), p: ref(Str), d: ref(Vec[u8])) -> bool { return fs::append_bytes_sync(c, p, d); }",
+            "expected `ref(CapFsWrite)`",
         ),
         (
             "remove_dir with CapFsRead instead of CapFsWrite",

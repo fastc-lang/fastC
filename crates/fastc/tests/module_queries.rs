@@ -890,6 +890,138 @@ fn claims_that_hold_keep_holding_from_records() {
 }
 
 #[test]
+fn cached_slice_proofs_follow_direct_and_transitive_writes() {
+    if !z3_available() {
+        return;
+    }
+    for indirect in [false, true] {
+        let (import, callee) = if indirect {
+            ("b::relay", "relay")
+        } else {
+            ("a::peek", "peek")
+        };
+        let caller = format!(
+            "use {import};
+@requires(s.len > 0)
+@requires(at(s, 0) == 7)
+@ensures(result == 7)
+pub fn caller(s: slice(u8)) -> i32 {{
+    discard({callee}(s));
+    return cast(i32, at(s, 0));
+}}
+"
+        );
+        let p = Project::new(&[
+            (
+                "src/main.fc",
+                "mod a;\nmod b;\nmod c;\nfn main() -> i32 { return 0; }\n",
+            ),
+            (
+                "src/a.fc",
+                "pub fn peek(s: slice(u8)) -> i32 {\n    return 0;\n}\n",
+            ),
+            (
+                "src/b.fc",
+                "use a::peek;\npub fn relay(s: slice(u8)) -> i32 { return peek(s); }\n",
+            ),
+            ("src/c.fc", &caller),
+        ]);
+        let (_, first) = p.prove_agree();
+        assert!(first.contains("\"meets_v3\": true"), "{first}");
+        assert_eq!(p.prove_agree(), (4, first.clone()));
+        // A body edit that preserves the effect still reuses the caller.
+        p.edit("src/a.fc", "return 0;", "return 1;");
+        assert_eq!(p.prove_agree().0, 3);
+        let write = "if s.len > 0 { at(s, 0) = 1; }\n    return 0;";
+        p.edit("src/a.fc", "return 1;", write);
+        let (_, changed) = p.prove_agree();
+        assert!(
+            changed.lines().any(|line| {
+                line.contains("\"function\": \"c__caller\"")
+                    && line.contains("\"runtime_check\": true")
+            }),
+            "{changed}"
+        );
+        assert_eq!(p.prove_agree(), (4, changed.clone()));
+        p.edit("src/c.fc", "result == 7", "result == 8");
+        assert!(p.prove_agree().1.contains("\"meets_v3\": false"));
+        p.edit("src/c.fc", "result == 8", "result == 7");
+        assert_eq!(p.prove_agree().1, changed);
+        p.edit("src/a.fc", write, "return 0;");
+        assert_eq!(p.prove_agree().1, first);
+    }
+}
+
+#[test]
+fn blank_callee_retains_parameter_mutation_after_spec_inlining() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\npred four(x: i32) = x == 4;\n@ensures(four(result))\nfn main() -> i32 {\n    return a::reset(5);\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@ensures(result == x)\npub fn reset(x: i32) -> i32 {\n    x = 0;\n    return x;\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"meets_v3\": false"), "{first}");
+    p.edit("src/main.fc", "reset(5)", "reset(4)");
+    let (elided, wrong) = p.prove_agree();
+    assert_eq!(elided, 1);
+    assert!(wrong.contains("\"meets_v3\": false"), "{wrong}");
+    // The callee returns zero. Its postcondition compares against the
+    // reassigned x, so it cannot imply four(result) for this call.
+    assert!(
+        wrong.lines().any(|line| {
+            line.contains("\"function\": \"main\"") && line.contains("\"runtime_check\": true")
+        }),
+        "{wrong}"
+    );
+    assert_eq!(p.prove_agree().1, wrong);
+    p.edit("src/main.fc", "reset(4)", "reset(5)");
+    assert_eq!(p.prove_agree().1, first);
+}
+
+#[test]
+fn blank_callee_keeps_its_contract_when_the_caller_changes() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\n@ensures(result == 4)\nfn main() -> i32 {\n    return a::id(4);\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@requires(x >= 0)\n@ensures(result == x)\npub fn id(x: i32) -> i32 {\n    return x;\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"meets_v3\": true"), "{first}");
+    p.edit("src/main.fc", "id(4)", "id(5)");
+    let (elided, wrong) = p.prove_agree();
+    assert_eq!(elided, 1);
+    // Call results cannot be replayed here. Preserve the solver evidence
+    // and the caller's runtime check rather than claiming a concrete run.
+    assert!(wrong.contains("\"meets_v3\": false"), "{wrong}");
+    assert!(
+        wrong.lines().any(|line| {
+            line.contains("\"function\": \"main\"")
+                && line.contains("\"runtime_check\": true")
+                && line.contains("\"solver_model\": {\"result\":5}")
+        }),
+        "{wrong}"
+    );
+    p.edit("src/main.fc", "id(5)", "id(4)");
+    assert_eq!(p.prove_agree().1, first);
+}
+
+#[test]
 fn generic_instances_of_records_are_proven() {
     // `pick` is generic: its specialisation is asked for by `use_pick`'s
     // body only. With `a` proven from its record (its body blank), the
