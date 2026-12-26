@@ -6280,13 +6280,13 @@ mod vec {
     /// is checked on entry (a trap, never a reallocation) unless every
     /// call proves it. The push `@alloc(bounded)` code uses. Since 1.6.
     @requires((deref(v)).len < (deref(v)).cap)
+    @verify(V3)
+    @panics(never)
     @alloc(none)
     pub fn push_within[T](v: mref(Vec[T]), x: T) -> void {
         let cur: usize = (deref(v)).len;
         let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            at(buf, cur) = x;
-        }
+        mem::write_at(buf, cur, x);
         (deref(v)).len = (cur + cast(usize, 1));
     }
 
@@ -6501,6 +6501,8 @@ mod vec {
 
     /// Shorten the vec to its first `n` elements. Does nothing when it
     /// already has `n` or fewer. The capacity is kept. Since 1.5.
+    @verify(V3)
+    @panics(never)
     pub fn truncate[T](v: mref(Vec[T]), n: usize) -> void {
         if (n < (deref(v)).len) {
             (deref(v)).len = n;
