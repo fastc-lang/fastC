@@ -563,6 +563,9 @@ jobs:
           python3 scripts/test_machine.py
           python3 scripts/check_machine.py scripts/fetch.machine --fastc target/release/fastc --cc gcc
 
+      - name: Check generated runtime appends and allocation counts
+        run: python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
+
       - name: Check package page and pinned Git sources
         run: python3 scripts/package_index.py --check --verify target/release/fastc
 
