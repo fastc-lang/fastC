@@ -11,8 +11,15 @@ struct Part[T] {
     level: usize,
 }
 
+/// Inclusive merged offsets. Padding between files belongs to no source.
+struct SourceRange {
+    base: usize,
+    eof: usize,
+}
+
 struct Project {
     paths: Vec[Str],
+    ranges: Vec[SourceRange],
     tree: Str,
     render: bool,
     next: usize,
@@ -40,6 +47,8 @@ fn advance(project: mref(Project), size: usize) -> bool {
         return false;
     }
     project.next = base + slot;
+    let eof = base + size;
+    vec::push(addrm(project.ranges), SourceRange { base: base, eof: eof });
     return true;
 }
 
@@ -290,10 +299,24 @@ fn expand(
     return valid;
 }
 
-fn print_paths(files: ref(Vec[Str])) {
-    let n = vec::len(files);
+fn print_paths(paths: ref(Vec[Str]), ranges: ref(Vec[SourceRange]), spans: bool) {
+    let n = vec::len(paths);
+    if n != vec::len(ranges) {
+        io::println(cstr("error"));
+        return;
+    }
     for (let i: usize = 0; i < n; i += 1) {
-        let file = vec::get_clone(files, i);
+        if spans {
+            let region = vec::get(ranges, i);
+            let prefix = str::make();
+            str::push_u64(addrm(prefix), cast(u64, region.base));
+            str::push_byte(addrm(prefix), ':');
+            str::push_u64(addrm(prefix), cast(u64, region.eof));
+            str::push_byte(addrm(prefix), ' ');
+            io::print_str(addr(prefix));
+            str::dispose(addrm(prefix));
+        }
+        let file = vec::get_clone(paths, i);
         io::print_str(addr(file));
         str::dispose(addrm(file));
         io::put_char(10);
@@ -302,12 +325,10 @@ fn print_paths(files: ref(Vec[Str])) {
 
 pub fn load(rd: ref(CapFsRead), src: slice(u8), render: bool) {
     let root = str::make();
-    let project = Project {
-        paths: vec::new(str::make()),
-        tree: str::make(),
-        render: render,
-        next: MODULE_BASE,
-    };
+    let project = Project { paths: vec::new(str::make()), ranges: vec::new(SourceRange {
+        base: 0,
+        eof: 0,
+    }), tree: str::make(), render: render, next: MODULE_BASE };
     let valid = false;
     if (src.len < MODULE_BASE) {
         if let some(names) = parse_source(src, render, 0, 0) {
@@ -318,12 +339,13 @@ pub fn load(rd: ref(CapFsRead), src: slice(u8), render: bool) {
         if render {
             io::print_str(addr(project.tree));
         } else {
-            print_paths(addr(project.paths));
+            print_paths(addr(project.paths), addr(project.ranges), cli::has_flag(cstr("spans")));
         }
     } else {
         io::println(cstr("error"));
     }
     vec::release_with(addrm(project.paths), str::dispose);
+    vec::release(addrm(project.ranges));
     str::dispose(addrm(project.tree));
     str::dispose(addrm(root));
 }
