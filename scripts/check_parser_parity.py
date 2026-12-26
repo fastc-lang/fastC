@@ -54,7 +54,9 @@ BAD_SPECS = {
     "spec-semicolon": "spec fn f(x: i32) -> void",
     "spec-chain": "@requires(a && b && c) spec fn f(a: bool, b: bool, c: bool) -> void;",
 }
-for operator in ("+", "*", "&&", "||", "&", "|", "^"):
+CHAINS = ("+", "*", "&&", "||", "&", "|", "^")
+OPERATORS = CHAINS + ("-", "/", "%", "==", "!=", "<", "<=", ">", ">=", "<<", ">>")
+for operator in CHAINS:
     typ = "bool" if operator in ("&&", "||") else "i32"
     NEXT[f"chain-{len(NEXT)}"] = (
         f"fn many(a: {typ}, b: {typ}, c: {typ}) -> {typ} "
@@ -112,6 +114,20 @@ def compare(fc, ts, grammar, path, valid):
     return None
 
 
+def operator_cases():
+    """RFC 0010 is syntactic: even ill-typed combinations must group consistently."""
+    for i, left in enumerate(OPERATORS):
+        for j, right in enumerate(OPERATORS):
+            expr = f"a {left} b {right} c"
+            valid = left == right and left in CHAINS
+            yield f"return-{i}-{j}.fc", f"fn f() {{ return {expr}; }}", valid
+            yield f"condition-{i}-{j}.fc", f"fn f() {{ if {expr} {{}} }}", valid
+            yield f"requires-{i}-{j}.fcs", f"@requires({expr}) spec fn f(x: i32) -> void;", False
+        for side, grouped in [("lhs", f"(a {left} b) + c"), ("rhs", f"a + (b {left} c)")]:
+            yield f"group-{side}-{i}.fc", f"fn f() {{ return {grouped}; }}", True
+            yield f"group-{side}-{i}.fcs", f"@requires({grouped}) spec fn f(x: i32) -> void;", True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fastc", required=True, type=Path)
@@ -126,18 +142,22 @@ def main():
         cases.update(NEXT)
         cases.update(SPECS)
         cases.update(BAD_SPECS)
+    probes = []
+    for name, source in cases.items():
+        suffix = ".fcs" if name in SPECS or name in BAD_SPECS else ".fc"
+        probes.append((name + suffix, source, name not in NEGATIVE and name not in BAD_SPECS))
+    if not args.core:
+        probes.extend(operator_cases())
     failures = 0
     with tempfile.TemporaryDirectory() as work:
-        for name, source in cases.items():
-            suffix = ".fcs" if name in SPECS or name in BAD_SPECS else ".fc"
-            path = Path(work, name + suffix)
+        for name, source, valid in probes:
+            path = Path(work, name)
             path.write_bytes(source.encode("ascii") + b"\n")
-            valid = name not in NEGATIVE and name not in BAD_SPECS
             reason = compare(args.fastc.resolve(), ts, grammar, path, valid)
             if reason:
                 print(f"{name}: {reason}", file=sys.stderr)
                 failures += 1
-    print(f"{len(cases) - failures}/{len(cases)} parser probes agreed")
+    print(f"{len(probes) - failures}/{len(probes)} parser probes agreed")
     return int(bool(failures))
 
 

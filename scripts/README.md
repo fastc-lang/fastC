@@ -28,11 +28,15 @@ python3 scripts/check_parser_parity.py --fastc target/debug/fastc --grammar ../t
 ```
 
 The default suite includes compact syntax, generic enums, literals and
-all seven supported operator chains. `--core` selects the older common
+specification declarations. It checks every ordered pair of the 18 binary
+operators in a return, an `if` condition and a specification precondition.
+Only seven repeated operators may chain, and none may chain directly in
+a precondition. Grouped probes exercise both sides of a binary expression
+in source and specifications. `--core` selects the older common
 subset for diagnosis. Each positive must parse without recovery and
 match selected declaration, binding and grouping byte ranges. Each
 negative must fail both parsers. The suite currently uses single-line
-ASCII `.fc` files. It does not cover `.fcs`, token inventories, or every
+ASCII `.fc` and `.fcs` files. It does not cover token inventories or every
 production in the reference grammar.
 
 ## Quick start
