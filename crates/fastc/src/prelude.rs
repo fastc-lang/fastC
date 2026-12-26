@@ -6481,19 +6481,23 @@ mod vec {
     /// Remove and return the element at index `i`, shifting the elements
     /// after it one place to the left (order is kept). `i` must be below
     /// `vec::len(v)`. O(len - i). Since 1.5.
+    @verify(V3)
+    @panics(never)
     @requires(i < (deref(v)).len)
     pub fn remove_at[T](v: mref(Vec[T]), i: usize) -> T {
         let buf: rawm(T) = (deref(v)).data;
         let n: usize = (deref(v)).len;
-        let out: T = get(addr(deref(v)), i);
+        let out: T = mem::read_at(buf, i);
+        // k is the vacant slot. Stop at the last element, where the
+        // vacancy becomes the new end of the initialized prefix.
         let k: usize = i;
-        while ((k + cast(usize, 1)) < n) {
-            unsafe {
-                at(buf, k) = at(buf, (k + cast(usize, 1)));
-            }
-            k = (k + cast(usize, 1));
+        while (k < n) {
+            let next: usize = k + cast(usize, 1);
+            if (next == n) { break; }
+            mem::write_at(buf, k, mem::read_at(buf, next));
+            k = next;
         }
-        (deref(v)).len = (n - cast(usize, 1));
+        (deref(v)).len = k;
         return out;
     }
 
