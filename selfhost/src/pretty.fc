@@ -459,7 +459,7 @@ fn expr_3(p: ref(Parser), out: mref(Str), e: usize, indent: usize) {
 fn block(p: ref(Parser), out: mref(Str), b: usize, indent: usize) {
     let bl = vec::get(addr(p.ast.blocks), b);
     byte(out, '{');
-    stmt_lines(p, out, bl.stmts, indent + 1);
+    stmt_lines(p, out, bl.stmts, nested(indent, 1));
     nl(out, indent);
     byte(out, '}');
 }
@@ -645,10 +645,10 @@ fn match_stmt(p: ref(Parser), out: mref(Str), scrutinee: usize, arms: List, inde
     push(out, bytes(" {"));
     for (let j: usize = 0; j < arms.len; j += 1) {
         let arm = vec::get(addr(p.ast.arms), entry(p, arms, j));
-        nl(out, indent + 1);
+        nl(out, nested(indent, 1));
         pattern(p, out, arm.pattern);
         push(out, bytes(" => "));
-        block(p, out, arm.body, indent + 1);
+        block(p, out, arm.body, nested(indent, 1));
     }
     nl(out, indent);
     byte(out, '}');
@@ -667,16 +667,16 @@ fn switch_stmt(
     push(out, bytes(" {"));
     for (let j: usize = 0; j < cases.len; j += 1) {
         let c = vec::get(addr(p.ast.cases), entry(p, cases, j));
-        nl(out, indent + 1);
+        nl(out, nested(indent, 1));
         push(out, bytes("case "));
         cexpr(p, out, c.value);
         byte(out, ':');
-        stmt_lines(p, out, c.stmts, indent + 2);
+        stmt_lines(p, out, c.stmts, nested(indent, 2));
     }
     if let some(stmts) = dflt {
-        nl(out, indent + 1);
+        nl(out, nested(indent, 1));
         push(out, bytes("default:"));
-        stmt_lines(p, out, stmts, indent + 2);
+        stmt_lines(p, out, stmts, nested(indent, 2));
     }
     nl(out, indent);
     byte(out, '}');
@@ -861,7 +861,7 @@ fn item_lines(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
 /// `{`, the items of `l` one level in, `}`.
 fn item_block(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
     push(out, bytes(" {"));
-    item_lines(p, out, l, indent + 1);
+    item_lines(p, out, l, nested(indent, 1));
     nl(out, indent);
     byte(out, '}');
 }
@@ -986,11 +986,11 @@ fn mod_decl(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
     if let some(hi) = m.header {
         let h = vec::get(addr(p.ast.headers), hi);
         for (let j: usize = 0; j < h.lines.len; j += 1) {
-            nl(out, indent + 1);
+            nl(out, nested(indent, 1));
             push_tok(p, out, entry(p, h.lines, j));
         }
     }
-    item_lines(p, out, m.items, indent + 1);
+    item_lines(p, out, m.items, nested(indent, 1));
     nl(out, indent);
     byte(out, '}');
 }
@@ -1005,8 +1005,8 @@ fn struct_decl(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
     push(out, bytes(" {"));
     for (let j: usize = 0; j < s.fields.len; j += 1) {
         let f = vec::get(addr(p.ast.fields), entry(p, s.fields, j));
-        nl(out, indent + 1);
-        docs(p, out, f.docs, indent + 1);
+        nl(out, nested(indent, 1));
+        docs(p, out, f.docs, nested(indent, 1));
         push_tok(p, out, f.name);
         push(out, bytes(": "));
         ty(p, out, f.ty);
@@ -1026,8 +1026,8 @@ fn enum_decl(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
     push(out, bytes(" {"));
     for (let j: usize = 0; j < e.variants.len; j += 1) {
         let v = vec::get(addr(p.ast.variants), entry(p, e.variants, j));
-        nl(out, indent + 1);
-        docs(p, out, v.docs, indent + 1);
+        nl(out, nested(indent, 1));
+        docs(p, out, v.docs, nested(indent, 1));
         push_tok(p, out, v.name);
         if v.has_fields {
             byte(out, '(');
