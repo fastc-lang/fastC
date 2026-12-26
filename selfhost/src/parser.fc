@@ -2174,8 +2174,9 @@ pub fn parse_file(p: mref(Parser)) {
                 continue;
             }
             if accept(p, T_LBRACE) {
+                let group = p.pos;
                 while !check(p, T_RBRACE) && !at_end(p) {
-                    push_s(p, parse_item_in(p, true));
+                    push_s(p, parse_item_in(p, group));
                 }
                 consume(p, T_RBRACE);
                 continue;
@@ -2307,10 +2308,11 @@ fn parse_test_block(p: mref(Parser), name: usize, start: usize) -> usize {
 /// A top-level item (or one inside a `mod` body): its index in
 /// `Ast.items`.
 pub fn parse_item(p: mref(Parser)) -> usize {
-    return parse_item_in(p, false);
+    return parse_item_in(p, 0);
 }
 
-fn parse_item_in(p: mref(Parser), in_test: bool) -> usize {
+fn parse_item_in(p: mref(Parser), group: usize) -> usize {
+    let in_test = group != 0;
     let docs = collect_docs(p);
     let repr: u8 = 0;
     if check(p, T_AT_REPR) {
@@ -2335,6 +2337,7 @@ fn parse_item_in(p: mref(Parser), in_test: bool) -> usize {
         f = merge_outer_attrs(p, f, outer);
         f.docs = docs;
         f.is_test = f.is_test || in_test;
+        f.test_group = group;
         it = add_item(p, Item_FnItem(add_fn(p, f)));
     } else if (k == T_STRUCT) || (k == T_ENUM) {
         it = parse_struct_or_enum(p, repr, docs);
@@ -2357,7 +2360,7 @@ fn parse_item_in(p: mref(Parser), in_test: bool) -> usize {
             fail(p);
             return 0;
         }
-        it = parse_pred(p, is_pub, docs, in_test);
+        it = parse_pred(p, is_pub, docs, group);
     } else if cur_is(p, bytes("type")) && ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(
         p,
         2,
@@ -3006,10 +3009,11 @@ fn concat_lists(p: mref(Parser), a: List, b: List) -> List {
 
 /// `pred name(params) = e;`: a pure function returning `bool` whose body
 /// is `return e;`, both spanning `e`.
-fn parse_pred(p: mref(Parser), is_pub: bool, docs: List, in_test: bool) -> usize {
+fn parse_pred(p: mref(Parser), is_pub: bool, docs: List, group: usize) -> usize {
     let f = empty_fn();
     f.docs = docs;
-    f.is_test = in_test;
+    f.is_test = group != 0;
+    f.test_group = group;
     f.start = cur_start(p);
     advance(p);
     f.name = expect_ident(p);
@@ -3210,7 +3214,7 @@ pub fn parse_spec_file(p: mref(Parser)) {
         } else if check(p, T_CONST) {
             it = parse_const_decl(p, docs);
         } else if pred {
-            it = parse_pred(p, true, docs, false);
+            it = parse_pred(p, true, docs, 0);
         } else if is_opaque {
             it = parse_spec_opaque(p, docs);
         } else {

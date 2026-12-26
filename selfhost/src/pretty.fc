@@ -717,8 +717,13 @@ fn expr_3(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
             ExprKind_Closure(params, ret, body) => {
                 byte(out, '|');
                 param_list(p, out, params);
-                push(out, bytes("| -> "));
-                ty(p, out, ret);
+                byte(out, '|');
+                if let some(b) = lookup(addr(p.ast.blocks), body) {
+                    return_type(p, out, ret, b.start);
+                } else {
+                    out.failed = true;
+                    return;
+                }
                 byte(out, ' ');
                 block(p, out, body, indent);
             }
@@ -1521,13 +1526,18 @@ fn item_tail(p: ref(Parser), out: mref(Render), end: usize) {
 }
 
 /// The items of `l`, separated by blank lines except within a group.
-fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
+fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize, compact: bool) {
     let prev = separate();
     for (let i: usize = 0; i < l.len; i += 1) {
         let id = render_entry(p, out, l, i);
         let current = layout(p, out, id);
         if i > 0 {
-            item_gap(p, out, prev, current, indent);
+            if compact {
+                discard(comments_from(p, out, prev.end, current.start, indent, true, false));
+                nl(out, indent);
+            } else {
+                item_gap(p, out, prev, current, indent);
+            }
         } else {
             let start = current.start;
             let prev_tok = prior(p, start);
@@ -1546,9 +1556,9 @@ fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
 }
 
 /// `{`, the items of `l` one level in, `}`.
-fn item_block(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
+fn item_block(p: ref(Parser), out: mref(Render), l: List, indent: usize, compact: bool) {
     push(out, bytes(" {"));
-    item_lines(p, out, l, nested(indent, 1));
+    item_lines(p, out, l, nested(indent, 1), compact);
     nl(out, indent);
     byte(out, '}');
 }
@@ -1612,7 +1622,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
                 visibility(p, out, x.start);
                 push(out, bytes("extern "));
                 push_tok(p, out, x.abi);
-                item_block(p, out, x.items, indent);
+                item_block(p, out, x.items, indent, true);
             } else {
                 out.failed = true;
                 return;
@@ -1634,7 +1644,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
                     push(out, bytes(" for "));
                 }
                 push_tok(p, out, b.target);
-                item_block(p, out, b.methods, indent);
+                item_block(p, out, b.methods, indent, false);
             } else {
                 out.failed = true;
                 return;
@@ -1646,7 +1656,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
                 visibility(p, out, t.start);
                 push(out, bytes("trait "));
                 push_tok(p, out, t.name);
-                item_block(p, out, t.methods, indent);
+                item_block(p, out, t.methods, indent, false);
             } else {
                 out.failed = true;
                 return;
@@ -1732,12 +1742,15 @@ fn mod_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
         if let some(hi) = m.header {
             if let some(h) = lookup(addr(p.ast.headers), hi) {
                 header_lines(p, out, h.lines, nested(indent, 1));
+                if m.items.len > 0 {
+                    byte(out, '\n');
+                }
             } else {
                 out.failed = true;
                 return;
             }
         }
-        item_lines(p, out, m.items, nested(indent, 1));
+        item_lines(p, out, m.items, nested(indent, 1), false);
         nl(out, indent);
         byte(out, '}');
     } else {
@@ -1864,7 +1877,8 @@ fn params_layout(
 }
 
 fn return_type(p: ref(Parser), out: mref(Render), ret: usize, end: usize) {
-    if before(p, end) == T_RPAREN {
+    let k = before(p, end);
+    if (k == T_RPAREN) || (k == T_OR) || (k == T_OROR) {
         if let some(t) = lookup(addr(p.ast.types), ret) {
             if is(t, Type_Void) {
                 return;
@@ -2096,7 +2110,7 @@ fn is_pred(p: ref(Parser), out: mref(Render), l: List) -> bool {
     return false;
 }
 
-/// `test "name" (x in lo..hi, ...) { ... }`
+/// `test "name"(x in lo..hi, ...) { ... }`
 fn test_block(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
     push(out, bytes("test "));
     if let some(t) = f.test_name {
@@ -2109,7 +2123,7 @@ fn test_block(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
 
 fn test_domains(p: ref(Parser), out: mref(Render), f: FnDecl) {
     if f.params.len > 0 {
-        push(out, bytes(" ("));
+        byte(out, '(');
         for (let j: usize = 0; j < f.params.len; j += 1) {
             if let some(pr) = lookup(addr(p.ast.params), render_entry(p, out, f.params, j)) {
                 if let some(dm) = lookup(addr(p.ast.doms), render_entry(p, out, f.test_domains, j)) {
@@ -2411,7 +2425,7 @@ fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
         purity_attr(out, f.purity, indent);
     }
     complexity(p, out, f.complexity, indent);
-    if f.is_test {
+    if f.is_test && (f.test_group == 0) {
         push(out, bytes("@test"));
         nl(out, indent);
     }
@@ -2508,6 +2522,20 @@ fn crlf_text(src: ref(Str)) -> Str {
     return text;
 }
 
+fn test_group(p: ref(Parser), id: usize) -> usize {
+    if let some(node) = lookup(addr(p.ast.items), id) {
+        match node {
+            Item_FnItem(i) => {
+                if let some(f) = lookup(addr(p.ast.fns), i) {
+                    return f.test_group;
+                }
+            }
+            _ => {}
+        }
+    }
+    return 0;
+}
+
 /// The source of a parsed file, or `error` when it did not parse.
 pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     if p.failed {
@@ -2517,15 +2545,33 @@ pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     let root = p.ast.root;
     header_comments(out, p.src);
     let prev = separate();
+    let group: usize = 0;
     for (let i: usize = 0; i < root.len; i += 1) {
         let id = render_entry(p, out, root, i);
         let current = layout(p, out, id);
-        if i > 0 {
-            item_gap(p, out, prev, current, 0);
+        let next = test_group(p, id);
+        if (group != 0) && (next != group) {
+            push(out, bytes("\n}"));
         }
-        item(p, out, id, 0, spec);
+        let indent: usize = 0;
+        if (next != 0) && (group == next) {
+            indent = 1;
+        }
+        if i > 0 {
+            item_gap(p, out, prev, current, indent);
+        }
+        if (next != 0) && (group != next) {
+            push(out, bytes("test {"));
+            indent = 1;
+            nl(out, indent);
+        }
+        group = next;
+        item(p, out, id, indent, spec);
         item_tail(p, out, current.end);
         prev = current;
+    }
+    if group != 0 {
+        push(out, bytes("\n}"));
     }
     if root.len > 0 {
         discard(comments_from(p, out, prev.end, p.src.len, 0, true, true));

@@ -356,6 +356,8 @@ pub struct FnDecl {
     /// The name's token, or `NO_TOK` for a test block (`__fc_test_<test_no>`).
     name: usize,
     test_no: usize,
+    /// Token position after the opening brace of a grouped test, or zero.
+    test_group: usize,
     generics: List,
     params: List,
     ret: usize,
@@ -684,6 +686,7 @@ pub fn empty_fn() -> FnDecl {
         is_unsafe: false,
         name: 0,
         test_no: 0,
+        test_group: 0,
         generics: l,
         params: l,
         ret: 0,
