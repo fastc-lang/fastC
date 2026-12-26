@@ -8089,6 +8089,8 @@ mod str {
     /// Since 1.6 (#295).
     @requires((deref(s)).data.len < (deref(s)).data.cap)
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn push_byte_within(s: mref(Str), b: u8) -> void {
         vec::push_within(addrm((deref(s)).data), b);
     }

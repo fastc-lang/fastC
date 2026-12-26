@@ -81,6 +81,55 @@ fn expect(r: &DischargeReport, function: &str, kind: ObligationKind, want: &str,
 }
 
 #[test]
+fn nested_vector_capacity_is_independent_and_invalidated_on_mutable_loans() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@requires((deref(s)).data.len < (deref(s)).data.cap)
+fn room(s: mref(Str)) {
+    vec::push_within(addrm((deref(s)).data), cast(u8, 65));
+}
+@requires((deref(s)).data.len <= (deref(s)).data.cap)
+fn full(s: mref(Str)) {
+    vec::push_within(addrm((deref(s)).data), cast(u8, 65));
+}
+@requires((deref(s)).data.cap == 0)
+@ensures((deref(s)).data.cap == 0)
+fn grown(s: mref(Str)) {
+    vec::reserve(addrm((deref(s)).data), 8);
+}
+@requires((deref(s)).data.cap == 0)
+@ensures((deref(s)).data.cap == 0)
+fn alias_vec(s: mref(Str), v: mref(Vec[u8])) {
+    vec::reserve(v, 8);
+}
+@requires((deref(s)).data.cap == 0)
+@ensures((deref(s)).data.cap == 0)
+fn alias_cap(s: mref(Str), k: mref(usize)) {
+    deref(k) = 8;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let r = report(src);
+    for (caller, proven) in [("room::", true), ("full::", false)] {
+        let call = r
+            .obligations
+            .iter()
+            .find(|o| o.kind == ObligationKind::CallSite && o.function.starts_with(caller))
+            .expect("push_within must have a call-site bound");
+        assert_eq!(word(call) == "proven", proven, "{caller} {:?}", call.status);
+    }
+    for name in ["grown", "alias_vec", "alias_cap"] {
+        assert_ne!(
+            word(of(&r, name, ObligationKind::Ensures)[0]),
+            "proven",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn earlier_operands_survive_later_mutable_calls() {
     if !z3() {
         return;

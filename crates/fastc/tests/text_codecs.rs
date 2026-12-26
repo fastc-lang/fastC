@@ -321,6 +321,7 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__make",
         "str__with_cap",
         "str__push_byte",
+        "str__push_byte_within",
         "str__from_bytes",
         "str__clone_str",
         "str__trim",
