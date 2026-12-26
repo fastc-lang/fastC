@@ -864,3 +864,71 @@ fn main() -> i32 {
         assert_ne!(code, Some(0), "a zero port was stored through a reference");
     }
 }
+
+#[test]
+fn a_module_nonzero_fact_cannot_remove_a_root_division_check() {
+    let (c, _) = compile(
+        r#"
+type a__Divisor = i64 where self >= 0;
+mod a { pub type Divisor = i64 where self != 0; }
+use a::Divisor;
+type NonZero = Divisor;
+fn guarded(n: i64, d: a__Divisor) -> i64 { return n / d; }
+fn nonzero(n: i64, d: NonZero) -> i64 { return n / d; }
+fn main() -> i32 { return 0; }
+"#,
+        false,
+    );
+    assert!(fn_body(&c, "guarded").contains("== 0"));
+    assert!(!fn_body(&c, "nonzero").contains("== 0"));
+}
+
+#[test]
+fn qualified_predicates_never_share_an_underscore_key() {
+    let src = r#"
+type a__Value = i32 where self < 0;
+mod a { pub type Value = i32 where self > 0; }
+use a::Value;
+type Negative = a__Value;
+fn pos() -> Value { return 1; }
+fn neg() -> Negative { return -1; }
+fn wrong_pos() -> Value { return -1; }
+fn wrong_neg() -> Negative { return 1; }
+fn main() -> i32 { return pos() + neg(); }
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, valid) in [
+        ("pos", true),
+        ("neg", true),
+        ("wrong_pos", false),
+        ("wrong_neg", false),
+    ] {
+        let obligations = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(obligations.len(), 1, "{name}");
+        if prove {
+            if valid {
+                assert!(proven(obligations[0]), "{name}");
+            } else {
+                assert!(matches!(obligations[0], Status::Disproved { .. }), "{name}");
+            }
+        }
+    }
+    assert_eq!(run_c("alias_keys", &c), c_compiler().map(|_| Some(0)));
+    for name in ["wrong_pos", "wrong_neg"] {
+        let (c, _) = compile(
+            &src.replace(
+                "return pos() + neg();",
+                &format!("discard({name}()); return 0;"),
+            ),
+            false,
+        );
+        if let Some(code) = run_c(name, &c) {
+            assert_ne!(
+                code,
+                Some(0),
+                "{name} returned without a refinement failure"
+            );
+        }
+    }
+}
