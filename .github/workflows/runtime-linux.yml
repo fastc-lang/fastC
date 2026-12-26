@@ -40,6 +40,7 @@ jobs:
           cat "$FASTC_PRELUDE_REPORT"
           cargo test --locked -p fastc --test library_boundaries -- saturating checked_addition --test-threads=1
           cargo test --locked -p fastc --test heap_ownership --test prelude_agent_names --test stdlib_net_csv -- --test-threads=2
+          cargo test --locked -p fastc --test assumptions_bundles --test showcase_agent_bug -- --test-threads=2
       - name: Compare generated appends
         run: |
           for cc in gcc clang; do
