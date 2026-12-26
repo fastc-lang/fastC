@@ -8612,10 +8612,10 @@ mod str {
 
     /// A new `Str` holding the bytes of `b`. Since 1.5.
     @ensures(result.data.len == b.len)
+    @verify(V3)
+    @panics(never)
     pub fn from_bytes(b: slice(u8)) -> Str {
-        let out: Str = with_cap(b.len);
-        push_bytes(addrm(out), b);
-        return out;
+        return Str { data: vec::from_slice(b) };
     }
 
     /// Append `n` in base 10: digits only, no leading zeros, `0` for
