@@ -8394,30 +8394,37 @@ mod str {
         return out;
     }
 
+    // ASCII case mapping preserves the byte count. Initialize every slot
+    // before publishing the packed vector, as in vec::from_slice.
+    @ensures(result.len == (deref(s)).len)
+    @verify(V3)
+    @panics(never)
+    fn upper_bytes(s: ref(Vec[u8])) -> Vec[u8] {
+        let n: usize = (deref(s)).len;
+        if n == 0 {
+            return Vec { data: null(rawm(u8)), len: cast(usize, 0), cap: cast(usize, 0) };
+        }
+        let dst: rawm(u8) = mem::alloc_array(n, sizeof(u8));
+        let i: usize = cast(usize, 0);
+        while (i < n) {
+            let b: u8 = get(s, i);
+            if (b >= cast(u8, 97)) && (b <= cast(u8, 122)) {
+                b = (b - cast(u8, 32));
+            }
+            mem::write_at(dst, i, b);
+            i = (i + cast(usize, 1));
+        }
+        return Vec { data: dst, len: n, cap: n };
+    }
+
     /// Return a fresh `Str` with every ASCII letter mapped to its
     /// uppercase form. Non-letter bytes pass through unchanged.
     /// Locale-agnostic; non-ASCII bytes are left untouched.
+    @ensures(result.data.len == s.len)
+    @verify(V3)
+    @panics(never)
     pub fn to_upper(s: ref(Str)) -> Str {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
-        let out: Str = make();
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            unsafe {
-                let b: u8 = at(buf, i);
-                if (b >= cast(u8, 97)) {
-                    if (b <= cast(u8, 122)) {
-                        push_byte(addrm(out), (b - cast(u8, 32)));
-                    } else {
-                        push_byte(addrm(out), b);
-                    }
-                } else {
-                    push_byte(addrm(out), b);
-                }
-            }
-            i = (i + cast(usize, 1));
-        }
-        return out;
+        return Str { data: upper_bytes(addr((deref(s)).data)) };
     }
 
     /// Split `s` into byte-equal-delimited segments. Each segment is a

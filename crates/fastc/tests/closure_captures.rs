@@ -7,16 +7,11 @@
 //! "undefined name" diagnostic with a fix-it pointing at the
 //! v2.0 env-struct path.
 
+mod common;
+
+use common::{compilers, exe_path, workspace_root};
 use std::path::PathBuf;
 use std::process::Command;
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
 
 fn fastc_release() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
@@ -34,7 +29,7 @@ fn compile_and_run(src: &str, label: &str) -> (i32, String) {
     let tmp = tmp_guard.path().to_path_buf();
     let src_path = tmp.join("input.fc");
     let c_path = tmp.join("out.c");
-    let bin_path = tmp.join("bin");
+    let bin_path = exe_path(&tmp, "bin");
     std::fs::write(&src_path, src).unwrap();
 
     let out = Command::new(&fastc)
@@ -51,19 +46,8 @@ fn compile_and_run(src: &str, label: &str) -> (i32, String) {
     );
 
     let runtime = workspace_root().join("runtime");
-    let cc_out = Command::new("cc")
-        .arg(&c_path)
-        .arg("-I")
-        .arg(&runtime)
-        .arg("-o")
-        .arg(&bin_path)
-        .output()
-        .expect("spawn cc");
-    assert!(
-        cc_out.status.success(),
-        "cc failed:\n{}",
-        String::from_utf8_lossy(&cc_out.stderr)
-    );
+    let cc = compilers().into_iter().next().expect("a C compiler");
+    cc.must_build(label, &c_path, &[runtime.as_path()], &bin_path, &[]);
 
     let run = Command::new(&bin_path).output().expect("spawn binary");
     let code = run.status.code().unwrap_or(-1);

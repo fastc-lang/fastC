@@ -20,6 +20,28 @@ fell from 23.507 ms at `468eb3a0` to 1.003 ms (C: 0.517 ms). Allocations
 fell from 4096 to 2048 and resizes from 43008 to zero. The generated
 benchmark executable grew by 2048 bytes. Timings are informational.
 
+`--upper` measures `str::to_upper` against an optimized ASCII conversion
+loop in C. The input cycles through all 256 byte values. Before timing,
+the driver compares every prefix length from 0 through 4096 against a
+separate byte table and checks ownership and allocation counts. On
+Windows x64 with Clang, processing 8 MiB in 4096-byte strings took
+14.391 ms median at `85e9133c`, 1.376 ms with packed output, and 1.511 ms
+in C. The packed version removed all 20,480 resizes. Both fastC builds
+allocated 2048 output buffers, one for each string.
+
+`split.c` checks the generated `str::split` against `memchr` for all
+inputs of length zero through seven over NUL, comma, `a` and byte 255,
+with each byte as the delimiter. Two 4096-byte inputs exercise a long
+field and repeated empty fields. The driver requires a single allocation
+per nonempty field, no field resizes, and balanced releases.
+
+```sh
+work=$(mktemp -d)
+target/release/fastc compile --level V3 examples/str_split_demo.fc -o "$work/generated.c"
+cc -O3 -I runtime -I "$work" benchmarks/runtime/split.c -o "$work/check-split"
+"$work/check-split"
+```
+
 Use `--extend` for `vec::extend` with byte vectors. This uses the same
 growth cases, counters and reference. On Windows x64 with Clang 23.1.7,
 an 8 MiB append in 4096-byte chunks took 6.458 ms median at `3b0e96a7`

@@ -110,6 +110,8 @@ fn text() -> void {
     let parts = str::split(addr(binary), 0);
     vec::release_with(addrm(parts), str::dispose);
     let both = str::trim(addr(binary));
+    let upper = str::to_upper(addr(binary));
+    str::dispose(addrm(upper));
     let left = str::trim_start(addr(binary));
     let right = str::trim_end(addr(binary));
     str::dispose(addrm(both));
@@ -287,6 +289,8 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__from_bytes",
         "str__clone_str",
         "str__trim",
+        "str__upper_bytes",
+        "str__to_upper",
         "str__trim_start",
         "str__trim_end",
         "str__split",
