@@ -199,15 +199,19 @@ impl ModuleLoader {
         let filename = path.to_string_lossy().to_string();
         // A module file a per-module check knows unchanged is parsed with
         // its function bodies blanked (RFC 0015).
-        if let Some((blanked, info, hash)) =
-            self.session.as_ref().and_then(|s| s.text_to_parse(&source))
+        if let Some((info, hash)) = self.session.as_ref().and_then(|s| s.blank_info(&source))
             && let Some(file) = crate::db::memo::get_or(
                 // A compiler service keeps the parse (RFC 0015 phase 4).
                 format!("blank/{}/{}/{}", hash, filename, base),
-                || parse_at(&blanked, &filename, base).ok().map(|(f, _)| f),
+                || {
+                    let blanked = crate::db::units::blank(&source, &info);
+                    parse_at(&blanked, &filename, base).ok().map(|(f, _)| f)
+                },
             )
         {
-            let file = (*file).clone();
+            // In a fresh process the AST has a single owner. A daemon
+            // retains its own copy before recursive module expansion.
+            let file = std::sync::Arc::unwrap_or_clone(file);
             if let Some(session) = self.session.as_mut() {
                 // The tokens and items are read only for a file parsed
                 // whole: a blanked one comes with its info.

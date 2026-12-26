@@ -49,7 +49,9 @@ fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path, level: &str) -> Path
         "selfhost/ does not compile:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let exe = common::exe_path(dir, "selfhost");
+    // The malformed-input fixture puts selfhost/src under dir. On Unix
+    // there is no .exe suffix to distinguish the binary from that directory.
+    let exe = common::exe_path(dir, "selfhost-test");
     let runtime = common::workspace_root().join("runtime");
     cc.must_build("selfhost", &c_file, &[runtime.as_path()], &exe, &["-O2"]);
     exe
@@ -190,6 +192,7 @@ const EDGE_CASES: &[&str] = &[
     "@requires(a + b + c) fn f() {}",
     "@requires((a + b) + c) fn f() {}",
     "@requires(x > 0 ==> y > 0 ==> z == 1) fn f() {}",
+    "pred guarded(a: bool, b: bool) = a && b && a ==> (b ==> a);",
     "fn f() { @assert((a ==> b) ==> c); }",
     "fn f() { return a ==> b; }",
     "@requires(a == > b) fn f() {}",
@@ -522,6 +525,10 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         (
             true,
             "@ensures(x > 0 ==> result > 0) spec fn id(x: i32) -> i32;",
+        ),
+        (
+            true,
+            "pred guard(a: bool, b: bool) = a ==> b; @requires(guard(x, y)) spec fn f(x: bool, y: bool) -> void;",
         ),
         (
             true,

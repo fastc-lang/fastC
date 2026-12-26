@@ -420,6 +420,28 @@ fn main() -> i32 {
 }
 
 #[test]
+fn write_line_preserves_binary_bytes_and_empty_lines() {
+    let src = r#"
+fn main() -> i32 {
+    let s = str::make();
+    str::write_line(addr(s));
+    str::push_bytes(addrm(s), bytes("a\0b\n"));
+    str::push_byte(addrm(s), 255);
+    str::write_line(addr(s));
+    io::put_char(33);
+    str::dispose(addrm(s));
+    return 0;
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    for bin in build(dir.path(), "binary_lines", src) {
+        let out = run(&bin);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"\na\0b\n\xff\n!");
+    }
+}
+
+#[test]
 fn str_push_padded_and_copies() {
     let src = r#"
 fn main() -> i32 {

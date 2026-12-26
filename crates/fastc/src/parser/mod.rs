@@ -40,6 +40,8 @@ pub struct Parser<'a> {
     /// `@ensures`, `@assert`, `@invariant`, `@example`, `where`): the
     /// body shorthand of RFC 0010 (operator chains) is not accepted there.
     spec_expr: bool,
+    /// Predicates allow implication and retain ordinary operator chains.
+    pred_expr: bool,
     /// Keep the surface form of the source for the formatter: a
     /// parenthesised condition keeps its `Expr::Paren`. Without it (every
     /// other caller), `if (c)` and `if c` parse to the same tree.
@@ -65,6 +67,7 @@ impl<'a> Parser<'a> {
             no_struct_lit: false,
             test_blocks: 0,
             spec_expr: false,
+            pred_expr: false,
             surface: false,
             closures: 0,
         }
