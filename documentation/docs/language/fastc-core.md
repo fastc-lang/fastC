@@ -412,7 +412,7 @@ fn main() -> i32 {
     str::dispose(addrm(stamp));
 
     let s: Str = str::from_cstr(cstr("2000-02-29T05:30:00+05:30"));
-    if let t = unwrap_checked(time::parse_iso8601(addr(s))) {
+    if let some(t) = time::parse_iso8601(addr(s)) {
         io::print_i64(t);                         // 951782400
     }
     str::dispose(addrm(s));
@@ -498,7 +498,7 @@ fn print_hex(data: ref(Vec[u8])) -> i32 {
 }
 
 fn decode_hex(s: ref(Str)) -> i32 {
-    if let back = unwrap_checked(decode(s)) {
+    if let some(back) = decode(s) {
         let status: i32 = print_hex(addr(back));
         vec::release(addrm(back));
         return status;
@@ -567,7 +567,7 @@ fn main() -> i32 {
     let u: Uuid = uuid::v4(addr(bundle.rand));
     let s: Str = uuid::format(u);                 // e.g. 3f0c...-....-4...-a...-...
     str::write_line(addr(s));
-    if let back = unwrap_checked(uuid::parse(addr(s))) {
+    if let some(back) = uuid::parse(addr(s)) {
         return uuid::version(back);               // 4
     }
     return 0;
@@ -741,8 +741,8 @@ use regex::RegexError;
 fn main() -> i32 {
     let pat: Str = str::from_cstr(cstr("[a-z]+@[a-z]+\\.[a-z]+"));
     let text: Str = str::from_cstr(cstr("mail bob@example.com or eve@test.org"));
-    if let re = unwrap_checked(regex::compile(addr(pat))) {
-        if let m = unwrap_checked(regex::find(addr(re), addr(text))) {
+    if let some(re) = regex::compile(addr(pat)) {
+        if let some(m) = regex::find(addr(re), addr(text)) {
             io::print_int(cast(i32, m.start));   // 5
             io::put_char(10);
         }
@@ -1103,7 +1103,7 @@ use fs::error_message;   // (e: FsError) -> raw(u8)
 
 ```fastc
 fn copy_file(rd: ref(CapFsRead), wr: ref(CapFsWrite), src: ref(Str), dst: ref(Str)) -> bool {
-    if let data = unwrap_checked(fs::read_bytes(rd, src)) {
+    if let some(data) = fs::read_bytes(rd, src) {
         return fs::write_bytes(wr, dst, addr(data));
     }
     io::eprint_str(src);
