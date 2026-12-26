@@ -1,0 +1,191 @@
+//! Single-file module header validation. Compare with module_graph.rs
+//! before loading dependencies or adding the prelude.
+
+use ast::*;
+use parser::{Parser, render_entry, tok};
+
+fn value(p: ref(Parser), out: mref(Render), id: usize) -> Span {
+    if let some(s) = lookup(addr(p.ast.spans), id) {
+        return s;
+    }
+    out.failed = true;
+    return Span { start: 0, end: 0 };
+}
+
+fn name(p: ref(Parser), id: usize) -> Span {
+    let t = tok(p, id);
+    return Span { start: t.start, end: t.end };
+}
+
+fn same(p: ref(Parser), a: Span, b: Span) -> bool {
+    return parser::equal_spans(p.src, a.start, a.end, b.start, b.end);
+}
+
+fn contains(p: ref(Parser), out: mref(Render), values: List, key: Span) -> bool {
+    for (let i: usize = 0; i < values.len; i += 1) {
+        if same(p, value(p, out, render_entry(p, out, values, i)), key) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// A leaf may explicitly declare an empty list of dependencies.
+fn complete(p: ref(Parser), out: mref(Render), h: Header) -> bool {
+    if is_none(h.module_name) || is_none(h.arch) || is_none(h.threading) {
+        return false;
+    }
+    if (h.owns.len == 0) || (h.invariants.len == 0) {
+        return false;
+    }
+    for (let i: usize = 0; i < h.lines.len; i += 1) {
+        let t = tok(p, render_entry(p, out, h.lines, i));
+        let s = parser::inner_doc_text(p.src, t);
+        let line = parser::trim(p.src, s.start, s.end);
+        if lexer::starts_with_at(p.src, line.start, bytes("@depends")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn uses_declared(p: ref(Parser), out: mref(Render), m: ModDecl, h: Header) -> bool {
+    for (let i: usize = 0; i < m.items.len; i += 1) {
+        let id = render_entry(p, out, m.items, i);
+        if let some(it) = lookup(addr(p.ast.items), id) {
+            match it {
+                Item_UseItem(u) => {
+                    if let some(d) = lookup(addr(p.ast.uses), u) {
+                        let root = name(p, d.path.tok);
+                        if !same(p, root, name(p, m.name)) && !contains(p, out, h.depends, root) {
+                            return false;
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Each owned namespace must occur exactly once, even within one header.
+fn unique_owner(p: ref(Parser), out: mref(Render), key: Span) -> bool {
+    let seen = false;
+    let n = vec::len(addr(p.ast.headers));
+    for (let i: usize = 0; i < n; i += 1) {
+        if let some(h) = lookup(addr(p.ast.headers), i) {
+            for (let j: usize = 0; j < h.owns.len; j += 1) {
+                if same(p, value(p, out, render_entry(p, out, h.owns, j)), key) {
+                    if seen {
+                        return false;
+                    }
+                    seen = true;
+                }
+            }
+        }
+    }
+    return seen;
+}
+
+/// Nested modules enter the arena before their parents. Source positions
+/// recover the Rust traversal order for both names and architecture layers.
+fn rank(p: ref(Parser), out: mref(Render), layer: Span) -> usize {
+    let first = p.src.len;
+    let n = vec::len(addr(p.ast.mods));
+    for (let i: usize = 0; i < n; i += 1) {
+        if let some(m) = lookup(addr(p.ast.mods), i) {
+            if let some(id) = m.header {
+                if let some(h) = lookup(addr(p.ast.headers), id) {
+                    if let some(a) = h.arch {
+                        if (m.start < first) && same(p, value(p, out, a), layer) {
+                            first = m.start;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return first;
+}
+
+fn allowed(p: ref(Parser), out: mref(Render), dep: Span, limit: usize) -> bool {
+    let first = p.src.len;
+    let header = none(usize);
+    let n = vec::len(addr(p.ast.mods));
+    for (let i: usize = 0; i < n; i += 1) {
+        if let some(m) = lookup(addr(p.ast.mods), i) {
+            if (m.start < first) && same(p, name(p, m.name), dep) {
+                first = m.start;
+                header = m.header;
+            }
+        }
+    }
+    if let some(id) = header {
+        if let some(h) = lookup(addr(p.ast.headers), id) {
+            if let some(a) = h.arch {
+                return rank(p, out, value(p, out, a)) <= limit;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
+fn layers(p: ref(Parser), out: mref(Render), deps: List, limit: usize) -> bool {
+    for (let j: usize = 0; j < deps.len; j += 1) {
+        let dep = value(p, out, render_entry(p, out, deps, j));
+        if !allowed(p, out, dep, limit) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn ownership(p: ref(Parser), out: mref(Render), owns: List) -> bool {
+    for (let i: usize = 0; i < owns.len; i += 1) {
+        if !unique_owner(p, out, value(p, out, render_entry(p, out, owns, i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn check_header(p: ref(Parser), out: mref(Render), m: ModDecl, h: Header) -> bool {
+    if !complete(p, out, h) || !uses_declared(p, out, m, h) || !ownership(p, out, h.owns) {
+        return false;
+    }
+    if let some(a) = h.arch {
+        let limit = rank(p, out, value(p, out, a));
+        return layers(p, out, h.depends, limit);
+    }
+    return false;
+}
+
+pub fn valid(p: ref(Parser), out: mref(Render), strict: bool) -> bool {
+    let n = vec::len(addr(p.ast.mods));
+    for (let i: usize = 0; i < n; i += 1) {
+        if let some(m) = lookup(addr(p.ast.mods), i) {
+            if let some(id) = m.header {
+                if let some(h) = lookup(addr(p.ast.headers), id) {
+                    if !check_header(p, out, m, h) {
+                        return false;
+                    }
+                } else {
+                    return false;
+                }
+            } else {
+                if strict && m.inline {
+                    return false;
+                }
+            }
+        } else {
+            return false;
+        }
+    }
+    return !out.failed;
+}

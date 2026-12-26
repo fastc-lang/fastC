@@ -352,6 +352,69 @@ fn malformed_arena_handles_discard_partial_output() {
     }
 }
 
+fn module_headers(exe: &Path) {
+    let module = |name: &str, owns: &str, layer: &str, deps: &str, body: &str| {
+        format!(
+            "mod {name} {{\n//! @module = \"{name}\"\n//! @owns = \"{owns}\"\n\
+             //! @arch = \"{layer}\"\n//! @depends = \"{deps}\"\n\
+             //! @threading = \"single\"\n//! @invariants = \"valid\"\n{body}\n}}\n"
+        )
+    };
+    let base = module("base", "a,b", "low", "", "use base::x;");
+    let ui = module("ui", "c", "high", "base", "use base::{x, y};");
+    let mut cases = vec![
+        "mod legacy {} mod external;".to_string(),
+        "mod external;".to_string(),
+        "mod parent { mod child {} }".to_string(),
+        base.clone(),
+        format!("{base}{ui}"),
+        format!("{ui}{base}"),
+        format!("{base}{}", ui.replace("\"c\"", "\"b\"")),
+        base.replace("a,b", "a,a"),
+        ui.replace("base::{x, y}", "other::*"),
+        module("parent", "p", "high", "base", &base),
+        module("parent", "p", "high", "", &base),
+        format!("{base}{ui}{}", module("other", "z", "low", "ui", "")),
+    ];
+    for key in [
+        "module",
+        "owns",
+        "arch",
+        "depends",
+        "threading",
+        "invariants",
+    ] {
+        cases.push(
+            base.lines()
+                .filter(|line| !line.starts_with(&format!("//! @{key} ")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    for source in cases {
+        compare_modules(exe, &source, &source);
+    }
+    assert_eq!(run(exe, Some("--modules"), "mod broken {"), "error\n");
+}
+
+fn compare_modules(exe: &Path, name: &str, source: &str) {
+    let file = fastc::parse(source, "header.fc").unwrap();
+    for strict in [false, true] {
+        let accepted = fastc::module_graph::validate(&file, source).is_ok()
+            && (!strict || fastc::module_graph::check_strict(&file, source, &|_| true).is_ok());
+        let flags: &[&str] = if strict {
+            &["--modules", "--strict"]
+        } else {
+            &["--modules"]
+        };
+        assert_eq!(
+            run_flags(exe, flags, source),
+            if accepted { "ok\n" } else { "error\n" },
+            "{name} strict={strict}"
+        );
+    }
+}
+
 /// Remove each token once, including delimiters and operators. Some edits
 /// remain valid; compare their trees too, without assuming rejection.
 fn deletion_cases(exe: &Path, problems: &mut Vec<String>) {
@@ -443,6 +506,7 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     let level = if z3() { "V3" } else { "V2" };
     eprintln!("self-hosted differential test: {level}");
     let exe = build_selfhost(&cc, &root, dir.path(), level);
+    module_headers(&exe);
 
     // Syntax dumps normalize values. Compare the printed bytes too, so
     // decimalizing a mask or an escaped character cannot go unnoticed.
@@ -671,6 +735,9 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
             continue;
         }
         parsed += 1;
+        if theirs.contains("(mod@") {
+            compare_modules(&exe, name, text);
+        }
         let pretty = run(&exe, Some("--pretty"), text);
         let reparsed = dump_ast(&pretty, false);
         let again = run(&exe, Some("--pretty"), &pretty);
@@ -853,7 +920,11 @@ fn token_cursor_arithmetic_is_proven() {
         "int_value",
     ];
     for name in functions {
-        let visibility = if name == "int_value" { "pub " } else { "" };
+        let visibility = if matches!(name, "int_value" | "equal_spans") {
+            "pub "
+        } else {
+            ""
+        };
         let signature = format!("{visibility}fn {name}(");
         assert_eq!(cursor.matches(&signature).count(), 1);
         cursor = cursor.replace(&signature, &format!("@verify(V3)\n{signature}"));
