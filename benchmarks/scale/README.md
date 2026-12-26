@@ -5,6 +5,18 @@ multi-module projects of 10K to 250K lines (#231, #99). Results and their
 caveats are in [RESULTS.md](RESULTS.md); the design they feed is
 [RFC 0015](../../docs/rfcs/0015-incremental-builds-at-scale.md).
 
+For a clean comparison, `equiv.py` moves the fixture's local cache and
+build directory aside, disables module reuse, and sets `FASTC_BUILD_CACHE=0`
+to bypass generated C artifacts even on platforms that ignore
+`XDG_CACHE_HOME`. A project cache hit on the clean side fails the run.
+To reproduce a single clean build from the project directory in Bash:
+
+```bash
+proofs=$(mktemp -d)
+FASTC_DAEMON=0 FASTC_INCREMENTAL=0 FASTC_CACHE_READONLY=0 FASTC_BUILD_CACHE=0 \
+  fastc build --level V3 --cache-dir "$proofs"
+```
+
 ```bash
 cargo build --release -p fastc -p fastc-lsp
 export PATH=/path/to/z3/bin:$PATH          # z3 is required
@@ -25,7 +37,8 @@ python3 benchmarks/scale/lsp_latency.py --lsp target/release/fastc-lsp \
 The fixtures come from `fastc bench --write-fixture` (see
 [the `fastc bench` docs](../../documentation/docs/cli/bench.md)), so they
 are deterministic and identical to the ones the budget gate uses.
-`run.py` redirects the global build cache (`XDG_CACHE_HOME`) into
+`run.py` redirects the global build cache (`FASTC_USER_CACHE_HOME` and
+`XDG_CACHE_HOME` for older Linux builds) into
 `--work`; it never touches the user's cache.
 
 For a Windows smoke run of the edit matrix with Z3 on `PATH` (PowerShell):

@@ -85,6 +85,17 @@ pub const MAX_SIZE_ENV: &str = "FASTC_CACHE_MAX_SIZE";
 /// (see the module docs). Example: `FASTC_CACHE_DIR=/srv/fastc-proofs`.
 pub const CACHE_DIR_ENV: &str = "FASTC_CACHE_DIR";
 
+/// Parent of the user-level fastC caches. Unlike XDG_CACHE_HOME this
+/// override also works on Windows and macOS. Never silently fall back to
+/// the user's real caches for a malformed isolation directory.
+pub(crate) fn user_cache() -> Option<PathBuf> {
+    let parent = match std::env::var_os("FASTC_USER_CACHE_HOME") {
+        Some(dir) => PathBuf::from(dir),
+        None => dirs::cache_dir()?,
+    };
+    parent.is_absolute().then(|| parent.join("fastc"))
+}
+
 /// Environment variable that makes [`CACHE_DIR_ENV`] read-mostly:
 /// `1`, `true` or `yes`.
 pub const CACHE_READONLY_ENV: &str = "FASTC_CACHE_READONLY";
@@ -306,7 +317,7 @@ pub fn locations(project_root: Option<&Path>) -> Vec<CacheLocation> {
     if let Some(shared) = shared_proof_cache() {
         proof_dirs(shared, Scope::Shared, &mut out);
     }
-    if let Some(user) = dirs::cache_dir().map(|d| d.join("fastc")) {
+    if let Some(user) = user_cache() {
         out.push(CacheLocation {
             name: "build",
             kind: CacheKind::Build,
