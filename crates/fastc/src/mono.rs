@@ -2690,6 +2690,13 @@ fn approx_expr_type<E: TyEnv>(
                 _ => TypeExpr::Void,
             }
         }
+        // A range keeps the element type and always yields a slice,
+        // including when the input is an array. Nested generic calls
+        // need this before the outer argument types are unified.
+        Expr::SubSlice { base, .. } => match approx_expr_type(base, subst, env, structs, fns) {
+            TypeExpr::Slice(elem) | TypeExpr::Arr(elem, _) => TypeExpr::Slice(elem),
+            _ => TypeExpr::Void,
+        },
         // Indexing peels off the element type.
         Expr::At { base, .. } => match approx_expr_type(base, subst, env, structs, fns) {
             TypeExpr::Slice(inner) | TypeExpr::Arr(inner, _) => *inner,
