@@ -460,6 +460,10 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     // Visibility and omitted return types are not always present in
     // normalized syntax dumps. Check their source spelling directly.
     for src in [
+        "// Header\n// continuation\n\nfn f() { return; // tail\n}",
+        "//// ordinary\n/// Docs\nfn f() {}",
+        "// Only a comment\n",
+        "fn f() { let x = bytes(\"//\"); // literal\n}",
         "pub struct Point { x: i32, }",
         "pub enum E { A, B, }",
         "pub type Count = i32;",

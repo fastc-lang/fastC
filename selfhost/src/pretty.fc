@@ -2,7 +2,8 @@
 //!
 //! The output is one canonical layout (four-space indentation, one item
 //! or statement per line, source grouping on conditions). It is not
-//! `fastc fmt`: comments other than `///` and `//!` are gone.
+//! `fastc fmt`: it keeps docs, leading line comments and trailing
+//! statement line comments, but can still drop other comments.
 //! Integer and character expressions keep
 //! their source spelling, including base prefixes, separators and escapes.
 //! What it guarantees is that the Rust parser reads the output back to
@@ -597,7 +598,83 @@ fn block(p: ref(Parser), out: mref(Render), b: usize, indent: usize) {
 fn stmt_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
         nl(out, indent);
-        stmt(p, out, render_entry(p, out, l, i), indent);
+        let id = render_entry(p, out, l, i);
+        stmt(p, out, id, indent);
+        if let some(s) = lookup(addr(p.ast.stmts), id) {
+            let start = horizontal(p.src, s.end);
+            if plain_line(p.src, start) {
+                byte(out, ' ');
+                line_comment(out, p.src, start);
+            }
+        }
+    }
+}
+
+fn horizontal(src: slice(u8), pos: usize) -> usize {
+    let i = pos;
+    while i < src.len {
+        let b = at(src, i);
+        if (b != ' ') && (b != '\t') && (b != '\r') {
+            break;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+fn plain_line(src: slice(u8), pos: usize) -> bool {
+    if !lexer::starts_with_at(src, pos, bytes("//")) {
+        return false;
+    }
+    return !lexer::is_doc_or_inner(src, Token { kind: T_LINE_COMMENT, start: pos, end: src.len });
+}
+
+fn line_comment(out: mref(Render), src: slice(u8), start: usize) -> usize {
+    let i = start;
+    let end = start;
+    while i < src.len {
+        let b = at(src, i);
+        if b == '\n' {
+            break;
+        }
+        i += 1;
+        if (b != '\r') && (b != ' ') && (b != '\t') {
+            end = i;
+        }
+    }
+    lexer::push_text(addrm(out.text), src, start, end);
+    return i;
+}
+
+/// Only scan whitespace and ordinary line comments at the start of a
+/// file. Stop before the first doc comment, which belongs to its node.
+fn header_comments(out: mref(Render), src: slice(u8)) {
+    let i: usize = 0;
+    let printed = false;
+    let blank = false;
+    while i < src.len {
+        i = horizontal(src, i);
+        if i >= src.len {
+            break;
+        }
+        if at(src, i) == '\n' {
+            blank = printed;
+            i += 1;
+            continue;
+        }
+        if blank {
+            byte(out, '\n');
+        }
+        if !plain_line(src, i) {
+            break;
+        }
+        i = line_comment(out, src, i);
+        byte(out, '\n');
+        printed = true;
+        blank = false;
+        if i < src.len {
+            i += 1;
+        }
     }
 }
 
@@ -1688,6 +1765,7 @@ pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
         return;
     }
     let root = p.ast.root;
+    header_comments(out, p.src);
     for (let i: usize = 0; i < root.len; i += 1) {
         if i > 0 {
             byte(out, '\n');

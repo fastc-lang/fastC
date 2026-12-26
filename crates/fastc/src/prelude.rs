@@ -6966,6 +6966,8 @@ mod vec {
     /// elements are not released: for elements that own memory (`Str`),
     /// use `release_with`.
     @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn release[T](v: mref(Vec[T])) -> void {
         let buf: rawm(T) = (deref(v)).data;
         mem::release_bytes(cast(rawm(u8), buf));
@@ -6976,6 +6978,8 @@ mod vec {
 
     /// `vec::release` under the name `str::dispose` uses: agents guessed
     /// it (#281). Since 1.6.
+    @verify(V3)
+    @panics(never)
     pub fn dispose[T](v: mref(Vec[T])) -> void {
         release(v);
     }
@@ -7926,6 +7930,8 @@ mod deque {
 
     /// Free the buffer, leaving the deque empty (since 1.5, #217): a
     /// later push allocates afresh and a second release frees nothing.
+    @verify(V3)
+    @panics(never)
     pub fn release[T](d: mref(Deque[T])) -> void {
         mem::release_bytes(cast(rawm(u8), (deref(d)).data));
         (deref(d)).data = cast(rawm(T), null(rawm(u8)));
@@ -8110,6 +8116,8 @@ mod str {
     }
 
     /// Release the backing heap allocation. Mirrors `vec::release`.
+    @verify(V3)
+    @panics(never)
     pub fn dispose(s: mref(Str)) -> void {
         release(addrm((deref(s)).data));
     }
@@ -8367,6 +8375,8 @@ mod str {
     /// wrapper around `split` with the most common delimiter. CR
     /// bytes are kept as part of the preceding line — a stricter
     /// CRLF-aware variant arrives once locale handling lands.
+    @verify(V3)
+    @panics(never)
     pub fn lines(s: ref(Str)) -> Vec[Str] {
         return split(s, cast(u8, 10));
     }
@@ -8723,6 +8733,8 @@ mod str {
 
     /// A new `Str` holding `n` in base 10 (`push_i64` into an empty
     /// string). Since 1.5.
+    @verify(V3)
+    @panics(never)
     pub fn from_i64(n: i64) -> Str {
         let out: Str = with_cap(cast(usize, 20));
         push_i64(addrm(out), n);
