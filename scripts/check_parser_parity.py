@@ -1,4 +1,4 @@
-"""RFC 0031: compare one-line .fc and .fcs probes with the editor grammar.
+"""RFC 0031: compare .fc and .fcs probes with the editor grammar.
 
 Run with --fastc PATH --grammar PATH after installing the grammar's CLI.
 The default runs all cases. --core selects the common 1.4 syntax subset.
@@ -85,10 +85,23 @@ KINDS = {
 }
 
 
-def project(text, editor):
-    if editor:
-        nodes = re.findall(r"\((\w+) \[0, (\d+)\] - \[0, (\d+)\]", text)
-        return sorted((KINDS[k], int(a), int(b)) for k, a, b in nodes if k in KINDS)
+def editor_nodes(text, source):
+    # Both frontends count bytes. Keep the CR in each CRLF line.
+    starts = [0] + [m.end() for m in re.finditer(b"\n", source)]
+    nodes = re.findall(r"\((\w+) \[(\d+), (\d+)\] - \[(\d+), (\d+)\]", text)
+    for kind, row, col, end_row, end_col in nodes:
+        a = starts[int(row)] + int(col)
+        b = starts[int(end_row)] + int(end_col)
+        if kind in KINDS:
+            yield KINDS[kind], a, b
+        elif kind == "assignment_statement":
+            # The compiler expands a simple compound assignment to a
+            # binary expression spanning the statement up to its semicolon.
+            if re.match(rb"\w+\s*(?:<<|>>|[-+*/%&|^])=", source[a:b]):
+                yield "bin", a, b - 1
+
+
+def compiler_nodes(text):
     nodes = re.findall(r"\((\w+)@(\d+):(\d+)", text)
     # The compiler folds a chain left and adds a synthetic parenthesis
     # exactly coextensive with its inner binary node. Real parens extend
@@ -113,9 +126,11 @@ def compare(fc, ts, grammar, path, valid):
     if (rust != "error") != valid or (not recovered) != valid:
         return f"expected valid={valid}, compiler={rust != 'error'}, editor={not recovered}"
     if valid:
-        if not tree.stdout.startswith("(source_file [0, 0] - [1, 0]"):
+        source = path.read_bytes()
+        rows = source.count(b"\n")
+        if not tree.stdout.startswith(f"(source_file [0, 0] - [{rows}, 0]"):
             return "editor tree does not cover the entire file"
-        a, b = project(rust, False), project(tree.stdout, True)
+        a, b = compiler_nodes(rust), sorted(editor_nodes(tree.stdout, source))
         if path.suffix == ".fcs":
             # Rust lowers signatures to empty blocks and predicates to
             # implicit return blocks. Neither has braces in the spec.
@@ -123,6 +138,49 @@ def compare(fc, ts, grammar, path, valid):
         if not a or a != b:
             return f"compiler nodes={a}, editor nodes={b}"
     return None
+
+
+def compact_cases(fc, ts, grammar, work):
+    """Pin the proposed 2.0 output without changing the 1.x default."""
+    cases = {
+        "bump": (
+            "fn bump() -> void { let n: i32 = 1; if (n > 0) { n = (n + 1); } }",
+            "fn bump() {\n    let n = 1;\n    if n > 0 {\n        n += 1;\n    }\n}",
+        ),
+        "refinement": (
+            "type Pos = i32 where self > 0; fn pos() -> i32 { let n: Pos = 1; return n; }",
+            "type Pos = i32 where self > 0;\n\nfn pos() -> i32 {\n    let n: Pos = 1;\n    return n;\n}",
+        ),
+        "contract": (
+            "@requires((a + b) > 0) fn total(a: i32, b: i32, c: i32) -> i32 { return (a + b) + c; }",
+            "@requires((a + b) > 0)\nfn total(a: i32, b: i32, c: i32) -> i32 {\n    return a + b + c;\n}",
+        ),
+        "grouping": (
+            "fn right(a:i32,b:i32,c:i32)->i32{return a + (b + c);}",
+            "fn right(a: i32, b: i32, c: i32) -> i32 {\n    return a + (b + c);\n}",
+        ),
+        "literal": ("fn bit() -> u8 { return cast(u8, 1); }", "fn bit() -> u8 {\n    return 1;\n}"),
+        "comment": (
+            "// note\nfn flag() -> void { let ok_flag: bool = true; }",
+            "// note\nfn flag() {\n    let ok_flag = true;\n}",
+        ),
+    }
+    for name, (original, expected) in cases.items():
+        path = Path(work, f"compact-{name}.fc")
+        for eol in ("\n", "\r\n"):
+            path.write_bytes((original + "\n").replace("\n", eol).encode())
+            wanted = (expected + "\n").replace("\n", eol).encode()
+            for flags in ([], ["--check"], []):
+                result = subprocess.run([fc, "fmt", "--compact", *flags, path],
+                                        capture_output=True, timeout=30)
+                if result.returncode:
+                    raise RuntimeError(f"{name} {eol!r}: {result.stderr!r}")
+                if path.read_bytes() != wanted:
+                    raise ValueError(f"{name} {eol!r}: unexpected compact output {path.read_bytes()!r}")
+            reason = compare(fc, ts, grammar, path, True)
+            if reason:
+                raise ValueError(f"{name} {eol!r}: {reason}")
+    print(f"{len(cases)} compact forms agreed under LF and CRLF")
 
 
 def operator_cases():
@@ -231,6 +289,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         if not args.core:
             inventory(args.fastc.resolve(), grammar, work)
+            compact_cases(args.fastc.resolve(), ts, grammar, work)
         for name, source, valid in probes:
             path = Path(work, name)
             path.write_bytes(source.encode("ascii") + b"\n")

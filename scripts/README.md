@@ -35,9 +35,11 @@ a precondition. Grouped probes exercise both sides of a binary expression
 in source and specifications. `--core` selects the older common
 subset for diagnosis. Each positive must parse without recovery and
 match selected declaration, binding and grouping byte ranges. Each
-negative must fail both parsers. The suite currently uses single-line
-ASCII `.fc` and `.fcs` files. It does not cover token inventories or every
-production in the reference grammar.
+negative must fail both parsers. The full suite checks the RFC 0031 fixed
+tokens against the Rust lexer, compiler token spans, self-hosted token
+table and generated editor grammar. It also checks multiline `fmt --compact`
+output, `--check`, a second formatting pass and both parsers' byte ranges
+under LF and CRLF. Coverage of reference grammar productions is partial.
 
 ## Quick start
 
