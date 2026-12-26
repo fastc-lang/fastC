@@ -44,6 +44,13 @@ Every `examples/**/*.fc` file (130) and the prelude parse identically: **100% of
 
 **Performance.** On a 91,600-line input (the prelude ten times), the fastC-written front end, compiled with `cc -O2`, lexes, parses and dumps the tree in 0.11 s using 58 MB; the release Rust `fastc dump-syntax` takes 0.19 s and 155 MB for the same output. (The comparison is of the two dump paths, not of the compiler's front end inside a build.) Compiling `selfhost/` takes about 1 s with a release `fastc` on an idle machine, 90% of it in the type checker, and `cc -O2` takes 9 s on the 19,600 lines of C.
 
+**First diagnostic.** `selfhost --diagnostic` reads source from stdin;
+add `--spec` for specifications. It prints `ok` on success or a rule ID
+and a half-open byte range on rejection, for example `E_PARSE 6 7`.
+The differential test compares the first diagnostic with Rust's JSON
+diagnostic representation. Messages, secondary errors, hints and fix-its
+remain to be ported. The ordinary tree dump still prints `error` on failure.
+
 **Verification.** `selfhost/` builds at the default V2 and the standard Power of 10 profile. With Z3 available, `fastc prove --level V3 selfhost/src/main.fc` checks the entire front end. The differential test compiles it at V3 when Z3 is present and at V2 otherwise. A separate V2 fixture corrupts the root list offset and a second item handle; both renderers must discard partial output and report `error`.
 
 **Bugs found and fixed (in #440).** A constant table of slices (`const T: arr(slice(u8), N) = [bytes("fn"), ...]`) emitted invalid ISO C (a compound literal per element in a static initializer). A split dev build (`fastc build --cc`) of any program using floats cut every translation unit at the wrong offsets, because the float checks are inserted at the top of the C after the units' ranges were recorded, so no program using floats could be built with `fastc build --cc` (a dev build always has several units: the program's, the prelude's and the data). Both fixes, with their regression tests (`constant_tables_iso_c.rs`, `units_build.rs`), are in their own pull request for 1.6, #440, which this one builds on.

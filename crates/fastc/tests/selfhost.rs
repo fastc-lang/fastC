@@ -13,7 +13,8 @@
 //!    `fastc::syntax_dump::dump_tokens`, comments included;
 //! 2. its syntax tree with spans (the default output) is byte-identical
 //!    to `fastc::syntax_dump::dump_ast`, or both say `error`;
-//! 3. when it parses, the source printed back (`--pretty`) parses (with
+//! 3. on rejection, `--diagnostic` reports the same first rule and byte span;
+//! 4. when it parses, the source printed back (`--pretty`) parses (with
 //!    the Rust parser) to the same tree, spans aside, and printing it
 //!    again gives the same text.
 //!
@@ -55,11 +56,13 @@ fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path, level: &str) -> Path
 }
 
 fn run(exe: &Path, flag: Option<&str>, input: &str) -> String {
+    run_flags(exe, flag.as_slice(), input)
+}
+
+fn run_flags(exe: &Path, flags: &[&str], input: &str) -> String {
     use std::io::Write;
     let mut cmd = Command::new(exe);
-    if let Some(f) = flag {
-        cmd.arg(f);
-    }
+    cmd.args(flags);
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -79,6 +82,14 @@ fn run(exe: &Path, flag: Option<&str>, input: &str) -> String {
         input.chars().take(80).collect::<String>()
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn diagnostic(error: &fastc::diag::CompileError) -> String {
+    let errors = fastc::diag::json::flatten_compile_error(error, "<dump>");
+    fastc::fixit::registry::clear();
+    let first = &errors[0];
+    let span = first.span.as_ref().expect("parser diagnostic without span");
+    format!("{} {} {}\n", first.rule_id, span.start, span.end)
 }
 
 /// Where two dumps first differ: the line, and each side's text of it.
@@ -137,6 +148,12 @@ fn doc_blocks(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
 /// comments, stray bytes, every literal shape, and programs each parser
 /// must reject (or accept) the same way.
 const EDGE_CASES: &[&str] = &[
+    "// λ\r\nfn f() { let mut x = 1; }",
+    "fn f() { @requires((x + 1) > 0); }",
+    "fn f() { @requires((true)",
+    "fn f() { match(x); let mut y = 0; }",
+    "fn f() { let x = 'ab'; let y = \"\\q\"; }",
+    "fn broken( { } fn reserved(view: u8) {}",
     "capture dyn frozen view",
     "@private @packed @align @bits @depends @globals @declassify @always @eventually @realtime @draft @step @steps",
     "type CapAlloc = u32;",
@@ -362,6 +379,8 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     );
 
     let mut problems = Vec::new();
+    let mut diagnostics = 0;
+    assert_eq!(run(&exe, Some("--diagnostic"), "fn ok_fn() {}"), "ok\n");
     let (mut tokens_same, mut trees_same, mut parsed, mut printed) = (0, 0, 0, 0);
     for (name, text) in &corpus {
         let ours = run(&exe, Some("--tokens"), text);
@@ -382,6 +401,18 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
             continue;
         }
         if theirs == "error\n" {
+            let err = fastc::parse(text, "<dump>").err().unwrap();
+            let expected = diagnostic(&err);
+            let actual = run(&exe, Some("--diagnostic"), text);
+            diagnostics += 1;
+            if actual != expected {
+                problems.push(format!(
+                    "{name}: {} vs {}: {err}: {:?}",
+                    actual.trim(),
+                    expected.trim(),
+                    text.chars().take(90).collect::<String>()
+                ));
+            }
             continue;
         }
         parsed += 1;
@@ -438,6 +469,17 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         let expected = dump_spec_ast(text, true);
         assert_eq!(expected != "error\n", valid, "Rust spec parser: {text}");
         assert_eq!(run(&exe, Some("--spec"), text), expected, "{text}");
+        let expected = fastc::specfile::parse(text, "<dump>")
+            .err()
+            .map_or_else(|| "ok\n".into(), |e| diagnostic(&e));
+        let actual = run_flags(&exe, &["--spec", "--diagnostic"], text);
+        if actual != expected {
+            problems.push(format!(
+                "spec: {} vs {}: {text}",
+                actual.trim(),
+                expected.trim()
+            ));
+        }
     }
     let mut spec_trees_same = 0;
     for path in &specs {
@@ -460,6 +502,8 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     }
 
     let total = corpus.len();
+    eprintln!("compared {diagnostics} first source diagnostics");
+    assert!(diagnostics > 100);
     let pct = |n: usize, d: usize| {
         if d == 0 {
             100.0

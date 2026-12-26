@@ -6,6 +6,7 @@
 //! - `--tokens`: the token stream, comments included;
 //! - `--ast` (the default): the syntax tree, `--no-spans` without spans;
 //! - `--spec`: dump the syntax tree of a `.fcs` specification;
+//! - `--diagnostic`: `ok` or `rule_id start end` in source byte offsets;
 //! - `--pretty`: the source printed back from the syntax tree.
 
 mod tokens;
@@ -38,6 +39,25 @@ fn dump_tokens(src: slice(u8), toks: ref(Vec[Token]), out: mref(Str)) {
     }
 }
 
+fn diagnostic(p: ref(Parser), out: mref(Str)) {
+    if !p.failed {
+        str::push_bytes(out, bytes("ok\n"));
+        return;
+    }
+    let t = p.error_span;
+    if p.error_kind == parser::ERROR_TYPE {
+        str::push_bytes(out, bytes("E_TYPE "));
+    } else if p.error_kind == parser::ERROR_CONTRACT {
+        str::push_bytes(out, bytes("E_CONTRACT_IN_BODY "));
+    } else {
+        str::push_bytes(out, bytes("E_PARSE "));
+    }
+    str::push_u64(out, cast(u64, t.start));
+    str::push_byte(out, ' ');
+    str::push_u64(out, cast(u64, t.end));
+    str::push_byte(out, '\n');
+}
+
 /// Print the output asked for on the command line for `src`. (A slice
 /// view of a `Str` can only be passed to a call whose result holds no
 /// reference, so this prints rather than returning the text.)
@@ -56,7 +76,9 @@ fn run(src: slice(u8)) -> i32 {
         } else {
             parser::parse_file(addrm(p));
         }
-        if !spec && cli::has_flag(cstr("pretty")) {
+        if cli::has_flag(cstr("diagnostic")) {
+            diagnostic(addr(p), addrm(out.text));
+        } else if !spec && cli::has_flag(cstr("pretty")) {
             pretty::print_file(addr(p), addrm(out));
         } else {
             dump::dump_file(addr(p), addrm(out), !cli::has_flag(cstr("no-spans")));
