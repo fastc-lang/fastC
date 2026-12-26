@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 64
+          fetch-depth: 96
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
@@ -46,6 +46,7 @@ jobs:
             python3 -B benchmarks/runtime/run.py --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
             python3 -B benchmarks/runtime/run.py --extend --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
             python3 -B benchmarks/runtime/run.py --from-slice --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
+            python3 -B benchmarks/runtime/run.py --from-bytes --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
             python3 -B benchmarks/runtime/search.py --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
           done
           python3 -B benchmarks/runtime/programs.py --cc clang --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
