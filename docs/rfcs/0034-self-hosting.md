@@ -40,7 +40,7 @@ This RFC also records what writing 7,500 lines of fastC taught us about the lang
 | Pretty-printer: output re-parses (Rust parser) to the same tree, and is a fixpoint | 625 / 625 (100%) |
 | Every `.fc` and `.fcs` file in the repository (602) and every `fastc` block of all Markdown files (547), checked outside the test with the same dumps | 100% tokens, 100% trees |
 
-Every `examples/**/*.fc` file (130) and the prelude parse identically: **100% of the examples**. Spec files (`.fcs`) match at the token level; the spec-file grammar is not ported yet.
+Every `examples/**/*.fc` file (130) and the prelude parse identically: **100% of the examples**. The table records the initial source corpus. For specifications, `fastc dump-syntax FILE.fcs` selects the Rust spec parser and `selfhost --spec` reads a specification from stdin. The differential test compares tokens and trees with byte spans across examples, benchmarks and adversarial fixtures. Separate probes cover accepted declarations and rejected syntax. The pretty-printer still targets `.fc` files.
 
 **Performance.** On a 91,600-line input (the prelude ten times), the fastC-written front end, compiled with `cc -O2`, lexes, parses and dumps the tree in 0.11 s using 58 MB; the release Rust `fastc dump-syntax` takes 0.19 s and 155 MB for the same output. (The comparison is of the two dump paths, not of the compiler's front end inside a build.) Compiling `selfhost/` takes about 1 s with a release `fastc` on an idle machine, 90% of it in the type checker, and `cc -O2` takes 9 s on the 19,600 lines of C.
 
@@ -83,7 +83,7 @@ Each phase is ported only when the phase before it matches the Rust compiler on 
 
 | # | Phase (Rust module) | Rust lines | Notes |
 |---|---|---:|---|
-| 1 | lexer, parser, AST, formatter (`lexer`, `parser`, `ast`, `fmt`) | 8,400 + 3,800 | **Done here except diagnostics and `fmt`.** The port accepts and rejects exactly what Rust does but reports no messages; porting the parse diagnostics (about 350 error sites, 120 of them with hints) and their fix-its, the spec-file grammar and `fastc fmt` is the rest of milestone 1. |
+| 1 | lexer, parser, AST, formatter (`lexer`, `parser`, `ast`, `fmt`) | 8,400 + 3,800 | The port includes `.fc` and `.fcs` parsing. Parse diagnostics (about 350 error sites, 120 of them with hints), their fix-its and `fastc fmt` remain open. |
 | 2 | module loading, desugaring, elaboration, constants (`module_graph`, `desugar`, `elaborate`, `consteval`) | 3,100 | Needs a file-system capability (exists) and a string interner. |
 | 3 | name resolution (`resolve`) | 3,500 | Symbol tables: `HashMap[Str, usize]` from the prelude. |
 | 4 | type checking (`typecheck`: inference of literals, ownership and moves, escape analysis, no-alias, views, sum types) | 12,300 | The largest and subtlest phase; typed-tree dump first. |

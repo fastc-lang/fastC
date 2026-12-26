@@ -55,10 +55,24 @@ pub fn dump_tokens(source: &str) -> String {
 /// false the `@start:end` suffixes are left out, so two sources that
 /// differ only in layout dump the same.
 pub fn dump_ast(source: &str, spans: bool) -> String {
+    dump_tree(source, spans, false)
+}
+
+/// Dump a specification with the same spans and error convention as `dump_ast`.
+pub fn dump_spec_ast(source: &str, spans: bool) -> String {
+    dump_tree(source, spans, true)
+}
+
+fn dump_tree(source: &str, spans: bool, spec: bool) -> String {
     let tokens = strip_comments(Lexer::new(source).collect());
     // Parsing registers fix-its in a thread-local registry; the dump
     // must not leave any behind.
-    let parsed = Parser::new(&tokens, source, "<dump>").parse_file();
+    let mut parser = Parser::new(&tokens, source, "<dump>");
+    let parsed = if spec {
+        parser.parse_spec_file()
+    } else {
+        parser.parse_file()
+    };
     crate::fixit::registry::clear();
     match parsed {
         Ok(file) => {

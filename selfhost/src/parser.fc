@@ -1857,9 +1857,7 @@ fn parse_repr(p: mref(Parser)) -> u8 {
     return r;
 }
 
-/// Parse every item up to the end of the file. The file's items end up
-/// in `p.ast.root`; `p.failed` says whether it parses.
-pub fn parse_file(p: mref(Parser)) {
+fn validate_tokens(p: mref(Parser)) {
     let n = vec::len(addr(p.toks));
     for (let i: usize = 0; i < n; i += 1) {
         let k = vec::get(addr(p.toks), i).kind;
@@ -1867,6 +1865,12 @@ pub fn parse_file(p: mref(Parser)) {
             fail(p);
         }
     }
+}
+
+/// Parse every item up to the end of the file. The file's items end up
+/// in `p.ast.root`; `p.failed` says whether it parses.
+pub fn parse_file(p: mref(Parser)) {
+    validate_tokens(p);
     let m = mark(p);
     while !at_end(p) {
         if cur_is(p, bytes("test")) {
@@ -2871,6 +2875,102 @@ fn parse_enum(p: mref(Parser), repr: u8) -> usize {
     };
     vec::push(addrm(p.ast.enums), e);
     return i;
+}
+
+/// A specification owns signatures and contracts, never executable bodies.
+pub fn parse_spec_file(p: mref(Parser)) {
+    validate_tokens(p);
+    let m = mark(p);
+    while !at_end(p) {
+        let docs = collect_docs(p);
+        if at_end(p) {
+            break;
+        }
+        let a = parse_attrs(p);
+        let it: usize = 0;
+        if cur_is(p, bytes("spec")) && (peek(p, 1) == T_FN) {
+            it = parse_spec_fn(p, a);
+        } else if !attrs_empty(p, a) {
+            fail(p);
+        } else if check(p, T_CONST) {
+            it = parse_const_decl(p);
+        } else if cur_is(p, bytes("pred")) {
+            it = parse_pred(p, true);
+        } else if cur_is(p, bytes("type")) {
+            if (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_SEMI) {
+                it = parse_spec_opaque(p);
+            } else if ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(p, 2) == T_EQ) {
+                it = parse_type_alias(p);
+            } else {
+                fail(p);
+            }
+        } else {
+            fail(p);
+        }
+        drop_to(p, a.mark);
+        if !p.failed {
+            attach_docs(p, it, docs);
+            push_s(p, it);
+        }
+    }
+    p.ast.root = finish(p, m);
+}
+
+fn parse_spec_opaque(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    advance(p);
+    let name = expect_ident(p);
+    consume(p, T_SEMI);
+    let ty = add_type(p, Type_Infer);
+    let i = vec::len(addr(p.ast.aliases));
+    let a = TypeAlias {
+        name: name,
+        ty: ty,
+        refinement: none(usize),
+        start: start,
+        end: prev_end(p),
+        docs: empty_list(),
+    };
+    vec::push(addrm(p.ast.aliases), a);
+    return add_item(p, Item_AliasItem(i));
+}
+
+fn parse_spec_fn(p: mref(Parser), a: Attrs) -> usize {
+    let f = empty_fn();
+    f.start = cur_start(p);
+    f.is_pub = true;
+    advance(p);
+    consume(p, T_FN);
+    f.name = expect_ident(p);
+    if parse_type_params(p).len != 0 {
+        fail(p);
+        return 0;
+    }
+    consume(p, T_LPAREN);
+    f.params = parse_params(p, false).list;
+    consume(p, T_RPAREN);
+    consume(p, T_ARROW);
+    f.ret = parse_type(p);
+    consume(p, T_SEMI);
+    f.end = prev_end(p);
+    f.body = vec::len(addr(p.ast.blocks));
+    vec::push(addrm(p.ast.blocks), Block { stmts: empty_list(), start: f.end, end: f.end });
+    f = merge_outer_attrs(p, f, a);
+    if is_some(f.implements) || is_some(f.mem) || f.is_test || (f.purity != PURITY_NONE) {
+        fail(p);
+    }
+    if !is(f.complexity, BigO_NoBigO) || (!is(f.panics, Panics_NoPanics) && !is(
+        f.panics,
+        Panics_Never,
+    )) {
+        fail(p);
+    }
+    for (let i: usize = 0; i < f.annotations.len; i += 1) {
+        if list_at(addr(p.ast), f.annotations, i) != ANN_VALIDATOR {
+            fail(p);
+        }
+    }
+    return add_item(p, Item_FnItem(add_fn(p, f)));
 }
 
 /// `type Name = T [where e];`.

@@ -2202,6 +2202,8 @@ fn real_main_with(cli: Cli) -> Result<()> {
             };
             if tokens {
                 print!("{}", fastc::syntax_dump::dump_tokens(&source));
+            } else if input.ends_with(".fcs") {
+                print!("{}", fastc::syntax_dump::dump_spec_ast(&source, !no_spans));
             } else {
                 print!("{}", fastc::syntax_dump::dump_ast(&source, !no_spans));
             }

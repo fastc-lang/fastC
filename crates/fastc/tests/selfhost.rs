@@ -17,8 +17,8 @@
 //!    the Rust parser) to the same tree, spans aside, and printing it
 //!    again gives the same text.
 //!
-//! `.fcs` spec files are compared at the token level only (the spec-file
-//! grammar is not ported yet). The test prints the share of the corpus
+//! `.fcs` spec files are compared at the token and syntax-tree levels.
+//! The test prints the share of the corpus
 //! that matched and fails on any difference, naming the first one.
 //!
 //! When the Rust lexer or parser changes, port the change to `selfhost/`
@@ -30,7 +30,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use fastc::syntax_dump::{dump_ast, dump_tokens};
+use fastc::syntax_dump::{dump_ast, dump_spec_ast, dump_tokens};
 
 /// Build `selfhost/` into an executable in `dir`.
 fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path) -> PathBuf {
@@ -286,6 +286,12 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     }
     let mut specs = Vec::new();
     files_under(&root.join("examples"), "fcs", &mut specs);
+    files_under(&root.join("benchmarks"), "fcs", &mut specs);
+    files_under(
+        &root.join("crates/fastc/tests/adversarial"),
+        "fcs",
+        &mut specs,
+    );
 
     let mut problems = Vec::new();
     let (mut tokens_same, mut trees_same, mut parsed, mut printed) = (0, 0, 0, 0);
@@ -327,8 +333,51 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         }
     }
     let mut spec_tokens_same = 0;
+    for (valid, text) in [
+        (true, "/// Handle\ntype Store; spec fn open() -> Store;"),
+        (true, "type N = i32 where self >= 0; const MAX: i32 = 9;"),
+        (
+            true,
+            "pred positive(x: i32) = x > 0; @requires(positive(x)) spec fn f(x: i32) -> void;",
+        ),
+        (
+            true,
+            "@validator @verify(V3) @panics(never) spec fn valid(x: u8) -> bool;",
+        ),
+        (
+            true,
+            "@example(id(1) == 1) @ensures(result == x) spec fn id(x: i32) -> i32;",
+        ),
+        (false, "spec fn bad[T](x: T) -> T;"),
+        (true, "spec fn empty[]() -> void;"),
+        (false, "spec fn variadic(x: i32, ...) -> void;"),
+        (false, "@stack(<= 64) spec fn bad() -> void;"),
+        (false, "spec fn bad() -> void {}"),
+        (false, "spec fn bad();"),
+        (false, "spec fn bad() -> i32"),
+        (false, "fn bad() {}"),
+        (false, "mod other;"),
+        (false, "use other::*;"),
+        (false, "@requires(true) type Store;"),
+        (false, "@implements(a::b) spec fn bad() -> void;"),
+        (false, "@test spec fn bad() -> void;"),
+        (false, "@requires(a && b && c) spec fn bad() -> void;"),
+    ] {
+        let expected = dump_spec_ast(text, true);
+        assert_eq!(expected != "error\n", valid, "Rust spec parser: {text}");
+        assert_eq!(run(&exe, Some("--spec"), text), expected, "{text}");
+    }
+    let mut spec_trees_same = 0;
     for path in &specs {
         let text = std::fs::read_to_string(path).unwrap();
+        let tree = run(&exe, Some("--spec"), &text);
+        let expected = dump_spec_ast(&text, true);
+        if tree == expected {
+            spec_trees_same += 1;
+        } else {
+            let at = first_difference(&tree, &expected);
+            problems.push(format!("{}: spec trees differ at {at}", path.display()));
+        }
         let ours = run(&exe, Some("--tokens"), &text);
         if ours == dump_tokens(&text) {
             spec_tokens_same += 1;
@@ -351,11 +400,12 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
          tokens identical \
          {tokens_same}/{total} ({:.1}%), syntax trees identical {trees_same}/{total} ({:.1}%), \
          pretty-printer round trip {printed}/{parsed} ({:.1}%), spec-file tokens identical \
-         {spec_tokens_same}/{}",
+          {spec_tokens_same}/{}, spec trees identical {spec_trees_same}/{}",
         EDGE_CASES.len(),
         pct(tokens_same, total),
         pct(trees_same, total),
         pct(printed, parsed),
+        specs.len(),
         specs.len()
     );
     assert!(

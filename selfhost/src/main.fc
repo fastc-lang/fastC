@@ -5,6 +5,7 @@
 //!
 //! - `--tokens`: the token stream, comments included;
 //! - `--ast` (the default): the syntax tree, `--no-spans` without spans;
+//! - `--spec`: dump the syntax tree of a `.fcs` specification;
 //! - `--pretty`: the source printed back from the syntax tree.
 
 mod tokens;
@@ -48,8 +49,13 @@ fn run(src: slice(u8)) -> i32 {
     } else {
         let p = parser::new_parser(src, lexer::strip_comments(src, addr(toks)));
         vec::release(addrm(toks));
-        parser::parse_file(addrm(p));
-        if cli::has_flag(cstr("pretty")) {
+        let spec = cli::has_flag(cstr("spec"));
+        if spec {
+            parser::parse_spec_file(addrm(p));
+        } else {
+            parser::parse_file(addrm(p));
+        }
+        if !spec && cli::has_flag(cstr("pretty")) {
             pretty::print_file(addr(p), addrm(out));
         } else {
             dump::dump_file(addr(p), addrm(out), !cli::has_flag(cstr("no-spans")));
