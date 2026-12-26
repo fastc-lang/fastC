@@ -81,6 +81,43 @@ fn assert_matches_uncached(src: &str, cached: &DischargeReport) {
 }
 
 #[test]
+fn operand_order_edits_do_not_reuse_a_proof_for_a_later_read() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("operand_order");
+    let after = r#"
+@ensures(result == 0)
+@ensures(deref(dst) == 2)
+fn reset(dst: mref(i32)) -> i32 {
+    deref(dst) = 2;
+    return 0;
+}
+@ensures(result == 2)
+fn read_value() -> i32 {
+    let x: i32 = 1;
+    return reset(addrm(x)) + x;
+}
+"#;
+    let before = after.replace("reset(addrm(x)) + x", "x + reset(addrm(x))");
+    for (text, proven) in [(after, true), (before.as_str(), false), (after, true)] {
+        let (report, _) = run(text, Some(dir.path().to_owned()));
+        assert_matches_uncached(text, &report);
+        let post = report
+            .obligations
+            .iter()
+            .find(|o| {
+                o.function == "read_value" && o.kind == fastc::discharge::ObligationKind::Ensures
+            })
+            .unwrap();
+        assert_eq!(
+            matches!(post.status, fastc::discharge::Status::Proven { .. }),
+            proven
+        );
+    }
+}
+
+#[test]
 fn copied_length_changes_invalidate_the_range_proof() {
     if !z3_available() {
         return;
