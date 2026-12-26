@@ -15,6 +15,8 @@ def measure(work, cc, label, mode, reference=False):
     copy = mode in COPY_MODES
     exe = work / ("append.exe" if os.name == "nt" else "append")
     flags = ["-DREFERENCE"] if reference else []
+    if mode == "decimal" and label == "baseline":
+        flags.append("-DBASELINE")
     old_concat = mode == "concat" and label == "baseline"
     if mode == "upper":
         flags.append("-DUPPER")
@@ -34,12 +36,14 @@ def measure(work, cc, label, mode, reference=False):
         flags.append("-DPADDED")
     if mode == "from_bytes" and not reference:
         flags.append("-DFROM_BYTES")
-    driver = "hex.c" if mode == "hex" else ("slice.c" if copy else "append.c")
+    driver = f"{mode}.c" if mode in ("hex", "decimal") else ("slice.c" if copy else "append.c")
     subprocess.run([cc, "-std=gnu11", "-O3", *flags, "-I", work,
                     "-I", HERE.parents[1] / "runtime", HERE / driver,
                     "-o", exe], cwd=work, check=True)
     output = subprocess.check_output([exe], cwd=work, text=True)
     sizes = (64, 512, 4096, 32768) if copy else (8, 64, 512, 4096)
+    if mode == "decimal":
+        sizes = (4, 8, 16, 20)
     samples = {n: [] for n in sizes}
     counters = {}
     for line in output.splitlines():
@@ -65,8 +69,9 @@ def measure(work, cc, label, mode, reference=False):
             raise ValueError(f"incomplete measurements for {n} bytes")
         median = statistics.median(times)
         p95 = sorted(times)[19]
+        mib = (8 * 1024 * 1024 // n * n) / (1024 * 1024)
         print(f"{label:10} {n:5} {median / 1e6:10.3f} {p95 / 1e6:10.3f}"
-              f" {8e9 / median:10.1f} {exe.stat().st_size:10}"
+              f" {mib * 1e9 / median:10.1f} {exe.stat().st_size:10}"
               f" {counters[n][0]:8} {counters[n][1]:8} {counters[n][2]:10}")
 
 
@@ -82,6 +87,8 @@ def main():
                        help="measure str::push_padded with 25 percent trailing padding")
     modes.add_argument("--hex", dest="mode", action="store_const", const="hex",
                        help="measure zero-padded str::push_hex_u64")
+    modes.add_argument("--decimal", dest="mode", action="store_const", const="decimal",
+                       help="measure str::push_u64 with 4 to 20 digits")
     modes.add_argument("--from-slice", dest="mode", action="store_const", const="from_slice",
                        help="measure vec::from_slice on bytes")
     modes.add_argument("--from-bytes", dest="mode", action="store_const", const="from_bytes",
@@ -101,12 +108,13 @@ def main():
                 continue
             path = Path(shutil.which(compiler) or compiler).resolve()
             source = HERE / ("slice.fc" if args.mode in COPY_MODES else "append.fc")
-            if args.mode in ("trim", "upper", "padded", "hex"):
+            if args.mode in ("trim", "upper", "padded", "hex", "decimal"):
                 source = HERE / f"{args.mode}.fc"
             subprocess.run([path, "compile", source, "-o", work / "generated.c"],
                            cwd=work, check=True)
             measure(work, args.cc, name, args.mode)
-        reference = {"upper": "C-upper", "padded": "C-padded", "hex": "C-hex"}.get(args.mode, "memcpy")
+        reference = {"upper": "C-upper", "padded": "C-padded", "hex": "C-hex",
+                     "decimal": "C-decimal"}.get(args.mode, "memcpy")
         measure(work, args.cc, reference,
                 args.mode, reference=True)
 
