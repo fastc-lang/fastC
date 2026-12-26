@@ -245,6 +245,23 @@ fn expect_type_name(p: mref(Parser)) -> usize {
     return 0;
 }
 
+/// RFC 0031 reserves these names at type binding sites only.
+fn expect_type_binding(p: mref(Parser)) -> usize {
+    let i = expect_ident(p);
+    if tok_is(p, i, bytes("Handle")) || tok_is(p, i, bytes("CapThread")) || tok_is(
+        p,
+        i,
+        bytes("CapAlloc"),
+    ) || tok_is(p, i, bytes("CapMemoryPressure")) || tok_is(p, i, bytes("CapLocalIpc")) || tok_is(
+        p,
+        i,
+        bytes("CapHandleTransfer"),
+    ) || tok_is(p, i, bytes("CapSignalWatch")) || tok_is(p, i, bytes("CapExecMemory")) {
+        fail(p);
+    }
+    return i;
+}
+
 // ---- lists and nodes ----------------------------------------------------
 
 fn mark(p: ref(Parser)) -> usize {
@@ -2512,7 +2529,7 @@ fn parse_type_params(p: mref(Parser)) -> List {
     if !check(p, T_RBRACKET) {
         while !at_end(p) {
             let start = cur_start(p);
-            let name = expect_ident(p);
+            let name = expect_type_binding(p);
             let bm = mark(p);
             if accept(p, T_COLON) {
                 while !at_end(p) {
@@ -2772,7 +2789,7 @@ fn parse_struct_or_enum(p: mref(Parser), repr: u8) -> usize {
 fn parse_struct(p: mref(Parser), repr: u8) -> usize {
     let start = cur_start(p);
     consume(p, T_STRUCT);
-    let name = expect_ident(p);
+    let name = expect_type_binding(p);
     let generics = parse_type_params(p);
     consume(p, T_LBRACE);
     let m = mark(p);
@@ -2810,7 +2827,7 @@ fn parse_struct(p: mref(Parser), repr: u8) -> usize {
 fn parse_enum(p: mref(Parser), repr: u8) -> usize {
     let start = cur_start(p);
     consume(p, T_ENUM);
-    let name = expect_ident(p);
+    let name = expect_type_binding(p);
     let generics = parse_type_params(p);
     consume(p, T_LBRACE);
     let m = mark(p);
@@ -2860,7 +2877,7 @@ fn parse_enum(p: mref(Parser), repr: u8) -> usize {
 fn parse_type_alias(p: mref(Parser)) -> usize {
     let start = cur_start(p);
     advance(p);
-    let name = expect_ident(p);
+    let name = expect_type_binding(p);
     consume(p, T_EQ);
     let ty = parse_type(p);
     let refinement = none(usize);
@@ -2908,7 +2925,7 @@ fn parse_const_decl(p: mref(Parser)) -> usize {
 fn parse_opaque_decl(p: mref(Parser)) -> usize {
     let start = cur_start(p);
     consume(p, T_OPAQUE);
-    let name = expect_ident(p);
+    let name = expect_type_binding(p);
     consume(p, T_SEMI);
     let i = vec::len(addr(p.ast.opaques));
     vec::push(addrm(p.ast.opaques), OpaqueDecl {
@@ -3138,7 +3155,7 @@ fn is_method_annotation(k: u8) -> bool {
 fn parse_trait(p: mref(Parser)) -> usize {
     let start = cur_start(p);
     consume(p, T_TRAIT);
-    let name = expect_ident(p);
+    let name = expect_type_binding(p);
     consume(p, T_LBRACE);
     let m = mark(p);
     while !check(p, T_RBRACE) && !at_end(p) {

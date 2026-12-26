@@ -137,6 +137,13 @@ fn doc_blocks(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
 /// comments, stray bytes, every literal shape, and programs each parser
 /// must reject (or accept) the same way.
 const EDGE_CASES: &[&str] = &[
+    "capture dyn frozen view",
+    "@private @packed @align @bits @depends @globals @declassify @always @eventually @realtime @draft @step @steps",
+    "type CapAlloc = u32;",
+    "enum CapLocalIpc { Open, Closed }",
+    "trait CapSignalWatch {}",
+    "fn id[Handle](x: Handle) -> Handle { return x; }",
+    "fn Handle(CapThread: i32) -> i32 { return CapThread; }",
     "a \"x\\\ny\" b",
     "a 'xy b\n c",
     "a /* b \n c",
@@ -365,15 +372,10 @@ fn z3() -> bool {
     fastc::discharge::SmtBackend::detect().is_available()
 }
 
-/// The self-hosted lexer is proven at V3 (RFC 0014: no runtime trap
-/// left), but for the two lookups in the keyword and punctuation table
-/// (`at(TOKEN_TEXT, cast(usize, k))`): their bounds obligations are
-/// proven, but V3 can't yet match the proof to the check (a constant
-/// table of another module, indexed in a loop bounded by a named
-/// constant; RFC 0034, "Pain points"). When that is fixed this test still
-/// passes, and the lexer's functions can carry `@verify(V3)`. Needs z3.
+/// V3 must discharge both token table lookups, including the one
+/// passed straight to another function as a slice argument.
 #[test]
-fn self_hosted_lexer_is_proven_at_v3_but_for_its_table_lookups() {
+fn self_hosted_lexer_is_proven_at_v3() {
     if !z3() {
         eprintln!("skipping: no z3");
         return;
@@ -416,22 +418,61 @@ fn self_hosted_lexer_is_proven_at_v3_but_for_its_table_lookups() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stderr);
-    // One diagnostic per `×`, with the wrapping and the frame removed.
-    let flat: String = text
-        .replace(['│', '|'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let unproven: Vec<&str> = flat
-        .split('×')
-        .filter(|d| d.contains("not proven at V3"))
-        .collect();
-    for d in &unproven {
+    assert!(out.status.success(), "{text}");
+    assert!(dir.path().join("main.c").is_file());
+}
+
+#[test]
+fn slice_table_lookup_requires_a_strict_bound() {
+    if !z3() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("main.fc");
+    std::fs::write(
+        dir.path().join("words.fc"),
+        "pub const WORDS: arr(slice(u8), 2) = [bytes(\"ab\"), bytes(\"c\")];\n",
+    )
+    .unwrap();
+    for op in ["<", "<="] {
+        std::fs::write(
+            &src,
+            format!(
+                r#"
+mod words;
+use words::WORDS;
+@requires(i {op} 2)
+fn lookup(i: usize) -> slice(u8) {{ return at(WORDS, i); }}
+fn main() -> i32 {{ return 0; }}
+"#
+            ),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+            .args([
+                "prove",
+                "--level",
+                "V3",
+                "--no-suggest",
+                "--output-format",
+                "json",
+            ])
+            .arg(&src)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["verdict"]["passes"], op == "<", "{report}");
+        let checks = report["checks"].as_array().unwrap();
         assert!(
-            (d.contains("`lexer::keyword`") || d.contains("`lexer::longest`"))
-                && d.contains("keeps 1 runtime check"),
-            "the self-hosted lexer has an unproven obligation at V3:\n{text}"
+            checks.iter().any(|c| c["function"] == "lookup"
+                && c["kind"] == "bounds"
+                && c["check_removed"] == (op == "<")
+                && if op == "<" {
+                    c["status"] == "proven"
+                } else {
+                    c["status"] == "runtime" && c["solver_model"]["i"] == 2
+                }),
+            "{checks:?}"
         );
     }
-    assert!(unproven.len() <= 2, "{text}");
 }
