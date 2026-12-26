@@ -420,6 +420,40 @@ fn main() -> i32 {
 }
 
 #[test]
+fn extend_keeps_struct_elements_in_order_across_growth() {
+    let src = r#"
+struct Row { x: i32, y: u8 }
+fn main() -> i32 {
+    let seed = Row { x: 0, y: cast(u8, 0) };
+    let src: Vec[Row] = vec::new(seed);
+    let dst: Vec[Row] = vec::new(seed);
+    vec::push(addrm(dst), seed);
+    vec::extend(addrm(dst), addr(src));
+    let i: usize = 0;
+    while i < 37 {
+        vec::push(addrm(src), Row { x: cast(i32, i), y: cast(u8, 255 - i) });
+        i += 1;
+    }
+    vec::extend(addrm(dst), addr(src));
+    vec::extend(addrm(dst), addr(src));
+    if (vec::len(addr(src)) != 37) || (vec::len(addr(dst)) != 75) { return 1; }
+    vec::release(addrm(src));
+    if vec::get(addr(dst), 0).y != 0 { return 2; }
+    let j: usize = 0;
+    while j < 74 {
+        let row = vec::get(addr(dst), j + 1);
+        let k = j % 37;
+        if (row.x != cast(i32, k)) || (row.y != cast(u8, 255 - k)) { return 3; }
+        j += 1;
+    }
+    vec::release(addrm(dst));
+    return 0;
+}
+"#;
+    stdout_of("extend_rows", src);
+}
+
+#[test]
 fn write_line_preserves_binary_bytes_and_empty_lines() {
     let src = r#"
 fn main() -> i32 {
@@ -1029,6 +1063,10 @@ fn last(d: ref(Deque[i32])) -> opt(i32) {
     return deque::back(d);
 }
 @panics(never)
+fn append(v: mref(Vec[i32]), src: ref(Vec[i32])) -> void {
+    vec::extend(v, src);
+}
+@panics(never)
 fn edit(v: mref(Vec[i32])) -> void {
     vec::reserve(v, cast(usize, 4));
     vec::dedup(v);
@@ -1195,6 +1233,7 @@ fn main() -> i32 {
         "str__push_byte",
         "vec__push_u8",
         "vec__reserve_u8",
+        "vec__extend_u8",
         "vec__next_cap",
         "vec__with_capacity_u8",
         "deque__push_back_i32",

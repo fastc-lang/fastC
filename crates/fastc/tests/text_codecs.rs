@@ -48,6 +48,9 @@ struct Pair {
 fn ints() -> void {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
+    let other: Vec[i32] = vec::new(0);
+    vec::extend(addrm(v), addr(other));
+    vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), 4));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
@@ -66,6 +69,9 @@ fn ints() -> void {
 fn pairs() -> void {
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+    let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
+    vec::extend(addrm(v), addr(other));
+    vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), Pair { a: 1, b: cast(u8, 2) }));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
@@ -217,6 +223,9 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "math__add_wrap_u32",
         "vec__push_i32",
         "vec__push_Pair",
+        "vec__extend_i32",
+        "vec__extend_Pair",
+        "vec__extend_u8",
         "vec__reserve_i32",
         "vec__dedup_i32",
         "vec__binary_search_i32",

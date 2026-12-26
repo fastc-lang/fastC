@@ -29,6 +29,10 @@ static NOINLINE void append(Str *s, fc_slice_uint8_t input) {
     if (input.len > s->data.cap - s->data.len) abort();
     memcpy(s->data.data + s->data.len, input.data, input.len);
     s->data.len += input.len;
+#elif defined(EXTEND)
+    Vec_u8 src = { .data = (uint8_t *)input.data, .len = input.len, .cap = input.len };
+    vec__extend_u8(&s->data, &src);
+    if (src.len != input.len || src.data != input.data || src.cap != input.len) abort();
 #else
     str__push_bytes(s, input);
 #endif

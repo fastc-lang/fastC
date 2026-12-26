@@ -1,4 +1,4 @@
-"""Measure generated str::push_bytes and a preallocated memcpy reference."""
+"""Measure generated str::push_bytes or vec::extend against preallocated memcpy."""
 import argparse
 import os
 from pathlib import Path
@@ -10,9 +10,11 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def measure(work, cc, label, reference=False):
+def measure(work, cc, label, reference=False, extend=False):
     exe = work / ("append.exe" if os.name == "nt" else "append")
     flags = ["-DREFERENCE"] if reference else []
+    if extend:
+        flags.append("-DEXTEND")
     subprocess.run([cc, "-std=gnu11", "-O3", *flags, "-I", work,
                     "-I", HERE.parents[1] / "runtime", HERE / "append.c",
                     "-o", exe], cwd=work, check=True)
@@ -37,6 +39,7 @@ def main():
     parser.add_argument("--fastc", required=True)
     parser.add_argument("--baseline")
     parser.add_argument("--cc", default="clang")
+    parser.add_argument("--extend", action="store_true", help="measure vec::extend on bytes")
     args = parser.parse_args()
     print("variant    bytes  median_ms     p95_ms      MiB/s  exe_bytes")
     with tempfile.TemporaryDirectory() as tmp:
@@ -47,7 +50,7 @@ def main():
             path = Path(shutil.which(compiler) or compiler).resolve()
             subprocess.run([path, "compile", HERE / "append.fc", "-o", work / "generated.c"],
                            cwd=work, check=True)
-            measure(work, args.cc, name)
+            measure(work, args.cc, name, extend=args.extend)
         measure(work, args.cc, "memcpy", reference=True)
 
 

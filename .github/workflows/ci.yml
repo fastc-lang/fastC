@@ -571,6 +571,7 @@ jobs:
       - name: Check generated runtime appends and allocation counts
         run: |
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --extend
           python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
 
       - name: Check package page and pinned Git sources

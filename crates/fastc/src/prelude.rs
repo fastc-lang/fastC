@@ -6762,24 +6762,27 @@ mod vec {
         return dst;
     }
 
-    /// Append every element of `src` to `dst`. Equivalent to a hand-
-    /// written push loop but lets the stdlib express the intent at the
-    /// call site. Exercises mod-internal generic-to-generic dispatch
-    /// at one more remove (`extend` -> `push`, both bounded on the
-    /// same `T`).
+    /// Append every element of `src` to `dst`, reserving space once.
+    @verify(V3)
+    @panics(never)
     pub fn extend[T](dst: mref(Vec[T]), src: ref(Vec[T])) -> void {
         let n: usize = (deref(src)).len;
         // Make room first, then read `src`'s buffer: `dst` and `src` may
         // be the same vec, whose buffer a growing push would free (#217).
         reserve(dst, n);
-        let buf: rawm(T) = (deref(src)).data;
+        let base: usize = (deref(dst)).len;
+        if n > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
+            return;
+        }
+        let from: rawm(T) = (deref(src)).data;
+        let to: rawm(T) = (deref(dst)).data;
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                push(dst, at(buf, i));
-            }
+            mem::write_at(to, base + i, mem::read_at(from, i));
             i = (i + cast(usize, 1));
         }
+        (deref(dst)).len = base + n;
     }
 
     /// Sum every element starting from 0. Specialized for `i32` so
@@ -8502,25 +8505,7 @@ mod str {
     @verify(V3)
     @panics(never)
     pub fn push_str(s: mref(Str), src: ref(Str)) -> void {
-        let n: usize = (deref(src)).data.len;
-        vec::reserve(addrm((deref(s)).data), n);
-        // Read both buffers after `reserve`: if `src` is `s`, its data
-        // pointer is the one `reserve` may have just moved.
-        let from: rawm(u8) = (deref(src)).data.data;
-        let base: usize = (deref(s)).data.len;
-        let to: rawm(u8) = (deref(s)).data.data;
-        if (n > ((~cast(usize, 0)) - base)) {
-            // `reserve` made room for `base + n` bytes or stopped the
-            // program: not reached.
-            mem::capacity_overflow();
-            return;
-        }
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            mem::write_at(to, (base + i), mem::read_at(from, i));
-            i = (i + cast(usize, 1));
-        }
-        (deref(s)).data.len = (base + n);
+        vec::extend(addrm((deref(s)).data), addr((deref(src)).data));
     }
 
     /// Append the bytes of a slice (for example `bytes("...")`, which,
