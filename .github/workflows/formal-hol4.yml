@@ -82,6 +82,19 @@ jobs:
           export PATH="$HOME/hol4/polyml/bin:$PATH"
           HOLDIR="$HOME/hol4/HOL" formal-hol4/check.sh
 
+      - name: Reject an incomplete theorem inventory
+        run: |
+          export PATH="$HOME/hol4/polyml/bin:$PATH"
+          export HOLDIR="$HOME/hol4/HOL" NO_EXE=1
+          cd formal-hol4
+          trap 'rm -f missing.sh' EXIT
+          sed 's/"xrun_sound"/"missing_xrun_sound"/' check.sh > missing.sh
+          if bash missing.sh > "$RUNNER_TEMP/missing.log" 2>&1; then
+            echo "the audit accepted a missing theorem" >&2
+            exit 1
+          fi
+          grep -F 'missing theorem: virExecSound.missing_xrun_sound' "$RUNNER_TEMP/missing.log"
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:

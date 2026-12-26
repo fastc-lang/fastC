@@ -124,7 +124,12 @@ jobs:
 
       - name: Run tests
         if: env.QUEUE_SKIP != 'true' && (runner.os != 'Windows')
-        run: cargo test --locked --all
+        run: |
+          export FASTC_PRELUDE_REPORT="$RUNNER_TEMP/prelude-coverage.md"
+          rm -f "$FASTC_PRELUDE_REPORT"
+          cargo test --locked --all
+          test -s "$FASTC_PRELUDE_REPORT"
+          cat "$FASTC_PRELUDE_REPORT" >> "$GITHUB_STEP_SUMMARY"
 
       # The differential harness on two compilers at -O0 and -O2, and
       # against the VIR reference evaluator (#187): a short fixed seed here,
@@ -318,6 +323,12 @@ jobs:
       - name: Build
         if: env.QUEUE_SKIP != 'true'
         run: cargo build --locked -p fastc --tests
+
+      - name: Check x64 stack bounds against Clang assembly
+        if: env.QUEUE_SKIP != 'true' && matrix.cc == 'clang-cl'
+        run: |
+          cargo test --locked -p fastc --lib stack::tests
+          cargo test --locked -p fastc --test stack
 
       # fastc prove must report the solver it found on PATH.
       - name: Z3 is detected as z3.exe
@@ -546,8 +557,8 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Install gcc and z3
-        run: sudo apt-get update && sudo apt-get install -y gcc z3
+      - name: Install gcc, z3 and GNU time
+        run: sudo apt-get update && sudo apt-get install -y gcc z3 time
 
       - name: Build fastc (release)
         run: cargo build --locked --release -p fastc
@@ -562,6 +573,17 @@ jobs:
         run: |
           python3 scripts/test_machine.py
           python3 scripts/check_machine.py scripts/fetch.machine --fastc target/release/fastc --cc gcc
+
+      - name: Check generated runtime appends and allocation counts
+        run: |
+          python3 -B benchmarks/runtime/test_programs.py
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --extend
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-slice
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-bytes
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --concat
+          python3 -B benchmarks/runtime/css.py --fastc target/release/fastc --cc gcc
+          python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
 
       - name: Check package page and pinned Git sources
         run: python3 scripts/package_index.py --check --verify target/release/fastc

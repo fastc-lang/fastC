@@ -1106,6 +1106,9 @@ pub fn suggestion(ob: &ContractObligation, z3_available: bool, spec_bound: bool)
              exclude them with a @requires if the function should not accept them. If the \
              contract itself is wrong, ask before changing it"
             .to_string(),
+        (Status::Runtime { reason }, _) if reason.starts_with("reference evaluator reproduced") => {
+            "add the reproduced input as a regression test and fix the loop body to meet the postcondition".into()
+        }
         (Status::Runtime { reason }, _) if reason.contains("leaves unconstrained") => {
             "the model relies on a value the verifier leaves unconstrained (a call's result, \
              or the payload of an `opt` / `res`): give that function an @ensures stating what \

@@ -161,7 +161,11 @@ fn a_v3_function_calling_an_extern_reports_it_and_removing_the_call_removes_it()
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["component"] == "prelude")
+            .any(|t| t["component"] == "prelude"
+                && t["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("build-time V3 proofs")
+                        && detail.contains("raw memory")))
     );
     // The text report lists them too.
     let t = text(&fastc(tmp.path(), &["prove", "m.fc"]));

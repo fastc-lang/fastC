@@ -13,7 +13,7 @@
 use str::from_cstr;
 use str::repeat;
 use str::byte_count;
-use str::byte_at;
+use str::get_byte;
 use str::dispose;
 use hashmap::new_map;
 use hashmap::put;
@@ -23,7 +23,7 @@ use hashmap::count_map;
 use hashmap::release_map;
 
 fn or_zero(o: opt(i32)) -> i32 {
-    if let value = unwrap_checked(o) {
+    if let some(value) = o {
         return value;
     }
     return 0;
@@ -34,8 +34,8 @@ fn main() -> i32 {
     let ab: Str = from_cstr(cstr("ab"));
     let three: Str = repeat(addr(ab), cast(usize, 3));
     let n_three: i32 = cast(i32, byte_count(addr(three)));       // 6
-    let b0: i32 = cast(i32, byte_at(addr(three), cast(usize, 0)));  // 'a' = 97
-    let b3: i32 = cast(i32, byte_at(addr(three), cast(usize, 3)));  // 'b' = 98
+    let b0: i32 = cast(i32, unwrap_or(get_byte(addr(three), 0), cast(u8, 0)));  // 'a' = 97
+    let b3: i32 = cast(i32, unwrap_or(get_byte(addr(three), 3), cast(u8, 0)));  // 'b' = 98
 
     // Zero-repeat: empty Str.
     let zero: Str = repeat(addr(ab), cast(usize, 0));

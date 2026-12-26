@@ -1,0 +1,74 @@
+/* Validate binary strings, including empty needles and overlapping matches. */
+#define main generated_main
+#include "generated.c"
+#undef main
+
+static Str view(uint8_t *p, size_t n) {
+    Str s = {0};
+    s.data.data = p;
+    s.data.len = s.data.cap = n;
+    return s;
+}
+
+static void check(Str h, Str n) {
+    size_t i = 0;
+    while (i + n.data.len <= h.data.len &&
+           memcmp(h.data.data + i, n.data.data, n.data.len)) ++i;
+    fc_opt_size_t got = str__find(&h, &n);
+    if (got.has_value != (i + n.data.len <= h.data.len) ||
+        (got.has_value && got.value != i)) abort();
+    if (str__contains_str(&h, &n) != got.has_value) abort();
+    bool fits = h.data.len >= n.data.len;
+    bool prefix = fits && !memcmp(h.data.data, n.data.data, n.data.len);
+    bool suffix = fits && !memcmp(h.data.data + (h.data.len - n.data.len), n.data.data, n.data.len);
+    if (str__starts_with(&h, &n) != prefix || str__ends_with(&h, &n) != suffix ||
+        str__eq(&h, &n) != (prefix && h.data.len == n.data.len)) abort();
+    if (n.data.len == 1) {
+        fc_opt_size_t byte = str__byte_search(&h, n.data.data[0]);
+        if (byte.has_value != got.has_value || (byte.has_value && byte.value != i)) abort();
+    }
+}
+
+static Str binary(uint8_t *p, unsigned code) {
+    size_t n = 0;
+    while (code > 1) {
+        p[n++] = (code & 1) ? 255 : 0;
+        code >>= 1;
+    }
+    return view(p, n);
+}
+
+static uint8_t haystack[1024 * 1024];
+int main(void) {
+    uint8_t h[9], n[64];
+    for (unsigned a = 1; a < 1024; ++a)
+        for (unsigned b = 1; b < 128; ++b)
+            check(binary(h, a), binary(n, b));
+    /* Both endpoints match but an interior byte differs. */
+    memset(haystack, 'a', sizeof haystack);
+    memset(n, 'a', sizeof n);
+    n[sizeof n - 2] = 'b';
+    check(view(haystack, 4096), view(n, sizeof n));
+    memcpy(haystack + 4096 - sizeof n, n, sizeof n);
+    check(view(haystack, 4096), view(n, sizeof n));
+    for (size_t len = 1; len <= 64; len *= 8) {
+        for (int shared = 0; shared < 2; ++shared) {
+            memset(haystack, 'a', sizeof haystack);
+            memset(n, shared ? 'a' : 'b', len);
+            n[len - 1] = 'z';
+            Str text = view(haystack, sizeof haystack);
+            Str needle = view(n, len);
+            for (size_t run = 0; run < 12; ++run) {
+                /* Move the only match each run. */
+                size_t pos = sizeof haystack - (run + 1) * len;
+                memcpy(haystack + pos, n, len);
+                uint64_t start = fc_time_monotonic_ns();
+                fc_opt_size_t got = str__find(&text, &needle);
+                uint64_t end = fc_time_monotonic_ns();
+                if (!got.has_value || got.value != pos || !start || end <= start) abort();
+                if (run) printf("%zu %d %llu\n", len, shared, (unsigned long long)(end - start));
+            }
+        }
+    }
+    return 0;
+}

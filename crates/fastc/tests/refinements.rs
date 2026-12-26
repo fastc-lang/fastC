@@ -447,6 +447,20 @@ fn main() -> i32 { return widen(5) - 5; }
 }
 
 #[test]
+fn contract_implication_short_circuits_only_a_false_premise() {
+    let source = r#"
+fn check(x: i32) { @assert(x != 0 ==> (10 / x) == 10); }
+fn main() -> i32 { check(0); check(1); return 0; }
+"#;
+    let (c, _) = compile(source, false);
+    if let Some(code) = run_c("implies_skip", &c) {
+        assert_eq!(code, Some(0));
+        let (bad, _) = compile(&source.replace("check(1)", "check(2)"), false);
+        assert_ne!(run_c("implies_fail", &bad).unwrap(), Some(0));
+    }
+}
+
+#[test]
 fn asserts_are_checked_unless_proven_and_suggest_a_precondition() {
     let src = r#"
 fn f(x: i32) -> i32 {
@@ -627,6 +641,56 @@ fn main() -> i32 { return 0; }
 }
 
 #[test]
+fn qualified_predicates_never_share_an_underscore_key() {
+    let src = r#"
+type a__Value = i32 where self < 0;
+mod a { pub type Value = i32 where self > 0; }
+use a::Value;
+type Negative = a__Value;
+fn pos() -> Value { return 1; }
+fn neg() -> Negative { return -1; }
+fn wrong_pos() -> Value { return -1; }
+fn wrong_neg() -> Negative { return 1; }
+fn main() -> i32 { return pos() + neg(); }
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, valid) in [
+        ("pos", true),
+        ("neg", true),
+        ("wrong_pos", false),
+        ("wrong_neg", false),
+    ] {
+        let obligations = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(obligations.len(), 1, "{name}");
+        if prove {
+            if valid {
+                assert!(proven(obligations[0]), "{name}");
+            } else {
+                assert!(matches!(obligations[0], Status::Disproved { .. }), "{name}");
+            }
+        }
+    }
+    assert_eq!(run_c("alias_keys", &c), c_compiler().map(|_| Some(0)));
+    for name in ["wrong_pos", "wrong_neg"] {
+        let (c, _) = compile(
+            &src.replace(
+                "return pos() + neg();",
+                &format!("discard({name}()); return 0;"),
+            ),
+            false,
+        );
+        if let Some(code) = run_c(name, &c) {
+            assert_ne!(
+                code,
+                Some(0),
+                "{name} returned without a refinement failure"
+            );
+        }
+    }
+}
+
+#[test]
 fn two_glob_imports_cannot_choose_a_refinement_by_order() {
     let e = rejected(
         r#"
@@ -791,6 +855,97 @@ fn weakening_a_predicate_invalidates_cached_proofs() {
     assert!(proven(&prove("self > 5")));
     assert!(matches!(prove("self > -5"), Status::Disproved { .. }));
     assert!(proven(&prove("self > 5")));
+}
+
+#[test]
+fn qualified_struct_literals_follow_the_nearest_module_and_its_field_rules() {
+    let src = r#"
+type Pos = i32 where self > 0;
+type Neg = i32 where self < 0;
+mod local { pub struct Point { x: Neg, } }
+mod outer {
+    pub mod local { pub struct Point { x: Pos, } }
+    pub fn read() -> i32 { let p = local::Point { x: 3 }; return p.x; }
+}
+fn main() -> i32 {
+    let n = local::Point { x: -4 };
+    let p = outer::local::Point { x: 1 };
+    return (outer::read() + n.x) + p.x;
+}
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, count) in [("main", 2), ("outer__read", 1)] {
+        let checks = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(checks.len(), count);
+        if prove {
+            assert!(checks.into_iter().all(proven));
+        }
+    }
+    if let Some(code) = run_c("qualified_points", &c) {
+        assert_eq!(code, Some(0));
+        let (bad, _) = compile(&src.replace("x: 3", "x: -3"), false);
+        assert_ne!(run_c("wrong_point", &bad).unwrap(), Some(0));
+    }
+    assert!(
+        rejected(&src.replace("outer::local::Point", "outer::missing::Point")).contains("missing")
+    );
+}
+
+#[test]
+fn same_named_struct_fields_use_the_declaring_modules_refinement() {
+    let src = r#"
+type Pos = i32 where self > 0;
+type Neg = i32 where self < 0;
+mod a {
+    pub struct Point { x: Pos, }
+    pub fn make() -> Point { return Point { x: 5 }; }
+    pub fn write(p: mref(Point)) { p.x = -2; }
+}
+mod b {
+    pub struct Point { x: Neg, }
+    pub fn make() -> Point { return Point { x: -6 }; }
+    pub fn write(p: mref(Point)) { deref(p).x = 3; }
+}
+mod plain {
+    pub struct Point { x: i32, }
+    pub fn make() -> Point { let p = Point { x: 0 }; p.x = 0; return p; }
+}
+use a::Point;
+fn imported() -> Point { return Point { x: -7 }; }
+fn main() -> i32 { discard(a::make()); discard(b::make()); discard(plain::make()); return 0; }
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, valid) in [
+        ("a__make", true),
+        ("b__make", true),
+        ("a__write", false),
+        ("b__write", false),
+        ("imported", false),
+    ] {
+        let checks = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(checks.len(), 1, "{name}");
+        if prove {
+            assert_eq!(proven(checks[0]), valid, "{name}: {:?}", checks[0]);
+        }
+    }
+    assert!(status(&report, "plain__make", ObligationKind::Refinement).is_empty());
+    assert_eq!(run_c("field_paths", &c), c_compiler().map(|_| Some(0)));
+    for module in ["a", "b"] {
+        let bad = src.replace(
+            "discard(plain::make());",
+            &format!("let p = {module}::make(); {module}::write(addrm(p));"),
+        );
+        let (c, _) = compile(&bad, false);
+        if let Some(code) = run_c("wrong_field", &c) {
+            assert_ne!(
+                code,
+                Some(0),
+                "{module}::write accepted the other predicate"
+            );
+        }
+    }
 }
 
 #[test]

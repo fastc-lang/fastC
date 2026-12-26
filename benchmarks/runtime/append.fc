@@ -1,0 +1,12 @@
+// Keep the public append operation live in the generated translation unit.
+fn main() -> i32 {
+    let out = str::with_cap(64);
+    str::push_bytes(addrm(out), bytes("color: red;"));
+    let src: Vec[u8] = vec::new(cast(u8, 0));
+    let dst: Vec[u8] = vec::new(cast(u8, 0));
+    vec::extend(addrm(dst), addr(src));
+    vec::release(addrm(dst));
+    vec::release(addrm(src));
+    str::dispose(addrm(out));
+    return 0;
+}

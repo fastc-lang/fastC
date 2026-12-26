@@ -6,6 +6,10 @@ This is a one-minute fastC demo. An AI agent writes a small, realistic function 
 
 Every output below is pasted verbatim from [`transcript.txt`](transcript.txt), written by [`reproduce.sh`](reproduce.sh) (the only substitution: the checkout path is shown as `<repo>`). The run used Z3 5.5.0, gcc 13.3 and x86_64 Linux, with an empty proof cache.
 
+The recorded transcript predates the [prelude proof suite](../../../benchmarks/prelude-v3/README.md).
+Current verdicts and `expected.txt` describe the selected build-time V3 proofs
+and the remaining assumptions about raw memory and allocation.
+
 ## The function
 
 The task is to parse a length-prefixed frame. The payload starts at `offset`, and the header claims it is `len` bytes long. The function returns where the payload ends. The agent wrote this ([`before.fc`](before.fc)):

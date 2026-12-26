@@ -444,13 +444,21 @@ only as `addr(v)` or `addrm(v)` directly in a call's arguments, or as
 `v.len`, has its length tracked: 0 at the `let`; after a call that gets
 `addrm(v)`, one more for `vec::push` / `vec::insert_at`, one less if it
 was not empty for `vec::pop` / `vec::remove_at`, 0 for `vec::clear` /
-`vec::release`, `min(n, len)` for `vec::truncate(addrm(v), n)`, the same
+`vec::release`, `min(n, len)` for `vec::truncate(addrm(v), n)`, the sum
+of the two tracked lengths for a direct prelude `vec::extend`, the same
 for `vec::swap`, `vec::set`, `vec::sort`, `vec::reverse` and
 `vec::reserve`, and an unknown length (at most `isize::MAX`) for any
 other callee. No reference to `v` can outlive a call (it is never stored),
 so these calls are the only way its length changes. A `main` that pushes
 and then reads what it pushed is proven; a loop that pushes needs an
 `@invariant` relating `v.len` to its counter.
+
+The same restrictions apply to vectors initialized by `vec::from_slice`,
+`vec::clone`, `vec::concat` or `vec::copy_range`. For these calls the
+initial length follows from the prelude function's `@ensures` when VIR
+can specialize its types and bind the arguments. A copy starts with
+unknown elements. For example, copying six bytes and pushing one proves
+a length of seven; it gives no proof about the first byte's value.
 
 ### Vectors and strings (RFC 0017, since 1.6)
 
@@ -961,6 +969,12 @@ mref(Guard)`, `n: mref(u32)`. The **places** there are variables:
   `vec::len(addr(deref(s).data))` (`p.s/@data_len`).
 
 Counterexamples name them as the source does (`deref(g).tokens=0`).
+
+In an executable expression, a scalar field of a struct returned by
+value (`next(p).start`) gets a fresh unknown value. VIR evaluates the
+call first, including its argument checks and writes through mutable
+references. Two calls need not return the same field. Bind the scalar
+to a local to use that one value more than once.
 
 - **On entry** every place is known: a `@requires` reads it, and a call
   site is an obligation against the caller's value.

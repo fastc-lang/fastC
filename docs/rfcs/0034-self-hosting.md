@@ -40,11 +40,22 @@ This RFC also records what writing 7,500 lines of fastC taught us about the lang
 | Pretty-printer: output re-parses (Rust parser) to the same tree, and is a fixpoint | 625 / 625 (100%) |
 | Every `.fc` and `.fcs` file in the repository (602) and every `fastc` block of all Markdown files (547), checked outside the test with the same dumps | 100% tokens, 100% trees |
 
-Every `examples/**/*.fc` file (130) and the prelude parse identically: **100% of the examples**. The table records the initial source corpus. For specifications, `fastc dump-syntax FILE.fcs` selects the Rust spec parser and `selfhost --spec` reads a specification from stdin. The differential test compares tokens and trees with byte spans across examples, benchmarks and adversarial fixtures. Separate probes cover accepted declarations and rejected syntax. The pretty-printer still targets `.fc` files.
+Every `examples/**/*.fc` file (130) and the prelude parse identically: **100% of the examples**. The table records the initial source corpus. For specifications, `fastc dump-syntax FILE.fcs` selects the Rust spec parser and `selfhost --spec` reads a specification from stdin. The differential test compares tokens and trees with byte spans across examples, benchmarks and adversarial fixtures. Separate probes cover accepted declarations and rejected syntax.
+
+`selfhost --spec --pretty` prints specification declarations, including opaque types and bodyless signatures. Tests reparse the result with the Rust spec parser, compare trees without spans and require identical output on a second pass. As with source pretty-printing, ordinary comments are discarded. This mode is for testing; do not use it to rewrite approved files.
 
 **Performance.** On a 91,600-line input (the prelude ten times), the fastC-written front end, compiled with `cc -O2`, lexes, parses and dumps the tree in 0.11 s using 58 MB; the release Rust `fastc dump-syntax` takes 0.19 s and 155 MB for the same output. (The comparison is of the two dump paths, not of the compiler's front end inside a build.) Compiling `selfhost/` takes about 1 s with a release `fastc` on an idle machine, 90% of it in the type checker, and `cc -O2` takes 9 s on the 19,600 lines of C.
 
-**Verification.** `selfhost/` builds with `fastc build` at the default V2 and the standard Power of 10 profile. The isolated lexer reaches V3 including the two lookups in its token table (`tests/selfhost.rs` pins this). The parser, dumper and pretty-printer stay at V2, retaining runtime checks for unsigned arithmetic (RFC 0033), arena indices (`Vec` contents are not modelled by VIR; #233 gap 11, RFC 0017) and the parser's call to `char_value`.
+**First diagnostic.** `selfhost --diagnostic` reads source from stdin;
+add `--spec` for specifications. It prints `ok` on success or a rule ID
+and a half-open byte range on rejection, for example `E_PARSE 6 7`.
+The differential test compares the first diagnostic with Rust's JSON
+diagnostic representation. The test also deletes one token at a time from
+six source and spec fixtures and compares the resulting tree or rejection.
+Messages, secondary errors, hints and fix-its
+remain to be ported. The ordinary tree dump still prints `error` on failure.
+
+**Verification.** `selfhost/` builds at the default V2 and the standard Power of 10 profile. With Z3 available, `fastc prove --level V3 selfhost/src/main.fc` checks the entire front end. The differential test compiles it at V3 when Z3 is present and at V2 otherwise. A separate V2 fixture corrupts the root list offset and a second item handle; both renderers must discard partial output and report `error`.
 
 **Bugs found and fixed (in #440).** A constant table of slices (`const T: arr(slice(u8), N) = [bytes("fn"), ...]`) emitted invalid ISO C (a compound literal per element in a static initializer). A split dev build (`fastc build --cc`) of any program using floats cut every translation unit at the wrong offsets, because the float checks are inserted at the top of the C after the units' ranges were recorded, so no program using floats could be built with `fastc build --cc` (a dev build always has several units: the program's, the prelude's and the data). Both fixes, with their regression tests (`constant_tables_iso_c.rs`, `units_build.rs`), are in their own pull request for 1.6, #440, which this one builds on.
 
@@ -61,6 +72,12 @@ The self-hosted compiler lives at the repository root in `selfhost/` (as #233 na
 The probe of #241 (`examples/selfhost-probe/`, `tests/selfhost_probe.rs`) stays as the smallest example of the pattern; `selfhost/src/lexer.fc` supersedes it.
 
 ### The staged bootstrap
+
+`cargo test -p fastc --test reproducibility selfhost_seed_c_is_reproducible`
+checks the seed step now. It copies the frontend package to two fresh
+directories and compares the C emitted by `fastc compile --reproducible`.
+The stage-1 frontend cannot yet emit C, so the two later comparisons
+below remain open.
 
 ```text
 stage0 = the Rust fastc (a tagged release, or the commit's own build in CI)
@@ -83,7 +100,7 @@ Each phase is ported only when the phase before it matches the Rust compiler on 
 
 | # | Phase (Rust module) | Rust lines | Notes |
 |---|---|---:|---|
-| 1 | lexer, parser, AST, formatter (`lexer`, `parser`, `ast`, `fmt`) | 8,400 + 3,800 | The port includes `.fc` and `.fcs` parsing. Parse diagnostics (about 350 error sites, 120 of them with hints), their fix-its and `fastc fmt` remain open. |
+| 1 | lexer, parser, AST, formatter (`lexer`, `parser`, `ast`, `fmt`) | 8,400 + 3,800 | The port includes `.fc` and `.fcs` parsing and first diagnostic codes and spans. Diagnostic text, hints, fix-its, secondary errors and `fastc fmt` remain open. |
 | 2 | module loading, desugaring, elaboration, constants (`module_graph`, `desugar`, `elaborate`, `consteval`) | 3,100 | Needs a file-system capability (exists) and a string interner. |
 | 3 | name resolution (`resolve`) | 3,500 | Symbol tables: `HashMap[Str, usize]` from the prelude. |
 | 4 | type checking (`typecheck`: inference of literals, ownership and moves, escape analysis, no-alias, views, sum types) | 12,300 | The largest and subtlest phase; typed-tree dump first. |
@@ -124,17 +141,17 @@ fn push(p: mref(Parser), e: Expr) -> usize {
     return i;
 }
 
-fn eval(p: ref(Parser), i: usize, depth: i32) -> i64 {
-    if (depth > 64) || (i >= vec::len(addr(p.nodes))) {
+fn eval(nodes: ref(Vec[Expr]), i: usize, depth: i32) -> i64 {
+    if (depth > 64) || (i >= vec::len(nodes)) {
         return 0;
     }
-    match vec::get(addr(p.nodes), i) {
+    match vec::get(nodes, i) {
         Expr_Num(n) => {
             return n;
         }
         Expr_Add(a, b) => {
-            let l = eval(p, a, depth + 1);
-            let r = eval(p, b, depth + 1);
+            let l = eval(nodes, a, depth + 1);
+            let r = eval(nodes, b, depth + 1);
             if (l > 1000000) || (r > 1000000) || (l < -1000000) || (r < -1000000) {
                 return 0;
             }
@@ -148,7 +165,7 @@ fn main() -> i32 {
     let a = push(addrm(p), Expr_Num(40));
     let b = push(addrm(p), Expr_Num(2));
     let sum = push(addrm(p), Expr_Add(a, b));
-    let v = eval(addr(p), sum, 0);
+    let v = eval(addr(p.nodes), sum, 0);
     vec::release(addrm(p.nodes));
     if p.failed || (v != 42) {
         return 1;
@@ -177,12 +194,11 @@ Measured on the front end: 58 MB for a 91,600-line input, against 155 MB for the
 | Part | Level | Why |
 |---|---|---|
 | Lexer: byte classes, number, character and UTF-8 decoding, table scans | **V3** (isolated lexer) | bounds follow from loop guards and preconditions such as `@requires(pos < src.len)` |
-| The parser's literal decoding (`int_value`) and similar leaf helpers | V3 expected | small, arithmetic, no `Vec` contents; not yet tried |
-| Parser, dumper, pretty-printer, and every later tree pass | V2 | every remaining check is an arena index `i < vec::len(v)`: proving it needs an invariant over the contents of a `Vec` ("every child index stored in `exprs` is less than `len(exprs)`"), which VIR can't state (RFC 0017, #233 gap 11) |
+| Parser, literal decoding, dumper and pretty-printer | **V3** | `ast::lookup` checks each index before reading. `list_entry` checks the logical index and the whole list extent before computing an offset. |
 | C emitter | V2 expected, V3 for its string escaping | text building through `Str` |
 | Verifier (when ported) | V2 expected | the solvers are external processes |
 
-Two verifier changes would move most of the compiler to V3: modelling a `Vec`'s length and a quantified invariant over its elements (RFC 0017), and a typed-index pattern the verifier understands (an index produced by `push` on an arena is below its length forever, since arenas only grow). Until then, every arena access is bounds-checked at run time: the self-hosted compiler is memory-safe at V2, it just keeps the checks.
+The V3 result covers 42 bounds, 210 overflow and eight division checks in this revision. Explicit guards still execute. A missing node sets a sticky failure flag in the parser or renderer. Proving that every stored child handle is valid would require stronger invariants over vector contents (RFC 0017). Parser agreement is tested separately.
 
 The self-hosted compiler also gives RFC 0013 a second subject: the verified compiler's Core can be differential-tested against both the Rust and the fastC implementation.
 
@@ -235,7 +251,7 @@ Every friction point the 7,500 lines hit, in rough order of cost. "Fix" is a sug
 13. **The Power of 10 function length limit is an error, and `fastc build` can't relax it:** 12 dispatch functions over 60 lines (a `match` with 32 arms, a struct literal with 32 fields) had to be split into chains of `match ... _ => rest(...)`, which also gives up exhaustiveness in each part. `fastc compile --safety-level relaxed` exists, but a project has no setting. *Fix:* `[safety] level` in `fastc.toml`, and count a `match` arm as one line, or exempt pure dispatch.
 **Verifier**
 
-14. **`Vec` contents are invisible to VIR:** 118 of the 119 remaining runtime checks of the parser and printers are arena index preconditions. See [Proofs](#proofs-what-can-reach-v3).
+14. **`Vec` contents are invisible to VIR:** guarded arena reads prove access safety; the relationship between parent and child nodes remains a separate question. See [Proofs](#proofs-what-can-reach-v3).
 15. **Resolved: table reads returning slices.** VIR now emits the index obligation even when the returned slice's length is unknown. The inclusive upper bound of `longest` must be strictly below `TOKEN_KINDS`; both callers prove this. A regression test changes `<` to `<=` on a two-entry table and requires the out-of-bounds case to fail.
 16. **V3 needed restructured loops:** `while (j < s.len) && (at(s, j) != c)` was not proven where `while j < s.len { if at(s, j) == c { break; } ... }` is. The counterexample models in the errors ("loop.and=false") pointed at it, which is good.
 

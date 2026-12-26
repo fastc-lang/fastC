@@ -150,19 +150,25 @@ Common algorithm implementations:
 
 ### Binary Search
 
+Search a sorted slice in the half-open interval `[low, high)`. Start with
+`low = 0` and `high = s.len`. The length itself signals a missing value.
+
 ```fastc
-fn binary_search(s: slice(i32), target: i32, low: i32, high: i32) -> i32 {
-    if (low > high) {
-        return -1;
+@requires(low <= high)
+@requires(high <= s.len)
+@decreases(high - low)
+fn binary_search(s: slice(i32), target: i32, low: usize, high: usize) -> usize {
+    if (low >= high) {
+        return s.len;
     }
 
-    let mid: i32 = (low + ((high - low) / 2));
-    let mid_val: i32 = at(s, cast(usize, mid));
+    let mid = low + ((high - low) / 2);
+    let mid_val = at(s, mid);
 
     if (mid_val == target) {
         return mid;
     } else if (mid_val > target) {
-        return binary_search(s, target, low, (mid - 1));
+        return binary_search(s, target, low, mid);
     } else {
         return binary_search(s, target, (mid + 1), high);
     }
@@ -171,40 +177,60 @@ fn binary_search(s: slice(i32), target: i32, low: i32, high: i32) -> i32 {
 
 ### GCD (Euclidean Algorithm)
 
+Use unsigned inputs so the remainder is nonnegative. Both functions
+return zero for `(0, 0)`. Widen the product to accommodate any two `u32`
+operands. The executable example also demonstrates a subtraction variant
+with explicit termination measures.
+
 ```fastc
-fn gcd(a: i32, b: i32) -> i32 {
+fn gcd(a: u32, b: u32) -> u32 {
     while (b != 0) {
-        let temp: i32 = b;
+        let temp = b;
         b = (a % b);
         a = temp;
     }
     return a;
 }
 
-fn lcm(a: i32, b: i32) -> i32 {
-    return ((a / gcd(a, b)) * b);
+fn lcm(a: u32, b: u32) -> u64 {
+    let d = gcd(a, b);
+    if (d == 0) {
+        return 0;
+    }
+    return cast(u64, a / d) * cast(u64, b);
 }
 ```
 
 ### Fast Power (Exponentiation by Squaring)
 
-```fastc
-fn pow(base: i32, exp: i32) -> i32 {
-    if (exp == 0) { return 1; }
-    if (exp == 1) { return base; }
+Here `none` signals overflow. After consuming the last exponent bit,
+skip the final square: `pow(9223372036854775807, 1)` fits even though
+the square would overflow.
 
-    let result: i32 = 1;
-    let b: i32 = base;
-    let e: i32 = exp;
+```fastc
+fn pow(base: i64, exp: u32) -> opt(i64) {
+    let result: i64 = 1;
+    let b = base;
+    let e = exp;
 
     while (e > 0) {
         if ((e % 2) == 1) {
-            result = (result * b);
+            if let some(product) = math::checked_mul_i64(result, b) {
+                result = product;
+            } else {
+                return none(i64);
+            }
         }
-        b = (b * b);
         e = (e / 2);
+        if (e > 0) {
+            if let some(square) = math::checked_mul_i64(b, b) {
+                b = square;
+            } else {
+                return none(i64);
+            }
+        }
     }
-    return result;
+    return some(result);
 }
 ```
 

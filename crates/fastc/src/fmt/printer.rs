@@ -578,12 +578,16 @@ impl Formatter {
         self.write(keyword);
         if self.compact {
             self.write(" ");
-            match cond {
-                Expr::Paren { inner, .. } if !super::compact::needs_parens(inner) => {
-                    self.format_expr(inner)
+            // Strip every redundant outer pair in one pass. Keep the
+            // last one if a struct literal could be read as the block.
+            let mut bare = cond;
+            while let Expr::Paren { inner, .. } = bare {
+                if super::compact::needs_parens(inner) {
+                    break;
                 }
-                _ => self.format_expr(cond),
+                bare = inner;
             }
+            self.format_expr(bare);
             self.write(" ");
         } else if self.surface {
             self.write(" ");
@@ -1792,8 +1796,77 @@ impl Formatter {
         self.indent -= 1;
     }
 
+    // Membership lowering repeats the same identifier span in every test.
+    // A singleton's equality span includes the closing brace.
+    fn membership(&mut self, expr: &Expr) -> bool {
+        let Expr::Binary { op, lhs, rhs, span } = expr else {
+            return false;
+        };
+        let range = *op == BinOp::And;
+        if *op == BinOp::Eq
+            && span.end > rhs.span().end
+            && self
+                .source
+                .get(span.clone())
+                .is_some_and(|s| s.ends_with('}'))
+        {
+            self.format_expr(lhs);
+            self.write(" in {");
+            self.format_expr(rhs);
+            self.write("}");
+            return true;
+        }
+        if !matches!(op, BinOp::And | BinOp::Or)
+            || lhs.span().start != rhs.span().start
+            || !self.synthetic_paren(lhs)
+            || !self.synthetic_paren(rhs)
+        {
+            return false;
+        }
+        let mut values = Vec::new();
+        let mut node = expr;
+        while let Expr::Binary {
+            op: bin, lhs, rhs, ..
+        } = node
+            && bin == op
+        {
+            let (Expr::Paren { inner: prev, .. }, Expr::Paren { inner: test, .. }) =
+                (&**lhs, &**rhs)
+            else {
+                return false;
+            };
+            let Expr::Binary { rhs: value, .. } = &**test else {
+                return false;
+            };
+            values.push(value);
+            node = prev;
+        }
+        let Expr::Binary {
+            lhs: subject,
+            rhs: first,
+            ..
+        } = node
+        else {
+            return false;
+        };
+        self.format_expr(subject);
+        self.write(if range { " in " } else { " in {" });
+        self.format_expr(first);
+        for v in values.into_iter().rev() {
+            self.write(if range { "..=" } else { ", " });
+            self.format_expr(v);
+        }
+        if !range {
+            self.write("}");
+        }
+        true
+    }
+
     /// Format an expression
     fn format_expr(&mut self, expr: &Expr) {
+        if (self.surface || self.compact) && self.membership(expr) {
+            return;
+        }
         match expr {
             Expr::IntLit { value, span } => {
                 let text = self
@@ -1810,6 +1883,22 @@ impl Formatter {
             }
             Expr::Ident { name, .. } => {
                 self.write(name);
+            }
+            Expr::Binary {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } if (self.surface || self.compact)
+                && matches!(&**lhs, Expr::Unary { op: UnaryOp::Not, operand, span }
+                        if *span == operand.span() && self.synthetic_paren(operand))
+                && self.synthetic_paren(rhs) =>
+            {
+                if let Expr::Unary { operand, .. } = &**lhs {
+                    self.format_expr(operand);
+                    self.write(" ==> ");
+                    self.format_expr(rhs);
+                }
             }
             Expr::Binary { op, lhs, rhs, .. } => {
                 self.format_expr(lhs);

@@ -13,7 +13,8 @@
 //!    `fastc::syntax_dump::dump_tokens`, comments included;
 //! 2. its syntax tree with spans (the default output) is byte-identical
 //!    to `fastc::syntax_dump::dump_ast`, or both say `error`;
-//! 3. when it parses, the source printed back (`--pretty`) parses (with
+//! 3. on rejection, `--diagnostic` reports the same first rule and byte span;
+//! 4. when it parses, the source printed back (`--pretty`) parses (with
 //!    the Rust parser) to the same tree, spans aside, and printing it
 //!    again gives the same text.
 //!
@@ -33,11 +34,11 @@ use std::process::{Command, Stdio};
 use fastc::syntax_dump::{dump_ast, dump_spec_ast, dump_tokens};
 
 /// Build `selfhost/` into an executable in `dir`.
-fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path) -> PathBuf {
+fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path, level: &str) -> PathBuf {
     let c_file = dir.join("selfhost.c");
-    // At the default safety level: the Power of 10 rules hold.
+    // Keep the default Power of 10 profile at both verification levels.
     let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
-        .arg("compile")
+        .args(["compile", "--level", level])
         .arg(root.join("selfhost/src/main.fc"))
         .arg("-o")
         .arg(&c_file)
@@ -48,18 +49,22 @@ fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path) -> PathBuf {
         "selfhost/ does not compile:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let exe = common::exe_path(dir, "selfhost");
-    let runtime = root.join("runtime");
+    // The malformed-input fixture puts selfhost/src under dir. On Unix
+    // there is no .exe suffix to distinguish the binary from that directory.
+    let exe = common::exe_path(dir, "selfhost-test");
+    let runtime = common::workspace_root().join("runtime");
     cc.must_build("selfhost", &c_file, &[runtime.as_path()], &exe, &["-O2"]);
     exe
 }
 
 fn run(exe: &Path, flag: Option<&str>, input: &str) -> String {
+    run_flags(exe, flag.as_slice(), input)
+}
+
+fn run_flags(exe: &Path, flags: &[&str], input: &str) -> String {
     use std::io::Write;
     let mut cmd = Command::new(exe);
-    if let Some(f) = flag {
-        cmd.arg(f);
-    }
+    cmd.args(flags);
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -79,6 +84,14 @@ fn run(exe: &Path, flag: Option<&str>, input: &str) -> String {
         input.chars().take(80).collect::<String>()
     );
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn diagnostic(error: &fastc::diag::CompileError) -> String {
+    let errors = fastc::diag::json::flatten_compile_error(error, "<dump>");
+    fastc::fixit::registry::clear();
+    let first = &errors[0];
+    let span = first.span.as_ref().expect("parser diagnostic without span");
+    format!("{} {} {}\n", first.rule_id, span.start, span.end)
 }
 
 /// Where two dumps first differ: the line, and each side's text of it.
@@ -137,6 +150,12 @@ fn doc_blocks(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
 /// comments, stray bytes, every literal shape, and programs each parser
 /// must reject (or accept) the same way.
 const EDGE_CASES: &[&str] = &[
+    "// λ\r\nfn f() { let mut x = 1; }",
+    "fn f() { @requires((x + 1) > 0); }",
+    "fn f() { @requires((true)",
+    "fn f() { match(x); let mut y = 0; }",
+    "fn f() { let x = 'ab'; let y = \"\\q\"; }",
+    "fn broken( { } fn reserved(view: u8) {}",
     "capture dyn frozen view",
     "@private @packed @align @bits @depends @globals @declassify @always @eventually @realtime @draft @step @steps",
     "type CapAlloc = u32;",
@@ -172,10 +191,27 @@ const EDGE_CASES: &[&str] = &[
     "fn f() { a && b && c || d; }",
     "@requires(a + b + c) fn f() {}",
     "@requires((a + b) + c) fn f() {}",
+    "@requires(x > 0 ==> y > 0 ==> z == 1) fn f() {}",
+    "@requires(x in 0..=3 ==> y in {0, 1, 2, 3}) fn f() {}",
+    "pred space(x: u8) = x in {0x09, 10, 32};",
+    "@requires(x in {0}) fn f() {}",
+    "@requires(x in {}) fn f() {}",
+    "@requires(x in 0..3) fn f() {}",
+    "fn f() { return x in {1}; }",
+    "pred guarded(a: bool, b: bool) = a && b && a ==> (b ==> a);",
+    "fn f() { @assert((a ==> b) ==> c); }",
+    "fn f() { return a ==> b; }",
+    "@requires(a == > b) fn f() {}",
     "fn f(...) {}",
     "fn f(a: i32, ...) {}",
     "extern \"C\" { fn f(a: i32, ..., b: i32); }",
     "struct S { /// d\n }",
+    "/// outer\nstruct S { /// inner\nx: i32, }\n/// choice\nenum E { /// variant\nA, }",
+    "/// trait\ntrait T { /// method\nfn f(); }\n/// impl\nimpl T for S { /// body\nfn f() {} }",
+    "extern \"C\" { /// handle\nopaque Handle;\n/// call\nfn close(h: ref(Handle)) -> i32; }",
+    "/// number\ntype N = i32;\n/// constant\nconst K: i32 = 1;\n/// check\npred positive(x: N) = x > 0;",
+    "test { /// first\nfn a() {} /// second\nfn b() {} }",
+    "test { struct NotATest { n: i32, } }",
     "enum E { A, /// d\n }",
     "fn f() { switch x { case 1: } }",
     "fn f() { switch x { case 1: {} case 2: return; } }",
@@ -191,6 +227,10 @@ const EDGE_CASES: &[&str] = &[
     "fn f() { if let _ = x {} }",
     "fn f() { if let E_V(a) = x {} else if y {} }",
     "fn f() { match x { some(a) => {} } }",
+    "fn f() { match x { none => {}, some(a) => {}, } }",
+    "fn f() { match x { err(e) => { match y { none => {} _ => {} } }, ok(a) => {} } }",
+    "fn f() { match x { ok(a) => {} _ => {} err(e) => {} } }",
+    "fn f() { match x { some(a) => {} E_V(b) => {} } }",
     "fn f() { match x { some(a) => {} none => {} _ => {} } }",
     "fn f() { match x { _ => {} some(a) => {} } }",
     "fn f() { match x { some(a) => {} ok(b) => {} } }",
@@ -206,7 +246,13 @@ const EDGE_CASES: &[&str] = &[
     "fn f() { let a = []; }",
     "test \"t\" (x in 3..1) {}",
     "test \"t\" (x in 0..2, x in 0..2) {}",
+    "fn f(x: i32) {} test \"a\" (x in 0..2) {} test \"b\" (x in 0..2) {}",
     "test \"t\" (x in 0..70000) {}",
+    "test \"limit\" (x in -128..128, y in 0..256) {}",
+    "test \"over\" (x in -128..128, y in 0..257) {}",
+    "test \"wide\" (x in -2147483648..2147483647) {}",
+    "test \"min\" (x in -2147483648..-2147483647) {}",
+    "use a::b::c::d; use aa::bb::{cc,dd}; use e::f::*;",
     "test { struct S {} }",
     "@stack(<= 1) struct S {}",
     "@stack(<= 1) @stack(<= 2) fn f() {}",
@@ -215,6 +261,19 @@ const EDGE_CASES: &[&str] = &[
     "mod m { //! @module = \"x\" extra\n }",
     "mod m { //! @module = x\n }",
     "mod m { //! @module \"x\"\n }",
+    "mod m { //! @module = \"unterminated\n }",
+    "mod m { //! @owns = \" , a, b , ,c, \"\n//! @depends = \"\"\n }",
+    "mod m { //! @module = \"m\"\n//! @invariants = \"one\"\n//! @invariants = \"two\"\n }",
+    "@verify(v3) fn f() -> u64 { return 0xFF_FF; }",
+    "@verify(V03) fn f() {}",
+    "fn f() { let a = 0b101; let b = 0o77; let c = 18446744073709551616; }",
+    "fn f() { let a = 18446744073709551615; let b = 0x1_0000_0000_0000_0000; }",
+    "const BIG: u64 = 170141183460469231731687303715884105727;",
+    "fn f() { let a = 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff; }",
+    "fn f() { let a = 0o2000000000000000000000; let b = 0b10000000000000000000000000000000000000000000000000000000000000000; }",
+    "170141183460469231731687303715884105728 0x80000000000000000000000000000000",
+    "@stack(<= 18446744073709551615) fn f() {}",
+    "@stack(<= 18446744073709551616) fn f() {}",
     "fn f() { let x = 'ab'; }",
     "fn f() { let s = \"\\q\"; }",
     "fn f() { cstr(1); }",
@@ -257,6 +316,123 @@ const EDGE_CASES: &[&str] = &[
 ];
 
 #[test]
+fn malformed_arena_handles_discard_partial_output() {
+    let Some(cc) = common::compilers().into_iter().next() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("selfhost/src");
+    std::fs::create_dir_all(&src).unwrap();
+    for file in std::fs::read_dir(common::workspace_root().join("selfhost/src")).unwrap() {
+        let file = file.unwrap();
+        if file.path().extension().is_some_and(|ext| ext == "fc") {
+            std::fs::copy(file.path(), src.join(file.file_name())).unwrap();
+        }
+    }
+    let main = src.join("main.fc");
+    let original = std::fs::read_to_string(&main).unwrap();
+    let parse = "parser::parse_file(addrm(p));";
+    assert_eq!(original.matches(parse).count(), 1);
+    let broken = original.replace(
+        parse,
+        r#"parser::parse_file(addrm(p));
+        if p.ast.root.len == 1 {
+            p.ast.root.off = ~cast(usize, 0);
+        } else if p.ast.root.len == 2 {
+            vec::set(addrm(p.ast.lists), p.ast.root.off + 1, ~cast(usize, 0));
+        }"#,
+    );
+    std::fs::write(main, broken).unwrap();
+    // The deliberate corrupting write has no proof; exercise its runtime checks.
+    let exe = build_selfhost(&cc, dir.path(), dir.path(), "V2");
+    for flag in [None, Some("--pretty")] {
+        assert_eq!(run(&exe, flag, "fn a() {}"), "error\n");
+        assert_eq!(run(&exe, flag, "fn a() {} fn b() {}"), "error\n");
+        assert_ne!(run(&exe, flag, "fn a() {} fn b() {} fn c() {}"), "error\n");
+    }
+}
+
+/// Remove each token once, including delimiters and operators. Some edits
+/// remain valid; compare their trees too, without assuming rejection.
+fn deletion_cases(exe: &Path, problems: &mut Vec<String>) {
+    let mut total = 0;
+    for (spec, source) in [
+        (
+            false,
+            "mod a { pub struct Pair[T] { left: T, right: T, } } use a::Pair;",
+        ),
+        (
+            false,
+            "fn f(x: opt(i32)) -> i32 { match x { some(v) => { return v; }, none => { return 0; } } }",
+        ),
+        (
+            false,
+            "@requires(n > 0) fn f(n: i32) -> i32 { let i = 0; while i < n { i += 1; } return i; }",
+        ),
+        (
+            false,
+            "enum Color { Red, Blue(u8), } test \"sample\"(i in -1..3) { @assert(i < 3); }",
+        ),
+        (
+            true,
+            "type Store; @requires(x > 0) @ensures(result == x) spec fn get(s: ref(Store), x: i32) -> i32;",
+        ),
+        (
+            true,
+            "type Pos = i32 where self > 0; pred positive(x: i32) = x > 0;",
+        ),
+    ] {
+        let parse = |text: &str| {
+            if spec {
+                fastc::specfile::parse(text, "<dump>")
+            } else {
+                fastc::parse(text, "<dump>")
+            }
+        };
+        assert!(parse(source).is_ok(), "{source}");
+        for token in fastc::lexer::Lexer::new(source) {
+            if token.span.is_empty() {
+                continue;
+            }
+            total += 1;
+            let mut text = source.to_string();
+            text.replace_range(token.span.clone(), "");
+            let flags: &[&str] = if spec { &["--spec"] } else { &[] };
+            let expected = if spec {
+                dump_spec_ast(&text, true)
+            } else {
+                dump_ast(&text, true)
+            };
+            let actual = run_flags(exe, flags, &text);
+            if actual != expected {
+                problems.push(format!(
+                    "delete {:?}: {}: {text}",
+                    token.node,
+                    first_difference(&actual, &expected)
+                ));
+            } else if let Err(error) = parse(&text) {
+                let flags: &[&str] = if spec {
+                    &["--spec", "--diagnostic"]
+                } else {
+                    &["--diagnostic"]
+                };
+                let expected = diagnostic(&error);
+                let actual = run_flags(exe, flags, &text);
+                if actual != expected {
+                    problems.push(format!(
+                        "delete {:?}: {} vs {}: {error}: {text}",
+                        token.node,
+                        actual.trim(),
+                        expected.trim()
+                    ));
+                }
+            }
+        }
+    }
+    eprintln!("compared {total} single-token deletions");
+}
+
+#[test]
 fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     let Some(cc) = common::compilers().into_iter().next() else {
         eprintln!("skipping: no C compiler");
@@ -264,7 +440,9 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     };
     let root = common::workspace_root();
     let dir = tempfile::tempdir().unwrap();
-    let exe = build_selfhost(&cc, &root, dir.path());
+    let level = if z3() { "V3" } else { "V2" };
+    eprintln!("self-hosted differential test: {level}");
+    let exe = build_selfhost(&cc, &root, dir.path(), level);
 
     let mut corpus: Vec<(String, String)> = vec![(
         "<prelude>".to_string(),
@@ -294,6 +472,9 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     );
 
     let mut problems = Vec::new();
+    deletion_cases(&exe, &mut problems);
+    let mut diagnostics = 0;
+    assert_eq!(run(&exe, Some("--diagnostic"), "fn ok_fn() {}"), "ok\n");
     let (mut tokens_same, mut trees_same, mut parsed, mut printed) = (0, 0, 0, 0);
     for (name, text) in &corpus {
         let ours = run(&exe, Some("--tokens"), text);
@@ -314,6 +495,18 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
             continue;
         }
         if theirs == "error\n" {
+            let err = fastc::parse(text, "<dump>").err().unwrap();
+            let expected = diagnostic(&err);
+            let actual = run(&exe, Some("--diagnostic"), text);
+            diagnostics += 1;
+            if actual != expected {
+                problems.push(format!(
+                    "{name}: {} vs {}: {err}: {:?}",
+                    actual.trim(),
+                    expected.trim(),
+                    text.chars().take(90).collect::<String>()
+                ));
+            }
             continue;
         }
         parsed += 1;
@@ -332,9 +525,39 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
             printed += 1;
         }
     }
+    let check_spec_print = |text: &str| {
+        let pretty = run_flags(&exe, &["--spec", "--pretty"], text);
+        let tree = dump_spec_ast(text, false);
+        if tree == "error\n" {
+            assert_eq!(pretty, "error\n", "{text}");
+        } else {
+            assert_eq!(
+                dump_spec_ast(&pretty, false),
+                tree,
+                "{text}\nprinted: {pretty}"
+            );
+            assert_eq!(
+                run_flags(&exe, &["--spec", "--pretty"], &pretty),
+                pretty,
+                "{text}"
+            );
+        }
+    };
     let mut spec_tokens_same = 0;
     for (valid, text) in [
         (true, "/// Handle\ntype Store; spec fn open() -> Store;"),
+        (
+            true,
+            "@ensures(x > 0 ==> result > 0) spec fn id(x: i32) -> i32;",
+        ),
+        (
+            true,
+            "pred guard(a: bool, b: bool) = a ==> b; @requires(guard(x, y)) spec fn f(x: bool, y: bool) -> void;",
+        ),
+        (
+            true,
+            "/// limit\nconst K: i32 = 1;\n/// predicate\npred positive(x: i32) = x > 0;\n/// signature\nspec fn get() -> i32;",
+        ),
         (true, "type N = i32 where self >= 0; const MAX: i32 = 9;"),
         (
             true,
@@ -366,11 +589,24 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         let expected = dump_spec_ast(text, true);
         assert_eq!(expected != "error\n", valid, "Rust spec parser: {text}");
         assert_eq!(run(&exe, Some("--spec"), text), expected, "{text}");
+        check_spec_print(text);
+        let expected = fastc::specfile::parse(text, "<dump>")
+            .err()
+            .map_or_else(|| "ok\n".into(), |e| diagnostic(&e));
+        let actual = run_flags(&exe, &["--spec", "--diagnostic"], text);
+        if actual != expected {
+            problems.push(format!(
+                "spec: {} vs {}: {text}",
+                actual.trim(),
+                expected.trim()
+            ));
+        }
     }
     let mut spec_trees_same = 0;
     for path in &specs {
         let text = std::fs::read_to_string(path).unwrap();
         let tree = run(&exe, Some("--spec"), &text);
+        check_spec_print(&text);
         let expected = dump_spec_ast(&text, true);
         if tree == expected {
             spec_trees_same += 1;
@@ -388,6 +624,8 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     }
 
     let total = corpus.len();
+    eprintln!("compared {diagnostics} first source diagnostics");
+    assert!(diagnostics > 100);
     let pct = |n: usize, d: usize| {
         if d == 0 {
             100.0
@@ -420,6 +658,79 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
 
 fn z3() -> bool {
     fastc::discharge::SmtBackend::detect().is_available()
+}
+
+/// Check cursor arithmetic in isolation for focused proof diagnostics.
+#[test]
+fn token_cursor_arithmetic_is_proven() {
+    if !z3() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = common::workspace_root().join("selfhost/src");
+    for name in ["tokens.fc", "lexer.fc", "ast.fc"] {
+        std::fs::copy(src.join(name), dir.path().join(name)).unwrap();
+    }
+    let ast = dir.path().join("ast.fc");
+    let source = std::fs::read_to_string(&ast).unwrap();
+    std::fs::write(
+        &ast,
+        source.replace("pub fn nested(", "@verify(V3)\npub fn nested("),
+    )
+    .unwrap();
+    let parser = std::fs::read_to_string(src.join("parser.fc")).unwrap();
+    let (cursor, _) = parser.split_once("fn is_int_tok(").unwrap();
+    let mut cursor = cursor.to_owned();
+    let functions = [
+        "peek",
+        "peek_is",
+        "prev_end",
+        "prev_kind",
+        "advance",
+        "equal_spans",
+        "int_value",
+    ];
+    for name in functions {
+        let visibility = if name == "int_value" { "pub " } else { "" };
+        let signature = format!("{visibility}fn {name}(");
+        assert_eq!(cursor.matches(&signature).count(), 1);
+        cursor = cursor.replace(&signature, &format!("@verify(V3)\n{signature}"));
+    }
+    std::fs::write(dir.path().join("parser.fc"), cursor).unwrap();
+    let main = dir.path().join("main.fc");
+    std::fs::write(
+        &main,
+        "mod tokens;\nmod lexer;\nmod ast;\nmod parser;\nfn main() -> i32 { return 0; }\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["prove", "--no-suggest", "--output-format", "json"])
+        .arg(main)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for target in functions
+        .into_iter()
+        .map(|name| format!("parser::{name}"))
+        .chain(["ast::nested".to_owned()])
+    {
+        let checks: Vec<_> = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["display_function"] == target)
+            .collect();
+        assert!(!checks.is_empty(), "{target}");
+        for check in checks {
+            assert_eq!(check["status"], "proven", "{check}");
+            assert_eq!(check["level"], "V3", "{check}");
+        }
+    }
 }
 
 /// V3 must discharge both token table lookups, including the one

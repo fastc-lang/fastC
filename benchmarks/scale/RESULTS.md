@@ -1,5 +1,49 @@
 # Incremental builds at scale: results
 
+The [Ubuntu release run through #554](https://github.com/fastc-lang/fastC/actions/runs/51968188545)
+measured 90 ms fresh and 80 ms resident for a 10K body edit, and 560 ms
+fresh and 470 ms resident at 100K. Neither resident time meets its target.
+The variation across hosted runs below matters when comparing changes.
+
+## Linux repeat through #541 (`db73f6bb`)
+
+The [combined release run](https://github.com/fastc-lang/fastC/actions/runs/51962608037)
+used the same two-run warm protocol below. Wall times are in seconds.
+
+| Lines | Process | Cold | No change | Body edit |
+|---|---|---:|---:|---:|
+| 10K | Fresh | 0.36 | 0.07 | 0.09 |
+| 10K | Daemon | 0.35 | 0.07 | 0.09 |
+| 100K | Fresh | 2.40 | 0.43 | 0.47 |
+| 100K | Daemon | 2.42 | 0.36 | 0.40 |
+
+The resident 100K body check saved 70 ms on this host. It still takes
+four times the #231 target. At 10K neither configuration reached 10 ms.
+These are `check` times; compilation and linking cost extra.
+
+## Linux resident checks (`94f3a768`)
+
+[Ubuntu release run](https://github.com/fastc-lang/fastC/actions/runs/51953471011),
+Z3 4.13.3. `matrix.py --fastc fresh=target/release/fastc --fastc
+resident+daemon=target/release/fastc --sizes 10k,100k --commands check
+--edits cold,noop,body --runs 2 --work "$RUNNER_TEMP"` interleaved fresh
+processes and daemon requests. Each request had to appear in the daemon
+log. Times are wall seconds, one cold run and the faster of two warm runs.
+
+| Lines | Process | Cold | No change | Body edit | Resident MiB after body edit (max) |
+|---|---|---:|---:|---:|---:|
+| 10K | Fresh | 0.51 | 0.09 | 0.12 | — |
+| 10K | Daemon | 0.50 | 0.08 | 0.10 | 33 |
+| 100K | Fresh | 3.21 | 0.56 | 0.62 | — |
+| 100K | Daemon | 3.28 | 0.48 | 0.54 | 96 |
+
+The daemon's resident memory after a request differs from peak memory
+during a check. Its 10K sample was below 64 MiB, but 100 ms exceeds
+#31's 10 ms target. At 100K, 540 ms exceeds #231's 100 ms target.
+These runs measured checks only. The socket regression compared output
+and exit status for a working program, a type error and a repair before
+reusing the same daemon for two builds.
+
 ## Windows release compiler (`f5e30629`)
 
 `cargo build --locked --release -p fastc --bin fastc`, Windows x64,
@@ -16,6 +60,21 @@ one cold check and the minimum of three runs for each warm edit:
 These are local `check` measurements. Warm checks still grow with
 project size. The run excludes proof time, C compilation, daemon reuse
 and peak memory. Release CI budgets require separate measurements.
+
+### Windows peak working set
+
+A second run of the same release binary used `--commands check --edits
+cold,noop,body --runs 2 --cold-runs 1` with other tests running locally.
+The table gives the maximum compiler working set in MiB for each edit
+and minimum wall time for a body edit. Memory and time can come from
+different rounds. Child processes are excluded from working set.
+
+| Lines | Cold MiB | No change MiB | Body MiB | Body seconds |
+|---|---:|---:|---:|---:|
+| 10K | 94.5 | 45.1 | 46.5 | 0.27 |
+| 50K | 271.8 | 105.4 | 107.0 | 0.81 |
+| 100K | 493.4 | 181.3 | 182.5 | 1.16 |
+| 250K | 1143.1 | 389.1 | 390.4 | 3.10 |
 
 ## Windows runner smoke test (2026-12-26)
 

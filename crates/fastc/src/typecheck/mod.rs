@@ -60,6 +60,9 @@ pub struct TypeChecker<'a> {
     /// Mangled name (`mod__fn`) of the function being checked; types
     /// are recorded only inside a function.
     current_fn: Option<String>,
+    /// Source `if` offsets and their typed replacement for the legacy
+    /// `unwrap_checked` pattern. Used by the opt-in 2.0 migration.
+    pub(crate) unwrap_patterns: HashMap<usize, &'static str>,
     /// Enclosing inline `mod` names, for mangling.
     module_path: Vec<String>,
     /// Refined struct fields, `(struct, field)` -> alias (#22). Writes to
@@ -131,6 +134,7 @@ impl<'a> TypeChecker<'a> {
             trait_impls: HashMap::new(),
             types: TypeTable::default(),
             current_fn: None,
+            unwrap_patterns: HashMap::new(),
             module_path: Vec::new(),
             refined_fields: HashMap::new(),
             refine_flows: Vec::new(),
@@ -207,13 +211,7 @@ impl<'a> TypeChecker<'a> {
             return None;
         }
         match self.field_owner(base) {
-            Some(s) => self
-                .refined_fields
-                .get(&(
-                    s.rsplit("::").next().unwrap_or(&s).to_string(),
-                    field.clone(),
-                ))
-                .cloned(),
+            Some(s) => self.refined_fields.get(&(s, field.clone())).cloned(),
             None => {
                 self.error_with_hint(
                     format!(
@@ -497,14 +495,10 @@ impl<'a> TypeChecker<'a> {
         let Some(pred) = &alias.refinement else {
             return;
         };
-        let mangled = if self.module_path.is_empty() {
-            alias.name.clone()
-        } else {
-            format!("{}__{}", self.module_path.join("__"), alias.name)
-        };
+        let qualified = crate::refine::display(&self.module_path, &alias.name);
         let prev = self
             .current_fn
-            .replace(crate::refine::pred_table_key(&mangled));
+            .replace(crate::refine::pred_table_key(&qualified));
         self.symbols.enter_scope();
         let _ = self.symbols.define(Symbol {
             name: "self".to_string(),
@@ -961,6 +955,19 @@ impl<'a> TypeChecker<'a> {
                     expr_ty
                 };
                 let (then_ty, else_ty) = self.if_let_types(*pattern, &expr_ty, &expr.span());
+                if matches!(pattern, crate::ast::LetPattern::UnwrapChecked)
+                    && span.end <= self.source.len()
+                {
+                    match &expr_ty {
+                        TypeExpr::Opt(_) => {
+                            self.unwrap_patterns.insert(span.start, "some");
+                        }
+                        TypeExpr::Res(..) => {
+                            self.unwrap_patterns.insert(span.start, "ok");
+                        }
+                        _ => {}
+                    }
+                }
                 // `if let err(e) = ok(1)`: the side being bound was never
                 // given a type (#137).
                 if matches!(expr_ty, TypeExpr::Opt(_) | TypeExpr::Res(..)) {

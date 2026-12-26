@@ -1,0 +1,9 @@
+fn main() -> i32 {
+    let v = vec::from_slice(bytes("A\0B"));
+    vec::release(addrm(v));
+    let s = str::from_bytes(bytes("A\0B"));
+    let joined = str::concat_str(addr(s), addr(s));
+    str::dispose(addrm(joined));
+    str::dispose(addrm(s));
+    return 0;
+}

@@ -45,9 +45,25 @@ struct Pair {
     a: i32,
     b: u8,
 }
+fn pair_copy(s: slice(Pair)) -> Vec[Pair] {
+    return vec::from_slice(s);
+}
 fn ints() -> void {
+    let bytes_copy = vec::from_slice(bytes("A\0B"));
+    vec::release(addrm(bytes_copy));
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
+    let other: Vec[i32] = vec::new(0);
+    vec::clear(addrm(other));
+    discard(vec::is_empty(addr(other)));
+    let copied: Vec[i32] = vec::clone(addr(v));
+    let part: Vec[i32] = vec::copy_range(addr(v), 0, vec::len(addr(v)));
+    vec::release(addrm(part));
+    let joined: Vec[i32] = vec::concat(addr(v), addr(copied));
+    vec::release(addrm(joined));
+    vec::release(addrm(copied));
+    vec::extend(addrm(v), addr(other));
+    vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), 4));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
@@ -66,6 +82,17 @@ fn ints() -> void {
 fn pairs() -> void {
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+    let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
+    vec::clear(addrm(other));
+    discard(vec::is_empty(addr(other)));
+    let copied: Vec[Pair] = vec::clone(addr(v));
+    let part: Vec[Pair] = vec::copy_range(addr(v), 0, vec::len(addr(v)));
+    vec::release(addrm(part));
+    let joined: Vec[Pair] = vec::concat(addr(v), addr(copied));
+    vec::release(addrm(joined));
+    vec::release(addrm(copied));
+    vec::extend(addrm(v), addr(other));
+    vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), Pair { a: 1, b: cast(u8, 2) }));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
@@ -79,12 +106,27 @@ fn pairs() -> void {
     deque::release(addrm(d));
 }
 fn text() -> void {
+    let binary = str::from_bytes(bytes("a\0b"));
+    let copied = str::clone_str(addr(binary));
+    let joined = str::concat_str(addr(binary), addr(copied));
+    str::dispose(addrm(joined));
+    str::dispose(addrm(copied));
+    str::dispose(addrm(binary));
     let s: Str = str::make();
     let t: Str = str::from_i64(cast(i64, -42));
     str::push_u64(addrm(s), cast(u64, 7));
     str::push_i64(addrm(s), cast(i64, -7));
     str::push_hex_u64(addrm(s), cast(u64, 255), cast(usize, 4));
     str::push_str(addrm(s), addr(t));
+    str::push_bytes(addrm(s), bytes("a\0b"));
+    discard(str::byte_at(addr(t), 0));
+    discard(str::get_byte(addr(t), 0));
+    discard(str::byte_search(addr(t), 0));
+    discard(str::find(addr(s), addr(t)));
+    discard(str::contains_str(addr(s), addr(t)));
+    discard(str::starts_with(addr(s), addr(t)));
+    discard(str::ends_with(addr(s), addr(t)));
+    discard(str::eq(addr(s), addr(t)));
     str::push_padded(addrm(s), addr(t), cast(usize, 8), cast(u8, 32), true);
     str::dispose(addrm(s));
     str::dispose(addrm(t));
@@ -119,6 +161,23 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
     assert!(report.prelude_proved);
     let trusted = report.proven_by_build.clone();
     let mut failures = Vec::new();
+    assert!(
+        report.obligations.iter().any(|o| {
+            fastc::verify::owner(o) == "str__from_bytes" && o.kind == ObligationKind::Ensures
+        }),
+        "missing nested string length postcondition"
+    );
+    for op in ["copy_range", "clone", "concat"] {
+        for ty in ["i32", "Pair"] {
+            let name = format!("vec__{op}_{ty}");
+            assert!(
+                report.obligations.iter().any(|o| {
+                    fastc::verify::owner(o) == name && o.kind == ObligationKind::Ensures
+                }),
+                "missing length postcondition for {name}"
+            );
+        }
+    }
     for f in &trusted {
         if let Some(why) = report.unmodelled.get(f) {
             failures.push(format!("{f}: body not modelled: {why}"));
@@ -177,6 +236,10 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
 #[test]
 fn prelude_proven_by_build_functions_are_proven_at_v3() {
     if !z3() {
+        assert!(
+            std::env::var_os("FASTC_PRELUDE_REPORT").is_none(),
+            "coverage requires Z3"
+        );
         return;
     }
     let (failures, trusted) = prove_prelude(PROOF_PROGRAM);
@@ -202,8 +265,35 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
     for f in [
         "utf8__decode_at",
         "math__add_wrap_u32",
+        "vec__with_capacity_i32",
+        "vec__with_capacity_Pair",
+        "vec__new_i32",
+        "vec__new_Pair",
+        "vec__clear_i32",
+        "vec__clear_Pair",
+        "vec__is_empty_i32",
+        "vec__is_empty_Pair",
+        "str__make",
+        "str__with_cap",
+        "str__push_byte",
+        "str__from_bytes",
+        "str__clone_str",
+        "str__concat_str",
+        "vec__clone_u8",
+        "vec__concat_u8",
         "vec__push_i32",
         "vec__push_Pair",
+        "vec__extend_i32",
+        "vec__extend_Pair",
+        "vec__extend_u8",
+        "vec__clone_i32",
+        "vec__clone_Pair",
+        "vec__copy_range_i32",
+        "vec__copy_range_Pair",
+        "vec__from_slice_u8",
+        "vec__from_slice_Pair",
+        "vec__concat_i32",
+        "vec__concat_Pair",
         "vec__reserve_i32",
         "vec__dedup_i32",
         "vec__binary_search_i32",
@@ -213,11 +303,60 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "deque__pop_front_i32",
         "str__push_u64",
         "str__push_str",
+        "str__push_bytes",
         "str__push_padded",
+        "str__byte_at",
+        "str__get_byte",
+        "str__byte_search",
+        "str__find",
+        "str__contains_str",
+        "str__starts_with",
+        "str__ends_with",
+        "str__eq",
     ] {
         assert!(trusted.contains(f), "{f} not among {trusted:?}");
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if let Some(path) = std::env::var_os("FASTC_PRELUDE_REPORT") {
+        let report = prelude_coverage(&items, &declared, &generic, &trusted);
+        std::fs::write(path, report).unwrap();
+    }
+}
+
+fn prelude_coverage(
+    items: &[fastc::ast::Item],
+    declared: &BTreeSet<String>,
+    generic: &std::collections::HashSet<String>,
+    trusted: &BTreeSet<String>,
+) -> String {
+    fn count(items: &[fastc::ast::Item], bodies: &mut usize, methods: &mut usize) {
+        use fastc::ast::Item;
+        for item in items {
+            match item {
+                Item::Fn(_) => *bodies += 1,
+                Item::Impl(block) => *methods += block.methods.len(),
+                Item::Mod(m) => count(m.body.as_deref().unwrap_or_default(), bodies, methods),
+                _ => {}
+            }
+        }
+    }
+    let (mut functions, mut methods) = (0, 0);
+    count(items, &mut functions, &mut methods);
+    let names = fastc::prelude::fn_names(items);
+    assert_eq!(functions, names.len(), "ambiguous prelude function names");
+    assert!(declared.iter().all(|name| names.contains(name)));
+    let total = functions + methods;
+    let covered = declared.len();
+    let generic_count = declared.iter().filter(|f| generic.contains(*f)).count();
+    let percentage = 100.0 * covered as f64 / total as f64;
+    format!(
+        "### Prelude V3 coverage\n\n{covered}/{total} source bodies ({percentage:.2}%) covered by build-time proofs.\n\n\
+         Denominator: {functions} functions and {methods} impl methods. Excludes externs and trait signatures.\n\n\
+         {} concrete bodies checked, including specializations of {generic_count} generic declarations. \
+         Each generic counts once with at least one tested specialization. \
+         Raw memory, foreign calls, allocation and termination remain separate assumptions.\n",
+        trusted.len()
+    )
 }
 
 #[test]

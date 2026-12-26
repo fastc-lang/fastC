@@ -267,6 +267,28 @@ fn module_files_are_elided_from_their_records_only() {
 }
 
 #[test]
+fn dependency_paths_cross_inline_modules_without_matching_siblings() {
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod ab;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/a.fc",
+            "pub mod inline_group { pub mod leaf; }\n@requires(x >= 0)\npub fn f(x: i32) -> i32 { return x; }\n",
+        ),
+        ("src/leaf.fc", "pub fn g() -> i32 { return 1; }\n"),
+        ("src/ab.fc", "pub fn h() -> i32 { return 2; }\n"),
+    ]);
+    assert!(!p.agree().1.starts_with("error"));
+    assert_eq!(p.agree().0, 4);
+    p.edit("src/a.fc", "x >= 0", "x >= 1");
+    assert_eq!(p.agree().0, 2, "only the entry and ab stay elided");
+    p.edit("src/a.fc", "return x;", "return 1;");
+    assert_eq!(p.agree().0, 3, "a body edit leaves the leaf elided");
+}
+
+#[test]
 fn nested_module_files_and_mentions() {
     let p = Project::new(&[
         (
@@ -375,6 +397,50 @@ pub fn other(x: i32) -> i32 {
     return b::small(x);
 }
 "#;
+
+#[test]
+fn qualified_literal_proofs_follow_external_field_edits() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a; mod b; fn main() -> i32 { let p = a::Point { x: 3 }; let q = b::Point { x: -3 }; return p.x + q.x; }",
+        ),
+        (
+            "src/a.fc",
+            "type Pos = i32 where self > 0; pub struct Point { x: Pos, }",
+        ),
+        (
+            "src/b.fc",
+            "type Neg = i32 where self < 0; pub struct Point { x: Neg, }",
+        ),
+    ]);
+    for sign in [">", ">", "<", "<", ">"] {
+        p.write(
+            "src/a.fc",
+            &format!("type Pos = i32 where self {sign} 0; pub struct Point {{ x: Pos, }}"),
+        );
+        let (_, report) = p.prove_agree();
+        let json: serde_json::Value = serde_json::from_str(&report).expect("proof report");
+        let goals = json["obligations"].as_array().unwrap();
+        for (goal, status) in [
+            ("-3 < 0".to_owned(), "proven"),
+            (
+                format!("3 {sign} 0"),
+                if sign == ">" { "proven" } else { "disproved" },
+            ),
+        ] {
+            assert!(
+                goals
+                    .iter()
+                    .any(|o| o["goal"] == goal && o["status"] == status),
+                "{report}"
+            );
+        }
+    }
+}
 
 #[test]
 fn proofs_from_records_match_clean_proofs() {

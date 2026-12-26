@@ -164,6 +164,80 @@ pub fn collect(source: &str, filename: &str) -> (String, Vec<Fixit>) {
     (fixed, fixits)
 }
 
+/// RFC 0031: replace just the binder and wrapper tokens. Keep all comments,
+/// whitespace and both branches. Never infer a pattern from the spelling
+/// of the expression, which might be a call returning either opt or res.
+pub fn migrate_unwrap_checked(
+    source: &str,
+    filename: &str,
+) -> Result<(String, Vec<Fixit>), crate::diag::CompileError> {
+    use crate::lexer::{Lexer, Token, strip_comments};
+    let tokens = strip_comments(Lexer::tokenize(source));
+    if !tokens.iter().any(|t| t.node == Token::UnwrapChecked) {
+        return Ok((source.to_owned(), Vec::new()));
+    }
+    let patterns = crate::driver::unwrap_patterns(source, filename)?;
+    let mut edits = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if t.node != Token::UnwrapChecked {
+            continue;
+        }
+        // The source parser accepts this token only in `if let x = unwrap_checked(e)`.
+        let tag = i
+            .checked_sub(4)
+            .and_then(|start| patterns.get(&tokens[start].span.start))
+            .ok_or_else(|| {
+                crate::diag::CompileError::parse_with_hint(
+                    "cannot determine the payload pattern for `unwrap_checked`",
+                    t.span.clone(),
+                    source,
+                    "give the expression an explicit opt or res type",
+                )
+            })?;
+        let binder = &tokens[i - 2].span;
+        edits.push(Fixit::new(
+            binder.clone(),
+            format!("{tag}({})", &source[binder.clone()]),
+            format!("bind the `{tag}` payload"),
+        ));
+        edits.push(Fixit::new(t.span.clone(), "", "remove unwrap_checked"));
+        let mut depth = 0;
+        let mut needs_group = false;
+        for token in &tokens[i + 1..] {
+            match token.node {
+                Token::LParen => depth += 1,
+                // The new expression is immediately before a block. A
+                // struct literal there needs the old wrapper's grouping.
+                Token::LBrace if depth == 1 => needs_group = true,
+                Token::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if needs_group {
+                            break;
+                        }
+                        edits.push(Fixit::new(
+                            tokens[i + 1].span.clone(),
+                            "",
+                            "remove opening delimiter",
+                        ));
+                        edits.push(Fixit::new(
+                            token.span.clone(),
+                            "",
+                            "remove closing delimiter",
+                        ));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    edits.sort_by_key(|e| e.span.start);
+    let migrated = apply_all(source, edits.clone());
+    crate::driver::unwrap_patterns(&migrated, filename)?;
+    Ok((migrated, edits))
+}
+
 /// Apply a batch of fixits to source text. Sorts by span end in
 /// descending order so applying an earlier edit doesn't shift the
 /// indices of a later one. Returns the new source.

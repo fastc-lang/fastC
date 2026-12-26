@@ -1,0 +1,13 @@
+fn main() -> i32 {
+    let s = str::from_bytes(bytes("a\0b"));
+    let n = str::from_bytes(bytes("b"));
+    discard(str::find(addr(s), addr(n)));
+    discard(str::contains_str(addr(s), addr(n)));
+    discard(str::byte_search(addr(s), 0));
+    discard(str::starts_with(addr(s), addr(n)));
+    discard(str::ends_with(addr(s), addr(n)));
+    discard(str::eq(addr(s), addr(n)));
+    str::dispose(addrm(n));
+    str::dispose(addrm(s));
+    return 0;
+}

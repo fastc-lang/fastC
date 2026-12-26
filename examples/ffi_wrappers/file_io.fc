@@ -88,14 +88,46 @@ mod cfile {
     }
 }
 
-fn zeroed(n: usize) -> Vec[u8] {
-    let v: Vec[u8] = vec::with_capacity(cast(u8, 0), n);
+fn print_buffer(buf: ref(Vec[u8]), n: usize) -> bool {
+    // Validate the foreign count before indexing the buffer.
+    if (n > buf.len) {
+        return false;
+    }
     let i: usize = cast(usize, 0);
     while (i < n) {
-        vec::push(addrm(v), cast(u8, 0));
+        io::put_char(cast(i32, vec::get(buf, i)));
         i = (i + cast(usize, 1));
     }
-    return v;
+    io::put_char(10);
+    io::print_i64(cast(i64, n));
+    io::println(cstr(" bytes read back"));
+    return true;
+}
+
+fn read_back(cap: ref(CapFsRead), path: ref(Str), missing: ref(Str)) -> i32 {
+    let buf: Vec[u8] = vec::with_capacity(cast(u8, 0), 64);
+    let i: usize = 0;
+    while (i < 64) {
+        vec::push(addrm(buf), cast(u8, 0));
+        i += 1;
+    }
+    let max = buf.len;
+    let success = false;
+    if let some(n) = cfile::read_into(cap, path, addrm(buf), max) {
+        success = print_buffer(addr(buf), n);
+    }
+    if (!success) {
+        vec::release(addrm(buf));
+        io::println(cstr("read failed"));
+        return 1;
+    }
+    max = buf.len;
+    let absent = cfile::read_into(cap, missing, addrm(buf), max);
+    vec::release(addrm(buf));
+    if (is_none(absent)) {
+        io::println(cstr("missing file: none"));
+    }
+    return 0;
 }
 
 fn main() -> i32 {
@@ -110,29 +142,9 @@ fn main() -> i32 {
         io::println(cstr("write failed"));
         return 1;
     }
-    let buf: Vec[u8] = zeroed(cast(usize, 64));
-    defer {
-        vec::release(addrm(buf));
-    }
-    if let some(n) = cfile::read_into(addr(caps.fs_read), addr(path), addrm(buf), cast(usize, 64)) {
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            io::put_char(cast(i32, vec::get(addr(buf), i)));
-            i = (i + cast(usize, 1));
-        }
-        io::put_char(10);
-        io::print_i64(cast(i64, n));
-        io::println(cstr(" bytes read back"));
-    } else {
-        io::println(cstr("read failed"));
-        return 1;
-    }
     let missing: Str = str::from_cstr(cstr("no/such/dir/file.txt"));
     defer {
         str::dispose(addrm(missing));
     }
-    if (is_none(cfile::read_into(addr(caps.fs_read), addr(missing), addrm(buf), cast(usize, 64)))) {
-        io::println(cstr("missing file: none"));
-    }
-    return 0;
+    return read_back(addr(caps.fs_read), addr(path), addr(missing));
 }

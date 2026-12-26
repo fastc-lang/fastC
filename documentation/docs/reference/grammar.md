@@ -35,6 +35,21 @@ These are part of the syntax, and keep parsing unambiguous:
   `(a + (b * c))`. Inside a contract clause (`@requires`, `@ensures`,
   `@assert`, `@invariant`, `@example`, `where`) chains are not accepted
   either. Unary operators apply to the operand that follows them.
+- **Membership (2.1 preview, #331).** In a contract or a named predicate,
+  `x in {1, 9, 11}` tests equality with any listed integer and
+  `x in 0..=3` includes both endpoints. Use a single identifier on the
+  left and unsigned literal spellings on the right. The literals must
+  fit the subject's type. Sets have 1–32 entries and no trailing comma.
+  Write `..=` without internal spaces. A reversed range is empty.
+  Group the test before combining it with another operator except `==>`.
+- **Contract implication (2.1 preview, #331).** `a ==> b` means `!(a) || (b)`.
+  Each side can contain one ordinary binary operator, so `x > 0 ==> result > 0`
+  needs no extra grouping. Implication groups to the right: `a ==> b ==> c`
+  means `a ==> (b ==> c)`. A chain can contain up to 32 arrows. Write
+  `==>` without spaces inside the arrow. Named predicates in `.fc` and
+  `.fcs` also accept implication. Each side in a predicate can use an
+  ordinary operator chain, as in `pred ready(a: bool, b: bool, c: bool) = a && b && c ==> c;`.
+  Ordinary function bodies still require `!(a) || (b)`.
 - **No C declarators.** Types are written with prefix constructors such as
   `ref(T)`, `slice(T)`, `arr(T, N)`.
 - **Every `let` has an initialiser**, and there is no `mut`: every binding
@@ -67,6 +82,7 @@ test_block      ::= "test" "{" { test_fn } "}"
 test_domain     ::= IDENT "in" INT_LIT ".." INT_LIT         (* signed decimal bounds *)
 
 test_fn         ::= { DOC_COMMENT } { fn_annotation } [ "pub" ] [ "unsafe" ] fn_decl
+                  | { DOC_COMMENT } [ "pub" ] pred_decl
 ```
 
 `test` is a contextual keyword: only `test {` and `test "..." {` at the
@@ -101,7 +117,9 @@ item_body       ::= fn_decl
                   | trait_decl
                   | pred_decl                        (* since 1.6 *)
 
-pred_decl       ::= "pred" IDENT "(" [ param_list ] ")" "=" expr ";"
+pred_decl       ::= "pred" IDENT "(" [ param_list ] ")" "=" pred_expr ";"
+pred_expr       ::= (expr | membership) [ "==>" pred_expr ]
+membership      ::= IDENT "in" ("{" integer { "," integer } "}" | integer "..=" integer)
 ```
 
 `pred` is contextual: a predicate only where an item starts with `pred`
@@ -535,7 +553,7 @@ Since 1.4. A spec file under `specs/` holds only these items:
 ```text
 spec_file       ::= { { DOC_COMMENT } spec_item }
 
-spec_item       ::= { spec_annotation } "spec" "fn" IDENT "(" [ param_list ] ")" "->" type ";"
+spec_item       ::= { spec_annotation } "spec" "fn" IDENT [ "[" "]" ] "(" [ param_list ] ")" "->" type ";"
                   | type_alias
                   | "type" IDENT ";"                     (* since 1.6: an opaque type *)
                   | const_decl                           (* since 1.6 *)
@@ -546,10 +564,14 @@ spec_annotation ::= "@requires" "(" expr ")"
                   | "@verify" "(" verify_level ")"
                   | "@example" "(" expr ")"              (* since 1.5 *)
                   | "@panics" "(" "never" ")"            (* since 1.5 *)
+                  | "@validator"                         (* since 1.6 *)
 ```
 
-A spec function has no body and no type parameters; a spec file cannot
-`use` or `mod`. Since 1.6 its types may include `Vec[T]`, `Str` and its
+A spec function has no body and no type parameters. The parser accepts
+an empty `[]` after its name. Only `@panics(never)` can appear on the
+signature; put `@panics(no_explicit)` and other implementation-specific
+annotations on the definition in `src/`. A spec file cannot `use` or
+`mod`. Since 1.6 its types may include `Vec[T]`, `Str` and its
 opaque types (`type Store;`, bound to a type of `src/` by the
 implementations), and its clauses may read `s.len` and `at(v, i)` of
 vectors and strings. See [Spec files](../language/spec-files.md).
@@ -679,7 +701,9 @@ forms is accepted today. A reservation accepts no program by itself.
 | `machine Name {`, `session Name {` | contextual, item start only | state machines, session-typed channels |
 | `ascii "..."` | contextual, pattern position only | byte-string patterns |
 | `spec pred`, `spec const`, `spec type`, `use spec path::{...}`, `use spec(pkg) path::{...}` | contextual, declaration and import position only | reusable specs |
-| `old(e)`, infix `in`, `..=` and `==>` | contextual, contract clauses only (`old` in postconditions) | reusable specs |
+| `old(e)`, infix `in`, `..=` | contextual, contract clauses only (`old` in postconditions) | reusable specs |
+| `==>` | contract clauses and named predicates | implication |
+| `in` | contract clauses and named predicates | integer set or inclusive range membership |
 | `in` after the binder in `for x in e` | contextual | iteration |
 | postfix `?` and `?[path]` | tokens | error propagation |
 | `extern "C" isolated(policy = name)` | contextual | isolated C libraries |

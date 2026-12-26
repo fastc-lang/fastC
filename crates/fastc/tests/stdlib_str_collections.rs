@@ -140,6 +140,32 @@ fn assert_traps(label: &str, src: &str, clause: &str) {
     }
 }
 
+#[test]
+fn string_read_distinguishes_zero_missing_and_trapping_access() {
+    let src = r#"
+fn main() -> i32 {
+    let s: Str = str::make();
+    defer { str::dispose(addrm(s)); }
+    if (is_some(str::get_byte(addr(s), 0))) { return 1; }
+    str::push_byte(addrm(s), cast(u8, 0));
+    str::push_byte(addrm(s), cast(u8, 255));
+    if (unwrap_or(str::get_byte(addr(s), 0), cast(u8, 1)) != 0) { return 2; }
+    if (unwrap_or(str::get_byte(addr(s), 1), cast(u8, 0)) != 255) { return 3; }
+    if (is_some(str::get_byte(addr(s), 2))) { return 4; }
+    if (is_some(str::get_byte(addr(s), ~cast(usize, 0)))) { return 5; }
+    return 0;
+}
+"#;
+    if let Some(text) = stdout_of("get_byte", src) {
+        assert!(text.is_empty());
+    }
+    assert_traps(
+        "byte_at_end",
+        "fn main() -> i32 {\n    let s: Str = str::make();\n    return cast(i32, str::byte_at(addr(s), 0));\n}\n",
+        "i < s.len",
+    );
+}
+
 const HELPERS: &str = r#"
 fn flag(b: bool) -> i32 {
     if (b) {
@@ -391,6 +417,154 @@ fn main() -> i32 {
         return;
     };
     assert_lines("int_round_trip", &out, &["40", "0"]);
+}
+
+#[test]
+fn extend_keeps_struct_elements_in_order_across_growth() {
+    let src = r#"
+struct Row { x: i32, y: u8 }
+fn main() -> i32 {
+    let seed = Row { x: 0, y: cast(u8, 0) };
+    let src: Vec[Row] = vec::new(seed);
+    let dst: Vec[Row] = vec::new(seed);
+    vec::push(addrm(dst), seed);
+    vec::extend(addrm(dst), addr(src));
+    let i: usize = 0;
+    while i < 37 {
+        vec::push(addrm(src), Row { x: cast(i32, i), y: cast(u8, 255 - i) });
+        i += 1;
+    }
+    vec::extend(addrm(dst), addr(src));
+    vec::extend(addrm(dst), addr(src));
+    if (vec::len(addr(src)) != 37) || (vec::len(addr(dst)) != 75) { return 1; }
+    let copied: Vec[Row] = vec::clone(addr(src));
+    let joined: Vec[Row] = vec::concat(addr(src), addr(copied));
+    vec::release(addrm(copied));
+    vec::release(addrm(src));
+    if vec::len(addr(joined)) != 74 { return 4; }
+    if vec::get(addr(dst), 0).y != 0 { return 2; }
+    let j: usize = 0;
+    while j < 74 {
+        let row = vec::get(addr(dst), j + 1);
+        let other = vec::get(addr(joined), j);
+        if (row.x != other.x) || (row.y != other.y) { return 5; }
+        let k = j % 37;
+        if (row.x != cast(i32, k)) || (row.y != cast(u8, 255 - k)) { return 3; }
+        j += 1;
+    }
+    vec::release(addrm(joined));
+    vec::release(addrm(dst));
+    return 0;
+}
+"#;
+    stdout_of("extend_rows", src);
+}
+
+#[test]
+fn string_copies_are_packed_and_independent() {
+    stdout_of(
+        "packed_strings",
+        r#"
+fn main() -> i32 {
+    let a = str::from_bytes(bytes("a\0"));
+    let b = str::from_bytes(bytes("BCD"));
+    let empty = str::make();
+    let zero = str::concat_str(addr(empty), addr(empty));
+    let copy = str::clone_str(addr(a));
+    let ab = str::concat_str(addr(a), addr(b));
+    let aa = str::concat_str(addr(a), addr(a));
+    let tail = str::concat_str(addr(empty), addr(b));
+    str::dispose(addrm(empty));
+    str::dispose(addrm(a));
+    str::dispose(addrm(b));
+    if (zero.data.cap != 0) || (zero.data.len != 0) { return 1; }
+    if (copy.data.cap != 2) || (str::byte_at(addr(copy), 1) != 0) { return 2; }
+    if (ab.data.cap != 5) || (ab.data.len != 5) { return 3; }
+    if (aa.data.cap != 4) || (str::byte_at(addr(aa), 2) != 97) { return 4; }
+    if (tail.data.cap != 3) || (str::byte_at(addr(tail), 0) != 66) { return 5; }
+    str::push_byte(addrm(copy), 90);
+    str::push_byte(addrm(zero), 42);
+    let i: usize = 0;
+    while i < 5 {
+        if str::byte_at(addr(ab), i) != at(bytes("a\0BCD"), i) { return 6; }
+        i += 1;
+    }
+    str::dispose(addrm(zero));
+    str::dispose(addrm(copy));
+    str::dispose(addrm(ab));
+    str::dispose(addrm(aa));
+    str::dispose(addrm(tail));
+    return 0;
+}
+"#,
+    );
+}
+
+#[test]
+fn repeat_keeps_binary_data_and_short_circuits_empty_strings() {
+    let src = r#"
+fn main() -> i32 {
+    let s = str::make();
+    let empty = str::repeat(addr(s), ~cast(usize, 0));
+    str::dispose(addrm(s));
+    if str::byte_count(addr(empty)) != 0 { return 1; }
+    str::dispose(addrm(empty));
+    let seed = str::from_bytes(bytes("x\0z"));
+    let zero = str::repeat(addr(seed), 0);
+    let many = str::repeat(addr(seed), 4097);
+    str::dispose(addrm(seed));
+    if str::byte_count(addr(zero)) != 0 { return 2; }
+    str::dispose(addrm(zero));
+    if str::byte_count(addr(many)) != 12291 { return 3; }
+    let i: usize = 0;
+    while i < 12291 {
+        if str::byte_at(addr(many), i) != at(bytes("x\0z"), i % 3) { return 4; }
+        i += 1;
+    }
+    str::dispose(addrm(many));
+    return 0;
+}
+"#;
+    stdout_of("repeat_binary", src);
+    let dir = tempfile::tempdir().unwrap();
+    for bin in build(
+        dir.path(),
+        "repeat_too_large",
+        r#"
+fn main() -> i32 {
+    let seed = str::from_bytes(bytes("ab"));
+    let huge = str::repeat(addr(seed), ~cast(usize, 0));
+    str::dispose(addrm(huge));
+    str::dispose(addrm(seed));
+    return 0;
+}
+"#,
+    ) {
+        let out = run(&bin);
+        assert!(common::is_trap(&out.status), "{out:?}");
+    }
+}
+
+#[test]
+fn write_line_preserves_binary_bytes_and_empty_lines() {
+    let src = r#"
+fn main() -> i32 {
+    let s = str::make();
+    str::write_line(addr(s));
+    str::push_bytes(addrm(s), bytes("a\0b\n"));
+    str::push_byte(addrm(s), 255);
+    str::write_line(addr(s));
+    io::put_char(33);
+    str::dispose(addrm(s));
+    return 0;
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    for bin in build(dir.path(), "binary_lines", src) {
+        let out = run(&bin);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"\na\0b\n\xff\n!");
+    }
 }
 
 #[test]
@@ -952,6 +1126,13 @@ fn text(s: mref(Str), t: ref(Str), n: i64) -> void {
     str::push_u64(s, cast(u64, n));
     str::push_hex_u64(s, cast(u64, n), cast(usize, 4));
     str::push_str(s, t);
+    str::push_bytes(s, bytes("a\0b"));
+    discard(str::byte_search(t, 0));
+    discard(str::eq(t, t));
+    discard(str::starts_with(t, t));
+    discard(str::ends_with(t, t));
+    discard(str::find(t, t));
+    discard(str::contains_str(t, t));
     str::push_padded(s, t, cast(usize, 8), cast(u8, 32), true);
 }
 @panics(never)
@@ -972,6 +1153,17 @@ fn first(d: ref(Deque[i32])) -> opt(i32) {
 @panics(never)
 fn last(d: ref(Deque[i32])) -> opt(i32) {
     return deque::back(d);
+}
+@panics(never)
+fn append(v: mref(Vec[i32]), src: ref(Vec[i32])) -> void {
+    vec::extend(v, src);
+}
+@panics(never)
+fn copies(src: ref(Vec[i32])) -> Vec[i32] {
+    let copied: Vec[i32] = vec::clone(src);
+    let joined: Vec[i32] = vec::concat(src, addr(copied));
+    vec::release(addrm(copied));
+    return joined;
 }
 @panics(never)
 fn edit(v: mref(Vec[i32])) -> void {
@@ -1093,6 +1285,7 @@ fn main() -> i32 {
     str::push_u64(addrm(s), cast(u64, 1));
     str::push_hex_u64(addrm(s), cast(u64, 1), cast(usize, 4));
     str::push_str(addrm(s), addr(t));
+    str::push_bytes(addrm(s), bytes("a\0b"));
     str::push_padded(addrm(s), addr(t), cast(usize, 8), cast(u8, 32), true);
     let d: Deque[i32] = deque::new(0);
     deque::push_back(addrm(d), 1);
@@ -1104,6 +1297,12 @@ fn main() -> i32 {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
     vec::reserve(addrm(v), cast(usize, 4));
+    let copied: Vec[i32] = vec::clone(addr(v));
+    let part: Vec[i32] = vec::copy_range(addr(v), 0, 1);
+    vec::release(addrm(part));
+    let joined: Vec[i32] = vec::concat(addr(v), addr(copied));
+    vec::release(addrm(copied));
+    vec::release(addrm(joined));
     discard(vec::try_push(addrm(v), 4));
     discard(vec::try_reserve(addrm(v), cast(usize, 4)));
     vec::dedup(addrm(v));
@@ -1133,11 +1332,13 @@ fn main() -> i32 {
         "str__push_hex_u64",
         "str__reverse_from",
         "str__push_str",
+        "str__push_bytes",
         "str__push_padded",
         "str__from_i64",
         "str__push_byte",
         "vec__push_u8",
         "vec__reserve_u8",
+        "vec__extend_u8",
         "vec__next_cap",
         "vec__with_capacity_u8",
         "deque__push_back_i32",
@@ -1150,6 +1351,8 @@ fn main() -> i32 {
         "deque__slot_i32",
         "vec__push_i32",
         "vec__reserve_i32",
+        "vec__clone_i32",
+        "vec__concat_i32",
         "vec__dedup_i32",
         "vec__truncate_i32",
         "vec__binary_search_i32",
@@ -1170,6 +1373,13 @@ fn main() -> i32 {
     }
     // Growth past the limit is an allocation failure, not a trap.
     assert!(body("vec__push_i32").contains("mem__capacity_overflow()"));
+    // A verified implementation still checks both range limits on entry.
+    let range = body("vec__copy_range_i32");
+    assert_eq!(range.matches("fc_contract_fail(").count(), 2, "{range}");
+    assert!(
+        !range.contains("@ensures") && !range.contains("_overflow("),
+        "{range}"
+    );
 }
 
 /// The `test "..." { }` blocks in the four 1.5 examples (one per type,

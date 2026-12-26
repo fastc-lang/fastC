@@ -1,68 +1,106 @@
 // Advanced Example: Recursive Algorithms
 //
-// Demonstrates recursive function patterns in FastC.
+// Nonnegative counts saturate at the largest i32. In particular the
+// Ackermann example still needs small inputs: proof of termination
+// does not bound stack space or execution time.
+const MAX_COUNT: i32 = 2147483647;
+
+@requires(a >= 0)
+@requires(b >= 0)
+@ensures(result >= 0)
+fn capped_add(a: i32, b: i32) -> i32 {
+    if (a > (MAX_COUNT - b)) {
+        return MAX_COUNT;
+    }
+    return a + b;
+}
 
 // Classic factorial. `@decreases(n)`: each recursive call is made with
 // a smaller, non-negative `n`, so the recursion ends (#294).
 @decreases(n)
 fn factorial(n: i32) -> i32 {
+    if (n > 12) {
+        return MAX_COUNT;
+    }
     if (n <= 1) {
         return 1;
     }
-    return (n * factorial(n - 1));
+    let prev = factorial(n - 1);
+    // With n <= 12 the preceding factorial is at most 11!.
+    if ((prev < 1) || (prev > 39916800)) {
+        return MAX_COUNT;
+    }
+    return n * prev;
 }
 
 // Fibonacci sequence
+@ensures(result >= 0)
 @decreases(n)
 fn fibonacci(n: i32) -> i32 {
+    if (n > 46) {
+        return MAX_COUNT;
+    }
     if (n <= 0) {
         return 0;
     }
     if (n == 1) {
         return 1;
     }
-    return (fibonacci(n - 1) + fibonacci(n - 2));
+    return capped_add(fibonacci(n - 1), fibonacci(n - 2));
 }
 
-// Sum of digits
+// Sum of digits. XOR with the sign mask gives n for nonnegative n
+// and -(n + 1) for negative n, including the smallest i32.
+@ensures(result >= 0)
+@decreases(n ^ (n >> 31))
 fn sum_digits(n: i32) -> i32 {
-    if (n < 0) {
-        return sum_digits(0 - n);  // Handle negative
+    // Only negate a single digit: -INT_MIN would overflow.
+    let digit = n % 10;
+    if (digit < 0) {
+        digit = 0 - digit;
     }
-    if (n < 10) {
-        return n;
+    if ((n > -10) && (n < 10)) {
+        return digit;
     }
-    return ((n % 10) + sum_digits(n / 10));
+    return capped_add(digit, sum_digits(n / 10));
 }
 
 // Count digits in a number
+@ensures(result >= 0)
+@decreases(n ^ (n >> 31))
 fn count_digits(n: i32) -> i32 {
-    if (n < 0) {
-        return count_digits(0 - n);
-    }
-    if (n < 10) {
+    if ((n > -10) && (n < 10)) {
         return 1;
     }
-    return (1 + count_digits(n / 10));
+    return capped_add(count_digits(n / 10), 1);
 }
 
-// Reverse a number
+// Widen before negation. The helper saturates at ten decimal digits,
+// enough for every i32 magnitude, including 2147483648.
 @requires(n >= 0)
+@requires(acc >= 0)
+@requires(acc <= 9999999999)
+@ensures(result >= 0)
+@ensures(result <= 9999999999)
 @decreases(n)
-fn reverse_number_helper(n: i32, acc: i32) -> i32 {
+fn reverse_number_helper(n: i64, acc: i64) -> i64 {
     if (n == 0) {
         return acc;
     }
-    let digit: i32 = (n % 10);
-    let new_acc: i32 = ((acc * 10) + digit);
+    if (acc > 999999999) {
+        return 9999999999;
+    }
+    let digit = n % 10;
+    let new_acc = (acc * 10) + digit;
     return reverse_number_helper((n / 10), new_acc);
 }
 
-fn reverse_number(n: i32) -> i32 {
+fn reverse_number(n: i32) -> i64 {
+    let wide = cast(i64, n);
     if (n < 0) {
-        return (0 - reverse_number_helper((0 - n), 0));
+        return (cast(i64, 0) - reverse_number_helper((cast(i64, 0) - wide), 0));
     }
-    return reverse_number_helper(n, 0);
+    return reverse_number_helper(wide, 0);
 }
 
 // Check if number is palindrome
@@ -70,7 +108,7 @@ fn is_palindrome(n: i32) -> bool {
     if (n < 0) {
         return false;
     }
-    return (n == reverse_number(n));
+    return (cast(i64, n) == reverse_number(n));
 }
 
 // Ackermann function (classic recursion example - careful with large inputs!)
@@ -81,6 +119,9 @@ fn is_palindrome(n: i32) -> bool {
 @ensures(result >= 1)
 @decreases(m, n)
 fn ackermann(m: i32, n: i32) -> i32 {
+    if (n == MAX_COUNT) {
+        return MAX_COUNT;
+    }
     if (m == 0) {
         return (n + 1);
     }
@@ -91,8 +132,12 @@ fn ackermann(m: i32, n: i32) -> i32 {
 }
 
 // Tower of Hanoi - count moves needed
+@ensures(result >= 0)
 @decreases(n)
 fn hanoi_moves(n: i32) -> i32 {
+    if (n >= 31) {
+        return MAX_COUNT;
+    }
     if (n <= 0) {
         return 0;
     }
@@ -100,24 +145,29 @@ fn hanoi_moves(n: i32) -> i32 {
         return 1;
     }
     // Move n-1 disks to aux, move largest to dest, move n-1 from aux to dest
-    return ((2 * hanoi_moves(n - 1)) + 1);
+    let prev = hanoi_moves(n - 1);
+    return capped_add(capped_add(prev, prev), 1);
 }
 
 fn main() -> i32 {
-    let fact_5: i32 = factorial(5);          // 120
-    let fib_10: i32 = fibonacci(10);         // 55
-    let digits: i32 = sum_digits(12345);     // 15
-    let count: i32 = count_digits(12345);    // 5
-    let rev: i32 = reverse_number(12345);    // 54321
+    let fact_5: i32 = factorial(5); // 120
+    let fib_10: i32 = fibonacci(10); // 55
+    let digits: i32 = sum_digits(12345); // 15
+    let count: i32 = count_digits(12345); // 5
+    let rev: i64 = reverse_number(12345); // 54321
     let is_pal: bool = is_palindrome(12321); // true
-    let hanoi: i32 = hanoi_moves(4);         // 15
-
-    discard(fact_5);
-    discard(fib_10);
-    discard(digits);
-    discard(count);
-    discard(rev);
-    discard(is_pal);
-
+    let hanoi: i32 = hanoi_moves(4); // 15
+    if ((fact_5 != 120) || (fib_10 != 55) || (digits != 15) || (count != 5)) {
+        return 1;
+    }
+    if ((rev != 54321) || (!is_pal) || (ackermann(2, 2) != 7)) {
+        return 2;
+    }
+    if ((reverse_number(-2147483648) != -8463847412) || (sum_digits(-2147483648) != 47)) {
+        return 3;
+    }
+    if ((count_digits(-2147483648) != 10) || (factorial(13) != MAX_COUNT)) {
+        return 4;
+    }
     return hanoi;
 }

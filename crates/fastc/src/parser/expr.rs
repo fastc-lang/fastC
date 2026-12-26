@@ -15,7 +15,11 @@ impl Parser<'_> {
         // call arguments, a struct literal's braces), where a struct
         // literal is unambiguous again.
         let outer = std::mem::replace(&mut self.no_struct_lit, false);
-        let e = self.parse_binary();
+        let e = if self.spec_expr || self.pred_expr {
+            self.parse_implication(0)
+        } else {
+            self.parse_binary()
+        };
         self.no_struct_lit = outer;
         e
     }
@@ -84,6 +88,123 @@ impl Parser<'_> {
         Ok(e)
     }
 
+    // Keep the lexer unchanged: only contiguous `==` and `>` inside a
+    // contract are an implication. A spaced pair remains a syntax error.
+    fn at_implication(&self) -> bool {
+        (self.spec_expr || self.pred_expr)
+            && self.check(&Token::EqEq)
+            && self.peek_at(1) == &Token::Gt
+            && self.tokens[self.pos + 1].span.start == self.current_span().end
+    }
+
+    /// Lowest precedence, right associative. Lower once to the ordinary
+    /// short-circuit AST, including grouping for printing a standalone
+    /// expression in reports and canonical spec definitions.
+    fn parse_implication(&mut self, depth: usize) -> Result<Expr, CompileError> {
+        let left = if matches!(self.current(), Token::Ident(_))
+            && matches!(self.peek_at(1), Token::Ident(w) if w == "in")
+        {
+            self.parse_membership()?
+        } else {
+            self.parse_binary()?
+        };
+        if !self.at_implication() {
+            return Ok(left);
+        }
+        if depth >= 32 {
+            return Err(self.error("at most 32 implications in one chain"));
+        }
+        self.advance();
+        self.advance();
+        let right = self.parse_implication(depth + 1)?;
+        let span = left.span().start..right.span().end;
+        let group = |expr: Expr| Expr::Paren {
+            span: expr.span(),
+            inner: Box::new(expr),
+        };
+        let negated = Expr::Unary {
+            op: UnaryOp::Not,
+            span: left.span(),
+            operand: Box::new(group(left)),
+        };
+        Ok(Expr::Binary {
+            op: BinOp::Or,
+            lhs: Box::new(negated),
+            rhs: Box::new(group(right)),
+            span,
+        })
+    }
+
+    // Repeating an identifier is safe. Never duplicate a call or projection.
+    // The explicit groups also make the lowered form legal in contracts.
+    fn parse_membership(&mut self) -> Result<Expr, CompileError> {
+        let subject = self.parse_primary()?;
+        if !matches!(subject, Expr::Ident { .. }) {
+            return Err(self.error("membership requires an identifier"));
+        }
+        self.consume(&Token::Ident("in".into()), "expected 'in'")?;
+        let set = self.check(&Token::LBrace);
+        if set {
+            self.advance();
+        }
+        let start = subject.span().start;
+        let mut result = None;
+        for index in 0..32 {
+            if !matches!(
+                self.current(),
+                Token::IntLit(_) | Token::HexLit(_) | Token::BinLit(_) | Token::OctLit(_)
+            ) {
+                return Err(self.error("expected an integer literal in membership"));
+            }
+            let value = self.parse_primary()?;
+            let end = value.span().end;
+            let test = Expr::Binary {
+                op: if set {
+                    BinOp::Eq
+                } else if index == 0 {
+                    BinOp::Ge
+                } else {
+                    BinOp::Le
+                },
+                lhs: Box::new(subject.clone()),
+                rhs: Box::new(value),
+                span: start..end,
+            };
+            let group = |e: Expr| Expr::Paren {
+                span: start..e.span().end,
+                inner: Box::new(e),
+            };
+            let mut combined = match result.take() {
+                None => test,
+                Some(prev) => Expr::Binary {
+                    op: if set { BinOp::Or } else { BinOp::And },
+                    lhs: Box::new(group(prev)),
+                    rhs: Box::new(group(test)),
+                    span: start..end,
+                },
+            };
+            if !set && index == 0 {
+                self.consume(&Token::DotDot, "expected '..=' in inclusive range")?;
+                if self.previous_span().end != self.current_span().start {
+                    return Err(self.error("write '..=' without spaces"));
+                }
+                self.consume(&Token::Eq, "expected '..=' in inclusive range")?;
+            } else if set && self.check(&Token::Comma) {
+                self.advance();
+            } else {
+                if set {
+                    self.consume(&Token::RBrace, "expected '}' after membership set")?;
+                    if let Expr::Binary { span, .. } = &mut combined {
+                        span.end = self.previous_span().end;
+                    }
+                }
+                return Ok(combined);
+            }
+            result = Some(combined);
+        }
+        Err(self.error("at most 32 membership literals"))
+    }
+
     /// Parse binary expression with single-operator rule. Since 1.6 (RFC
     /// 0010) a chain of one associative operator (`a + b + c`,
     /// `a && b && c`) groups left to right, outside spec-layer
@@ -95,6 +216,9 @@ impl Parser<'_> {
         let left = self.parse_unary()?;
 
         // Check for binary operator
+        if self.at_implication() {
+            return Ok(left);
+        }
         if let Some(op) = self.try_parse_binop() {
             let mut right_start = self.current_span().start;
             let right = self.parse_unary()?;
@@ -107,7 +231,7 @@ impl Parser<'_> {
             };
 
             // Check for chained binary operator (not allowed without parens)
-            while self.current().is_binary_op() {
+            while self.current().is_binary_op() && !self.at_implication() {
                 let next = binop_of(self.current());
                 if next == Some(op) && chainable(op) && !self.spec_expr {
                     self.advance();

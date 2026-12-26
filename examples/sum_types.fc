@@ -52,22 +52,24 @@ mod geo {
         Dot,
     }
 
-    pub fn area(s: Shape) -> i32 {
+    pub fn area(s: Shape) -> opt(i64) {
         match s {
             Shape_Circle(r) => {
-                return ((3 * r) * r);
+                let radius = cast(i64, r);
+                return math::checked_mul_i64(3, radius * radius);
             }
             Shape_Square(w) => {
-                return (w * w);
+                let width = cast(i64, w);
+                return some(width * width);
             }
             Shape_Dot => {
-                return 0;
+                return some(cast(i64, 0));
             }
         }
     }
 }
 
-fn kind(v: ref(Value)) -> i32 {
+fn kind(v: ref(Value)) -> i64 {
     match v {
         Value_Null => {
             return 0;
@@ -85,7 +87,7 @@ fn kind(v: ref(Value)) -> i32 {
             return 4;
         }
         Value_Pt(p) => {
-            return (p.x + p.y);
+            return (cast(i64, p.x) + cast(i64, p.y));
         }
         Value_Col(c) => {
             match c {
@@ -101,7 +103,7 @@ fn kind(v: ref(Value)) -> i32 {
             }
         }
         Value_Maybe(o) => {
-            return unwrap_or(o, 8);
+            return cast(i64, unwrap_or(o, 8));
         }
         Value_Either(_) => {
             return 9;
@@ -154,10 +156,18 @@ fn check(r: res(i32, Color)) -> i32 {
     }
 }
 
+// Keep draining the owning vector even if the running total overflows.
+fn add(total: opt(i64), value: i64) -> opt(i64) {
+    if let some(n) = total {
+        return math::checked_add_i64(n, value);
+    }
+    return none(i64);
+}
+
 fn main() -> i32 {
     let m: Message = Message_Empty;
     discard(m);
-    let total: i32 = 0;
+    let total: opt(i64) = some(cast(i64, 0));
     let items: Vec[Value] = vec::new(Value_Null);
     vec::push(addrm(items), Value_Int(cast(i64, 4)));
     let vals: Vec[Value] = vec::new(Value_Null);
@@ -171,9 +181,9 @@ fn main() -> i32 {
     vec::push(addrm(vals), Value_Items(items));
     while (vec::len(addr(vals)) > cast(usize, 0)) {
         if let some(v) = vec::pop(addrm(vals)) {
-            total = (total + kind(addr(v)));
+            total = add(total, kind(addr(v)));
             if (is(v, Value_Name)) {
-                total = (total + 100);
+                total = add(total, 100);
             }
             release(v);
         }
@@ -182,17 +192,27 @@ fn main() -> i32 {
     let c: Chunk = Chunk_View(bytes("abc"));
     match c {
         Chunk_View(b) => {
-            total = (total + cast(i32, b.len));
+            total = add(total, cast(i64, b.len));
         }
         Chunk_Gap => {}
     }
-    total = (total + geo::area(geo::Shape_Square(2)));
+    if let some(area) = geo::area(geo::Shape_Square(2)) {
+        total = add(total, area);
+    } else {
+        return 1;
+    }
     let s: Shape = Shape_Dot;
     if let Shape_Circle(r) = s {
-        total = (total + r);
+        total = add(total, cast(i64, r));
     } else {
-        total = (total + 1);
+        total = add(total, 1);
     }
-    total = (total + first_or(none(i32), 0)) + check(err(Color_Red));
-    return total;
+    total = add(total, cast(i64, first_or(none(i32), 0)));
+    total = add(total, cast(i64, check(err(Color_Red))));
+    if let some(n) = total {
+        if (n >= 0) && (n <= 255) {
+            return cast(i32, n);
+        }
+    }
+    return 1;
 }

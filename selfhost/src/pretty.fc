@@ -12,211 +12,208 @@
 use tokens::*;
 use lexer::Token;
 use ast::*;
-use parser::{Parser, tok};
+use parser::{Parser, tok, push_name, render_entry};
 
-fn push(out: mref(Str), s: slice(u8)) {
-    str::push_bytes(out, s);
+fn push(out: mref(Render), s: slice(u8)) {
+    str::push_bytes(addrm(out.text), s);
 }
 
-fn byte(out: mref(Str), c: u8) {
-    str::push_byte(out, c);
+fn byte(out: mref(Render), c: u8) {
+    str::push_byte(addrm(out.text), c);
 }
 
-fn push_tok(p: ref(Parser), out: mref(Str), i: usize) {
+fn push_tok(p: ref(Parser), out: mref(Render), i: usize) {
     let t = tok(p, i);
-    push(out, at(p.src, t.start..t.end));
+    lexer::push_text(addrm(out.text), p.src, t.start, t.end);
 }
 
-fn push_kind(out: mref(Str), k: u8) {
-    push(out, at(TOKEN_TEXT, cast(usize, k)));
-}
-
-fn push_name(p: ref(Parser), out: mref(Str), n: Name) {
-    for (let i: usize = 0; i < n.n; i += 1) {
-        if i > 0 {
-            push(out, bytes("::"));
-        }
-        push_tok(p, out, n.tok + (2 * i));
-    }
+fn push_kind(out: mref(Render), k: u8) {
+    push(out, lexer::kind_text(k));
 }
 
 /// A new line indented `indent` levels.
-fn nl(out: mref(Str), indent: usize) {
+fn nl(out: mref(Render), indent: usize) {
     byte(out, '\n');
     for (let i: usize = 0; i < indent; i += 1) {
         push(out, bytes("    "));
     }
 }
 
-fn entry(p: ref(Parser), l: List, i: usize) -> usize {
-    return list_at(addr(p.ast), l, i);
-}
-
 // ---- types and constant expressions -------------------------------------
 
-fn ty_ctor(p: ref(Parser), out: mref(Str), name: slice(u8), t: usize) {
+fn ty_ctor(p: ref(Parser), out: mref(Render), name: slice(u8), t: usize) {
     push(out, name);
     byte(out, '(');
     ty(p, out, t);
     byte(out, ')');
 }
 
-fn ty_list(p: ref(Parser), out: mref(Str), ts: List) {
+fn ty_list(p: ref(Parser), out: mref(Render), ts: List) {
     for (let i: usize = 0; i < ts.len; i += 1) {
         if i > 0 {
             push(out, bytes(", "));
         }
-        ty(p, out, entry(p, ts, i));
+        ty(p, out, render_entry(p, out, ts, i));
     }
 }
 
-fn ty(p: ref(Parser), out: mref(Str), t: usize) {
-    match vec::get(addr(p.ast.types), t) {
-        Type_Prim(k) => {
-            push_kind(out, k);
-        }
-        Type_Named(n) => {
-            push_tok(p, out, n);
-        }
-        Type_Generic(n, args) => {
-            push_tok(p, out, n);
-            byte(out, '[');
-            ty_list(p, out, args);
-            byte(out, ']');
-        }
-        Type_Ref(x) => {
-            ty_ctor(p, out, bytes("ref"), x);
-        }
-        Type_Mref(x) => {
-            ty_ctor(p, out, bytes("mref"), x);
-        }
-        Type_Raw(x) => {
-            ty_ctor(p, out, bytes("raw"), x);
-        }
-        Type_Rawm(x) => {
-            ty_ctor(p, out, bytes("rawm"), x);
-        }
-        Type_Own(x) => {
-            ty_ctor(p, out, bytes("own"), x);
-        }
-        Type_Slice(x) => {
-            ty_ctor(p, out, bytes("slice"), x);
-        }
-        Type_Opt(x) => {
-            ty_ctor(p, out, bytes("opt"), x);
-        }
-        Type_Untrusted(x) => {
-            ty_ctor(p, out, bytes("untrusted"), x);
-        }
-        Type_Arr(x, n) => {
-            push(out, bytes("arr("));
-            ty(p, out, x);
-            push(out, bytes(", "));
-            cexpr(p, out, n);
-            byte(out, ')');
-        }
-        Type_Res(a, b) => {
-            push(out, bytes("res("));
-            ty(p, out, a);
-            push(out, bytes(", "));
-            ty(p, out, b);
-            byte(out, ')');
-        }
-        Type_FnType(is_unsafe, params, ret) => {
-            if is_unsafe {
-                push(out, bytes("unsafe "));
+fn ty(p: ref(Parser), out: mref(Render), t: usize) {
+    if let some(node) = lookup(addr(p.ast.types), t) {
+        match node {
+            Type_Prim(k) => {
+                push_kind(out, k);
             }
-            push(out, bytes("fn("));
-            ty_list(p, out, params);
-            push(out, bytes(") -> "));
-            ty(p, out, ret);
-        }
-        Type_Void => {
-            push(out, bytes("void"));
-        }
-        Type_Infer => {
-            push(out, bytes("_"));
-        }
-    }
-}
-
-fn cexpr(p: ref(Parser), out: mref(Str), c: usize) {
-    match vec::get(addr(p.ast.cexprs), c) {
-        CExpr_CInt(v) => {
-            str::push_u64(out, v);
-        }
-        CExpr_CFloat(t) => {
-            push_tok(p, out, t);
-        }
-        CExpr_CBool(b) => {
-            if b {
-                push(out, bytes("true"));
-            } else {
-                push(out, bytes("false"));
+            Type_Named(n) => {
+                push_tok(p, out, n);
             }
-        }
-        CExpr_CIdent(n) => {
-            push_tok(p, out, n);
-        }
-        CExpr_CBinary(op, a, b) => {
-            cexpr(p, out, a);
-            byte(out, ' ');
-            push_kind(out, op);
-            byte(out, ' ');
-            cexpr(p, out, b);
-        }
-        CExpr_CUnary(op, a) => {
-            push_kind(out, op);
-            cexpr(p, out, a);
-        }
-        CExpr_CParen(a) => {
-            byte(out, '(');
-            cexpr(p, out, a);
-            byte(out, ')');
-        }
-        CExpr_CCast(t, a) => {
-            push(out, bytes("cast("));
-            ty(p, out, t);
-            push(out, bytes(", "));
-            cexpr(p, out, a);
-            byte(out, ')');
-        }
-        CExpr_CCStr(s) => {
-            push(out, bytes("cstr("));
-            push_tok(p, out, s);
-            byte(out, ')');
-        }
-        CExpr_CBytes(s) => {
-            push(out, bytes("bytes("));
-            push_tok(p, out, s);
-            byte(out, ')');
-        }
-        CExpr_CArray(elems, count, has_count) => {
-            byte(out, '[');
-            for (let i: usize = 0; i < elems.len; i += 1) {
-                if i > 0 {
-                    push(out, bytes(", "));
+            Type_Generic(n, args) => {
+                push_tok(p, out, n);
+                byte(out, '[');
+                ty_list(p, out, args);
+                byte(out, ']');
+            }
+            Type_Ref(x) => {
+                ty_ctor(p, out, bytes("ref"), x);
+            }
+            Type_Mref(x) => {
+                ty_ctor(p, out, bytes("mref"), x);
+            }
+            Type_Raw(x) => {
+                ty_ctor(p, out, bytes("raw"), x);
+            }
+            Type_Rawm(x) => {
+                ty_ctor(p, out, bytes("rawm"), x);
+            }
+            Type_Own(x) => {
+                ty_ctor(p, out, bytes("own"), x);
+            }
+            Type_Slice(x) => {
+                ty_ctor(p, out, bytes("slice"), x);
+            }
+            Type_Opt(x) => {
+                ty_ctor(p, out, bytes("opt"), x);
+            }
+            Type_Untrusted(x) => {
+                ty_ctor(p, out, bytes("untrusted"), x);
+            }
+            Type_Arr(x, n) => {
+                push(out, bytes("arr("));
+                ty(p, out, x);
+                push(out, bytes(", "));
+                cexpr(p, out, n);
+                byte(out, ')');
+            }
+            Type_Res(a, b) => {
+                push(out, bytes("res("));
+                ty(p, out, a);
+                push(out, bytes(", "));
+                ty(p, out, b);
+                byte(out, ')');
+            }
+            Type_FnType(is_unsafe, params, ret) => {
+                if is_unsafe {
+                    push(out, bytes("unsafe "));
                 }
-                cexpr(p, out, entry(p, elems, i));
+                push(out, bytes("fn("));
+                ty_list(p, out, params);
+                push(out, bytes(") -> "));
+                ty(p, out, ret);
             }
-            if has_count {
-                push(out, bytes("; "));
-                cexpr(p, out, count);
+            Type_Void => {
+                push(out, bytes("void"));
             }
-            byte(out, ']');
+            Type_Infer => {
+                push(out, bytes("_"));
+            }
         }
-        CExpr_CEmbed(s) => {
-            push(out, bytes("embed("));
-            push_tok(p, out, s);
-            byte(out, ')');
+    } else {
+        out.failed = true;
+        return;
+    }
+}
+
+fn cexpr(p: ref(Parser), out: mref(Render), c: usize) {
+    if let some(node) = lookup(addr(p.ast.cexprs), c) {
+        match node {
+            CExpr_CInt(v) => {
+                parser::push_literal(p, addrm(out.text), v);
+            }
+            CExpr_CFloat(t) => {
+                push_tok(p, out, t);
+            }
+            CExpr_CBool(b) => {
+                if b {
+                    push(out, bytes("true"));
+                } else {
+                    push(out, bytes("false"));
+                }
+            }
+            CExpr_CIdent(n) => {
+                push_tok(p, out, n);
+            }
+            CExpr_CBinary(op, a, b) => {
+                cexpr(p, out, a);
+                byte(out, ' ');
+                push_kind(out, op);
+                byte(out, ' ');
+                cexpr(p, out, b);
+            }
+            CExpr_CUnary(op, a) => {
+                push_kind(out, op);
+                cexpr(p, out, a);
+            }
+            CExpr_CParen(a) => {
+                byte(out, '(');
+                cexpr(p, out, a);
+                byte(out, ')');
+            }
+            CExpr_CCast(t, a) => {
+                push(out, bytes("cast("));
+                ty(p, out, t);
+                push(out, bytes(", "));
+                cexpr(p, out, a);
+                byte(out, ')');
+            }
+            CExpr_CCStr(s) => {
+                push(out, bytes("cstr("));
+                push_tok(p, out, s);
+                byte(out, ')');
+            }
+            CExpr_CBytes(s) => {
+                push(out, bytes("bytes("));
+                push_tok(p, out, s);
+                byte(out, ')');
+            }
+            CExpr_CArray(elems, count, has_count) => {
+                byte(out, '[');
+                for (let i: usize = 0; i < elems.len; i += 1) {
+                    if i > 0 {
+                        push(out, bytes(", "));
+                    }
+                    cexpr(p, out, render_entry(p, out, elems, i));
+                }
+                if has_count {
+                    push(out, bytes("; "));
+                    cexpr(p, out, count);
+                }
+                byte(out, ']');
+            }
+            CExpr_CEmbed(s) => {
+                push(out, bytes("embed("));
+                push_tok(p, out, s);
+                byte(out, ')');
+            }
         }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 // ---- expressions --------------------------------------------------------
 
 /// `kw(e)`
-fn call1(p: ref(Parser), out: mref(Str), kw: slice(u8), a: usize, indent: usize) {
+fn call1(p: ref(Parser), out: mref(Render), kw: slice(u8), a: usize, indent: usize) {
     push(out, kw);
     byte(out, '(');
     expr(p, out, a, indent);
@@ -224,7 +221,7 @@ fn call1(p: ref(Parser), out: mref(Str), kw: slice(u8), a: usize, indent: usize)
 }
 
 /// `kw(a, b)`
-fn call2(p: ref(Parser), out: mref(Str), kw: slice(u8), a: usize, b: usize, indent: usize) {
+fn call2(p: ref(Parser), out: mref(Render), kw: slice(u8), a: usize, b: usize, indent: usize) {
     push(out, kw);
     byte(out, '(');
     expr(p, out, a, indent);
@@ -234,7 +231,7 @@ fn call2(p: ref(Parser), out: mref(Str), kw: slice(u8), a: usize, b: usize, inde
 }
 
 /// `kw(T)`
-fn call_ty(p: ref(Parser), out: mref(Str), kw: slice(u8), t: usize) {
+fn call_ty(p: ref(Parser), out: mref(Render), kw: slice(u8), t: usize) {
     push(out, kw);
     byte(out, '(');
     ty(p, out, t);
@@ -242,7 +239,14 @@ fn call_ty(p: ref(Parser), out: mref(Str), kw: slice(u8), t: usize) {
 }
 
 /// `kw(T, e)`
-fn call_ty_expr(p: ref(Parser), out: mref(Str), kw: slice(u8), t: usize, a: usize, indent: usize) {
+fn call_ty_expr(
+    p: ref(Parser),
+    out: mref(Render),
+    kw: slice(u8),
+    t: usize,
+    a: usize,
+    indent: usize,
+) {
     push(out, kw);
     byte(out, '(');
     ty(p, out, t);
@@ -251,255 +255,287 @@ fn call_ty_expr(p: ref(Parser), out: mref(Str), kw: slice(u8), t: usize, a: usiz
     byte(out, ')');
 }
 
-fn expr_list(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
+fn expr_list(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
         if i > 0 {
             push(out, bytes(", "));
         }
-        expr(p, out, entry(p, l, i), indent);
+        expr(p, out, render_entry(p, out, l, i), indent);
     }
 }
 
-fn param(p: ref(Parser), out: mref(Str), i: usize) {
-    let pr = vec::get(addr(p.ast.params), i);
-    push_tok(p, out, pr.name);
-    push(out, bytes(": "));
-    ty(p, out, pr.ty);
+fn param(p: ref(Parser), out: mref(Render), i: usize) {
+    if let some(pr) = lookup(addr(p.ast.params), i) {
+        push_tok(p, out, pr.name);
+        push(out, bytes(": "));
+        ty(p, out, pr.ty);
+    } else {
+        out.failed = true;
+        return;
+    }
 }
 
-fn param_list(p: ref(Parser), out: mref(Str), l: List) {
+fn param_list(p: ref(Parser), out: mref(Render), l: List) {
     for (let i: usize = 0; i < l.len; i += 1) {
         if i > 0 {
             push(out, bytes(", "));
         }
-        param(p, out, entry(p, l, i));
+        param(p, out, render_entry(p, out, l, i));
     }
 }
 
 /// An expression; `indent` is its statement's level, for the blocks of
 /// closures.
-fn expr(p: ref(Parser), out: mref(Str), e: usize, indent: usize) {
-    let x = vec::get(addr(p.ast.exprs), e);
-    match x.kind {
-        ExprKind_Int(v) => {
-            str::push_u64(out, v);
-        }
-        ExprKind_Float(t) => {
-            push_tok(p, out, t);
-        }
-        ExprKind_Bool(b) => {
-            if b {
-                push(out, bytes("true"));
-            } else {
-                push(out, bytes("false"));
+fn expr(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
+    if let some(x) = lookup(addr(p.ast.exprs), e) {
+        match x.kind {
+            ExprKind_Int(v) => {
+                parser::push_literal(p, addrm(out.text), v);
+            }
+            ExprKind_Float(t) => {
+                push_tok(p, out, t);
+            }
+            ExprKind_Bool(b) => {
+                if b {
+                    push(out, bytes("true"));
+                } else {
+                    push(out, bytes("false"));
+                }
+            }
+            ExprKind_Ident(n) => {
+                push_name(p, addrm(out.text), n);
+            }
+            ExprKind_Binary(op, l, r) => {
+                expr(p, out, l, indent);
+                byte(out, ' ');
+                push_kind(out, op);
+                byte(out, ' ');
+                expr(p, out, r, indent);
+            }
+            ExprKind_Unary(op, a) => {
+                push_kind(out, op);
+                expr(p, out, a, indent);
+            }
+            ExprKind_Paren(a) => {
+                byte(out, '(');
+                expr(p, out, a, indent);
+                byte(out, ')');
+            }
+            ExprKind_Call(callee, args) => {
+                expr(p, out, callee, indent);
+                byte(out, '(');
+                expr_list(p, out, args, indent);
+                byte(out, ')');
+            }
+            ExprKind_Field(base, f) => {
+                expr(p, out, base, indent);
+                byte(out, '.');
+                push_tok(p, out, f);
+            }
+            _ => {
+                expr_2(p, out, e, indent);
             }
         }
-        ExprKind_Ident(n) => {
-            push_name(p, out, n);
-        }
-        ExprKind_Binary(op, l, r) => {
-            expr(p, out, l, indent);
-            byte(out, ' ');
-            push_kind(out, op);
-            byte(out, ' ');
-            expr(p, out, r, indent);
-        }
-        ExprKind_Unary(op, a) => {
-            push_kind(out, op);
-            expr(p, out, a, indent);
-        }
-        ExprKind_Paren(a) => {
-            byte(out, '(');
-            expr(p, out, a, indent);
-            byte(out, ')');
-        }
-        ExprKind_Call(callee, args) => {
-            expr(p, out, callee, indent);
-            byte(out, '(');
-            expr_list(p, out, args, indent);
-            byte(out, ')');
-        }
-        ExprKind_Field(base, f) => {
-            expr(p, out, base, indent);
-            byte(out, '.');
-            push_tok(p, out, f);
-        }
-        _ => {
-            expr_2(p, out, e, indent);
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// The rest of `expr` (part 2).
-fn expr_2(p: ref(Parser), out: mref(Str), e: usize, indent: usize) {
-    let x = vec::get(addr(p.ast.exprs), e);
-    match x.kind {
-        ExprKind_Addr(a) => {
-            call1(p, out, bytes("addr"), a, indent);
+fn expr_2(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
+    if let some(x) = lookup(addr(p.ast.exprs), e) {
+        match x.kind {
+            ExprKind_Addr(a) => {
+                call1(p, out, bytes("addr"), a, indent);
+            }
+            ExprKind_AddrM(a) => {
+                call1(p, out, bytes("addrm"), a, indent);
+            }
+            ExprKind_Deref(a) => {
+                call1(p, out, bytes("deref"), a, indent);
+            }
+            ExprKind_At(b, i) => {
+                call2(p, out, bytes("at"), b, i, indent);
+            }
+            ExprKind_SubSlice(b, lo, hi) => {
+                push(out, bytes("at("));
+                expr(p, out, b, indent);
+                push(out, bytes(", "));
+                expr(p, out, lo, indent);
+                push(out, bytes(".."));
+                expr(p, out, hi, indent);
+                byte(out, ')');
+            }
+            ExprKind_Cast(t, a) => {
+                call_ty_expr(p, out, bytes("cast"), t, a, indent);
+            }
+            ExprKind_SizeOf(t) => {
+                call_ty(p, out, bytes("sizeof"), t);
+            }
+            ExprKind_NoneOf(t) => {
+                call_ty(p, out, bytes("none"), t);
+            }
+            ExprKind_Null(t) => {
+                call_ty(p, out, bytes("null"), t);
+            }
+            ExprKind_CStr(s) => {
+                push(out, bytes("cstr("));
+                push_tok(p, out, s);
+                byte(out, ')');
+            }
+            ExprKind_Bytes(s) => {
+                push(out, bytes("bytes("));
+                push_tok(p, out, s);
+                byte(out, ')');
+            }
+            _ => {
+                expr_3(p, out, e, indent);
+            }
         }
-        ExprKind_AddrM(a) => {
-            call1(p, out, bytes("addrm"), a, indent);
-        }
-        ExprKind_Deref(a) => {
-            call1(p, out, bytes("deref"), a, indent);
-        }
-        ExprKind_At(b, i) => {
-            call2(p, out, bytes("at"), b, i, indent);
-        }
-        ExprKind_SubSlice(b, lo, hi) => {
-            push(out, bytes("at("));
-            expr(p, out, b, indent);
-            push(out, bytes(", "));
-            expr(p, out, lo, indent);
-            push(out, bytes(".."));
-            expr(p, out, hi, indent);
-            byte(out, ')');
-        }
-        ExprKind_Cast(t, a) => {
-            call_ty_expr(p, out, bytes("cast"), t, a, indent);
-        }
-        ExprKind_SizeOf(t) => {
-            call_ty(p, out, bytes("sizeof"), t);
-        }
-        ExprKind_NoneOf(t) => {
-            call_ty(p, out, bytes("none"), t);
-        }
-        ExprKind_Null(t) => {
-            call_ty(p, out, bytes("null"), t);
-        }
-        ExprKind_CStr(s) => {
-            push(out, bytes("cstr("));
-            push_tok(p, out, s);
-            byte(out, ')');
-        }
-        ExprKind_Bytes(s) => {
-            push(out, bytes("bytes("));
-            push_tok(p, out, s);
-            byte(out, ')');
-        }
-        _ => {
-            expr_3(p, out, e, indent);
+    } else {
+        out.failed = true;
+        return;
+    }
+}
+
+fn field_values(p: ref(Parser), out: mref(Render), fields: List, indent: usize) {
+    for (let i: usize = 0; i < fields.len; i += 1) {
+        if let some(fi) = lookup(addr(p.ast.inits), render_entry(p, out, fields, i)) {
+            if i > 0 {
+                byte(out, ',');
+            }
+            byte(out, ' ');
+            push_tok(p, out, fi.name);
+            push(out, bytes(": "));
+            expr(p, out, fi.value, indent);
+        } else {
+            out.failed = true;
+            return;
         }
     }
 }
 
 /// The rest of `expr` (part 3).
-fn expr_3(p: ref(Parser), out: mref(Str), e: usize, indent: usize) {
-    let x = vec::get(addr(p.ast.exprs), e);
-    match x.kind {
-        ExprKind_SomeOf(a) => {
-            call1(p, out, bytes("some"), a, indent);
-        }
-        ExprKind_OkOf(a) => {
-            call1(p, out, bytes("ok"), a, indent);
-        }
-        ExprKind_ErrOf(a) => {
-            call1(p, out, bytes("err"), a, indent);
-        }
-        ExprKind_Is(k, a) => {
-            call1(p, out, at(TOKEN_TEXT, cast(usize, k)), a, indent);
-        }
-        ExprKind_UnwrapOr(a, b) => {
-            call2(p, out, bytes("unwrap_or"), a, b, indent);
-        }
-        ExprKind_FloatFn(k, a) => {
-            call1(p, out, at(TOKEN_TEXT, cast(usize, k)), a, indent);
-        }
-        ExprKind_BitCast(t, a) => {
-            call_ty_expr(p, out, bytes("bit_cast"), t, a, indent);
-        }
-        ExprKind_MulHi(a, b) => {
-            call2(p, out, bytes("mul_hi"), a, b, indent);
-        }
-        ExprKind_StructLit(n, fields) => {
-            push_name(p, out, n);
-            push(out, bytes(" {"));
-            for (let i: usize = 0; i < fields.len; i += 1) {
-                let fi = vec::get(addr(p.ast.inits), entry(p, fields, i));
-                if i > 0 {
-                    byte(out, ',');
+fn expr_3(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
+    if let some(x) = lookup(addr(p.ast.exprs), e) {
+        match x.kind {
+            ExprKind_SomeOf(a) => {
+                call1(p, out, bytes("some"), a, indent);
+            }
+            ExprKind_OkOf(a) => {
+                call1(p, out, bytes("ok"), a, indent);
+            }
+            ExprKind_ErrOf(a) => {
+                call1(p, out, bytes("err"), a, indent);
+            }
+            ExprKind_Is(k, a) => {
+                call1(p, out, lexer::kind_text(k), a, indent);
+            }
+            ExprKind_UnwrapOr(a, b) => {
+                call2(p, out, bytes("unwrap_or"), a, b, indent);
+            }
+            ExprKind_FloatFn(k, a) => {
+                call1(p, out, lexer::kind_text(k), a, indent);
+            }
+            ExprKind_BitCast(t, a) => {
+                call_ty_expr(p, out, bytes("bit_cast"), t, a, indent);
+            }
+            ExprKind_MulHi(a, b) => {
+                call2(p, out, bytes("mul_hi"), a, b, indent);
+            }
+            ExprKind_StructLit(n, fields) => {
+                push_name(p, addrm(out.text), n);
+                push(out, bytes(" {"));
+                field_values(p, out, fields, indent);
+                push(out, bytes(" }"));
+            }
+            ExprKind_ArrayLit(elems, count, has_count) => {
+                byte(out, '[');
+                expr_list(p, out, elems, indent);
+                if has_count {
+                    push(out, bytes("; "));
+                    cexpr(p, out, count);
                 }
+                byte(out, ']');
+            }
+            ExprKind_Quant(exists, var, lo, hi, body) => {
+                if exists {
+                    push(out, bytes("exists("));
+                } else {
+                    push(out, bytes("forall("));
+                }
+                push_tok(p, out, var);
+                push(out, bytes(" in "));
+                expr(p, out, lo, indent);
+                push(out, bytes(".."));
+                expr(p, out, hi, indent);
+                push(out, bytes(", "));
+                expr(p, out, body, indent);
+                byte(out, ')');
+            }
+            ExprKind_Closure(params, ret, body) => {
+                byte(out, '|');
+                param_list(p, out, params);
+                push(out, bytes("| -> "));
+                ty(p, out, ret);
                 byte(out, ' ');
-                push_tok(p, out, fi.name);
-                push(out, bytes(": "));
-                expr(p, out, fi.value, indent);
+                block(p, out, body, indent);
             }
-            push(out, bytes(" }"));
+            _ => {}
         }
-        ExprKind_ArrayLit(elems, count, has_count) => {
-            byte(out, '[');
-            expr_list(p, out, elems, indent);
-            if has_count {
-                push(out, bytes("; "));
-                cexpr(p, out, count);
-            }
-            byte(out, ']');
-        }
-        ExprKind_Quant(exists, var, lo, hi, body) => {
-            if exists {
-                push(out, bytes("exists("));
-            } else {
-                push(out, bytes("forall("));
-            }
-            push_tok(p, out, var);
-            push(out, bytes(" in "));
-            expr(p, out, lo, indent);
-            push(out, bytes(".."));
-            expr(p, out, hi, indent);
-            push(out, bytes(", "));
-            expr(p, out, body, indent);
-            byte(out, ')');
-        }
-        ExprKind_Closure(params, ret, body) => {
-            byte(out, '|');
-            param_list(p, out, params);
-            push(out, bytes("| -> "));
-            ty(p, out, ret);
-            byte(out, ' ');
-            block(p, out, body, indent);
-        }
-        _ => {}
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 // ---- statements ---------------------------------------------------------
 
 /// `{`, the statements one level in, `}`.
-fn block(p: ref(Parser), out: mref(Str), b: usize, indent: usize) {
-    let bl = vec::get(addr(p.ast.blocks), b);
-    byte(out, '{');
-    stmt_lines(p, out, bl.stmts, indent + 1);
-    nl(out, indent);
-    byte(out, '}');
+fn block(p: ref(Parser), out: mref(Render), b: usize, indent: usize) {
+    if let some(bl) = lookup(addr(p.ast.blocks), b) {
+        byte(out, '{');
+        stmt_lines(p, out, bl.stmts, nested(indent, 1));
+        nl(out, indent);
+        byte(out, '}');
+    } else {
+        out.failed = true;
+        return;
+    }
 }
 
-fn stmt_lines(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
+fn stmt_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
         nl(out, indent);
-        stmt(p, out, entry(p, l, i), indent);
+        stmt(p, out, render_entry(p, out, l, i), indent);
     }
 }
 
 /// `(e)`: a condition.
-fn cond(p: ref(Parser), out: mref(Str), e: usize, indent: usize) {
+fn cond(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
     byte(out, '(');
     expr(p, out, e, indent);
     byte(out, ')');
 }
 
-fn decreases(p: ref(Parser), out: mref(Str), di: usize, indent: usize) {
-    let dc = vec::get(addr(p.ast.decs), di);
-    push(out, bytes("@decreases("));
-    expr_list(p, out, dc.exprs, indent);
-    byte(out, ')');
+fn decreases(p: ref(Parser), out: mref(Render), di: usize, indent: usize) {
+    if let some(dc) = lookup(addr(p.ast.decs), di) {
+        push(out, bytes("@decreases("));
+        expr_list(p, out, dc.exprs, indent);
+        byte(out, ')');
+    } else {
+        out.failed = true;
+        return;
+    }
 }
 
 /// The `@invariant` and `@decreases` clauses of a loop, each followed by
 /// a new line.
-fn loop_specs(p: ref(Parser), out: mref(Str), invariants: List, dec: opt(usize), indent: usize) {
+fn loop_specs(p: ref(Parser), out: mref(Render), invariants: List, dec: opt(usize), indent: usize) {
     for (let i: usize = 0; i < invariants.len; i += 1) {
         push(out, bytes("@invariant("));
-        expr(p, out, entry(p, invariants, i), indent);
+        expr(p, out, render_entry(p, out, invariants, i), indent);
         byte(out, ')');
         nl(out, indent);
     }
@@ -509,46 +545,55 @@ fn loop_specs(p: ref(Parser), out: mref(Str), invariants: List, dec: opt(usize),
     }
 }
 
-fn pattern(p: ref(Parser), out: mref(Str), i: usize) {
-    match vec::get(addr(p.ast.pats), i).kind {
-        PatKind_Wild => {
-            byte(out, '_');
-        }
-        PatKind_Variant(n, has, binders) => {
-            push_name(p, out, n);
-            if has {
-                byte(out, '(');
-                for (let j: usize = 0; j < binders.len; j += 1) {
-                    if j > 0 {
-                        push(out, bytes(", "));
+fn pattern(p: ref(Parser), out: mref(Render), i: usize) {
+    if let some(node) = lookup(addr(p.ast.pats), i) {
+        match node.kind {
+            PatKind_Wild => {
+                byte(out, '_');
+            }
+            PatKind_Variant(n, has, binders) => {
+                push_name(p, addrm(out.text), n);
+                if has {
+                    byte(out, '(');
+                    for (let j: usize = 0; j < binders.len; j += 1) {
+                        if j > 0 {
+                            push(out, bytes(", "));
+                        }
+                        push_tok(p, out, render_entry(p, out, binders, j));
                     }
-                    push_tok(p, out, entry(p, binders, j));
+                    byte(out, ')');
                 }
-                byte(out, ')');
+            }
+            PatKind_Tag(k, binder) => {
+                push_kind(out, k);
+                if let some(b) = binder {
+                    byte(out, '(');
+                    push_tok(p, out, b);
+                    byte(out, ')');
+                }
             }
         }
-        PatKind_Tag(k, binder) => {
-            push_kind(out, k);
-            if let some(b) = binder {
-                byte(out, '(');
-                push_tok(p, out, b);
-                byte(out, ')');
-            }
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
-fn is_infer(p: ref(Parser), t: usize) -> bool {
-    return is(vec::get(addr(p.ast.types), t), Type_Infer);
+fn is_infer(p: ref(Parser), out: mref(Render), t: usize) -> bool {
+    if let some(node) = lookup(addr(p.ast.types), t) {
+        return is(node, Type_Infer);
+    }
+    out.failed = true;
+    return false;
 }
 
-fn for_part(p: ref(Parser), out: mref(Str), fp: ForPart, indent: usize) {
+fn for_part(p: ref(Parser), out: mref(Render), fp: ForPart, indent: usize) {
     match fp {
         ForPart_Nothing => {}
         ForPart_LetPart(name, t, e) => {
             push(out, bytes("let "));
             push_tok(p, out, name);
-            if !is_infer(p, t) {
+            if !is_infer(p, out, t) {
                 push(out, bytes(": "));
                 ty(p, out, t);
             }
@@ -568,7 +613,7 @@ fn for_part(p: ref(Parser), out: mref(Str), fp: ForPart, indent: usize) {
 
 fn let_stmt(
     p: ref(Parser),
-    out: mref(Str),
+    out: mref(Render),
     ghost: bool,
     name: usize,
     t: usize,
@@ -580,7 +625,7 @@ fn let_stmt(
     }
     push(out, bytes("let "));
     push_tok(p, out, name);
-    if !is_infer(p, t) {
+    if !is_infer(p, out, t) {
         push(out, bytes(": "));
         ty(p, out, t);
     }
@@ -590,7 +635,7 @@ fn let_stmt(
 }
 
 /// `kw(e);`
-fn kw_expr_stmt(p: ref(Parser), out: mref(Str), kw: slice(u8), e: usize, indent: usize) {
+fn kw_expr_stmt(p: ref(Parser), out: mref(Render), kw: slice(u8), e: usize, indent: usize) {
     push(out, kw);
     byte(out, '(');
     expr(p, out, e, indent);
@@ -598,7 +643,7 @@ fn kw_expr_stmt(p: ref(Parser), out: mref(Str), kw: slice(u8), e: usize, indent:
 }
 
 /// `if let` with `some(x)` / `ok(x)` / `err(x)` / `x = unwrap_checked(e)`.
-fn if_let(p: ref(Parser), out: mref(Str), s: Stmt, indent: usize) {
+fn if_let(p: ref(Parser), out: mref(Render), s: Stmt, indent: usize) {
     if let StmtKind_IfLet(pat, name, e, then_block, else_name, else_block) = s.kind {
         push(out, bytes("if let "));
         if pat == T_UNWRAP_CHECKED {
@@ -633,31 +678,43 @@ fn if_let(p: ref(Parser), out: mref(Str), s: Stmt, indent: usize) {
 
 /// A match written `if let PATTERN = e { } [else { }]`: its first arm
 /// and, as the else block, the body of its `_` arm.
-fn if_let_variant(p: ref(Parser), out: mref(Str), scrutinee: usize, arms: List, indent: usize) {
-    let first = vec::get(addr(p.ast.arms), entry(p, arms, 0));
-    push(out, bytes("if let "));
-    pattern(p, out, first.pattern);
-    push(out, bytes(" = "));
-    expr(p, out, scrutinee, indent);
-    byte(out, ' ');
-    block(p, out, first.body, indent);
-    if arms.len > 1 {
-        let other = vec::get(addr(p.ast.arms), entry(p, arms, 1));
-        push(out, bytes(" else "));
-        block(p, out, other.body, indent);
+fn if_let_variant(p: ref(Parser), out: mref(Render), scrutinee: usize, arms: List, indent: usize) {
+    if let some(first) = lookup(addr(p.ast.arms), render_entry(p, out, arms, 0)) {
+        push(out, bytes("if let "));
+        pattern(p, out, first.pattern);
+        push(out, bytes(" = "));
+        expr(p, out, scrutinee, indent);
+        byte(out, ' ');
+        block(p, out, first.body, indent);
+        if arms.len > 1 {
+            if let some(other) = lookup(addr(p.ast.arms), render_entry(p, out, arms, 1)) {
+                push(out, bytes(" else "));
+                block(p, out, other.body, indent);
+            } else {
+                out.failed = true;
+                return;
+            }
+        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
-fn match_stmt(p: ref(Parser), out: mref(Str), scrutinee: usize, arms: List, indent: usize) {
+fn match_stmt(p: ref(Parser), out: mref(Render), scrutinee: usize, arms: List, indent: usize) {
     push(out, bytes("match "));
     cond(p, out, scrutinee, indent);
     push(out, bytes(" {"));
     for (let j: usize = 0; j < arms.len; j += 1) {
-        let arm = vec::get(addr(p.ast.arms), entry(p, arms, j));
-        nl(out, indent + 1);
-        pattern(p, out, arm.pattern);
-        push(out, bytes(" => "));
-        block(p, out, arm.body, indent + 1);
+        if let some(arm) = lookup(addr(p.ast.arms), render_entry(p, out, arms, j)) {
+            nl(out, nested(indent, 1));
+            pattern(p, out, arm.pattern);
+            push(out, bytes(" => "));
+            block(p, out, arm.body, nested(indent, 1));
+        } else {
+            out.failed = true;
+            return;
+        }
     }
     nl(out, indent);
     byte(out, '}');
@@ -665,7 +722,7 @@ fn match_stmt(p: ref(Parser), out: mref(Str), scrutinee: usize, arms: List, inde
 
 fn switch_stmt(
     p: ref(Parser),
-    out: mref(Str),
+    out: mref(Render),
     e: usize,
     cases: List,
     dflt: opt(List),
@@ -675,174 +732,190 @@ fn switch_stmt(
     cond(p, out, e, indent);
     push(out, bytes(" {"));
     for (let j: usize = 0; j < cases.len; j += 1) {
-        let c = vec::get(addr(p.ast.cases), entry(p, cases, j));
-        nl(out, indent + 1);
-        push(out, bytes("case "));
-        cexpr(p, out, c.value);
-        byte(out, ':');
-        stmt_lines(p, out, c.stmts, indent + 2);
+        if let some(c) = lookup(addr(p.ast.cases), render_entry(p, out, cases, j)) {
+            nl(out, nested(indent, 1));
+            push(out, bytes("case "));
+            cexpr(p, out, c.value);
+            byte(out, ':');
+            stmt_lines(p, out, c.stmts, nested(indent, 2));
+        } else {
+            out.failed = true;
+            return;
+        }
     }
     if let some(stmts) = dflt {
-        nl(out, indent + 1);
+        nl(out, nested(indent, 1));
         push(out, bytes("default:"));
-        stmt_lines(p, out, stmts, indent + 2);
+        stmt_lines(p, out, stmts, nested(indent, 2));
     }
     nl(out, indent);
     byte(out, '}');
 }
 
-fn stmt(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
-    let s = vec::get(addr(p.ast.stmts), i);
-    match s.kind {
-        StmtKind_Let(name, t, init) => {
-            let_stmt(p, out, false, name, t, init, indent);
-        }
-        StmtKind_GhostLet(name, t, init) => {
-            let_stmt(p, out, true, name, t, init, indent);
-        }
-        StmtKind_Assign(l, r) => {
-            expr(p, out, l, indent);
-            push(out, bytes(" = "));
-            expr(p, out, r, indent);
-            byte(out, ';');
-        }
-        StmtKind_If(c, then_block, els) => {
-            push(out, bytes("if "));
-            cond(p, out, c, indent);
-            byte(out, ' ');
-            block(p, out, then_block, indent);
-            match els {
-                Else_NoElse => {}
-                Else_ElseBlock(b) => {
-                    push(out, bytes(" else "));
-                    block(p, out, b, indent);
+fn stmt(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
+    if let some(s) = lookup(addr(p.ast.stmts), i) {
+        match s.kind {
+            StmtKind_Let(name, t, init) => {
+                let_stmt(p, out, false, name, t, init, indent);
+            }
+            StmtKind_GhostLet(name, t, init) => {
+                let_stmt(p, out, true, name, t, init, indent);
+            }
+            StmtKind_Assign(l, r) => {
+                expr(p, out, l, indent);
+                push(out, bytes(" = "));
+                expr(p, out, r, indent);
+                byte(out, ';');
+            }
+            StmtKind_If(c, then_block, els) => {
+                push(out, bytes("if "));
+                cond(p, out, c, indent);
+                byte(out, ' ');
+                block(p, out, then_block, indent);
+                match els {
+                    Else_NoElse => {}
+                    Else_ElseBlock(b) => {
+                        push(out, bytes(" else "));
+                        block(p, out, b, indent);
+                    }
+                    Else_ElseIf(st) => {
+                        push(out, bytes(" else "));
+                        stmt(p, out, st, indent);
+                    }
                 }
-                Else_ElseIf(st) => {
-                    push(out, bytes(" else "));
-                    stmt(p, out, st, indent);
+            }
+            StmtKind_IfLet(pat, name, e, then_block, else_name, else_block) => {
+                if_let(p, out, s, indent);
+            }
+            StmtKind_Match(scrutinee, arms, is_if_let) => {
+                if is_if_let {
+                    if_let_variant(p, out, scrutinee, arms, indent);
+                } else {
+                    match_stmt(p, out, scrutinee, arms, indent);
                 }
             }
-        }
-        StmtKind_IfLet(pat, name, e, then_block, else_name, else_block) => {
-            if_let(p, out, s, indent);
-        }
-        StmtKind_Match(scrutinee, arms, is_if_let) => {
-            if is_if_let {
-                if_let_variant(p, out, scrutinee, arms, indent);
-            } else {
-                match_stmt(p, out, scrutinee, arms, indent);
+            StmtKind_While(c, body, invariants, dec) => {
+                loop_specs(p, out, invariants, dec, indent);
+                push(out, bytes("while "));
+                cond(p, out, c, indent);
+                byte(out, ' ');
+                block(p, out, body, indent);
+            }
+            StmtKind_For(init, c, step, body, invariants, dec) => {
+                loop_specs(p, out, invariants, dec, indent);
+                push(out, bytes("for ("));
+                for_part(p, out, init, indent);
+                push(out, bytes("; "));
+                if let some(ce) = c {
+                    expr(p, out, ce, indent);
+                }
+                push(out, bytes("; "));
+                for_part(p, out, step, indent);
+                push(out, bytes(") "));
+                block(p, out, body, indent);
+            }
+            _ => {
+                stmt_2(p, out, i, indent);
             }
         }
-        StmtKind_While(c, body, invariants, dec) => {
-            loop_specs(p, out, invariants, dec, indent);
-            push(out, bytes("while "));
-            cond(p, out, c, indent);
-            byte(out, ' ');
-            block(p, out, body, indent);
-        }
-        StmtKind_For(init, c, step, body, invariants, dec) => {
-            loop_specs(p, out, invariants, dec, indent);
-            push(out, bytes("for ("));
-            for_part(p, out, init, indent);
-            push(out, bytes("; "));
-            if let some(ce) = c {
-                expr(p, out, ce, indent);
-            }
-            push(out, bytes("; "));
-            for_part(p, out, step, indent);
-            push(out, bytes(") "));
-            block(p, out, body, indent);
-        }
-        _ => {
-            stmt_2(p, out, i, indent);
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// The rest of `stmt` (part 2).
-fn stmt_2(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
-    let s = vec::get(addr(p.ast.stmts), i);
-    match s.kind {
-        StmtKind_Switch(e, cases, dflt) => {
-            switch_stmt(p, out, e, cases, dflt, indent);
-        }
-        StmtKind_Return(value, tail) => {
-            if tail {
-                push(out, bytes("become"));
-            } else {
-                push(out, bytes("return"));
+fn stmt_2(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
+    if let some(s) = lookup(addr(p.ast.stmts), i) {
+        match s.kind {
+            StmtKind_Switch(e, cases, dflt) => {
+                switch_stmt(p, out, e, cases, dflt, indent);
             }
-            if let some(v) = value {
-                byte(out, ' ');
-                expr(p, out, v, indent);
+            StmtKind_Return(value, tail) => {
+                if tail {
+                    push(out, bytes("become"));
+                } else {
+                    push(out, bytes("return"));
+                }
+                if let some(v) = value {
+                    byte(out, ' ');
+                    expr(p, out, v, indent);
+                }
+                byte(out, ';');
             }
-            byte(out, ';');
+            StmtKind_Break => {
+                push(out, bytes("break;"));
+            }
+            StmtKind_Continue => {
+                push(out, bytes("continue;"));
+            }
+            StmtKind_Defer(b) => {
+                push(out, bytes("defer "));
+                block(p, out, b, indent);
+            }
+            StmtKind_Unsafe(b) => {
+                push(out, bytes("unsafe "));
+                block(p, out, b, indent);
+            }
+            StmtKind_BlockStmt(b) => {
+                block(p, out, b, indent);
+            }
+            StmtKind_ExprStmt(e) => {
+                expr(p, out, e, indent);
+                byte(out, ';');
+            }
+            StmtKind_Discard(e) => {
+                kw_expr_stmt(p, out, bytes("discard"), e, indent);
+            }
+            StmtKind_Assert(e) => {
+                kw_expr_stmt(p, out, bytes("@assert"), e, indent);
+            }
+            _ => {}
         }
-        StmtKind_Break => {
-            push(out, bytes("break;"));
-        }
-        StmtKind_Continue => {
-            push(out, bytes("continue;"));
-        }
-        StmtKind_Defer(b) => {
-            push(out, bytes("defer "));
-            block(p, out, b, indent);
-        }
-        StmtKind_Unsafe(b) => {
-            push(out, bytes("unsafe "));
-            block(p, out, b, indent);
-        }
-        StmtKind_BlockStmt(b) => {
-            block(p, out, b, indent);
-        }
-        StmtKind_ExprStmt(e) => {
-            expr(p, out, e, indent);
-            byte(out, ';');
-        }
-        StmtKind_Discard(e) => {
-            kw_expr_stmt(p, out, bytes("discard"), e, indent);
-        }
-        StmtKind_Assert(e) => {
-            kw_expr_stmt(p, out, bytes("@assert"), e, indent);
-        }
-        _ => {}
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 // ---- items --------------------------------------------------------------
 
 /// Each `///` line of `l`, then a new line.
-fn docs(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
+fn docs(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
-        push_tok(p, out, entry(p, l, i));
+        push_tok(p, out, render_entry(p, out, l, i));
         nl(out, indent);
     }
 }
 
-fn generics(p: ref(Parser), out: mref(Str), l: List) {
+fn generics(p: ref(Parser), out: mref(Render), l: List) {
     if l.len == 0 {
         return;
     }
     byte(out, '[');
     for (let i: usize = 0; i < l.len; i += 1) {
-        let g = vec::get(addr(p.ast.tparams), entry(p, l, i));
-        if i > 0 {
-            push(out, bytes(", "));
-        }
-        push_tok(p, out, g.name);
-        for (let j: usize = 0; j < g.bounds.len; j += 1) {
-            if j == 0 {
-                push(out, bytes(": "));
-            } else {
-                push(out, bytes(" + "));
+        if let some(g) = lookup(addr(p.ast.tparams), render_entry(p, out, l, i)) {
+            if i > 0 {
+                push(out, bytes(", "));
             }
-            push_tok(p, out, entry(p, g.bounds, j));
+            push_tok(p, out, g.name);
+            for (let j: usize = 0; j < g.bounds.len; j += 1) {
+                if j == 0 {
+                    push(out, bytes(": "));
+                } else {
+                    push(out, bytes(" + "));
+                }
+                push_tok(p, out, render_entry(p, out, g.bounds, j));
+            }
+        } else {
+            out.failed = true;
+            return;
         }
     }
     byte(out, ']');
 }
 
-fn repr(out: mref(Str), r: u8, indent: usize) {
+fn repr(out: mref(Render), r: u8, indent: usize) {
     if r == 0 {
         return;
     }
@@ -857,61 +930,85 @@ fn repr(out: mref(Str), r: u8, indent: usize) {
 }
 
 /// The items of `l`, separated by blank lines.
-fn item_lines(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
+fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
         if i > 0 {
             byte(out, '\n');
         }
         nl(out, indent);
-        item(p, out, entry(p, l, i), indent);
+        item(p, out, render_entry(p, out, l, i), indent, false);
     }
 }
 
 /// `{`, the items of `l` one level in, `}`.
-fn item_block(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
+fn item_block(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     push(out, bytes(" {"));
-    item_lines(p, out, l, indent + 1);
+    item_lines(p, out, l, nested(indent, 1));
     nl(out, indent);
     byte(out, '}');
 }
 
-fn item(p: ref(Parser), out: mref(Str), it: usize, indent: usize) {
-    match vec::get(addr(p.ast.items), it) {
-        Item_FnItem(i) => {
-            fn_decl(p, out, i, indent);
+fn item(p: ref(Parser), out: mref(Render), it: usize, indent: usize, spec: bool) {
+    if let some(node) = lookup(addr(p.ast.items), it) {
+        match node {
+            Item_FnItem(i) => {
+                fn_decl(p, out, i, indent, spec);
+            }
+            Item_ProtoItem(i) => {
+                proto(p, out, i, indent);
+            }
+            Item_StructItem(i) => {
+                struct_decl(p, out, i, indent);
+            }
+            Item_EnumItem(i) => {
+                enum_decl(p, out, i, indent);
+            }
+            Item_ConstItem(i) => {
+                if let some(c) = lookup(addr(p.ast.consts), i) {
+                    docs(p, out, c.docs, indent);
+                    push(out, bytes("const "));
+                    push_tok(p, out, c.name);
+                    push(out, bytes(": "));
+                    ty(p, out, c.ty);
+                    push(out, bytes(" = "));
+                    cexpr(p, out, c.value);
+                    byte(out, ';');
+                } else {
+                    out.failed = true;
+                    return;
+                }
+            }
+            Item_OpaqueItem(i) => {
+                if let some(o) = lookup(addr(p.ast.opaques), i) {
+                    docs(p, out, o.docs, indent);
+                    push(out, bytes("opaque "));
+                    push_tok(p, out, o.name);
+                    byte(out, ';');
+                } else {
+                    out.failed = true;
+                    return;
+                }
+            }
+            _ => {
+                item_rest(p, out, node, indent, spec);
+            }
         }
-        Item_ProtoItem(i) => {
-            proto(p, out, i, indent);
-        }
-        Item_StructItem(i) => {
-            struct_decl(p, out, i, indent);
-        }
-        Item_EnumItem(i) => {
-            enum_decl(p, out, i, indent);
-        }
-        Item_ConstItem(i) => {
-            let c = vec::get(addr(p.ast.consts), i);
-            docs(p, out, c.docs, indent);
-            push(out, bytes("const "));
-            push_tok(p, out, c.name);
-            push(out, bytes(": "));
-            ty(p, out, c.ty);
-            push(out, bytes(" = "));
-            cexpr(p, out, c.value);
-            byte(out, ';');
-        }
-        Item_OpaqueItem(i) => {
-            let o = vec::get(addr(p.ast.opaques), i);
-            docs(p, out, o.docs, indent);
-            push(out, bytes("opaque "));
-            push_tok(p, out, o.name);
-            byte(out, ';');
-        }
+    } else {
+        out.failed = true;
+    }
+}
+
+fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec: bool) {
+    match node {
         Item_ExternItem(i) => {
-            let x = vec::get(addr(p.ast.externs), i);
-            push(out, bytes("extern "));
-            push_tok(p, out, x.abi);
-            item_block(p, out, x.items, indent);
+            if let some(x) = lookup(addr(p.ast.externs), i) {
+                push(out, bytes("extern "));
+                push_tok(p, out, x.abi);
+                item_block(p, out, x.items, indent);
+            } else {
+                out.failed = true;
+                return;
+            }
         }
         Item_UseItem(i) => {
             use_decl(p, out, i);
@@ -920,137 +1017,186 @@ fn item(p: ref(Parser), out: mref(Str), it: usize, indent: usize) {
             mod_decl(p, out, i, indent);
         }
         Item_ImplItem(i) => {
-            let b = vec::get(addr(p.ast.impls), i);
-            docs(p, out, b.docs, indent);
-            push(out, bytes("impl "));
-            if let some(t) = b.trait_name {
-                push_tok(p, out, t);
-                push(out, bytes(" for "));
+            if let some(b) = lookup(addr(p.ast.impls), i) {
+                docs(p, out, b.docs, indent);
+                push(out, bytes("impl "));
+                if let some(t) = b.trait_name {
+                    push_tok(p, out, t);
+                    push(out, bytes(" for "));
+                }
+                push_tok(p, out, b.target);
+                item_block(p, out, b.methods, indent);
+            } else {
+                out.failed = true;
+                return;
             }
-            push_tok(p, out, b.target);
-            item_block(p, out, b.methods, indent);
         }
         Item_TraitItem(i) => {
-            let t = vec::get(addr(p.ast.traits), i);
-            docs(p, out, t.docs, indent);
-            push(out, bytes("trait "));
-            push_tok(p, out, t.name);
-            item_block(p, out, t.methods, indent);
+            if let some(t) = lookup(addr(p.ast.traits), i) {
+                docs(p, out, t.docs, indent);
+                push(out, bytes("trait "));
+                push_tok(p, out, t.name);
+                item_block(p, out, t.methods, indent);
+            } else {
+                out.failed = true;
+                return;
+            }
         }
         Item_AliasItem(i) => {
-            let a = vec::get(addr(p.ast.aliases), i);
-            docs(p, out, a.docs, indent);
-            push(out, bytes("type "));
-            push_tok(p, out, a.name);
-            push(out, bytes(" = "));
-            ty(p, out, a.ty);
-            if let some(r) = a.refinement {
-                push(out, bytes(" where "));
-                expr(p, out, r, indent);
-            }
-            byte(out, ';');
-        }
-    }
-}
-
-fn use_decl(p: ref(Parser), out: mref(Str), i: usize) {
-    let u = vec::get(addr(p.ast.uses), i);
-    push(out, bytes("use "));
-    push_name(p, out, u.path);
-    match u.kind {
-        UseKind_Single(n) => {
-            push(out, bytes("::"));
-            push_tok(p, out, n);
-        }
-        UseKind_Multiple(names) => {
-            push(out, bytes("::{"));
-            for (let j: usize = 0; j < names.len; j += 1) {
-                if j > 0 {
-                    push(out, bytes(", "));
+            if let some(a) = lookup(addr(p.ast.aliases), i) {
+                docs(p, out, a.docs, indent);
+                push(out, bytes("type "));
+                push_tok(p, out, a.name);
+                if spec && is_infer(p, out, a.ty) {
+                    byte(out, ';');
+                    return;
                 }
-                push_tok(p, out, entry(p, names, j));
+                push(out, bytes(" = "));
+                ty(p, out, a.ty);
+                if let some(r) = a.refinement {
+                    push(out, bytes(" where "));
+                    expr(p, out, r, indent);
+                }
+                byte(out, ';');
+            } else {
+                out.failed = true;
+                return;
             }
-            byte(out, '}');
         }
-        UseKind_Glob => {
-            push(out, bytes("::*"));
-        }
-        UseKind_Module => {}
+        _ => {}
     }
-    byte(out, ';');
 }
 
-fn mod_decl(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
-    let m = vec::get(addr(p.ast.mods), i);
-    if m.is_pub {
-        push(out, bytes("pub "));
-    }
-    push(out, bytes("mod "));
-    push_tok(p, out, m.name);
-    if !m.inline {
+fn use_decl(p: ref(Parser), out: mref(Render), i: usize) {
+    if let some(u) = lookup(addr(p.ast.uses), i) {
+        push(out, bytes("use "));
+        push_name(p, addrm(out.text), u.path);
+        match u.kind {
+            UseKind_Single(n) => {
+                push(out, bytes("::"));
+                push_tok(p, out, n);
+            }
+            UseKind_Multiple(names) => {
+                push(out, bytes("::{"));
+                for (let j: usize = 0; j < names.len; j += 1) {
+                    if j > 0 {
+                        push(out, bytes(", "));
+                    }
+                    push_tok(p, out, render_entry(p, out, names, j));
+                }
+                byte(out, '}');
+            }
+            UseKind_Glob => {
+                push(out, bytes("::*"));
+            }
+            UseKind_Module => {}
+        }
         byte(out, ';');
+    } else {
+        out.failed = true;
         return;
     }
-    push(out, bytes(" {"));
-    if let some(hi) = m.header {
-        let h = vec::get(addr(p.ast.headers), hi);
-        for (let j: usize = 0; j < h.lines.len; j += 1) {
-            nl(out, indent + 1);
-            push_tok(p, out, entry(p, h.lines, j));
-        }
-    }
-    item_lines(p, out, m.items, indent + 1);
-    nl(out, indent);
-    byte(out, '}');
 }
 
-fn struct_decl(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
-    let s = vec::get(addr(p.ast.structs), i);
-    docs(p, out, s.docs, indent);
-    repr(out, s.repr, indent);
-    push(out, bytes("struct "));
-    push_tok(p, out, s.name);
-    generics(p, out, s.generics);
-    push(out, bytes(" {"));
-    for (let j: usize = 0; j < s.fields.len; j += 1) {
-        let f = vec::get(addr(p.ast.fields), entry(p, s.fields, j));
-        nl(out, indent + 1);
-        docs(p, out, f.docs, indent + 1);
-        push_tok(p, out, f.name);
-        push(out, bytes(": "));
-        ty(p, out, f.ty);
-        byte(out, ',');
+fn header_lines(p: ref(Parser), out: mref(Render), lines: List, indent: usize) {
+    for (let j: usize = 0; j < lines.len; j += 1) {
+        nl(out, indent);
+        push_tok(p, out, render_entry(p, out, lines, j));
     }
-    nl(out, indent);
-    byte(out, '}');
 }
 
-fn enum_decl(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
-    let e = vec::get(addr(p.ast.enums), i);
-    docs(p, out, e.docs, indent);
-    repr(out, e.repr, indent);
-    push(out, bytes("enum "));
-    push_tok(p, out, e.name);
-    generics(p, out, e.generics);
-    push(out, bytes(" {"));
-    for (let j: usize = 0; j < e.variants.len; j += 1) {
-        let v = vec::get(addr(p.ast.variants), entry(p, e.variants, j));
-        nl(out, indent + 1);
-        docs(p, out, v.docs, indent + 1);
-        push_tok(p, out, v.name);
-        if v.has_fields {
-            byte(out, '(');
-            ty_list(p, out, v.fields);
-            byte(out, ')');
+fn mod_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
+    if let some(m) = lookup(addr(p.ast.mods), i) {
+        if m.is_pub {
+            push(out, bytes("pub "));
         }
-        byte(out, ',');
+        push(out, bytes("mod "));
+        push_tok(p, out, m.name);
+        if !m.inline {
+            byte(out, ';');
+            return;
+        }
+        push(out, bytes(" {"));
+        if let some(hi) = m.header {
+            if let some(h) = lookup(addr(p.ast.headers), hi) {
+                header_lines(p, out, h.lines, nested(indent, 1));
+            } else {
+                out.failed = true;
+                return;
+            }
+        }
+        item_lines(p, out, m.items, nested(indent, 1));
+        nl(out, indent);
+        byte(out, '}');
+    } else {
+        out.failed = true;
+        return;
     }
-    nl(out, indent);
-    byte(out, '}');
+}
+
+fn struct_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
+    if let some(s) = lookup(addr(p.ast.structs), i) {
+        docs(p, out, s.docs, indent);
+        repr(out, s.repr, indent);
+        push(out, bytes("struct "));
+        push_tok(p, out, s.name);
+        generics(p, out, s.generics);
+        push(out, bytes(" {"));
+        for (let j: usize = 0; j < s.fields.len; j += 1) {
+            if let some(f) = lookup(addr(p.ast.fields), render_entry(p, out, s.fields, j)) {
+                nl(out, nested(indent, 1));
+                docs(p, out, f.docs, nested(indent, 1));
+                push_tok(p, out, f.name);
+                push(out, bytes(": "));
+                ty(p, out, f.ty);
+                byte(out, ',');
+            } else {
+                out.failed = true;
+                return;
+            }
+        }
+        nl(out, indent);
+        byte(out, '}');
+    } else {
+        out.failed = true;
+        return;
+    }
+}
+
+fn enum_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
+    if let some(e) = lookup(addr(p.ast.enums), i) {
+        docs(p, out, e.docs, indent);
+        repr(out, e.repr, indent);
+        push(out, bytes("enum "));
+        push_tok(p, out, e.name);
+        generics(p, out, e.generics);
+        push(out, bytes(" {"));
+        for (let j: usize = 0; j < e.variants.len; j += 1) {
+            if let some(v) = lookup(addr(p.ast.variants), render_entry(p, out, e.variants, j)) {
+                nl(out, nested(indent, 1));
+                docs(p, out, v.docs, nested(indent, 1));
+                push_tok(p, out, v.name);
+                if v.has_fields {
+                    byte(out, '(');
+                    ty_list(p, out, v.fields);
+                    byte(out, ')');
+                }
+                byte(out, ',');
+            } else {
+                out.failed = true;
+                return;
+            }
+        }
+        nl(out, indent);
+        byte(out, '}');
+    } else {
+        out.failed = true;
+        return;
+    }
 }
 
 /// `(params[, ...]) -> T`
-fn signature(p: ref(Parser), out: mref(Str), params: List, variadic: bool, ret: usize) {
+fn signature(p: ref(Parser), out: mref(Render), params: List, variadic: bool, ret: usize) {
     byte(out, '(');
     param_list(p, out, params);
     if variadic {
@@ -1060,21 +1206,25 @@ fn signature(p: ref(Parser), out: mref(Str), params: List, variadic: bool, ret: 
     ty(p, out, ret);
 }
 
-fn proto(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
-    let f = vec::get(addr(p.ast.protos), i);
-    docs(p, out, f.docs, indent);
-    if f.is_unsafe {
-        push(out, bytes("unsafe "));
+fn proto(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
+    if let some(f) = lookup(addr(p.ast.protos), i) {
+        docs(p, out, f.docs, indent);
+        if f.is_unsafe {
+            push(out, bytes("unsafe "));
+        }
+        push(out, bytes("fn "));
+        push_tok(p, out, f.name);
+        generics(p, out, f.generics);
+        signature(p, out, f.params, f.variadic, f.ret);
+        byte(out, ';');
+    } else {
+        out.failed = true;
+        return;
     }
-    push(out, bytes("fn "));
-    push_tok(p, out, f.name);
-    generics(p, out, f.generics);
-    signature(p, out, f.params, f.variadic, f.ret);
-    byte(out, ';');
 }
 
 /// An annotation as written in source, then a new line.
-fn annotation(p: ref(Parser), out: mref(Str), code: usize, indent: usize) {
+fn annotation(p: ref(Parser), out: mref(Render), code: usize, indent: usize) {
     if code >= ANN_STACK {
         push(out, bytes("@stack(<= "));
         push_tok(p, out, code - ANN_STACK);
@@ -1104,17 +1254,17 @@ fn annotation(p: ref(Parser), out: mref(Str), code: usize, indent: usize) {
 }
 
 /// `@kw(e)` and a new line for each expression of `l`.
-fn clauses(p: ref(Parser), out: mref(Str), kw: slice(u8), l: List, indent: usize) {
+fn clauses(p: ref(Parser), out: mref(Render), kw: slice(u8), l: List, indent: usize) {
     for (let j: usize = 0; j < l.len; j += 1) {
         push(out, kw);
         byte(out, '(');
-        expr(p, out, entry(p, l, j), indent);
+        expr(p, out, render_entry(p, out, l, j), indent);
         byte(out, ')');
         nl(out, indent);
     }
 }
 
-fn panics(p: ref(Parser), out: mref(Str), pa: Panics, indent: usize) {
+fn panics(p: ref(Parser), out: mref(Render), pa: Panics, indent: usize) {
     match pa {
         Panics_NoPanics => {
             return;
@@ -1137,7 +1287,7 @@ fn panics(p: ref(Parser), out: mref(Str), pa: Panics, indent: usize) {
     nl(out, indent);
 }
 
-fn complexity(p: ref(Parser), out: mref(Str), c: BigO, indent: usize) {
+fn complexity(p: ref(Parser), out: mref(Render), c: BigO, indent: usize) {
     if is(c, BigO_NoBigO) {
         return;
     }
@@ -1158,7 +1308,7 @@ fn complexity(p: ref(Parser), out: mref(Str), c: BigO, indent: usize) {
         }
         BigO_NPow(k) => {
             push(out, bytes("n^"));
-            str::push_u64(out, k);
+            str::push_u64(addrm(out.text), k);
         }
         BigO_Exp => {
             push(out, bytes("2^n"));
@@ -1175,9 +1325,9 @@ fn complexity(p: ref(Parser), out: mref(Str), c: BigO, indent: usize) {
 }
 
 /// Is `l` the annotation list of a predicate?
-fn is_pred(p: ref(Parser), l: List) -> bool {
+fn is_pred(p: ref(Parser), out: mref(Render), l: List) -> bool {
     for (let i: usize = 0; i < l.len; i += 1) {
-        if entry(p, l, i) == ANN_PRED {
+        if render_entry(p, out, l, i) == ANN_PRED {
             return true;
         }
     }
@@ -1185,34 +1335,46 @@ fn is_pred(p: ref(Parser), l: List) -> bool {
 }
 
 /// `test "name" (x in lo..hi, ...) { ... }`
-fn test_block(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
+fn test_block(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
     push(out, bytes("test "));
     if let some(t) = f.test_name {
         push_tok(p, out, t);
     }
-    if f.params.len > 0 {
-        push(out, bytes(" ("));
-        for (let j: usize = 0; j < f.params.len; j += 1) {
-            let pr = vec::get(addr(p.ast.params), entry(p, f.params, j));
-            let dm = vec::get(addr(p.ast.doms), entry(p, f.test_domains, j));
-            if j > 0 {
-                push(out, bytes(", "));
-            }
-            push_tok(p, out, pr.name);
-            push(out, bytes(" in "));
-            str::push_i64(out, dm.lo);
-            push(out, bytes(".."));
-            str::push_i64(out, dm.hi);
-        }
-        byte(out, ')');
-    }
+    test_domains(p, out, f);
     byte(out, ' ');
     block(p, out, f.body, indent);
 }
 
+fn test_domains(p: ref(Parser), out: mref(Render), f: FnDecl) {
+    if f.params.len > 0 {
+        push(out, bytes(" ("));
+        for (let j: usize = 0; j < f.params.len; j += 1) {
+            if let some(pr) = lookup(addr(p.ast.params), render_entry(p, out, f.params, j)) {
+                if let some(dm) = lookup(addr(p.ast.doms), render_entry(p, out, f.test_domains, j)) {
+                    if j > 0 {
+                        push(out, bytes(", "));
+                    }
+                    push_tok(p, out, pr.name);
+                    push(out, bytes(" in "));
+                    str::push_i64(addrm(out.text), dm.lo);
+                    push(out, bytes(".."));
+                    str::push_i64(addrm(out.text), dm.hi);
+                } else {
+                    out.failed = true;
+                    return;
+                }
+            } else {
+                out.failed = true;
+                return;
+            }
+        }
+        byte(out, ')');
+    }
+}
+
 /// `pred name(params) = e;`
-fn pred_decl(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
-    if f.is_pub {
+fn pred_decl(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize, spec: bool) {
+    if f.is_pub && !spec {
         push(out, bytes("pub "));
     }
     push(out, bytes("pred "));
@@ -1220,21 +1382,42 @@ fn pred_decl(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
     byte(out, '(');
     param_list(p, out, f.params);
     push(out, bytes(") = "));
-    let b = vec::get(addr(p.ast.blocks), f.body);
-    let s = vec::get(addr(p.ast.stmts), entry(p, b.stmts, 0));
-    if let StmtKind_Return(v, tail) = s.kind {
-        if let some(e) = v {
-            expr(p, out, e, indent);
+    if let some(b) = lookup(addr(p.ast.blocks), f.body) {
+        if let some(s) = lookup(addr(p.ast.stmts), render_entry(p, out, b.stmts, 0)) {
+            if let StmtKind_Return(v, tail) = s.kind {
+                if let some(e) = v {
+                    expr(p, out, e, indent);
+                }
+            }
+            byte(out, ';');
+        } else {
+            out.failed = true;
+            return;
         }
+    } else {
+        out.failed = true;
+        return;
     }
-    byte(out, ';');
+}
+
+fn flags(p: ref(Parser), out: mref(Render), annotations: List, indent: usize) {
+    for (let j: usize = 0; j < annotations.len; j += 1) {
+        annotation(p, out, render_entry(p, out, annotations, j), indent);
+    }
+}
+
+fn verify_attr(out: mref(Render), level: u8, indent: usize) {
+    if level != 0 {
+        push(out, bytes("@verify(V"));
+        str::push_u64(addrm(out.text), cast(u64, level - 1));
+        byte(out, ')');
+        nl(out, indent);
+    }
 }
 
 /// The annotation block of a function, each clause on its own line.
-fn fn_attrs(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
-    for (let j: usize = 0; j < f.annotations.len; j += 1) {
-        annotation(p, out, entry(p, f.annotations, j), indent);
-    }
+fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
+    flags(p, out, f.annotations, indent);
     clauses(p, out, bytes("@requires"), f.requires, indent);
     clauses(p, out, bytes("@ensures"), f.ensures, indent);
     if let some(m) = f.mem {
@@ -1259,15 +1442,10 @@ fn fn_attrs(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
         push(out, bytes("@test"));
         nl(out, indent);
     }
-    if f.verify != 0 {
-        push(out, bytes("@verify(V"));
-        str::push_u64(out, cast(u64, f.verify - 1));
-        byte(out, ')');
-        nl(out, indent);
-    }
+    verify_attr(out, f.verify, indent);
     if let some(imp) = f.implements {
         push(out, bytes("@implements("));
-        push_name(p, out, imp.path);
+        push_name(p, addrm(out.text), imp.path);
         byte(out, ')');
         nl(out, indent);
     }
@@ -1278,39 +1456,51 @@ fn fn_attrs(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
     }
 }
 
-fn fn_decl(p: ref(Parser), out: mref(Str), i: usize, indent: usize) {
-    let f = vec::get(addr(p.ast.fns), i);
-    docs(p, out, f.docs, indent);
-    if f.name == NO_TOK {
-        test_block(p, out, f, indent);
-        return;
-    }
-    if is_pred(p, f.annotations) {
-        pred_decl(p, out, f, indent);
-        return;
-    }
-    // `unsafe` comes before the annotations of an impl method (which
-    // has no `pub`), after them elsewhere.
-    if f.is_unsafe && !f.is_pub {
-        push(out, bytes("unsafe "));
-    }
-    fn_attrs(p, out, f, indent);
-    if f.is_pub {
-        push(out, bytes("pub "));
-        if f.is_unsafe {
+fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize, spec: bool) {
+    if let some(f) = lookup(addr(p.ast.fns), i) {
+        docs(p, out, f.docs, indent);
+        if f.name == NO_TOK {
+            test_block(p, out, f, indent);
+            return;
+        }
+        if is_pred(p, out, f.annotations) {
+            pred_decl(p, out, f, indent, spec);
+            return;
+        }
+        if spec {
+            fn_attrs(p, out, f, indent);
+            push(out, bytes("spec fn "));
+            push_tok(p, out, f.name);
+            signature(p, out, f.params, false, f.ret);
+            byte(out, ';');
+            return;
+        }
+        // `unsafe` comes before the annotations of an impl method (which
+        // has no `pub`), after them elsewhere.
+        if f.is_unsafe && !f.is_pub {
             push(out, bytes("unsafe "));
         }
+        fn_attrs(p, out, f, indent);
+        if f.is_pub {
+            push(out, bytes("pub "));
+            if f.is_unsafe {
+                push(out, bytes("unsafe "));
+            }
+        }
+        push(out, bytes("fn "));
+        push_tok(p, out, f.name);
+        generics(p, out, f.generics);
+        signature(p, out, f.params, false, f.ret);
+        byte(out, ' ');
+        block(p, out, f.body, indent);
+    } else {
+        out.failed = true;
+        return;
     }
-    push(out, bytes("fn "));
-    push_tok(p, out, f.name);
-    generics(p, out, f.generics);
-    signature(p, out, f.params, false, f.ret);
-    byte(out, ' ');
-    block(p, out, f.body, indent);
 }
 
 /// The source of a parsed file, or `error` when it did not parse.
-pub fn print_file(p: ref(Parser), out: mref(Str)) {
+pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     if p.failed {
         push(out, bytes("error\n"));
         return;
@@ -1320,7 +1510,7 @@ pub fn print_file(p: ref(Parser), out: mref(Str)) {
         if i > 0 {
             byte(out, '\n');
         }
-        item(p, out, entry(p, root, i), 0);
+        item(p, out, render_entry(p, out, root, i), 0, spec);
         byte(out, '\n');
     }
 }

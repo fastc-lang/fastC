@@ -15,6 +15,32 @@ pub struct Token {
     end: usize,
 }
 
+/// Render corrupt token metadata visibly without indexing outside the
+/// spelling table or the source. Valid lexer output never takes these paths.
+pub fn kind_text(k: u8) -> slice(u8) {
+    let i = cast(usize, k);
+    if i >= TOKEN_KINDS {
+        return bytes("<invalid-kind>");
+    }
+    return at(TOKEN_TEXT, i);
+}
+
+pub fn push_text(out: mref(Str), src: slice(u8), start: usize, end: usize) {
+    if (start > end) || (end > src.len) {
+        str::push_bytes(out, bytes("<invalid-span>"));
+        return;
+    }
+    str::push_bytes(out, at(src, start..end));
+}
+
+/// The parser treats all positions after the last token as EOF.
+pub fn token_at(toks: ref(Vec[Token]), i: usize, end: usize) -> Token {
+    if i < vec::len(toks) {
+        return vec::get(toks, i);
+    }
+    return Token { kind: T_EOF, start: end, end: end };
+}
+
 // ---- bytes --------------------------------------------------------------
 
 pub fn is_digit(b: u8) -> bool {
@@ -132,6 +158,76 @@ fn radix_digit(c: u8, radix: u32) -> bool {
     return (c >= '0') && (c <= '7');
 }
 
+/// Nonnegative i128, in three base-10^13 limbs. Each multiply by a
+/// source radix (at most 16) and carry fits in u64.
+pub struct Integer {
+    hi: u64,
+    mid: u64,
+    lo: u64,
+    overflow: bool,
+}
+
+pub fn integer(src: slice(u8), start: usize, end: usize, kind: u8) -> Integer {
+    let bad = Integer { hi: 0, mid: 0, lo: 0, overflow: true };
+    if (start >= end) || (end > src.len) {
+        return bad;
+    }
+    let base: u64 = 10000000000000;
+    let radix: u64 = 10;
+    let i = start;
+    if kind != T_INT {
+        if (end - i) <= 2 {
+            return bad;
+        }
+        i += 2;
+        if kind == T_HEX {
+            radix = 16;
+        } else if kind == T_OCT {
+            radix = 8;
+        } else {
+            radix = 2;
+        }
+    }
+    let hi: u64 = 0;
+    let mid: u64 = 0;
+    let lo: u64 = 0;
+    @invariant(hi <= 1701411834604)
+    @invariant(mid < base)
+    @invariant(lo < base)
+    while i < end {
+        let c = at(src, i);
+        i += 1;
+        if c != '_' {
+            let d = cast(u64, hex_value(c));
+            if d >= radix {
+                return bad;
+            }
+            let x = (lo * radix) + d;
+            lo = x % base;
+            let y = (mid * radix) + (x / base);
+            mid = y % base;
+            hi = (hi * radix) + (y / base);
+            if hi > 1701411834604 {
+                return bad;
+            }
+        }
+    }
+    let excess = (mid > 6923173168730) || ((mid == 6923173168730) && (lo > 3715884105727));
+    return Integer { hi: hi, mid: mid, lo: lo, overflow: (hi == 1701411834604) && excess };
+}
+
+/// Logos turns an integer outside i128 into an identifier covering the
+/// same bytes. Even 16 hex digits fit, so skip the common short tokens.
+fn integer_token(src: slice(u8), start: usize, end: usize, kind: u8) -> Token {
+    if (start < end) && ((end - start) > 16) {
+        let v = integer(src, start, end, kind);
+        if v.overflow {
+            return Token { kind: T_IDENT, start: start, end: end };
+        }
+    }
+    return Token { kind: kind, start: start, end: end };
+}
+
 /// A number at `pos` (a digit): the longest of a decimal integer, a
 /// `0x` / `0b` / `0o` integer and a float.
 @requires(pos < src.len)
@@ -155,7 +251,7 @@ fn number(src: slice(u8), pos: usize) -> Token {
             while (j < src.len) && (radix_digit(at(src, j), radix) || (at(src, j) == '_')) {
                 j += 1;
             }
-            return Token { kind: kind, start: pos, end: j };
+            return integer_token(src, pos, j, kind);
         }
     }
     return decimal(src, pos, digits(src, pos + 1));
@@ -187,7 +283,7 @@ fn decimal(src: slice(u8), pos: usize, int_end: usize) -> Token {
     if is_float {
         return Token { kind: T_FLOAT, start: pos, end: j };
     }
-    return Token { kind: T_INT, start: pos, end: int_end };
+    return integer_token(src, pos, int_end, T_INT);
 }
 
 /// One token of the bytes at `pos`: an identifier, which is what the Rust

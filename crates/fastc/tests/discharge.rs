@@ -1015,6 +1015,206 @@ fn suggestions_cover_modelled_bodies_but_not_loops() {
     );
 }
 
+#[test]
+fn replay_loop_postconditions_only_on_admissible_inputs() {
+    if !z3_available() {
+        return;
+    }
+    let src = r#"
+        @requires(x >= 3)
+        @ensures(result > x)
+        fn count(x: i32) -> i32 {
+            let i: i32 = 0;
+            while (i < x) { i = i + 1; }
+            return i;
+        }
+    "#;
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..2 {
+        let (c, report) = run(
+            src,
+            DischargeConfig {
+                cache_root: Some(dir.path().to_owned()),
+                ..smt_cfg()
+            },
+        );
+        let ob = report
+            .obligations
+            .iter()
+            .find(|o| o.kind == ObligationKind::Ensures)
+            .unwrap();
+        assert!(
+            matches!(&ob.status, Status::Runtime { reason } if reason.contains("reproduced this @ensures failure with x=3")),
+            "{:?}",
+            ob.status
+        );
+        assert!(!ob.runtime_model.is_empty());
+        assert!(extract_fn(&c, "count").contains("fc_contract_fail"));
+    }
+    for safe in [
+        src.replace("result > x", "result == x"),
+        src.replace("result > x", "result >= 3"),
+    ] {
+        let status = ensures_status(&safe);
+        assert!(!matches!(status, Status::Runtime { reason } if reason.contains("reproduced")));
+    }
+}
+
+#[test]
+fn replay_handles_boolean_flags_mixed_triples_and_empty_inputs() {
+    if !z3_available() {
+        return;
+    }
+    for (params, requires, input) in [
+        ("", "", "no arguments"),
+        ("flag: bool", "@requires(flag)", "flag=true"),
+        (
+            "flag: bool, n: u8",
+            "@requires(!flag) @requires(n == 3)",
+            "flag=false, n=3",
+        ),
+        (
+            "n: u8, flag: bool, offset: i32",
+            "@requires(n == 3) @requires(flag) @requires(offset < 0)",
+            "n=3, flag=true, offset=-1",
+        ),
+    ] {
+        let src = format!(
+            "{requires} @ensures(result < 3) fn count({params}) -> i32 {{
+            let i: i32 = 0;
+            while i < 3 {{ i += 1; }}
+            return i;
+        }}"
+        );
+        let status = ensures_status(&src);
+        assert!(
+            matches!(&status, Status::Runtime { reason } if reason.contains(&format!("reproduced this @ensures failure with {input};"))),
+            "{status:?}"
+        );
+        let valid = ensures_status(&src.replace("result < 3", "result <= 3"));
+        assert!(!matches!(valid, Status::Runtime { reason } if reason.contains("reproduced")));
+    }
+}
+
+#[test]
+fn replay_loop_preserves_parameter_order_and_both_ranges() {
+    if !z3_available() {
+        return;
+    }
+    let src = r#"
+        @requires(n >= 3)
+        @requires(offset < 0)
+        @ensures(result > offset)
+        fn count(n: u8, offset: i32) -> i32 {
+            let i: u8 = 0;
+            let sum: i32 = offset;
+            while (i < n) {
+                if i == 3 { sum = 0; }
+                i += 1;
+            }
+            return sum;
+        }
+    "#;
+    let status = ensures_status(src);
+    assert!(
+        matches!(&status, Status::Runtime { reason } if reason.contains("n=3, offset=-1")),
+        "{status:?}"
+    );
+    let valid = ensures_status(&src.replace("result > offset", "result >= offset"));
+    assert!(!matches!(valid, Status::Runtime { reason } if reason.contains("reproduced")));
+}
+
+#[test]
+fn replay_does_not_attribute_an_earlier_failure_to_a_later_clause() {
+    if !z3_available() {
+        return;
+    }
+    let (_, report) = run(
+        r#"
+        @requires(n >= 1)
+        @ensures(result < n)
+        @ensures(result == n)
+        fn count(n: i32) -> i32 {
+            let i: i32 = 0;
+            while (i < n) { i = i + 1; }
+            return i;
+        }
+        "#,
+        smt_cfg(),
+    );
+    let mut clauses = report
+        .obligations
+        .iter()
+        .filter(|o| o.kind == ObligationKind::Ensures);
+    let first = &clauses.next().unwrap().status;
+    let second = &clauses.next().unwrap().status;
+    assert!(
+        matches!(first, Status::Runtime { reason } if reason.contains("reproduced")),
+        "{first:?}"
+    );
+    assert!(
+        matches!(second, Status::Runtime { reason } if reason.contains("loop state")),
+        "{second:?}"
+    );
+}
+
+#[test]
+fn replay_indexed_bytes_in_either_parameter_order() {
+    if !z3_available() {
+        return;
+    }
+    let src = r#"
+        @requires(s.len == 3)
+        @requires(k == 2)
+        @requires(at(s, k) == 56)
+        @ensures(result == 0)
+        fn scan(s: slice(u8), k: usize) -> i32 {
+            let found: i32 = 0;
+            for (let i: usize = 0; i < s.len; i += 1) {
+                if (i == k) && (at(s, i) == 56) { found = 1; }
+            }
+            return found;
+        }
+    "#;
+    for (signature, expected) in [
+        ("s: slice(u8), k: usize", "s=[48, 48, 56], k=2"),
+        ("k: usize, s: slice(u8)", "k=2, s=[48, 48, 56]"),
+    ] {
+        let input = src.replace("s: slice(u8), k: usize", signature);
+        let status = ensures_status(&input);
+        assert!(
+            matches!(&status, Status::Runtime { reason } if reason.contains(expected)),
+            "{status:?}"
+        );
+        let safe = ensures_status(&input.replace("result == 0", "result == 1"));
+        assert!(!matches!(safe, Status::Runtime { reason } if reason.contains("reproduced")));
+    }
+}
+
+#[test]
+fn replay_loop_uses_concrete_byte_slice_contents() {
+    if !z3_available() {
+        return;
+    }
+    let status = ensures_status(
+        r#"
+        @requires(s.len == 2)
+        @ensures(result == 0)
+        fn scan(s: slice(u8)) -> i32 {
+            let found: i32 = 0;
+            for (let i: usize = 0; i < s.len; i += 1) {
+                if at(s, i) == 56 { found = 1; }
+            }
+            return found;
+        }
+    "#,
+    );
+    assert!(
+        matches!(&status, Status::Runtime { reason } if reason.contains("s=[56, 48]")),
+        "{status:?}"
+    );
+}
+
 // ---- Bit-precise encoding (#13) ----
 
 fn ensures_status(src: &str) -> Status {
@@ -1031,6 +1231,118 @@ fn ensures_status(src: &str) -> Status {
         .find(|o| o.kind == ObligationKind::Ensures)
         .expect("an ensures obligation")
         .status
+}
+
+#[test]
+fn literal_membership_in_contracts_and_predicates() {
+    let src = "pred ws(b: u8) = b in {0x09, 10, 32};\n\
+        @ensures(x in 0..=3 ==> result in {0, 1, 2, 3})\n\
+        @ensures(x in {4} ==> result == 4)\nfn id(x: i32) -> i32 { return x; }";
+    for format in [fastc::fmt::format, fastc::fmt::format_compact] {
+        let printed = format(src, "set.fc").unwrap();
+        assert!(
+            printed.contains("in {0x09, 10, 32}")
+                && printed.contains("in 0..=3")
+                && printed.contains("in {4}"),
+            "{printed}"
+        );
+        assert_eq!(format(&printed, "set.fc").unwrap(), printed);
+    }
+    for bad in [
+        "x in {}",
+        "x in {1,}",
+        "x in {y}",
+        "x in 1..2",
+        "x in 1.. =2",
+        "f() in {1}",
+        "x in {1} && true",
+    ] {
+        assert!(
+            fastc::parse(&format!("@requires({bad}) fn f() {{}}"), "bad.fc").is_err(),
+            "{bad}"
+        );
+    }
+    assert!(fastc::parse("fn f() { return x in {1}; }", "bad.fc").is_err());
+    for n in [32, 33] {
+        let items = vec!["0"; n].join(", ");
+        let input = format!("@requires(x in {{{items}}}) fn f(x: i32) {{}}");
+        assert_eq!(fastc::parse(&input, "limit.fc").is_ok(), n == 32);
+    }
+    if z3_available() {
+        let ws = "pred space(b: u8) = b in {0x09, 0x0A, 0x0C, 0x0D, 0x20};\n\
+            @ensures(result == space(b)) fn classify(b: u8) -> bool {\n\
+                return (((b >= 9) && (b <= 13)) && (b != 11)) || (b == 32);\n}";
+        assert!(matches!(ensures_status(ws), Status::Proven { .. }));
+        assert!(matches!(
+            ensures_status(&ws.replace(" && (b != 11)", "")),
+            Status::Disproved { .. }
+        ));
+        let id =
+            "@ensures(x in 0..=3 ==> result in {0, 1, 2, 3}) fn id(x: i32) -> i32 { return x; }";
+        assert!(matches!(ensures_status(id), Status::Proven { .. }));
+        assert!(matches!(
+            ensures_status(&id.replace(", 3}", "}")),
+            Status::Disproved { .. }
+        ));
+    }
+}
+
+#[test]
+fn predicate_implication_preserves_chains_and_stays_local() {
+    let src = "pred guard(a: bool, b: bool) = a && b && a ==> (b ==> a);\n\
+               @ensures(guard(x, result)) fn id(x: bool) -> bool { return x; }";
+    for format in [fastc::fmt::format, fastc::fmt::format_compact] {
+        let printed = format(src, "pred.fc").unwrap();
+        assert!(printed.contains(" ==> "), "{printed}");
+        assert_eq!(format(&printed, "pred.fc").unwrap(), printed);
+    }
+    for extra in [
+        "fn bad() { return true ==> true; }",
+        "@requires(a && b && c) fn bad() {}",
+    ] {
+        assert!(fastc::parse(&format!("{src}\n{extra}"), "pred.fc").is_err());
+    }
+    if z3_available() {
+        let guard = "pred guard(a: bool, b: bool) = a ==> b;\n\
+                     @ensures(guard(x, result)) fn id(x: bool) -> bool { return x; }";
+        assert!(matches!(ensures_status(guard), Status::Proven { .. }));
+        assert!(matches!(
+            ensures_status(&guard.replace("return x", "return false")),
+            Status::Disproved { .. }
+        ));
+    }
+}
+
+#[test]
+fn implication_is_contract_only_and_right_associative() {
+    let src = "@ensures(x > 0 ==> result == x)\nfn id(x: i32) -> i32 { return x; }";
+    let explicit = src.replace("x > 0 ==> result == x", "!(x > 0) || (result == x)");
+    assert_eq!(
+        fastc::compile(src, "id.fc").unwrap(),
+        fastc::compile(&explicit, "id.fc").unwrap()
+    );
+    for invalid in [
+        "fn f() { return true ==> true; }",
+        "@requires(a == > b) fn f() {}",
+        "@requires(a && b && c ==> d) fn f() {}",
+    ] {
+        assert!(fastc::parse(invalid, "bad.fc").is_err());
+    }
+    let chain = "@ensures(false ==> true ==> false) fn f() {}";
+    for text in [src, chain, "@requires((a ==> b) ==> c) fn f() {}"] {
+        let printed = fastc::fmt::format(text, "test.fc").unwrap();
+        assert!(printed.contains(" ==> "), "{printed}");
+        assert_eq!(fastc::fmt::format(&printed, "test.fc").unwrap(), printed);
+    }
+    if z3_available() {
+        for text in [src, chain] {
+            assert!(matches!(ensures_status(text), Status::Proven { .. }));
+        }
+        assert!(matches!(
+            ensures_status(&src.replace("result == x", "result < x")),
+            Status::Disproved { .. }
+        ));
+    }
 }
 
 #[test]

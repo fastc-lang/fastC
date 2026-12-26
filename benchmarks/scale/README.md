@@ -38,8 +38,10 @@ python benchmarks/scale/matrix.py --report matrix.json
 python benchmarks/scale/test_matrix.py
 ```
 
-Windows reports wall time only. Unavailable CPU, RSS and load measurements
-are `null` in JSON. Each matrix run uses a temporary directory inside
+Windows reports wall time and the compiler process's peak working set
+in MiB (`rss_mb`), excluding separate child processes such as Z3. It reads
+`PeakWorkingSetSize` from the process handle after exit. CPU, load and any
+unavailable memory measurements are `null` in JSON. Each matrix run uses a temporary directory inside
 `--work`; compiler labels identify report columns and must be unique.
 The runner removes its fixtures and caches when the run exits.
 Build and daemon runs require Linux for isolated build

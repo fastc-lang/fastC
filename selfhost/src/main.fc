@@ -6,6 +6,7 @@
 //! - `--tokens`: the token stream, comments included;
 //! - `--ast` (the default): the syntax tree, `--no-spans` without spans;
 //! - `--spec`: dump the syntax tree of a `.fcs` specification;
+//! - `--diagnostic`: `ok` or `rule_id start end` in source byte offsets;
 //! - `--pretty`: the source printed back from the syntax tree.
 
 mod tokens;
@@ -23,12 +24,13 @@ mod pretty;
 use tokens::*;
 use lexer::Token;
 use parser::Parser;
+use ast::Render;
 
 fn dump_tokens(src: slice(u8), toks: ref(Vec[Token]), out: mref(Str)) {
     let n = vec::len(toks);
     for (let i: usize = 0; i < n; i += 1) {
         let t = vec::get(toks, i);
-        str::push_bytes(out, at(TOKEN_TEXT, cast(usize, t.kind)));
+        str::push_bytes(out, lexer::kind_text(t.kind));
         str::push_byte(out, ' ');
         str::push_u64(out, cast(u64, t.start));
         str::push_byte(out, ' ');
@@ -37,14 +39,33 @@ fn dump_tokens(src: slice(u8), toks: ref(Vec[Token]), out: mref(Str)) {
     }
 }
 
+fn diagnostic(p: ref(Parser), out: mref(Str)) {
+    if !p.failed {
+        str::push_bytes(out, bytes("ok\n"));
+        return;
+    }
+    let t = p.error_span;
+    if p.error_kind == parser::ERROR_TYPE {
+        str::push_bytes(out, bytes("E_TYPE "));
+    } else if p.error_kind == parser::ERROR_CONTRACT {
+        str::push_bytes(out, bytes("E_CONTRACT_IN_BODY "));
+    } else {
+        str::push_bytes(out, bytes("E_PARSE "));
+    }
+    str::push_u64(out, cast(u64, t.start));
+    str::push_byte(out, ' ');
+    str::push_u64(out, cast(u64, t.end));
+    str::push_byte(out, '\n');
+}
+
 /// Print the output asked for on the command line for `src`. (A slice
 /// view of a `Str` can only be passed to a call whose result holds no
 /// reference, so this prints rather than returning the text.)
 fn run(src: slice(u8)) -> i32 {
-    let out = str::make();
+    let out = Render { text: str::make(), failed: false };
     let toks = lexer::lex(src);
     if cli::has_flag(cstr("tokens")) {
-        dump_tokens(src, addr(toks), addrm(out));
+        dump_tokens(src, addr(toks), addrm(out.text));
         vec::release(addrm(toks));
     } else {
         let p = parser::new_parser(src, lexer::strip_comments(src, addr(toks)));
@@ -55,15 +76,23 @@ fn run(src: slice(u8)) -> i32 {
         } else {
             parser::parse_file(addrm(p));
         }
-        if !spec && cli::has_flag(cstr("pretty")) {
-            pretty::print_file(addr(p), addrm(out));
+        if cli::has_flag(cstr("diagnostic")) {
+            diagnostic(addr(p), addrm(out.text));
+        } else if cli::has_flag(cstr("pretty")) {
+            pretty::print_file(addr(p), addrm(out), spec);
         } else {
             dump::dump_file(addr(p), addrm(out), !cli::has_flag(cstr("no-spans")));
         }
         parser::release_parser(addrm(p));
     }
-    io::print_str(addr(out));
-    str::dispose(addrm(out));
+    if out.failed {
+        let message = str::from_cstr(cstr("error\n"));
+        io::print_str(addr(message));
+        str::dispose(addrm(message));
+    } else {
+        io::print_str(addr(out.text));
+    }
+    str::dispose(addrm(out.text));
     return 0;
 }
 

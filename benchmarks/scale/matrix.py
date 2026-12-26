@@ -21,14 +21,14 @@ of the middle module, each run a new one (so its SMT queries are new):
 Each round runs every measurement with each compiler in turn (each on its
 own copy of the fixture and its own caches), so they see the same machine
 load. A label ending in `+daemon` (`--fastc new+daemon=NEW`) runs the
-builds through `fastc daemon` (RFC 0015 phase 4): the daemon is started on
-its fixture and the builds run with `FASTC_DAEMON=1`; their CPU time is
+checks and builds through `fastc daemon` (RFC 0015 phase 4): the daemon is started on
+its fixture and those commands run with `FASTC_DAEMON=1`; their CPU time is
 the daemon's (and its children's, the C compiler and Z3) plus the
 client's, their peak RSS the daemon's resident size after the build. Wall and CPU time (user + sys of fastc and its children: Z3, the C
 compiler) and peak RSS come from `wait4`; the minimum over the rounds is
 reported for times and the maximum for peak RSS, with every run in the
-JSON on stdout. On Windows only wall time is measured: CPU, RSS and
-load are null. Daemon measurements require Linux /proc.
+JSON on stdout. Windows measures wall time and fastc's peak working set;
+CPU and load are null. Daemon measurements require Linux /proc.
 
 `check` and `prove` run on `scale_<size>`; the builds on
 `scale_<size>_nospec` (the spec gate refuses specs no person approved).
@@ -38,6 +38,7 @@ import contextlib
 import json
 import os
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -59,22 +60,21 @@ def cc_version():
     return None
 
 
+_memory = runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "process_memory.py"))
+wait_usage = _memory["wait_usage"]
+windows_peak_mb = _memory["windows_peak_mb"]
+
+
 def run(cmd, cwd, env):
     """Run cmd; return (exit code, wall s, CPU s, peak RSS MB, output)."""
     start = time.perf_counter()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)
-    if not hasattr(os, "wait4"):
-        output, _ = p.communicate()
-        return p.returncode, time.perf_counter() - start, None, None, output.decode(errors="replace")
     with p.stdout:
-        text = p.stdout.read().decode(errors="replace")
-    _, status, usage = os.wait4(p.pid, 0)
-    p.returncode = os.waitstatus_to_exitcode(status)
+        output = p.stdout.read()
+    cpu, peak = wait_usage(p)
     elapsed = time.perf_counter() - start
-    scale = 1024.0 ** 2 if sys.platform == "darwin" else 1024.0
-    return (p.returncode, elapsed,
-            usage.ru_utime + usage.ru_stime, usage.ru_maxrss / scale, text)
+    return p.returncode, elapsed, cpu, peak, output.decode(errors="replace")
 
 COMMANDS = {
     "check": (False, ["check", "src/main.fc"]),
@@ -103,8 +103,11 @@ class Side:
         """Start the daemon on `root` (a `+daemon` side)."""
         self.stop(root)
         self.daemon_root = root
-        self.proc = subprocess.Popen([self.exe, "daemon"], cwd=root, env=self.env,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.log_path = os.path.join(self.work, "daemon.log")
+        self.log_offset = 0
+        with open(self.log_path, "wb") as log:
+            self.proc = subprocess.Popen([self.exe, "daemon"], cwd=root, env=self.env,
+                                         stdout=subprocess.DEVNULL, stderr=log)
         sock = os.path.join(root, ".fastc", "daemon.sock")
         for _ in range(400):
             if os.path.exists(sock):
@@ -128,6 +131,16 @@ class Side:
                 self.proc.kill()
                 self.proc.wait()
             self.proc = None
+
+    def require_served(self):
+        # Older compilers silently run checks locally. The daemon writes
+        # this line before returning the status to the client.
+        with open(self.log_path, "rb") as log:
+            log.seek(self.log_offset)
+            lines = log.readlines()
+            self.log_offset = log.tell()
+        if sum(line.startswith(b"fastc daemon: served `") for line in lines) != 1:
+            sys.exit(f"{self.label}: expected one daemon request; refusing fallback timing")
 
     def daemon_usage(self):
         """(CPU seconds of the daemon and its waited-for children, RSS MB)."""
@@ -264,7 +277,7 @@ def measure(ap, args, sides):
             name = f"scale_{size}" + ("_nospec" if nospec else "")
             roots = {s.label: s.fixture(name) for s in sides}
             for s in sides:
-                if s.daemon and nospec:
+                if s.daemon and (nospec or cmd_name == "check"):
                     s.start(roots[s.label])
             for edit in edits:
                 rounds = args.cold_runs if edit == "cold" else args.runs
@@ -272,7 +285,7 @@ def measure(ap, args, sides):
                     n += 1
                     for s in sides:
                         root = roots[s.label]
-                        through = s.daemon and nospec
+                        through = s.daemon and (nospec or cmd_name == "check")
                         if edit == "cold":
                             if through:
                                 s.stop(root)
@@ -285,6 +298,7 @@ def measure(ap, args, sides):
                         before = s.daemon_usage()[0] if through else 0.0
                         code, t, c, m, text = run([s.exe] + cmd, root, env)
                         if through:
+                            s.require_served()
                             after, m = s.daemon_usage()
                             c += after - before
                         r = res[s.label].setdefault(f"{cmd_name}/{edit}",

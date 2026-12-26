@@ -94,24 +94,37 @@ canonical files passing `fmt --check`.
 
 These are all hard words in this checkout's
 [lexer](../../crates/fastc/src/lexer/token.rs), including reserved spellings
-without a production. The additions below complete the 2.0 list.
+without a production. `scripts/check_parser_parity.py` compares these
+three lists with the Rust lexer, self-hosted token table and generated
+editor grammar. The editor permits reserved names as identifiers or
+generic attributes during editing.
 
 ```text
 fn let const return if else while for switch case default break continue
 defer unsafe struct enum opaque extern use mod pub impl trait
-void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize
-ref mref raw rawm own slice arr opt res
+void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 f32ieee f64ieee usize isize
+ref mref raw rawm own untrusted slice arr opt res
 addr addrm deref at cast sizeof cstr bytes discard
 none some ok err is_some is_none is_ok is_err unwrap unwrap_or unwrap_err
 unwrap_checked to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked
-true false
+true false is_nan is_finite signbit bit_cast mul_hi become capture dyn frozen view
 ```
 
-The [parser](../../crates/fastc/src/parser/) recognizes these annotations.
+Annotation tokens, including the reserved final two lines:
 
 ```text
 @repr @noalloc @nodiverg @pure @stub @requires @ensures @mem @panics
 @purity @complexity @test @verify @implements @example @assert @invariant
+@stack @validator @export_checked @alloc @decreases @terminates @overflow
+@private @packed @align @bits @depends @globals @declassify
+@always @eventually @realtime @draft @step @steps
+```
+
+Fixed punctuation and operators:
+
+```text
++ - * / % == != < <= > >= && || ! & | ^ ~ << >> =
++= -= *= /= %= &= |= ^= <<= >>= ( ) { } [ ] , : ; . ... .. -> => ::
 ```
 
 The [prelude](../../crates/fastc/src/prelude.rs) defines `Caps` and
@@ -177,7 +190,7 @@ comments by substitution. Recheck the result. A second run must do nothing.
 | #362 makes `become f(args);` a guaranteed tail call | Ship the identifier rename with 1.6 and call out the early break in its release notes. Lower self calls to loops. Require guaranteed tail calls for other targets or diagnose lack of support. |
 | Hard words and reserved type bindings | Rename each conflict, including `become`, to a fresh spelling such as `view_2` or `Handle_2`. Increment the suffix until it is free in every affected scope. Report public API changes and stop for external symbol names or unavailable clients. |
 | Contextual overlaps | Qualify a user call such as `old(x)` in a postcondition when possible. Otherwise use the same fresh rename. Leave unrelated identifiers alone. Annotation names need no rename. |
-| Remove `if let x = unwrap_checked(e)` | Use `if let some(x) = e` for `opt` and `if let ok(x) = e` for `res`. Preserve both blocks and evaluate once. Request a type if resolution fails. |
+| Remove `if let x = unwrap_checked(e)` | Preview `fastc fix --unwrap-checked --dry-run FILE`. It selects `some(x)` for `opt` and `ok(x)` for `res`, preserves both blocks and evaluates once. Resolve type errors before applying the edits. The 1.x parser still accepts the old form. |
 | Deprecate `@panics(no_explicit)` but keep it valid through 2.x | Offer `@panics(never)` only after proving the stronger claim including all callees. Otherwise keep the explicit trap ban and report the remaining obligations. Never delete the annotation. |
 | Canonical formatting | Run the compact pass after semantic edits. Keep long declarations, parentheses, explicit casts, assignments and `-> void` legal. No other long form is removed. |
 | Release builds default to V3 | Run discharge and list failures by obligation ID. Offer reviewed project or function level changes such as `@verify(V2)` where permitted. Never silently add an exception or approve a spec diff. Implemented on the 2.0 branch ([#50](https://github.com/fastc-lang/fastC/issues/50)): `[verification] release` defaults to `"V3"`; a failing release build lists every unproven obligation by ID, then how many remain and the migration path (`fastc fix --v3`, which adds only proven clauses and never weakens a contract; or the explicit project opt-outs `release = "V2"` and `allow_runtime_checks = true`). There is no per-function downgrade yet (see the open decisions). |

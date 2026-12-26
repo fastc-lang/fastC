@@ -80,6 +80,7 @@ mod spec;
 pub(crate) mod suggest;
 mod syntactic;
 pub(crate) mod termination;
+mod witness;
 pub use termination::EXPLICIT as EXPLICIT_MEASURE;
 
 #[cfg(test)]
@@ -2679,6 +2680,7 @@ fn collect_for_fn(
             effort: None,
         };
         run_pipeline(&mut ob, cfg, smt);
+        witness::explain_loop(lw, &mut ob);
         // Not when a `@requires` is left out (#386): the obligation is
         // not reported disproved, and the suggestion may be in that clause.
         if matches!(ob.status, Status::Disproved { .. })

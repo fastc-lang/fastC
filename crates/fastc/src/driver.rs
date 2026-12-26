@@ -90,6 +90,24 @@ pub fn type_table(
     typed().map_err(|e: CompileError| e.relocate(&files))
 }
 
+/// Type the entry file, including its tests. Only entry-file spans can
+/// become edits; the prelude and loaded modules have shifted offsets.
+pub(crate) fn unwrap_patterns(
+    source: &str,
+    filename: &str,
+) -> Result<std::collections::HashMap<usize, &'static str>, CompileError> {
+    let mut ast = parse(source, filename)?;
+    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
+    crate::diag::files::with_files(&files, || {
+        let ast = desugar(&prepend_prelude(ast));
+        let (ast, refinements) = crate::refine::prepare(ast, source)?;
+        let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
+        let (_, checker) = typecheck_unit(ast, source, &symbols, &refinements)?;
+        Ok(checker.unwrap_patterns)
+    })
+    .map_err(|e: CompileError| e.relocate(&files))
+}
+
 /// The type of each `let x = e;` (and `for (let x = e; ...)`) in
 /// `source` that leaves its type out (RFC 0010): `(name, span of the
 /// initializer, type)`, in source order. Empty when the file uses no such
@@ -138,10 +156,20 @@ fn specialise_user_types(
     ),
 ) {
     for (mangled, generic, subst) in instances {
-        if !crate::prelude::is_prelude_fn(&prelude.0, &prelude.1, mangled)
-            && subst
-                .values()
-                .all(|ty| matches!(ty, crate::ast::TypeExpr::Primitive(_)))
+        // Keep the typed return-length contracts of the verified copy
+        // operations available to callers outside prelude proof runs.
+        let copy = matches!(
+            generic.as_str(),
+            "vec__clone" | "vec__concat" | "vec__from_slice" | "vec__copy_range"
+        );
+        if (copy || !crate::prelude::is_prelude_fn(&prelude.0, &prelude.1, mangled))
+            && subst.values().all(|ty| match ty {
+                crate::ast::TypeExpr::Primitive(_) => true,
+                // Use the checker's type identity and pointer metadata.
+                // Compound substitutions still need separate modelling.
+                crate::ast::TypeExpr::Named(name) => !types.holds_rawm(name),
+                _ => false,
+            })
             && types.function(mangled).is_none()
         {
             types.specialise(mangled, generic, subst);
@@ -442,7 +470,7 @@ fn check_session(
 /// blanked units that missed again whole. Runs right after the module
 /// files are loaded, before anything (spec binding) changes their items.
 fn plan_units(ast: &mut File, session: &mut crate::db::units::Session) -> Result<(), CompileError> {
-    session.add_prelude();
+    time_pass("query_prelude", || session.add_prelude());
     let hits = time_pass("query_plan", || session.plan());
     for (u, hit) in session.units.iter().zip(&hits) {
         let name = if u.prelude {
@@ -744,6 +772,30 @@ pub fn compile_verified(
     Ok(out)
 }
 
+/// Like [`compile_verified`], with basename-only C source maps. Module,
+/// manifest and specification lookup still use the actual entry path.
+pub fn compile_reproducible(
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    run_pipeline_for(
+        source,
+        filename,
+        emit_header,
+        p10_config,
+        discharge_config,
+        policy,
+        Vec::new(),
+        true,
+        None,
+        Emission::Reproducible { keep_checks: false },
+    )
+}
+
 /// Apply the V3 gate to a finished report.
 fn enforce(
     report: &crate::discharge::DischargeReport,
@@ -827,11 +879,16 @@ pub fn stack_report(source: &str, filename: &str) -> Result<crate::stack::Report
     .map(|(_, _, report)| report.stack)
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Emission {
+    /// Test runner only: report unproven panic claims and execute with guards.
+    DiagnosticTests,
     ReportOnly,
     Normal,
     KeepChecks,
+    Reproducible {
+        keep_checks: bool,
+    },
     /// Normal C, and the stack report is always computed (`fastc stack`).
     Stack,
 }
@@ -858,8 +915,11 @@ fn run_pipeline_for(
     // module's obligations, and its C, come from its record. Not a build
     // that keeps proven checks (it lowers twice), records a proof bundle
     // (#184), or computes the stack report (it reads the whole C).
-    if emission == Emission::Normal
-        && tests.is_none()
+    let reproducible = matches!(emission, Emission::Reproducible { .. });
+    if matches!(
+        emission,
+        Emission::Normal | Emission::Reproducible { keep_checks: false }
+    ) && tests.is_none()
         && discharge_config.cache_root.is_some()
         && !crate::discharge::recording()
     {
@@ -867,7 +927,10 @@ fn run_pipeline_for(
         let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver).identity();
         // The file name is in the C (`#line`), and fixes how every other
         // file's path is written there.
-        let mode = format!("build {} z3={} file={}", config, smt, filename);
+        let mode = format!(
+            "build {} z3={} repro={reproducible} file={}",
+            config, smt, filename
+        );
         for no_hits in [false, true] {
             let analyzed = analyze_once(
                 source,
@@ -897,7 +960,7 @@ fn run_pipeline_for(
                 policy,
                 enforce_v3,
                 None,
-                Emission::Normal,
+                emission,
                 elision,
             );
             if let Some(p) = pending {
@@ -999,13 +1062,26 @@ fn finish_pipeline(
     let error_files = files.clone();
     // V3 and @panics(never) inspect the ordinary lowered body. Retain
     // guards only in a second pass so they cannot change either verdict.
-    let retained = (emission == Emission::KeepChecks).then(|| refinements.clone());
-    let prepare_lowerer = |report, refinements, files| {
+    let retained = matches!(
+        emission,
+        Emission::KeepChecks | Emission::Reproducible { keep_checks: true }
+    )
+    .then(|| refinements.clone());
+    let prepare_lowerer = |report, refinements, mut files: SourceFiles| {
         let mut lowerer = Lower::new();
         lowerer.set_discharge(report);
         lowerer.set_refinements(refinements, emit_header);
         lowerer.set_verify_level(policy.level);
-        lowerer.set_source(source, filename);
+        let label = if matches!(emission, Emission::Reproducible { .. }) {
+            files.use_basenames();
+            Path::new(filename)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(filename)
+        } else {
+            filename
+        };
+        lowerer.set_source(source, label);
         lowerer.set_files(files);
         lowerer
     };
@@ -1059,7 +1135,7 @@ fn finish_pipeline(
                 cache_root: discharge_config.cache_root.as_deref(),
             },
         );
-        if enforce_v3 {
+        if enforce_v3 && emission != Emission::DiagnosticTests {
             crate::panics::gate(&discharge_report.panics, source)
                 .map_err(|e| e.relocate(&error_files))?;
         }
@@ -1144,8 +1220,19 @@ pub fn compile_tests(
     discharge_config: &crate::discharge::DischargeConfig,
     policy: &VerifyPolicy,
 ) -> Result<crate::testrun::TestProgram, CompileError> {
+    compile_test_runner(source, filename, dep_dirs, discharge_config, policy, false)
+}
+
+pub(crate) fn compile_test_runner(
+    source: &str,
+    filename: &str,
+    dep_dirs: Vec<(String, std::path::PathBuf)>,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+    ignore_claims: bool,
+) -> Result<crate::testrun::TestProgram, CompileError> {
     let mut found = (Vec::new(), SourceFiles::default());
-    let (c_code, _, report) = run_pipeline(
+    let (c_code, _, report) = run_pipeline_for(
         source,
         filename,
         false,
@@ -1155,6 +1242,11 @@ pub fn compile_tests(
         dep_dirs,
         true,
         Some(&mut found),
+        if ignore_claims {
+            Emission::DiagnosticTests
+        } else {
+            Emission::Normal
+        },
     )?;
     Ok(test_program(c_code, report, found, source, filename))
 }
@@ -1573,8 +1665,7 @@ fn analyze_loaded(
     specialise_user_types(&mut types, &instances, &prelude_fns);
     // A run that proves the prelude (`DischargeConfig::prove_prelude`)
     // gives its proven generic functions' specialisations the types of
-    // the generic body, so VIR can model them. A user build never
-    // discharges them, so it has no use for those types.
+    // the generic body, including instances not needed by user builds.
     if discharge_config.prove_prelude {
         let proven = crate::prelude::proven_by_build_names(&mono_ast.items);
         for (mangled, generic, subst) in &instances {
@@ -1806,16 +1897,38 @@ pub fn compile_project_split(
     ),
     CompileError,
 > {
+    with_split(stem, || {
+        compile_project_for_build(
+            source,
+            filename,
+            emit_header,
+            dep_dirs,
+            discharge_config,
+            policy,
+            keep_checks,
+            false,
+        )
+    })
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn with_split(
+    stem: &str,
+    compile: impl FnOnce() -> Result<
+        (String, Option<String>, crate::discharge::DischargeReport),
+        CompileError,
+    >,
+) -> Result<
+    (
+        String,
+        Option<String>,
+        crate::discharge::DischargeReport,
+        crate::emit::Units,
+    ),
+    CompileError,
+> {
     SPLIT.with(|s| *s.borrow_mut() = Some(stem.to_string()));
-    let out = compile_project_for_build(
-        source,
-        filename,
-        emit_header,
-        dep_dirs,
-        discharge_config,
-        policy,
-        keep_checks,
-    );
+    let out = compile();
     SPLIT.with(|s| *s.borrow_mut() = None);
     let units = SPLIT_OUT
         .with(|o| o.borrow_mut().take())
@@ -1841,9 +1954,11 @@ pub fn compile_project_verified(
         discharge_config,
         policy,
         false,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_project_for_build(
     source: &str,
     filename: &str,
@@ -1852,6 +1967,7 @@ pub(crate) fn compile_project_for_build(
     discharge_config: &crate::discharge::DischargeConfig,
     policy: &VerifyPolicy,
     keep_checks: bool,
+    reproducible: bool,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     run_pipeline_for(
         source,
@@ -1863,7 +1979,9 @@ pub(crate) fn compile_project_for_build(
         dep_dirs,
         true,
         None,
-        if keep_checks {
+        if reproducible {
+            Emission::Reproducible { keep_checks }
+        } else if keep_checks {
             Emission::KeepChecks
         } else {
             Emission::Normal
@@ -1976,7 +2094,7 @@ fn expand_modules_in(
         files = time_pass("module_load", || {
             let mut loader = ModuleLoader::with_dep_dirs(project_root, dep_dirs);
             loader.set_session(session.take());
-            let expanded = loader.expand_modules(ast, source_dir);
+            let expanded = time_pass("module_expand", || loader.expand_modules(ast, source_dir));
             *session = loader.take_session();
             expanded?;
             if let Some(s) = session.as_mut() {

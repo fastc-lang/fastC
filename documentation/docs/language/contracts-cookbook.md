@@ -1243,7 +1243,11 @@ Since 1.2: refinement types and loop invariants
 [#23](https://github.com/fastc-lang/fastC/issues/23); recipes 18 and 19).
 Since 1.3: `is_some` / `is_ok` in clauses
 ([#137](https://github.com/fastc-lang/fastC/issues/137); recipe 13).
-Still planned: `old(...)` and implication; see
+The 2.1 preview supports `a ==> b` in contracts and named predicates.
+It evaluates `b` only when `a` holds. For an ASCII whitespace test write
+`pred is_ascii_ws(b: u8) = b in {0x09, 0x0A, 0x0C, 0x0D, 0x20};`.
+For decimal digits use `b in 48..=57`. Both tests expand to ordinary
+comparisons in the canonical specification. `old(...)` is still planned; see
 [DIRECTION.md](https://github.com/fastc-lang/fastC/blob/main/DIRECTION.md#where-it-is-going).
 New tiers only turn `runtime` into `proven` or `disproved`. A contract
 written against 1.0 keeps its meaning, unless it is one 1.1 rejects:

@@ -12,6 +12,16 @@ import matrix
 
 
 class Measurements(unittest.TestCase):
+    def test_daemon_fallback_cannot_reuse_a_previous_sample(self):
+        with tempfile.TemporaryDirectory() as work:
+            side = matrix.Side("dev+daemon", "fastc", work, "fastc", {})
+            side.log_path = Path(work, "daemon.log")
+            side.log_offset = 0
+            side.log_path.write_bytes(b"starting\nfastc daemon: served `fastc check` in root: exit 0\n")
+            side.require_served()
+            with self.assertRaisesRegex(SystemExit, "fallback timing"):
+                side.require_served()
+
     def test_matrix_rejects_ambiguous_comparisons_before_running(self):
         for extra in (["--fastc", "dev=other"], ["--fastc", "=other"],
                       ["--sizes", "10k,10k"], ["--sizes", "unknown"]):
@@ -66,12 +76,25 @@ class Measurements(unittest.TestCase):
         self.assertEqual(code, 7)
         self.assertEqual(output.strip(), "done")
         self.assertGreater(wall, 0)
-        if hasattr(matrix.os, "wait4"):
+        if matrix.os.name == "nt":
+            self.assertIsNone(cpu)
+            self.assertGreater(rss, 0)
+        elif hasattr(matrix.os, "wait4"):
             self.assertGreaterEqual(cpu, 0)
             self.assertGreater(rss, 0)
         else:
             self.assertIsNone(cpu)
             self.assertIsNone(rss)
+
+    @unittest.skipUnless(matrix.os.name == "nt", "Windows working set")
+    def test_peak_includes_freed_memory(self):
+        code, _, cpu, peak, _ = matrix.run(
+            [sys.executable, "-c", "x = b'x' * (32 * 1024**2); del x"], None, None)
+        self.assertEqual(code, 0)
+        self.assertIsNone(cpu)
+        self.assertGreaterEqual(peak, 32)
+        self.assertLess(peak, 1024)
+        self.assertIsNone(matrix.windows_peak_mb(object()))
 
     def test_side_ignores_shared_settings(self):
         env = {"FASTC_CACHE_DIR": "shared", "FASTC_DAEMON": "1"}

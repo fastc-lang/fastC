@@ -421,6 +421,75 @@ fn saturating_functions_are_proven_at_v3() {
 }
 
 #[test]
+fn checked_addition_reports_overflow_without_trapping() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@panics(never)
+@ensures(result)
+fn boundaries() -> bool {
+    let min: i64 = -9223372036854775807 - 1;
+    let a = math::checked_add_i64(min, -1);
+    let b = math::checked_add_i64(9223372036854775807, 1);
+    let c = math::checked_add_u64(18446744073709551615, 1);
+    let d = math::checked_add_i64(min, 0);
+    let e = math::checked_add_u64(18446744073709551614, 1);
+    return is_none(a) && is_none(b) && is_none(c) && is_some(d) && is_some(e);
+}
+fn main() -> i32 { discard(boundaries()); return 0; }
+"#;
+    let (c, _) = compile_at(src, VerifyLevel::V3);
+    for name in ["math__checked_add_i64", "math__checked_add_u64"] {
+        let code = body(&c, name);
+        assert!(
+            !code.contains("fc_contract") && !code.contains("_overflow("),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn proven_saturating_prelude_calls_are_trap_free() {
+    if !z3() {
+        return;
+    }
+    let mut src = String::from("@panics(never)\nfn main() -> i32 {\n");
+    let mut names = Vec::new();
+    for t in ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"] {
+        for op in ["add", "sub", "mul"] {
+            if op == "mul" && !matches!(t, "u8" | "u16") {
+                continue;
+            }
+            let name = format!("{op}_sat_{t}");
+            src.push_str(&format!(
+                "    discard(math::{name}(cast({t}, 1), cast({t}, 2)));\n"
+            ));
+            names.push(format!("math__{name}"));
+        }
+    }
+    src.push_str("    return 0;\n}\n");
+    let (c, _) = compile_at(&src, VerifyLevel::V3);
+    for name in names {
+        let code = body(&c, &name);
+        assert!(
+            !code.contains("fc_trap")
+                && !code.contains("fc_contract")
+                && !code.contains("_overflow("),
+            "{code}"
+        );
+    }
+    for t in ["u32", "u64"] {
+        let src = format!(
+            "fn main() -> i32 {{ discard(math::mul_sat_{t}(cast({t}, 1), cast({t}, 2))); return 0; }}"
+        );
+        let (c, _) = compile_at(&src, VerifyLevel::V2);
+        let code = body(&c, &format!("math__mul_sat_{t}"));
+        assert!(code.contains("fc_contract_fail"), "{code}");
+    }
+}
+
+#[test]
 fn saturating_functions_match_rust() {
     let mut checks = Vec::new();
     for (t, bits, signed) in [
@@ -626,9 +695,7 @@ fn main() -> i32 {
 
 /// Does `cc` know `__attribute__((musttail))`?
 fn has_musttail(cc: &common::Cc, dir: &Path) -> bool {
-    if cc.is_msvc_like() {
-        return false;
-    }
+    // clang-cl uses MSVC flags and still supports Clang's musttail.
     let probe = dir.join("probe.c");
     std::fs::write(
         &probe,
@@ -636,13 +703,9 @@ fn has_musttail(cc: &common::Cc, dir: &Path) -> bool {
          #endif\nint main(void) { return 0; }\n",
     )
     .unwrap();
-    Command::new(&cc.name)
-        .arg("-c")
-        .arg(&probe)
-        .arg("-o")
-        .arg(dir.join("probe.o"))
-        .status()
-        .is_ok_and(|s| s.success())
+    cc.compile_object(&probe, &[], &dir.join("probe.o"))
+        .status
+        .success()
 }
 
 #[test]

@@ -10,8 +10,8 @@
 //! loop ends and every function returns at once with a dummy index (0,
 //! which each arena holds a placeholder for). fastC has no `?` operator,
 //! and threading `res(usize, ParseError)` through ~150 functions would
-//! put a `match` after every call. Only whether a file parses is
-//! compared with the Rust parser, not the message.
+//! put a `match` after every call. Record the first failing token for
+//! diagnostics before unwinding through the enclosing productions.
 //!
 //! Child lists are collected on `p.scratch` and copied into
 //! `p.ast.lists` when complete (`mark` / `finish`), so a list nested in
@@ -22,6 +22,10 @@ use tokens::*;
 use lexer::Token;
 use ast::*;
 
+pub const ERROR_PARSE: u8 = 0;
+pub const ERROR_TYPE: u8 = 1;
+pub const ERROR_CONTRACT: u8 = 2;
+
 pub struct Parser {
     src: slice(u8),
     toks: Vec[Token],
@@ -29,10 +33,13 @@ pub struct Parser {
     ast: Ast,
     scratch: Vec[usize],
     failed: bool,
+    error_span: Span,
+    error_kind: u8,
     /// Parsing a bare condition, where `name {` is a name and a block.
     no_struct_lit: bool,
     /// Parsing a contract clause, where operator chains need parentheses.
     spec_expr: bool,
+    pred_expr: bool,
     /// Parsing a function body, where a declaration annotation is an
     /// error.
     in_fn: bool,
@@ -44,7 +51,7 @@ pub struct Parser {
 pub fn new_parser(src: slice(u8), toks: Vec[Token]) -> Parser {
     let p = Parser { src: src, toks: toks, pos: 0, ast: new_ast(), scratch: vec::new(
         cast(usize, 0),
-    ), failed: false, no_struct_lit: false, spec_expr: false, in_fn: false, test_blocks: 0 };
+    ), failed: false, error_span: Span { start: 0, end: 0 }, error_kind: ERROR_PARSE, no_struct_lit: false, spec_expr: false, pred_expr: false, in_fn: false, test_blocks: 0 };
     // Index 0 of the arenas a parser reads back holds a placeholder, so
     // the dummy index returned after an error is always valid.
     let l = empty_list();
@@ -68,10 +75,25 @@ pub fn release_parser(p: mref(Parser)) {
 
 /// Token `i`, or `eof` at the end of the source past the last one.
 pub fn tok(p: ref(Parser), i: usize) -> Token {
-    if i < vec::len(addr(p.toks)) {
-        return vec::get(addr(p.toks), i);
+    return lexer::token_at(addr(p.toks), i, p.src.len);
+}
+
+/// A path has one separator token between successive names.
+pub fn push_name(p: ref(Parser), out: mref(Str), n: Name) {
+    let len = vec::len(addr(p.toks));
+    let pos = n.tok;
+    for (let i: usize = 0; i < n.n; i += 1) {
+        if i > 0 {
+            if (pos >= len) || ((len - pos) <= 2) {
+                str::push_bytes(out, bytes("<invalid-path>"));
+                return;
+            }
+            pos += 2;
+            str::push_bytes(out, bytes("::"));
+        }
+        let t = tok(p, pos);
+        lexer::push_text(out, p.src, t.start, t.end);
     }
-    return Token { kind: T_EOF, start: p.src.len, end: p.src.len };
 }
 
 /// The current token's kind; `eof` once an error was found.
@@ -84,10 +106,13 @@ fn cur(p: ref(Parser)) -> u8 {
 
 /// The kind of the token `n` after the current one.
 fn peek(p: ref(Parser), n: usize) -> u8 {
-    if p.failed {
+    let len = vec::len(addr(p.toks));
+    let pos = p.pos;
+    if p.failed || (pos >= len) || (n >= (len - pos)) {
         return T_EOF;
     }
-    return tok(p, p.pos + n).kind;
+    let t = tok(p, pos + n);
+    return t.kind;
 }
 
 fn check(p: ref(Parser), k: u8) -> bool {
@@ -108,27 +133,53 @@ fn cur_end(p: ref(Parser)) -> usize {
 
 /// The end of the token before the current one.
 fn prev_end(p: ref(Parser)) -> usize {
-    if p.pos == 0 {
-        return tok(p, 0).end;
+    let i = p.pos;
+    if i > 0 {
+        i -= 1;
     }
-    return tok(p, p.pos - 1).end;
+    let t = tok(p, i);
+    return t.end;
 }
 
 fn prev_kind(p: ref(Parser)) -> u8 {
-    if p.pos == 0 {
-        return tok(p, 0).kind;
+    let i = p.pos;
+    if i > 0 {
+        i -= 1;
     }
-    return tok(p, p.pos - 1).kind;
+    let t = tok(p, i);
+    return t.kind;
 }
 
 fn advance(p: mref(Parser)) {
-    if cur(p) != T_EOF {
-        p.pos += 1;
+    let pos = p.pos;
+    let len = vec::len(addr(p.toks));
+    if (pos < len) && (cur(p) != T_EOF) {
+        p.pos = pos + 1;
     }
 }
 
 fn fail(p: mref(Parser)) {
-    p.failed = true;
+    fail_token(p, p.pos);
+}
+
+fn fail_token(p: mref(Parser), i: usize) {
+    let t = tok(p, i);
+    fail_at(p, t.start, t.end);
+}
+
+fn fail_at(p: mref(Parser), start: usize, end: usize) {
+    if !p.failed {
+        p.error_span = Span { start: start, end: end };
+        p.error_kind = ERROR_PARSE;
+        p.failed = true;
+    }
+}
+
+fn void_type_error(p: mref(Parser), start: usize) {
+    if !p.failed {
+        fail_at(p, start, prev_end(p));
+        p.error_kind = ERROR_TYPE;
+    }
 }
 
 /// Consume a `k` token, or fail.
@@ -157,7 +208,12 @@ fn tok_is(p: ref(Parser), i: usize, word: slice(u8)) -> bool {
 
 /// Is the token `n` after the current one the identifier `word`?
 fn peek_is(p: ref(Parser), n: usize, word: slice(u8)) -> bool {
-    return !p.failed && tok_is(p, p.pos + n, word);
+    let len = vec::len(addr(p.toks));
+    let pos = p.pos;
+    if p.failed || (pos >= len) || (n >= (len - pos)) {
+        return false;
+    }
+    return tok_is(p, pos + n, word);
 }
 
 fn cur_is(p: ref(Parser), word: slice(u8)) -> bool {
@@ -168,11 +224,21 @@ fn cur_is(p: ref(Parser), word: slice(u8)) -> bool {
 fn same_text(p: ref(Parser), i: usize, j: usize) -> bool {
     let a = tok(p, i);
     let b = tok(p, j);
-    if (a.end - a.start) != (b.end - b.start) {
+    return equal_spans(p.src, a.start, a.end, b.start, b.end);
+}
+
+fn equal_spans(src: slice(u8), a: usize, end_a: usize, b: usize, end_b: usize) -> bool {
+    if (a > end_a) || (end_a > src.len) || (b > end_b) || (end_b > src.len) {
         return false;
     }
-    for (let k: usize = 0; k < (a.end - a.start); k += 1) {
-        if at(p.src, a.start + k) != at(p.src, b.start + k) {
+    let n = end_a - a;
+    if n != (end_b - b) {
+        return false;
+    }
+    @invariant(n <= (src.len - a))
+    @invariant(n <= (src.len - b))
+    for (let k: usize = 0; k < n; k += 1) {
+        if at(src, a + k) != at(src, b + k) {
             return false;
         }
     }
@@ -182,24 +248,31 @@ fn same_text(p: ref(Parser), i: usize, j: usize) -> bool {
 /// The value of an integer or character literal token. A literal past
 /// `u64` reads as `u64::MAX` (the Rust parser keeps an `i128`).
 pub fn int_value(src: slice(u8), t: Token) -> u64 {
+    let i = t.start;
+    let end = t.end;
+    let max: u64 = 0xFFFFFFFFFFFFFFFF;
+    if (i >= end) || (end > src.len) {
+        return max;
+    }
     if t.kind == T_CHAR {
-        return cast(u64, unwrap_or(lexer::char_value(src, t.start, t.end), cast(u32, 0)));
+        return cast(u64, unwrap_or(lexer::char_value(src, i, end), cast(u32, 0)));
     }
     let radix: u64 = 10;
-    let i = t.start;
     if t.kind == T_HEX {
         radix = 16;
-        i += 2;
     } else if t.kind == T_BIN {
         radix = 2;
-        i += 2;
     } else if t.kind == T_OCT {
         radix = 8;
+    }
+    if radix != 10 {
+        if (end - i) <= 2 {
+            return max;
+        }
         i += 2;
     }
     let v: u64 = 0;
-    let max: u64 = 0xFFFFFFFFFFFFFFFF;
-    while i < t.end {
+    while i < end {
         let c = at(src, i);
         if c != '_' {
             let d = cast(u64, lexer::hex_value(c));
@@ -215,6 +288,35 @@ pub fn int_value(src: slice(u8), t: Token) -> u64 {
 
 fn is_int_tok(k: u8) -> bool {
     return (k == T_INT) || (k == T_HEX) || (k == T_BIN) || (k == T_OCT);
+}
+
+/// Write all 13 digits of a non-leading decimal limb, including zeros.
+fn push_limb(out: mref(Str), v: u64) {
+    let divisor: u64 = 1000000000000;
+    while divisor > 0 {
+        let digit = cast(u8, (v / divisor) % 10);
+        str::push_byte(out, '0' + digit);
+        divisor = divisor / 10;
+    }
+}
+
+/// Keep the common path small, including character literal decoding.
+/// At the saturation boundary recover the full i128 from the token.
+pub fn push_literal(p: ref(Parser), out: mref(Str), i: usize) {
+    let t = tok(p, i);
+    let v = int_value(p.src, t);
+    if v != 0xFFFFFFFFFFFFFFFF {
+        str::push_u64(out, v);
+        return;
+    }
+    let limbs = lexer::integer(p.src, t.start, t.end, t.kind);
+    if limbs.hi > 0 {
+        str::push_u64(out, limbs.hi);
+        push_limb(out, limbs.mid);
+    } else {
+        str::push_u64(out, limbs.mid);
+    }
+    push_limb(out, limbs.lo);
 }
 
 /// The current token, an identifier: its index, or fail.
@@ -257,7 +359,7 @@ fn expect_type_binding(p: mref(Parser)) -> usize {
         i,
         bytes("CapHandleTransfer"),
     ) || tok_is(p, i, bytes("CapSignalWatch")) || tok_is(p, i, bytes("CapExecMemory")) {
-        fail(p);
+        fail_token(p, i);
     }
     return i;
 }
@@ -330,15 +432,41 @@ fn add_fn(p: mref(Parser), f: FnDecl) -> usize {
     return i;
 }
 
-fn get_expr(p: ref(Parser), i: usize) -> Expr {
-    return vec::get(addr(p.ast.exprs), i);
+/// Invalid child lists invalidate the whole parse, including its output.
+pub fn entry(p: mref(Parser), l: List, i: usize) -> usize {
+    if let some(index) = list_entry(addr(p.ast.lists), l, i) {
+        return index;
+    }
+    fail(p);
+    return ~cast(usize, 0);
 }
 
-fn get_type(p: ref(Parser), i: usize) -> Type {
-    return vec::get(addr(p.ast.types), i);
+/// Renderers borrow the parser read-only and discard failed output.
+pub fn render_entry(p: ref(Parser), out: mref(Render), l: List, i: usize) -> usize {
+    if let some(index) = list_entry(addr(p.ast.lists), l, i) {
+        return index;
+    }
+    out.failed = true;
+    return ~cast(usize, 0);
 }
 
-fn is_void(p: ref(Parser), t: usize) -> bool {
+fn get_expr(p: mref(Parser), i: usize) -> Expr {
+    if let some(x) = lookup(addr(p.ast.exprs), i) {
+        return x;
+    }
+    fail(p);
+    return Expr { kind: ExprKind_Int(0), start: 0, end: 0 };
+}
+
+fn get_type(p: mref(Parser), i: usize) -> Type {
+    if let some(t) = lookup(addr(p.ast.types), i) {
+        return t;
+    }
+    fail(p);
+    return Type_Void;
+}
+
+fn is_void(p: mref(Parser), t: usize) -> bool {
     return is(get_type(p, t), Type_Void);
 }
 
@@ -401,10 +529,11 @@ pub fn parse_type(p: mref(Parser)) -> usize {
 /// The rest of `parse_type`: `slice`, `opt`, `arr`, `res`, function
 /// types, `untrusted` and names.
 fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
+    let start = cur_start(p);
     if (k == T_SLICE) || (k == T_OPT) {
         let t = paren_type(p);
         if is_void(p, t) {
-            fail(p);
+            void_type_error(p, start);
         }
         if k == T_SLICE {
             return add_type(p, Type_Slice(t));
@@ -419,7 +548,7 @@ fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
         let size = parse_const_expr(p);
         consume(p, T_RPAREN);
         if is_void(p, elem) {
-            fail(p);
+            void_type_error(p, start);
         }
         return add_type(p, Type_Arr(elem, size));
     }
@@ -431,7 +560,7 @@ fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
         let err_t = parse_type(p);
         consume(p, T_RPAREN);
         if is_void(p, ok_t) || is_void(p, err_t) {
-            fail(p);
+            void_type_error(p, start);
         }
         return add_type(p, Type_Res(ok_t, err_t));
     }
@@ -448,7 +577,7 @@ fn parse_type_ctor(p: mref(Parser), k: u8) -> usize {
     if (k == T_UNTRUSTED) && (peek(p, 1) == T_LPAREN) {
         let t = paren_type(p);
         if is_void(p, t) {
-            fail(p);
+            void_type_error(p, start);
         }
         // `untrusted(untrusted(T))` is `untrusted(T)`.
         if let Type_Untrusted(inner) = get_type(p, t) {
@@ -519,7 +648,7 @@ fn paren_string(p: mref(Parser)) -> usize {
 fn const_primary(p: mref(Parser)) -> usize {
     let k = cur(p);
     if is_int_tok(k) || (k == T_CHAR) {
-        let v = int_value(p.src, tok(p, p.pos));
+        let v = p.pos;
         advance(p);
         return add_cexpr(p, CExpr_CInt(v));
     }
@@ -612,7 +741,12 @@ fn const_primary_rest(p: mref(Parser), k: u8) -> usize {
 pub fn parse_expr(p: mref(Parser)) -> usize {
     let outer = p.no_struct_lit;
     p.no_struct_lit = false;
-    let e = parse_binary(p);
+    let e: usize = 0;
+    if p.spec_expr || p.pred_expr {
+        e = parse_implication(p, 0);
+    } else {
+        e = parse_binary(p);
+    }
     p.no_struct_lit = outer;
     return e;
 }
@@ -662,17 +796,105 @@ fn parse_condition(p: mref(Parser)) -> usize {
 /// A binary expression: one operator, or a chain of one associative
 /// operator outside a contract (`a + b + c` is `(a + b) + c`, the inner
 /// pair in a parenthesis whose span is its contents').
+fn at_implication(p: ref(Parser)) -> bool {
+    if !(p.spec_expr || p.pred_expr) || !check(p, T_EQEQ) || (peek(p, 1) != T_GT) {
+        return false;
+    }
+    let pos = p.pos;
+    if pos >= vec::len(addr(p.toks)) {
+        return false;
+    }
+    return cur_end(p) == tok(p, pos + 1).start;
+}
+
+fn parse_membership(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let subject = parse_primary(p);
+    advance(p);
+    let set = accept(p, T_LBRACE);
+    let prev: usize = 0;
+    let i: usize = 0;
+    while i < 32 {
+        if !is_int_tok(cur(p)) {
+            fail(p);
+            return 0;
+        }
+        let v = parse_primary(p);
+        let end = prev_end(p);
+        let op = T_EQEQ;
+        let join = T_OROR;
+        if !set {
+            join = T_ANDAND;
+            op = T_GTEQ;
+            if i > 0 {
+                op = T_LTEQ;
+            }
+        }
+        let test = add_expr(p, ExprKind_Binary(op, subject, v), start, end);
+        let combined = test;
+        if i > 0 {
+            let a = get_expr(p, prev);
+            let l = add_expr(p, ExprKind_Paren(prev), start, a.end);
+            let r = add_expr(p, ExprKind_Paren(test), start, end);
+            combined = add_expr(p, ExprKind_Binary(join, l, r), start, end);
+        }
+        if !set && (i == 0) {
+            consume(p, T_DOTDOT);
+            if prev_end(p) != cur_start(p) {
+                fail(p);
+                return 0;
+            }
+            consume(p, T_EQ);
+        } else if !set {
+            return combined;
+        } else if !accept(p, T_COMMA) {
+            consume(p, T_RBRACE);
+            let node = get_expr(p, combined);
+            return add_expr(p, node.kind, start, prev_end(p));
+        }
+        prev = combined;
+        i += 1;
+    }
+    fail(p);
+    return 0;
+}
+
+fn parse_implication(p: mref(Parser), depth: usize) -> usize {
+    let l: usize = 0;
+    if check(p, T_IDENT) && peek_is(p, 1, bytes("in")) {
+        l = parse_membership(p);
+    } else {
+        l = parse_binary(p);
+    }
+    if !at_implication(p) {
+        return l;
+    }
+    if depth >= 32 {
+        fail(p);
+        return 0;
+    }
+    advance(p);
+    advance(p);
+    let r = parse_implication(p, depth + 1);
+    let a = get_expr(p, l);
+    let b = get_expr(p, r);
+    let left = add_expr(p, ExprKind_Paren(l), a.start, a.end);
+    let neg = add_expr(p, ExprKind_Unary(T_NOT, left), a.start, a.end);
+    let right = add_expr(p, ExprKind_Paren(r), b.start, b.end);
+    return add_expr(p, ExprKind_Binary(T_OROR, neg, right), a.start, b.end);
+}
+
 fn parse_binary(p: mref(Parser)) -> usize {
     let start = cur_start(p);
     let left = parse_unary(p);
     let op = cur(p);
-    if !is_binop(op) {
+    if !is_binop(op) || at_implication(p) {
         return left;
     }
     advance(p);
     let right = parse_unary(p);
     let expr = add_expr(p, ExprKind_Binary(op, left, right), start, prev_end(p));
-    while is_binop(cur(p)) {
+    while is_binop(cur(p)) && !at_implication(p) {
         if (cur(p) == op) && chainable(op) && !p.spec_expr {
             advance(p);
             let r = parse_unary(p);
@@ -822,8 +1044,8 @@ fn parse_builtin(p: mref(Parser), k: u8, start: usize) -> usize {
     }
     if (k == T_MUL_HI) || (k == T_UNWRAP_OR) {
         let pair = paren_pair(p);
-        let a = list_at(addr(p.ast), pair, 0);
-        let b = list_at(addr(p.ast), pair, 1);
+        let a = entry(p, pair, 0);
+        let b = entry(p, pair, 1);
         if k == T_MUL_HI {
             return add_expr(p, ExprKind_MulHi(a, b), start, prev_end(p));
         }
@@ -868,7 +1090,7 @@ fn parse_primary(p: mref(Parser)) -> usize {
     let start = cur_start(p);
     let k = cur(p);
     if is_int_tok(k) || (k == T_CHAR) {
-        let v = int_value(p.src, tok(p, p.pos));
+        let v = p.pos;
         advance(p);
         return add_expr(p, ExprKind_Int(v), start, prev_end(p));
     }
@@ -946,6 +1168,10 @@ fn parse_path(p: mref(Parser)) -> Name {
     let n: usize = 1;
     while accept(p, T_COLONCOLON) {
         expect_ident(p);
+        if n >= p.pos {
+            fail(p);
+            break;
+        }
         n += 1;
     }
     return Name { tok: first, n: n };
@@ -955,7 +1181,7 @@ fn parse_path(p: mref(Parser)) -> Name {
 fn parse_array_literal(p: mref(Parser), start: usize) -> usize {
     advance(p);
     if check(p, T_RBRACKET) {
-        fail(p);
+        fail_at(p, start, cur_end(p));
         return 0;
     }
     let first = parse_expr(p);
@@ -1040,6 +1266,29 @@ fn parse_closure(p: mref(Parser), start: usize) -> usize {
 
 // ---- statements ---------------------------------------------------------
 
+/// Include the entire parenthesized clause in the diagnostic.
+fn misplaced_contract(p: mref(Parser)) {
+    let start = cur_start(p);
+    advance(p);
+    if accept(p, T_LPAREN) {
+        let depth: usize = 1;
+        while depth > 0 {
+            if at_end(p) {
+                fail(p);
+                return;
+            }
+            if check(p, T_LPAREN) {
+                depth = nested(depth, 1);
+            } else if check(p, T_RPAREN) {
+                depth -= 1;
+            }
+            advance(p);
+        }
+    }
+    fail_at(p, start, prev_end(p));
+    p.error_kind = ERROR_CONTRACT;
+}
+
 /// Annotations that belong above a `fn` line, never in a body.
 fn is_declaration_annotation(k: u8) -> bool {
     if (k == T_AT_ASSERT) || (k == T_AT_INVARIANT) || (k == T_AT_DECREASES) {
@@ -1054,9 +1303,7 @@ pub fn parse_block(p: mref(Parser)) -> usize {
     let m = mark(p);
     while !check(p, T_RBRACE) && !at_end(p) {
         if p.in_fn && is_declaration_annotation(cur(p)) {
-            // A misplaced contract: an error (the Rust parser reports it
-            // once the file is parsed).
-            fail(p);
+            misplaced_contract(p);
             break;
         }
         push_s(p, parse_stmt(p));
@@ -1147,15 +1394,11 @@ fn parse_let(p: mref(Parser), ghost: bool, start: usize) -> usize {
     consume(p, T_LET);
     let name = expect_ident(p);
     if tok_is(p, name, bytes("mut")) && check(p, T_IDENT) {
-        fail(p);
+        fail_token(p, name);
         return 0;
     }
     let ty: usize = 0;
     if check(p, T_EQ) {
-        if ghost {
-            fail(p);
-            return 0;
-        }
         ty = add_type(p, Type_Infer);
     } else if accept(p, T_COLON) {
         ty = parse_type(p);
@@ -1167,6 +1410,9 @@ fn parse_let(p: mref(Parser), ghost: bool, start: usize) -> usize {
     let init = parse_expr(p);
     consume(p, T_SEMI);
     if ghost {
+        if is(get_type(p, ty), Type_Infer) {
+            fail_at(p, start, prev_end(p));
+        }
         return add_stmt(p, StmtKind_GhostLet(name, ty, init), start, prev_end(p));
     }
     return add_stmt(p, StmtKind_Let(name, ty, init), start, prev_end(p));
@@ -1178,7 +1424,7 @@ fn parse_decreases(p: mref(Parser)) -> usize {
     consume(p, T_AT_DECREASES);
     consume(p, T_LPAREN);
     if check(p, T_RPAREN) {
-        fail(p);
+        fail_at(p, start, cur_end(p));
         return 0;
     }
     let m = mark(p);
@@ -1205,9 +1451,10 @@ fn parse_invariant_loop(p: mref(Parser)) -> usize {
             push_s(p, parse_spec_expr(p));
             consume(p, T_RPAREN);
         } else if check(p, T_AT_DECREASES) {
+            let clause = cur_start(p);
             let d = parse_decreases(p);
             if is_some(dec) {
-                fail(p);
+                fail_at(p, clause, prev_end(p));
             }
             dec = some(d);
         } else {
@@ -1298,7 +1545,7 @@ fn parse_switch(p: mref(Parser)) -> usize {
             let stmts = case_body(p);
             // Cases don't fall through, so an empty one does nothing.
             if stmts.len == 0 {
-                fail(p);
+                fail_at(p, cstart, prev_end(p));
             }
             let ci = vec::len(addr(p.ast.cases));
             let c = Case { value: value, stmts: stmts, start: cstart, end: prev_end(p) };
@@ -1376,13 +1623,16 @@ fn compound_op(k: u8) -> u8 {
     return 0;
 }
 
-/// Does expression `e` contain a call or a closure?
-fn contains_call(p: ref(Parser), e: usize) -> bool {
-    match get_expr(p, e).kind {
+/// Reject the first call or closure in a compound assignment target.
+fn contains_call(p: mref(Parser), e: usize) -> bool {
+    let node = get_expr(p, e);
+    match node.kind {
         ExprKind_Call(c, args) => {
+            fail_at(p, node.start, node.end);
             return true;
         }
         ExprKind_Closure(ps, r, b) => {
+            fail_at(p, node.start, node.end);
             return true;
         }
         ExprKind_Binary(op, l, r) => {
@@ -1440,21 +1690,10 @@ fn contains_call(p: ref(Parser), e: usize) -> bool {
             return contains_call(p, a) || contains_call(p, b);
         }
         ExprKind_StructLit(n, fields) => {
-            for (let i: usize = 0; i < fields.len; i += 1) {
-                let fi = vec::get(addr(p.ast.inits), list_at(addr(p.ast), fields, i));
-                if contains_call(p, fi.value) {
-                    return true;
-                }
-            }
-            return false;
+            return list_contains_call(p, fields, true);
         }
         ExprKind_ArrayLit(elems, c, has) => {
-            for (let i: usize = 0; i < elems.len; i += 1) {
-                if contains_call(p, list_at(addr(p.ast), elems, i)) {
-                    return true;
-                }
-            }
-            return false;
+            return list_contains_call(p, elems, false);
         }
         ExprKind_Quant(x, v, lo, hi, body) => {
             return contains_call(p, lo) || contains_call(p, hi) || contains_call(p, body);
@@ -1465,17 +1704,35 @@ fn contains_call(p: ref(Parser), e: usize) -> bool {
     }
 }
 
+fn list_contains_call(p: mref(Parser), items: List, fields: bool) -> bool {
+    for (let i: usize = 0; i < items.len; i += 1) {
+        let index = entry(p, items, i);
+        if fields {
+            if let some(fi) = lookup(addr(p.ast.inits), index) {
+                index = fi.value;
+            } else {
+                fail(p);
+                return true;
+            }
+        }
+        if contains_call(p, index) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// The right-hand side of `lhs op= e` (at the `op=` token): the tree of
 /// `lhs = (lhs op e)`, with `e` parenthesised when it is a binary
 /// expression; both parentheses take their contents' span.
 fn parse_compound_rhs(p: mref(Parser), lhs: usize, op: u8) -> usize {
+    let operator = p.pos;
     if contains_call(p, lhs) {
-        fail(p);
         return 0;
     }
     advance(p);
     if check(p, T_SEMI) || check(p, T_RPAREN) {
-        fail(p);
+        fail_token(p, operator);
         return 0;
     }
     let value = parse_expr(p);
@@ -1592,27 +1849,26 @@ fn add_arm(p: mref(Parser), pattern: usize, body: usize, start: usize, end: usiz
     return i;
 }
 
-fn block_end(p: ref(Parser), b: usize) -> usize {
-    return vec::get(addr(p.ast.blocks), b).end;
-}
-
-fn get_pat(p: ref(Parser), i: usize) -> Pattern {
-    return vec::get(addr(p.ast.pats), i);
+fn store_pattern(p: mref(Parser), pat: Pattern) -> usize {
+    let i = vec::len(addr(p.ast.pats));
+    vec::push(addrm(p.ast.pats), pat);
+    return i;
 }
 
 /// `if let E_V(x) = e { } [else { }]`: a match with `if_let` set whose
 /// else block is a final `_` arm.
 fn parse_if_let_variant(p: mref(Parser), start: usize) -> usize {
-    let pat = parse_pattern(p);
-    if is(get_pat(p, pat).kind, PatKind_Wild) {
-        fail(p);
+    let pattern = parse_pattern(p);
+    if is(pattern.kind, PatKind_Wild) {
+        fail_at(p, pattern.start, pattern.end);
         return 0;
     }
+    let pat = store_pattern(p, pattern);
     consume(p, T_EQ);
     let scrutinee = parse_expr_before_block(p);
     let then_block = parse_block(p);
     let m = mark(p);
-    push_s(p, add_arm(p, pat, then_block, get_pat(p, pat).start, block_end(p, then_block)));
+    push_s(p, add_arm(p, pat, then_block, pattern.start, prev_end(p)));
     if check(p, T_ELSE) {
         let else_start = cur_start(p);
         advance(p);
@@ -1627,7 +1883,7 @@ fn parse_if_let_variant(p: mref(Parser), start: usize) -> usize {
             start: else_start,
             end: else_start,
         });
-        push_s(p, add_arm(p, wi, body, else_start, block_end(p, body)));
+        push_s(p, add_arm(p, wi, body, else_start, prev_end(p)));
     }
     let arms = finish(p, m);
     return add_stmt(p, StmtKind_Match(scrutinee, arms, true), start, prev_end(p));
@@ -1661,22 +1917,37 @@ fn try_parse_match(p: mref(Parser)) -> opt(usize) {
     let scrutinee = parse_condition(p);
     consume(p, T_LBRACE);
     let m = mark(p);
+    let empty = Span { start: 0, end: 0 };
+    let tags = Tags {
+        first: 0,
+        positive: false,
+        negative: false,
+        wildcard: false,
+        variant: false,
+        variant_span: empty,
+        last: empty,
+    };
     while !check(p, T_RBRACE) && !at_end(p) {
-        let pat = parse_pattern(p);
+        let pattern = parse_pattern(p);
+        tags = check_pattern(p, tags, pattern);
+        let pat = store_pattern(p, pattern);
         consume(p, T_FATARROW);
         if !check(p, T_LBRACE) {
             fail(p);
         }
         let body = parse_block(p);
+        let end = prev_end(p);
         accept(p, T_COMMA);
-        push_s(p, add_arm(p, pat, body, get_pat(p, pat).start, block_end(p, body)));
+        push_s(p, add_arm(p, pat, body, pattern.start, end));
     }
     let arms = finish(p, m);
     consume(p, T_RBRACE);
     if arms.len == 0 {
-        fail(p);
+        fail_at(p, start, prev_end(p));
     }
-    check_tag_arms(p, arms);
+    if (tags.first != 0) && (tags.wildcard == (tags.positive && tags.negative)) {
+        fail_at(p, tags.last.start, tags.last.end);
+    }
     return some(add_stmt(p, StmtKind_Match(scrutinee, arms, false), start, prev_end(p)));
 }
 
@@ -1695,8 +1966,8 @@ fn parse_binder(p: mref(Parser)) -> usize {
 }
 
 /// `_`, a variant `E_V(x, _)` / `E_W`, or `some(x)` / `none` / `ok(v)` /
-/// `err(e)`: its index in `Ast.pats`.
-fn parse_pattern(p: mref(Parser)) -> usize {
+/// `err(e)`: the pattern before insertion in `Ast.pats`.
+fn parse_pattern(p: mref(Parser)) -> Pattern {
     let start = cur_start(p);
     let k = cur(p);
     let kind = PatKind_Wild;
@@ -1739,9 +2010,7 @@ fn parse_pattern(p: mref(Parser)) -> usize {
     } else {
         fail(p);
     }
-    let i = vec::len(addr(p.ast.pats));
-    vec::push(addrm(p.ast.pats), Pattern { kind: kind, start: start, end: prev_end(p) });
-    return i;
+    return Pattern { kind: kind, start: start, end: prev_end(p) };
 }
 
 /// The `opt` / `res` side of a `some` / `none` / `ok` / `err` kind.
@@ -1749,62 +2018,61 @@ fn tag_is_opt(k: u8) -> bool {
     return (k == T_SOME) || (k == T_NONE);
 }
 
-/// A match over `some(x)` / `none` / `ok(v)` / `err(e)` patterns: one
-/// family, each tag at most once, `_` last and only if a tag is missing,
-/// and both tags covered.
-fn check_tag_arms(p: mref(Parser), arms: List) {
-    let first: u8 = 0;
-    for (let i: usize = 0; i < arms.len; i += 1) {
-        let arm = vec::get(addr(p.ast.arms), list_at(addr(p.ast), arms, i));
-        if let PatKind_Tag(t, b) = get_pat(p, arm.pattern).kind {
-            if first == 0 {
-                first = t;
+struct Tags {
+    first: u8,
+    positive: bool,
+    negative: bool,
+    wildcard: bool,
+    variant: bool,
+    variant_span: Span,
+    last: Span,
+}
+
+/// Validate option/result tags while the pattern is still in hand.
+/// A match without tags leaves enum coverage to the type checker.
+fn check_pattern(p: mref(Parser), tags: Tags, pattern: Pattern) -> Tags {
+    tags.last = Span { start: pattern.start, end: pattern.end };
+    if (tags.first != 0) && tags.wildcard {
+        fail_at(p, pattern.start, pattern.end);
+        return tags;
+    }
+    match pattern.kind {
+        PatKind_Wild => {
+            tags.wildcard = true;
+        }
+        PatKind_Variant(n, h, bs) => {
+            if !tags.variant {
+                tags.variant_span = tags.last;
+            }
+            tags.variant = true;
+            if tags.first != 0 {
+                fail_at(p, pattern.start, pattern.end);
+            }
+        }
+        PatKind_Tag(t, b) => {
+            if tags.first == 0 {
+                tags.first = t;
+            }
+            if tags.variant {
+                fail_at(p, tags.variant_span.start, tags.variant_span.end);
+                return tags;
+            }
+            if tags.wildcard || (tag_is_opt(t) != tag_is_opt(tags.first)) {
+                fail_at(p, pattern.start, pattern.end);
+                return tags;
+            }
+            let positive = (t == T_SOME) || (t == T_OK);
+            if (positive && tags.positive) || (!positive && tags.negative) {
+                fail_at(p, pattern.start, pattern.end);
+            }
+            if positive {
+                tags.positive = true;
+            } else {
+                tags.negative = true;
             }
         }
     }
-    if first == 0 {
-        return;
-    }
-    let is_opt = tag_is_opt(first);
-    let seen_pos = false;
-    let seen_neg = false;
-    let wildcard = false;
-    for (let i: usize = 0; i < arms.len; i += 1) {
-        let arm = vec::get(addr(p.ast.arms), list_at(addr(p.ast), arms, i));
-        if wildcard {
-            fail(p);
-            return;
-        }
-        match get_pat(p, arm.pattern).kind {
-            PatKind_Wild => {
-                wildcard = true;
-            }
-            PatKind_Variant(n, h, bs) => {
-                fail(p);
-                return;
-            }
-            PatKind_Tag(t, b) => {
-                if tag_is_opt(t) != is_opt {
-                    fail(p);
-                    return;
-                }
-                let positive = (t == T_SOME) || (t == T_OK);
-                if (positive && seen_pos) || (!positive && seen_neg) {
-                    fail(p);
-                    return;
-                }
-                if positive {
-                    seen_pos = true;
-                } else {
-                    seen_neg = true;
-                }
-            }
-        }
-    }
-    let covered = seen_pos && seen_neg;
-    if wildcard == covered {
-        fail(p);
-    }
+    return tags;
 }
 
 // ---- items --------------------------------------------------------------
@@ -1857,12 +2125,29 @@ fn parse_repr(p: mref(Parser)) -> u8 {
     return r;
 }
 
-fn validate_tokens(p: mref(Parser)) {
+fn validate_tokens(p: mref(Parser), spec: bool) {
     let n = vec::len(addr(p.toks));
+    let invalid_char = false;
     for (let i: usize = 0; i < n; i += 1) {
-        let k = vec::get(addr(p.toks), i).kind;
-        if (k == T_INVALID_STRING) || (k == T_INVALID_CHAR) {
-            fail(p);
+        let token = tok(p, i);
+        let k = token.kind;
+        // Source files diagnose invalid strings before invalid characters,
+        // then reservations. Specifications only pre-scan reservations.
+        if !spec && (k == T_INVALID_STRING) {
+            p.failed = true;
+            p.error_span = Span { start: token.start, end: token.end };
+            return;
+        }
+        if !spec && (k == T_INVALID_CHAR) && !invalid_char {
+            p.failed = true;
+            p.error_span = Span { start: token.start, end: token.end };
+            invalid_char = true;
+        }
+        let keyword = (k >= T_CAPTURE) && (k <= T_VIEW);
+        let annotation = (k >= T_AT_PRIVATE) && (k <= T_AT_STEPS);
+        if !p.failed && (keyword || annotation) {
+            p.failed = true;
+            p.error_span = Span { start: token.start, end: token.end };
         }
     }
 }
@@ -1870,7 +2155,7 @@ fn validate_tokens(p: mref(Parser)) {
 /// Parse every item up to the end of the file. The file's items end up
 /// in `p.ast.root`; `p.failed` says whether it parses.
 pub fn parse_file(p: mref(Parser)) {
-    validate_tokens(p);
+    validate_tokens(p, false);
     let m = mark(p);
     while !at_end(p) {
         if cur_is(p, bytes("test")) {
@@ -1886,15 +2171,7 @@ pub fn parse_file(p: mref(Parser)) {
             }
             if accept(p, T_LBRACE) {
                 while !check(p, T_RBRACE) && !at_end(p) {
-                    let it = parse_item(p);
-                    if let Item_FnItem(f) = vec::get(addr(p.ast.items), it) {
-                        let d = vec::get(addr(p.ast.fns), f);
-                        d.is_test = true;
-                        vec::set(addrm(p.ast.fns), f, d);
-                        push_s(p, it);
-                    } else {
-                        fail(p);
-                    }
+                    push_s(p, parse_item_in(p, true));
                 }
                 consume(p, T_RBRACE);
                 continue;
@@ -1929,23 +2206,49 @@ fn domain_bound(p: mref(Parser)) -> i64 {
     return v;
 }
 
+/// The Rust parser accepts at most 65536 combinations of i32 domains.
+/// Zero signals an invalid domain or a product beyond that limit.
+fn domain_product(count: u64, lo: i64, hi: i64) -> u64 {
+    if (lo < -2147483648) || (hi > 2147483647) || (lo >= hi) || (count > 65536) {
+        return 0;
+    }
+    let width = cast(u64, hi - lo);
+    if width > 65536 {
+        return 0;
+    }
+    let product = count * width;
+    if product > 65536 {
+        return 0;
+    }
+    return product;
+}
+
+/// Domain parameters are appended consecutively before the body is parsed.
+fn duplicate_domain(p: ref(Parser), params: ref(Vec[Param]), first: usize, name: usize) -> bool {
+    for (let i: usize = first; i < vec::len(params); i += 1) {
+        let other = vec::get(params, i);
+        if same_text(p, other.name, name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// `test "name" [(x in lo..hi, ...)] { ... }` after the name: a test
 /// function, `__fc_test_<n>`.
 fn parse_test_block(p: mref(Parser), name: usize, start: usize) -> usize {
     let f = empty_fn();
     let pm = mark(p);
     let d0 = vec::len(addr(p.ast.doms));
+    let first = vec::len(addr(p.ast.params));
     if accept(p, T_LPAREN) {
         let count: u64 = 1;
         while !at_end(p) {
             let ps = cur_start(p);
             let pe = cur_end(p);
             let pname = expect_ident(p);
-            for (let i: usize = pm; i < vec::len(addr(p.scratch)); i += 1) {
-                let other = vec::get(addr(p.ast.params), vec::get(addr(p.scratch), i));
-                if same_text(p, other.name, pname) {
-                    fail(p);
-                }
+            if duplicate_domain(p, addr(p.ast.params), first, pname) {
+                fail(p);
             }
             if !cur_is(p, bytes("in")) {
                 fail(p);
@@ -1954,12 +2257,9 @@ fn parse_test_block(p: mref(Parser), name: usize, start: usize) -> usize {
             let lo = domain_bound(p);
             consume(p, T_DOTDOT);
             let hi = domain_bound(p);
-            if lo >= hi {
-                fail(p);
-                return 0;
-            }
-            count = count * cast(u64, hi - lo);
-            if (count > 65536) || ((vec::len(addr(p.scratch)) - pm) == 16) {
+            count = domain_product(count, lo, hi);
+            let size = vec::len(addr(p.scratch));
+            if (count == 0) || (size < pm) || ((size - pm) >= 16) {
                 fail(p);
                 return 0;
             }
@@ -1986,7 +2286,12 @@ fn parse_test_block(p: mref(Parser), name: usize, start: usize) -> usize {
     p.in_fn = outer;
     f.name = NO_TOK;
     f.test_no = p.test_blocks;
-    p.test_blocks += 1;
+    let number = p.test_blocks;
+    if number >= p.pos {
+        fail(p);
+        return 0;
+    }
+    p.test_blocks = number + 1;
     f.ret = add_type(p, Type_Void);
     f.start = start;
     f.end = prev_end(p);
@@ -1995,59 +2300,13 @@ fn parse_test_block(p: mref(Parser), name: usize, start: usize) -> usize {
     return add_item(p, Item_FnItem(add_fn(p, f)));
 }
 
-/// Set the docs of the item `it`, for the kinds that keep them.
-fn attach_docs(p: mref(Parser), it: usize, docs: List) {
-    if docs.len == 0 {
-        return;
-    }
-    match vec::get(addr(p.ast.items), it) {
-        Item_FnItem(i) => {
-            let d = vec::get(addr(p.ast.fns), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.fns), i, d);
-        }
-        Item_StructItem(i) => {
-            let d = vec::get(addr(p.ast.structs), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.structs), i, d);
-        }
-        Item_EnumItem(i) => {
-            let d = vec::get(addr(p.ast.enums), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.enums), i, d);
-        }
-        Item_ConstItem(i) => {
-            let d = vec::get(addr(p.ast.consts), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.consts), i, d);
-        }
-        Item_TraitItem(i) => {
-            let d = vec::get(addr(p.ast.traits), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.traits), i, d);
-        }
-        Item_ImplItem(i) => {
-            let d = vec::get(addr(p.ast.impls), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.impls), i, d);
-        }
-        Item_AliasItem(i) => {
-            let d = vec::get(addr(p.ast.aliases), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.aliases), i, d);
-        }
-        Item_OpaqueItem(i) => {
-            let d = vec::get(addr(p.ast.opaques), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.opaques), i, d);
-        }
-        _ => {}
-    }
-}
-
 /// A top-level item (or one inside a `mod` body): its index in
 /// `Ast.items`.
 pub fn parse_item(p: mref(Parser)) -> usize {
+    return parse_item_in(p, false);
+}
+
+fn parse_item_in(p: mref(Parser), in_test: bool) -> usize {
     let docs = collect_docs(p);
     let repr: u8 = 0;
     if check(p, T_AT_REPR) {
@@ -2060,6 +2319,7 @@ pub fn parse_item(p: mref(Parser)) -> usize {
     }
     let k = cur(p);
     let it: usize = 0;
+    let pred = at_pred(p);
     if (k == T_FN) || (k == T_UNSAFE) {
         let is_unsafe = accept(p, T_UNSAFE);
         if !check(p, T_FN) {
@@ -2069,13 +2329,15 @@ pub fn parse_item(p: mref(Parser)) -> usize {
         let f = parse_fn_decl(p, is_unsafe);
         f.is_pub = is_pub;
         f = merge_outer_attrs(p, f, outer);
+        f.docs = docs;
+        f.is_test = f.is_test || in_test;
         it = add_item(p, Item_FnItem(add_fn(p, f)));
     } else if (k == T_STRUCT) || (k == T_ENUM) {
-        it = parse_struct_or_enum(p, repr);
+        it = parse_struct_or_enum(p, repr, docs);
     } else if k == T_CONST {
-        it = parse_const_decl(p);
+        it = parse_const_decl(p, docs);
     } else if k == T_OPAQUE {
-        it = parse_opaque(p);
+        it = parse_opaque(p, docs);
     } else if k == T_EXTERN {
         it = parse_extern(p);
     } else if k == T_USE {
@@ -2083,29 +2345,28 @@ pub fn parse_item(p: mref(Parser)) -> usize {
     } else if k == T_MOD {
         it = parse_mod(p, is_pub);
     } else if k == T_IMPL {
-        it = parse_impl(p);
+        it = parse_impl(p, docs);
     } else if k == T_TRAIT {
-        it = parse_trait(p);
-    } else if cur_is(p, bytes("pred")) && (peek(p, 1) == T_IDENT) && ((peek(p, 2) == T_LPAREN) || (peek(
-        p,
-        2,
-    ) == T_LBRACKET)) {
+        it = parse_trait(p, docs);
+    } else if pred {
         if !attrs_empty(p, outer) {
             fail(p);
             return 0;
         }
-        it = parse_pred(p, is_pub);
+        it = parse_pred(p, is_pub, docs, in_test);
     } else if cur_is(p, bytes("type")) && ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(
         p,
         2,
     ) == T_EQ) {
-        it = parse_type_alias(p);
+        it = parse_type_alias(p, docs);
     } else {
         fail(p);
         return 0;
     }
+    if in_test && (k != T_FN) && (k != T_UNSAFE) && !pred {
+        fail(p);
+    }
     drop_to(p, outer.mark);
-    attach_docs(p, it, docs);
     return it;
 }
 
@@ -2150,9 +2411,24 @@ fn push_pair(p: mref(Parser), tag: usize, value: usize) {
 fn attr_list(p: mref(Parser), a: Attrs, tag: usize) -> List {
     let m = mark(p);
     let k = a.mark;
-    while (k + 1) < m {
-        if vec::get(addr(p.scratch), k) == tag {
-            push_s(p, vec::get(addr(p.scratch), k + 1));
+    while k < m {
+        if (m - k) < 2 {
+            fail(p);
+            return empty_list();
+        }
+        let next = k + 1;
+        if let some(key) = lookup(addr(p.scratch), k) {
+            if key == tag {
+                if let some(value) = lookup(addr(p.scratch), next) {
+                    push_s(p, value);
+                } else {
+                    fail(p);
+                    return empty_list();
+                }
+            }
+        } else {
+            fail(p);
+            return empty_list();
         }
         k += 2;
     }
@@ -2163,13 +2439,14 @@ fn attr_list(p: mref(Parser), a: Attrs, tag: usize) -> List {
 /// annotations written before `pub` join the function's own.
 fn merge_dedup(p: mref(Parser), a: List, b: List) -> List {
     let m = mark(p);
-    for (let i: usize = 0; i < (a.len + b.len); i += 1) {
-        let v: usize = 0;
-        if i < a.len {
-            v = list_at(addr(p.ast), a, i);
-        } else {
-            v = list_at(addr(p.ast), b, i - a.len);
-        }
+    append_unique(p, m, a);
+    append_unique(p, m, b);
+    return finish(p, m);
+}
+
+fn append_unique(p: mref(Parser), m: usize, items: List) {
+    for (let i: usize = 0; i < items.len; i += 1) {
+        let v = entry(p, items, i);
         let dup = false;
         for (let j: usize = m; j < vec::len(addr(p.scratch)); j += 1) {
             if vec::get(addr(p.scratch), j) == v {
@@ -2180,7 +2457,6 @@ fn merge_dedup(p: mref(Parser), a: List, b: List) -> List {
             push_s(p, v);
         }
     }
-    return finish(p, m);
 }
 
 /// The flag annotations here (`@noalloc`, `@pure`, `@alloc(none)`, ...).
@@ -2262,8 +2538,19 @@ fn parse_stack(p: mref(Parser)) {
         return;
     }
     let t = p.pos;
+    let limit = tok(p, t);
+    let v = lexer::integer(p.src, limit.start, limit.end, T_INT);
+    // @stack accepts a u64, even though literal tokens extend to i128.
+    if v.overflow || (v.hi != 0) || (v.mid > 1844674) || ((v.mid == 1844674) && (v.lo > 4073709551615)) {
+        fail(p);
+        return;
+    }
     advance(p);
     consume(p, T_RPAREN);
+    if t > ((~cast(usize, 0)) - ANN_STACK) {
+        fail(p);
+        return;
+    }
     push_pair(p, TAG_ANN, ANN_STACK + t);
 }
 
@@ -2387,20 +2674,25 @@ fn parse_complexity(p: mref(Parser)) -> BigO {
 }
 
 /// `@verify(V0..V3)`: 1 + the level.
+fn verify_level(src: slice(u8), start: usize, end: usize) -> u8 {
+    if (start > end) || (end > src.len) || ((end - start) != 2) {
+        return 0;
+    }
+    let c0 = at(src, start);
+    let c1 = at(src, start + 1);
+    if ((c0 == 'V') || (c0 == 'v')) && (c1 >= '0') && (c1 <= '3') {
+        return (c1 - '0') + 1;
+    }
+    return 0;
+}
+
 fn parse_verify(p: mref(Parser)) -> u8 {
     advance(p);
     consume(p, T_LPAREN);
     let r: u8 = 0;
     if check(p, T_IDENT) {
         let t = tok(p, p.pos);
-        // `V0`..`V3`, either case, surrounded by nothing.
-        if (t.end - t.start) == 2 {
-            let c0 = at(p.src, t.start);
-            let c1 = at(p.src, t.start + 1);
-            if ((c0 == 'V') || (c0 == 'v')) && (c1 >= '0') && (c1 <= '3') {
-                r = (c1 - '0') + 1;
-            }
-        }
+        r = verify_level(p.src, t.start, t.end);
     }
     if r == 0 {
         fail(p);
@@ -2420,13 +2712,17 @@ fn parse_implements(p: mref(Parser)) -> Implements {
     let n: usize = 0;
     while !at_end(p) {
         expect_ident(p);
+        if n >= p.pos {
+            fail(p);
+            break;
+        }
         n += 1;
         if !accept(p, T_COLONCOLON) {
             break;
         }
     }
     if n < 2 {
-        fail(p);
+        fail_at(p, start, cur_end(p));
     }
     consume(p, T_RPAREN);
     return Implements { path: Name { tok: first, n: n }, start: start, end: prev_end(p) };
@@ -2495,10 +2791,11 @@ fn parse_single_attrs(p: mref(Parser), a: Attrs) -> Attrs {
         a.panics = parse_panics(p);
     }
     if check(p, T_AT_PURITY) {
+        let purity = parse_purity(p);
         if a.purity != PURITY_NONE {
             fail(p);
         }
-        a.purity = parse_purity(p);
+        a.purity = purity;
     }
     if check(p, T_AT_COMPLEXITY) {
         if !is(a.complexity, BigO_NoBigO) {
@@ -2577,9 +2874,11 @@ fn parse_params(p: mref(Parser), allow_variadic: bool) -> Params {
     }
     if !check(p, T_RPAREN) {
         while !at_end(p) {
-            if accept(p, T_ELLIPSIS) {
+            if check(p, T_ELLIPSIS) {
+                let ellipsis = p.pos;
+                advance(p);
                 if !check(p, T_RPAREN) || !allow_variadic {
-                    fail(p);
+                    fail_token(p, ellipsis);
                 }
                 variadic = true;
                 break;
@@ -2693,18 +2992,20 @@ fn concat_lists(p: mref(Parser), a: List, b: List) -> List {
     }
     let m = mark(p);
     for (let i: usize = 0; i < a.len; i += 1) {
-        push_s(p, list_at(addr(p.ast), a, i));
+        push_s(p, entry(p, a, i));
     }
     for (let i: usize = 0; i < b.len; i += 1) {
-        push_s(p, list_at(addr(p.ast), b, i));
+        push_s(p, entry(p, b, i));
     }
     return finish(p, m);
 }
 
 /// `pred name(params) = e;`: a pure function returning `bool` whose body
 /// is `return e;`, both spanning `e`.
-fn parse_pred(p: mref(Parser), is_pub: bool) -> usize {
+fn parse_pred(p: mref(Parser), is_pub: bool, docs: List, in_test: bool) -> usize {
     let f = empty_fn();
+    f.docs = docs;
+    f.is_test = in_test;
     f.start = cur_start(p);
     advance(p);
     f.name = expect_ident(p);
@@ -2720,7 +3021,10 @@ fn parse_pred(p: mref(Parser), is_pub: bool) -> usize {
         return 0;
     }
     consume(p, T_EQ);
+    let outer = p.pred_expr;
+    p.pred_expr = true;
     let value = parse_expr(p);
+    p.pred_expr = outer;
     consume(p, T_SEMI);
     f.end = prev_end(p);
     let v = get_expr(p, value);
@@ -2742,7 +3046,7 @@ fn parse_pred(p: mref(Parser), is_pub: bool) -> usize {
 
 /// `fn name[...](params) [-> T];`: a prototype, its index in
 /// `Ast.protos`.
-fn parse_proto(p: mref(Parser), is_unsafe: bool, allow_variadic: bool) -> usize {
+fn parse_proto(p: mref(Parser), is_unsafe: bool, allow_variadic: bool, docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_FN);
     let name = expect_ident(p);
@@ -2768,29 +3072,23 @@ fn parse_proto(p: mref(Parser), is_unsafe: bool, allow_variadic: bool) -> usize 
         ret: ret,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     };
     vec::push(addrm(p.ast.protos), proto);
     return i;
 }
 
-fn set_proto_docs(p: mref(Parser), i: usize, docs: List) {
-    let d = vec::get(addr(p.ast.protos), i);
-    d.docs = docs;
-    vec::set(addrm(p.ast.protos), i, d);
-}
-
 // ---- other items --------------------------------------------------------
 
 /// `struct` or `enum` (with its `@repr`): its item index.
-fn parse_struct_or_enum(p: mref(Parser), repr: u8) -> usize {
+fn parse_struct_or_enum(p: mref(Parser), repr: u8, docs: List) -> usize {
     if check(p, T_STRUCT) {
-        return add_item(p, Item_StructItem(parse_struct(p, repr)));
+        return add_item(p, Item_StructItem(parse_struct(p, repr, docs)));
     }
-    return add_item(p, Item_EnumItem(parse_enum(p, repr)));
+    return add_item(p, Item_EnumItem(parse_enum(p, repr, docs)));
 }
 
-fn parse_struct(p: mref(Parser), repr: u8) -> usize {
+fn parse_struct(p: mref(Parser), repr: u8, item_docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_STRUCT);
     let name = expect_type_binding(p);
@@ -2822,13 +3120,13 @@ fn parse_struct(p: mref(Parser), repr: u8) -> usize {
         fields: fields,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: item_docs,
     };
     vec::push(addrm(p.ast.structs), s);
     return i;
 }
 
-fn parse_enum(p: mref(Parser), repr: u8) -> usize {
+fn parse_enum(p: mref(Parser), repr: u8, item_docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_ENUM);
     let name = expect_type_binding(p);
@@ -2871,52 +3169,58 @@ fn parse_enum(p: mref(Parser), repr: u8) -> usize {
         variants: variants,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: item_docs,
     };
     vec::push(addrm(p.ast.enums), e);
     return i;
 }
 
+fn at_pred(p: ref(Parser)) -> bool {
+    let delimiter = peek(p, 2);
+    return cur_is(p, bytes("pred")) && (peek(p, 1) == T_IDENT) && ((delimiter == T_LPAREN) || (delimiter == T_LBRACKET));
+}
+
 /// A specification owns signatures and contracts, never executable bodies.
 pub fn parse_spec_file(p: mref(Parser)) {
-    validate_tokens(p);
+    validate_tokens(p, true);
     let m = mark(p);
     while !at_end(p) {
         let docs = collect_docs(p);
         if at_end(p) {
             break;
         }
+        let attr_pos = p.pos;
         let a = parse_attrs(p);
         let it: usize = 0;
+        let pred = at_pred(p);
+        let is_opaque = cur_is(p, bytes("type")) && (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_SEMI);
+        let type_name = (peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED);
+        let alias = cur_is(p, bytes("type")) && type_name && (peek(p, 2) == T_EQ);
         if cur_is(p, bytes("spec")) && (peek(p, 1) == T_FN) {
-            it = parse_spec_fn(p, a);
+            it = parse_spec_fn(p, a, docs, attr_pos);
+        } else if !(check(p, T_CONST) || pred || is_opaque || alias) {
+            // Only a recognized declaration can have misplaced attributes.
+            fail(p);
         } else if !attrs_empty(p, a) {
-            fail(p);
+            fail_token(p, attr_pos);
         } else if check(p, T_CONST) {
-            it = parse_const_decl(p);
-        } else if cur_is(p, bytes("pred")) {
-            it = parse_pred(p, true);
-        } else if cur_is(p, bytes("type")) {
-            if (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_SEMI) {
-                it = parse_spec_opaque(p);
-            } else if ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(p, 2) == T_EQ) {
-                it = parse_type_alias(p);
-            } else {
-                fail(p);
-            }
+            it = parse_const_decl(p, docs);
+        } else if pred {
+            it = parse_pred(p, true, docs, false);
+        } else if is_opaque {
+            it = parse_spec_opaque(p, docs);
         } else {
-            fail(p);
+            it = parse_type_alias(p, docs);
         }
         drop_to(p, a.mark);
         if !p.failed {
-            attach_docs(p, it, docs);
             push_s(p, it);
         }
     }
     p.ast.root = finish(p, m);
 }
 
-fn parse_spec_opaque(p: mref(Parser)) -> usize {
+fn parse_spec_opaque(p: mref(Parser), docs: List) -> usize {
     let start = cur_start(p);
     advance(p);
     let name = expect_ident(p);
@@ -2929,21 +3233,28 @@ fn parse_spec_opaque(p: mref(Parser)) -> usize {
         refinement: none(usize),
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     };
     vec::push(addrm(p.ast.aliases), a);
     return add_item(p, Item_AliasItem(i));
 }
 
-fn parse_spec_fn(p: mref(Parser), a: Attrs) -> usize {
+fn parse_spec_fn(p: mref(Parser), a: Attrs, docs: List, attr_pos: usize) -> usize {
     let f = empty_fn();
+    f.docs = docs;
     f.start = cur_start(p);
     f.is_pub = true;
     advance(p);
     consume(p, T_FN);
     f.name = expect_ident(p);
-    if parse_type_params(p).len != 0 {
-        fail(p);
+    let generics = parse_type_params(p);
+    if generics.len != 0 {
+        let index = entry(p, generics, 0);
+        if let some(param) = lookup(addr(p.ast.tparams), index) {
+            fail_at(p, param.start, param.end);
+        } else {
+            fail(p);
+        }
         return 0;
     }
     consume(p, T_LPAREN);
@@ -2956,25 +3267,32 @@ fn parse_spec_fn(p: mref(Parser), a: Attrs) -> usize {
     f.body = vec::len(addr(p.ast.blocks));
     vec::push(addrm(p.ast.blocks), Block { stmts: empty_list(), start: f.end, end: f.end });
     f = merge_outer_attrs(p, f, a);
-    if is_some(f.implements) || is_some(f.mem) || f.is_test || (f.purity != PURITY_NONE) {
-        fail(p);
+    if let some(imp) = f.implements {
+        fail_at(p, imp.start, imp.end);
+    }
+    if is_some(f.mem) || f.is_test || (f.purity != PURITY_NONE) {
+        fail_token(p, attr_pos);
     }
     if !is(f.complexity, BigO_NoBigO) || (!is(f.panics, Panics_NoPanics) && !is(
         f.panics,
         Panics_Never,
     )) {
-        fail(p);
+        fail_token(p, attr_pos);
     }
-    for (let i: usize = 0; i < f.annotations.len; i += 1) {
-        if list_at(addr(p.ast), f.annotations, i) != ANN_VALIDATOR {
-            fail(p);
-        }
-    }
+    check_spec_annotations(p, f.annotations, attr_pos);
     return add_item(p, Item_FnItem(add_fn(p, f)));
 }
 
+fn check_spec_annotations(p: mref(Parser), annotations: List, attr_pos: usize) {
+    for (let i: usize = 0; i < annotations.len; i += 1) {
+        if entry(p, annotations, i) != ANN_VALIDATOR {
+            fail_token(p, attr_pos);
+        }
+    }
+}
+
 /// `type Name = T [where e];`.
-fn parse_type_alias(p: mref(Parser)) -> usize {
+fn parse_type_alias(p: mref(Parser), docs: List) -> usize {
     let start = cur_start(p);
     advance(p);
     let name = expect_type_binding(p);
@@ -2993,13 +3311,13 @@ fn parse_type_alias(p: mref(Parser)) -> usize {
         refinement: refinement,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     };
     vec::push(addrm(p.ast.aliases), a);
     return add_item(p, Item_AliasItem(i));
 }
 
-fn parse_const_decl(p: mref(Parser)) -> usize {
+fn parse_const_decl(p: mref(Parser), docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_CONST);
     let name = expect_ident(p);
@@ -3015,14 +3333,14 @@ fn parse_const_decl(p: mref(Parser)) -> usize {
         value: value,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     };
     vec::push(addrm(p.ast.consts), c);
     return add_item(p, Item_ConstItem(i));
 }
 
 /// `opaque Name;`: its index in `Ast.opaques`.
-fn parse_opaque_decl(p: mref(Parser)) -> usize {
+fn parse_opaque_decl(p: mref(Parser), docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_OPAQUE);
     let name = expect_type_binding(p);
@@ -3032,31 +3350,13 @@ fn parse_opaque_decl(p: mref(Parser)) -> usize {
         name: name,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     });
     return i;
 }
 
-fn parse_opaque(p: mref(Parser)) -> usize {
-    return add_item(p, Item_OpaqueItem(parse_opaque_decl(p)));
-}
-
-fn set_struct_docs(p: mref(Parser), i: usize, docs: List) {
-    let d = vec::get(addr(p.ast.structs), i);
-    d.docs = docs;
-    vec::set(addrm(p.ast.structs), i, d);
-}
-
-fn set_enum_docs(p: mref(Parser), i: usize, docs: List) {
-    let d = vec::get(addr(p.ast.enums), i);
-    d.docs = docs;
-    vec::set(addrm(p.ast.enums), i, d);
-}
-
-fn set_opaque_docs(p: mref(Parser), i: usize, docs: List) {
-    let d = vec::get(addr(p.ast.opaques), i);
-    d.docs = docs;
-    vec::set(addrm(p.ast.opaques), i, d);
+fn parse_opaque(p: mref(Parser), docs: List) -> usize {
+    return add_item(p, Item_OpaqueItem(parse_opaque_decl(p, docs)));
 }
 
 /// `extern "ABI" { items }`.
@@ -3077,20 +3377,16 @@ fn parse_extern(p: mref(Parser)) -> usize {
         let k = cur(p);
         if (k == T_FN) || (k == T_UNSAFE) {
             let is_unsafe = accept(p, T_UNSAFE);
-            let pi = parse_proto(p, is_unsafe, true);
-            set_proto_docs(p, pi, docs);
+            let pi = parse_proto(p, is_unsafe, true, docs);
             push_s(p, add_item(p, Item_ProtoItem(pi)));
         } else if k == T_STRUCT {
-            let si = parse_struct(p, repr);
-            set_struct_docs(p, si, docs);
+            let si = parse_struct(p, repr, docs);
             push_s(p, add_item(p, Item_StructItem(si)));
         } else if k == T_ENUM {
-            let ei = parse_enum(p, repr);
-            set_enum_docs(p, ei, docs);
+            let ei = parse_enum(p, repr, docs);
             push_s(p, add_item(p, Item_EnumItem(ei)));
         } else if k == T_OPAQUE {
-            let oi = parse_opaque_decl(p);
-            set_opaque_docs(p, oi, docs);
+            let oi = parse_opaque_decl(p, docs);
             push_s(p, add_item(p, Item_OpaqueItem(oi)));
         } else {
             fail(p);
@@ -3113,6 +3409,7 @@ fn parse_use(p: mref(Parser)) -> usize {
     let start = cur_start(p);
     consume(p, T_USE);
     let first = p.pos;
+    let last = first;
     expect_ident(p);
     let n: usize = 1;
     let kind = UseKind_Module;
@@ -3136,7 +3433,11 @@ fn parse_use(p: mref(Parser)) -> usize {
             consume(p, T_RBRACE);
             done = true;
         } else {
-            expect_ident(p);
+            last = expect_ident(p);
+            if n >= p.pos {
+                fail(p);
+                break;
+            }
             n += 1;
         }
     }
@@ -3144,7 +3445,7 @@ fn parse_use(p: mref(Parser)) -> usize {
     if !done && (n > 1) {
         // The last segment is the imported item.
         n -= 1;
-        kind = UseKind_Single(first + (2 * n));
+        kind = UseKind_Single(last);
     }
     let i = vec::len(addr(p.ast.uses));
     vec::push(addrm(p.ast.uses), UseDecl {
@@ -3199,7 +3500,7 @@ fn parse_mod(p: mref(Parser), is_pub: bool) -> usize {
 }
 
 /// `impl Type { methods }` or `impl Trait for Type { methods }`.
-fn parse_impl(p: mref(Parser)) -> usize {
+fn parse_impl(p: mref(Parser), item_docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_IMPL);
     let first = expect_type_name(p);
@@ -3239,7 +3540,7 @@ fn parse_impl(p: mref(Parser)) -> usize {
         methods: methods,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: item_docs,
     };
     vec::push(addrm(p.ast.impls), b);
     return add_item(p, Item_ImplItem(i));
@@ -3252,7 +3553,7 @@ fn is_method_annotation(k: u8) -> bool {
 }
 
 /// `trait Name { prototypes }`.
-fn parse_trait(p: mref(Parser)) -> usize {
+fn parse_trait(p: mref(Parser), item_docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_TRAIT);
     let name = expect_type_binding(p);
@@ -3266,8 +3567,7 @@ fn parse_trait(p: mref(Parser)) -> usize {
             fail(p);
             break;
         }
-        let pi = parse_proto(p, is_unsafe, false);
-        set_proto_docs(p, pi, docs);
+        let pi = parse_proto(p, is_unsafe, false, docs);
         push_s(p, add_item(p, Item_ProtoItem(pi)));
     }
     let methods = finish(p, m);
@@ -3278,7 +3578,7 @@ fn parse_trait(p: mref(Parser)) -> usize {
         methods: methods,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: item_docs,
     });
     return add_item(p, Item_TraitItem(i));
 }
@@ -3291,11 +3591,15 @@ fn is_blank(c: u8) -> bool {
 
 /// `start..end` without its leading and trailing whitespace.
 fn trim(src: slice(u8), start: usize, end: usize) -> Span {
+    if (start > end) || (end > src.len) {
+        return Span { start: 0, end: 0 };
+    }
     let s = start;
     let e = end;
     while (s < e) && is_blank(at(src, s)) {
         s += 1;
     }
+    @invariant(e <= src.len)
     while (e > s) && is_blank(at(src, e - 1)) {
         e -= 1;
     }
@@ -3304,11 +3608,16 @@ fn trim(src: slice(u8), start: usize, end: usize) -> Span {
 
 /// The text of a `//!` line: after `//!` and one optional space.
 pub fn inner_doc_text(src: slice(u8), t: Token) -> Span {
-    let s = t.start + 3;
-    if (s < t.end) && (at(src, s) == ' ') {
+    let start = t.start;
+    let end = t.end;
+    if (start > end) || (end > src.len) || ((end - start) < 3) {
+        return Span { start: 0, end: 0 };
+    }
+    let s = start + 3;
+    if (s < end) && (at(src, s) == ' ') {
         s += 1;
     }
-    return Span { start: s, end: t.end };
+    return Span { start: s, end: end };
 }
 
 fn add_span(p: mref(Parser), s: Span) -> usize {
@@ -3321,14 +3630,23 @@ fn add_span(p: mref(Parser), s: Span) -> usize {
 fn split_csv(p: mref(Parser), v: Span) -> List {
     let m = mark(p);
     let s = v.start;
-    for (let i: usize = v.start; i <= v.end; i += 1) {
-        if (i == v.end) || (at(p.src, i) == ',') {
+    let end = v.end;
+    if (s > end) || (end > p.src.len) {
+        fail(p);
+        return empty_list();
+    }
+    for (let i: usize = v.start; i < end; i += 1) {
+        if lexer::byte(p.src, i) == ',' {
             let part = trim(p.src, s, i);
             if part.end > part.start {
                 push_s(p, add_span(p, part));
             }
             s = i + 1;
         }
+    }
+    let last = trim(p.src, s, end);
+    if last.end > last.start {
+        push_s(p, add_span(p, last));
     }
     return finish(p, m);
 }
@@ -3353,6 +3671,8 @@ fn parse_header(p: mref(Parser)) -> usize {
     for (let li: usize = first; li < p.pos; li += 1) {
         h = header_line(p, h, li);
         if p.failed {
+            let t = tok(p, li);
+            p.error_span = Span { start: t.start, end: t.end };
             break;
         }
     }
@@ -3368,29 +3688,45 @@ fn parse_header(p: mref(Parser)) -> usize {
 fn header_line(p: mref(Parser), h: Header, li: usize) -> Header {
     let body = inner_doc_text(p.src, tok(p, li));
     let line = trim(p.src, body.start, body.end);
-    if (line.end == line.start) || (at(p.src, line.start) != '@') {
+    let start = line.start;
+    if (line.end <= start) || (lexer::byte(p.src, start) != '@') {
         return h;
     }
-    let eq = line.start + 1;
-    while (eq < line.end) && (at(p.src, eq) != '=') {
+    let key_start = start + 1;
+    let eq = key_start;
+    while (eq < line.end) && (lexer::byte(p.src, eq) != '=') {
         eq += 1;
     }
-    let key = trim(p.src, line.start + 1, eq);
-    let rest = trim(p.src, eq + 1, line.end);
-    if (eq == line.end) || (rest.end == rest.start) || (at(p.src, rest.start) != '"') {
+    if eq >= line.end {
         fail(p);
         return h;
     }
-    let close = rest.start + 1;
-    while (close < rest.end) && (at(p.src, close) != '"') {
+    let key = trim(p.src, key_start, eq);
+    let rest = trim(p.src, eq + 1, line.end);
+    let quote = rest.start;
+    if (rest.end <= quote) || (lexer::byte(p.src, quote) != '"') {
+        fail(p);
+        return h;
+    }
+    let value_start = quote + 1;
+    let close = value_start;
+    while (close < rest.end) && (lexer::byte(p.src, close) != '"') {
         close += 1;
     }
-    let trailing = trim(p.src, close + 1, rest.end);
-    if (close == rest.end) || (trailing.end > trailing.start) {
+    if close >= rest.end {
         fail(p);
         return h;
     }
-    let value = Span { start: rest.start + 1, end: close };
+    let trailing = trim(p.src, close + 1, rest.end);
+    if trailing.end > trailing.start {
+        fail(p);
+        return h;
+    }
+    let value = Span { start: value_start, end: close };
+    return set_header(p, h, key, value);
+}
+
+fn set_header(p: mref(Parser), h: Header, key: Span, value: Span) -> Header {
     if span_is(p, key, bytes("module")) {
         h.module_name = some(add_span(p, value));
     } else if span_is(p, key, bytes("owns")) {

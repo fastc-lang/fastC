@@ -66,7 +66,8 @@ pub enum Type {
 // ---- constant expressions -----------------------------------------------
 
 pub enum CExpr {
-    CInt(u64),
+    /// Integer or character token, preserving the full literal.
+    CInt(usize),
     /// A float: its token (the dump leaves its value out, as the Rust
     /// tree keeps no spelling for it).
     CFloat(usize),
@@ -91,8 +92,8 @@ pub enum CExpr {
 // ---- expressions --------------------------------------------------------
 
 pub enum ExprKind {
-    /// An integer or character literal: its value.
-    Int(u64),
+    /// An integer or character literal: its token.
+    Int(usize),
     /// A float literal: its token (the dump prints the spelling).
     Float(usize),
     Bool(bool),
@@ -742,7 +743,38 @@ pub fn release_ast(a: mref(Ast)) {
     vec::release(addrm(a.lists));
 }
 
-/// Entry `i` of the list `l`.
-pub fn list_at(a: ref(Ast), l: List, i: usize) -> usize {
-    return vec::get(addr(a.lists), l.off + i);
+/// Accumulate text privately until all arena handles have been checked.
+pub struct Render {
+    text: Str,
+    failed: bool,
+}
+
+/// An arena handle can come from a partially parsed node. Keep missing
+/// entries distinct from a node stored at index zero.
+pub fn lookup[T](arena: ref(Vec[T]), index: usize) -> opt(T) {
+    if index < vec::len(arena) {
+        let node = vec::get(arena, index);
+        return some(node);
+    }
+    return none(T);
+}
+
+/// Saturate formatting depth at the largest representable indentation.
+pub fn nested(indent: usize, levels: usize) -> usize {
+    let limit = ~cast(usize, 0);
+    if levels > (limit - indent) {
+        return limit;
+    }
+    return indent + levels;
+}
+
+/// Check the logical extent and physical storage separately.
+pub fn list_entry(storage: ref(Vec[usize]), l: List, i: usize) -> opt(usize) {
+    let len = vec::len(storage);
+    let off = l.off;
+    let count = l.len;
+    if (i >= count) || (off >= len) || (count > (len - off)) {
+        return none(usize);
+    }
+    return lookup(storage, off + i);
 }
