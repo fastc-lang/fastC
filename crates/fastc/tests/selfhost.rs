@@ -538,6 +538,19 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         let expected = fastc::fmt::format(&src, "guard.fc").unwrap();
         assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
     }
+    for len in 74..=92 {
+        let value = "x".repeat(len);
+        for expr in [
+            format!("call(a, {value})"),
+            format!("Point {{ x: a, y: {value} }}"),
+            format!("call(inner(a, {value}), b)"),
+            format!("call(bytes(\"é\"), {value})"),
+        ] {
+            let src = format!("fn f() {{ return {expr}; }}");
+            let expected = fastc::fmt::format(&src, "list.fc").unwrap();
+            assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
+        }
+    }
     let loop_src = "fn step() { for (i += 1; i < 10; i += 2) { x += (i + 1); } }";
     let printed = run(&exe, Some("--pretty"), loop_src);
     assert!(

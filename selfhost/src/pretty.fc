@@ -265,6 +265,56 @@ fn expr_list(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     }
 }
 
+/// A nested expression can already have wrapped. Only charge the
+/// following punctuation when the complete list fits on its first line.
+fn list_overflow(text: ref(Str), mark: usize) -> bool {
+    let n = str::byte_count(text);
+    if mark > n {
+        return true;
+    }
+    let start = mark;
+    @invariant(start <= n)
+    while start > 0 {
+        if str::byte_at(text, start - 1) == '\n' {
+            break;
+        }
+        start -= 1;
+    }
+    let width: usize = 0;
+    while (start < n) && (width <= 100) {
+        let b = str::byte_at(text, start);
+        if b == '\n' {
+            return false;
+        }
+        if (b < 128) || (b >= 192) {
+            width += 1;
+        }
+        start += 1;
+    }
+    return width >= 100;
+}
+
+fn call_args(p: ref(Parser), out: mref(Render), args: List, indent: usize) {
+    byte(out, '(');
+    let mark = str::byte_count(addr(out.text));
+    if (args.len == 0) || !too_wide(addr(out.text), 0) {
+        expr_list(p, out, args, indent);
+        byte(out, ')');
+        if (args.len == 0) || !list_overflow(addr(out.text), mark) {
+            return;
+        }
+        vec::truncate(addrm(out.text.data), mark);
+    }
+    let inner = nested(indent, 1);
+    for (let i: usize = 0; i < args.len; i += 1) {
+        nl(out, inner);
+        expr(p, out, render_entry(p, out, args, i), inner);
+        byte(out, ',');
+    }
+    nl(out, indent);
+    byte(out, ')');
+}
+
 fn param(p: ref(Parser), out: mref(Render), i: usize) {
     if let some(pr) = lookup(addr(p.ast.params), i) {
         push_tok(p, out, pr.name);
@@ -413,9 +463,7 @@ fn expr(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
             }
             ExprKind_Call(callee, args) => {
                 expr(p, out, callee, indent);
-                byte(out, '(');
-                expr_list(p, out, args, indent);
-                byte(out, ')');
+                call_args(p, out, args, indent);
             }
             ExprKind_Field(base, f) => {
                 expr(p, out, base, indent);
@@ -489,21 +537,48 @@ fn expr_2(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
     }
 }
 
-fn field_values(p: ref(Parser), out: mref(Render), fields: List, indent: usize) {
+fn field_values(p: ref(Parser), out: mref(Render), fields: List, indent: usize, wrap: bool) {
     for (let i: usize = 0; i < fields.len; i += 1) {
         if let some(fi) = lookup(addr(p.ast.inits), render_entry(p, out, fields, i)) {
-            if i > 0 {
-                byte(out, ',');
+            if wrap {
+                nl(out, indent);
+            } else {
+                if i > 0 {
+                    byte(out, ',');
+                }
+                byte(out, ' ');
             }
-            byte(out, ' ');
             push_tok(p, out, fi.name);
             push(out, bytes(": "));
             expr(p, out, fi.value, indent);
+            if wrap {
+                byte(out, ',');
+            }
         } else {
             out.failed = true;
             return;
         }
     }
+}
+
+fn struct_fields(p: ref(Parser), out: mref(Render), fields: List, indent: usize) {
+    push(out, bytes(" {"));
+    let mark = str::byte_count(addr(out.text));
+    if fields.len == 0 {
+        push(out, bytes("  }"));
+        return;
+    }
+    if !too_wide(addr(out.text), 0) {
+        field_values(p, out, fields, indent, false);
+        push(out, bytes(" }"));
+        if !list_overflow(addr(out.text), mark) {
+            return;
+        }
+        vec::truncate(addrm(out.text.data), mark);
+    }
+    field_values(p, out, fields, nested(indent, 1), true);
+    nl(out, indent);
+    byte(out, '}');
 }
 
 /// The rest of `expr` (part 3).
@@ -536,9 +611,7 @@ fn expr_3(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
             }
             ExprKind_StructLit(n, fields) => {
                 push_name(p, addrm(out.text), n);
-                push(out, bytes(" {"));
-                field_values(p, out, fields, indent);
-                push(out, bytes(" }"));
+                struct_fields(p, out, fields, indent);
             }
             ExprKind_ArrayLit(elems, count, has_count) => {
                 byte(out, '[');
