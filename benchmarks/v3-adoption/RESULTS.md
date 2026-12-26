@@ -12,6 +12,18 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
+## Windows replay through #575
+
+With compiler and corpus `468eb3a0`, Windows x64, Z3 4.13.3, two workers
+and 64 trials, 116/125 examples and 166/188 documentation programs passed
+unchanged (282/313). Running `fix --v3` on copies added 42 clauses to 31
+programs. All 125 examples and 188 documentation programs then passed.
+All 22 excluded intentional traps still had blockers after fixes.
+
+This repeats the #574 result with the operand-order correction. The
+measurement covers the selected programs and their obligations; prelude
+assumptions and independent compiler correctness proofs remain separate.
+
 ## Windows guide updates through #571
 
 With compiler `886f0ca5`, corpus `aa5987c1`, Z3 4.13.3, two workers

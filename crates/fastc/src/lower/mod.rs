@@ -496,11 +496,11 @@ impl Lower {
     }
 
     /// `slice s` when `base` is the slice named `s` (a local, parameter or
-    /// constant): discharge proves an index in range against the length
-    /// of a named slice only (#88, #155).
+    /// constant), or `bytes N` for the decoded length of a byte literal.
     fn slice_len_detail(&self, base: &ast::Expr) -> Option<String> {
         match base {
             ast::Expr::Ident { name, .. } => Some(format!("slice {}", name)),
+            ast::Expr::Bytes { value, .. } => Some(format!("bytes {}", value.len())),
             ast::Expr::Paren { inner, .. } => self.slice_len_detail(inner),
             _ => None,
         }

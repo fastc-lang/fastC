@@ -43,6 +43,9 @@ fn replay(lw: &Lowered<'_>, index: usize) -> Option<String> {
     if params.len() == 2 {
         return replay_indexed(lw, &mut eval, target);
     }
+    if params.len() == 3 {
+        return replay_range(lw, &mut eval, target);
+    }
     let [param] = params.as_slice() else {
         return None;
     };
@@ -138,6 +141,79 @@ fn replay_scalars(lw: &Lowered<'_>, eval: &mut Evaluator<'_>, target: Outcome) -
                 input.push(format!("{}={text}", p.name));
             }
             return Some(input.join(", "));
+        }
+    }
+    None
+}
+
+/// A byte slice and two integer arguments, such as a parser's start and
+/// exclusive end. These are guesses only: the evaluator checks the actual
+/// preconditions and the exact failing postcondition on every execution.
+fn replay_range(lw: &Lowered<'_>, eval: &mut Evaluator<'_>, target: Outcome) -> Option<String> {
+    let params = &lw.decl.params;
+    let f = &lw.vir;
+    let slice = params.iter().position(|p| {
+        matches!(&p.ty, TypeExpr::Slice(t) if matches!(**t, TypeExpr::Primitive(PrimitiveType::U8)))
+    })?;
+    let (lo, hi) = match slice {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    if f.params.len() != 4
+        || !f
+            .params
+            .iter()
+            .any(|p| p.index == slice && matches!(p.var.ty, Ty::Elems(_)))
+    {
+        return None;
+    }
+    for i in [lo, hi] {
+        let ty @ Ty::Int(_) = Ty::of(&params[i].ty)? else {
+            return None;
+        };
+        if !f.params.iter().any(|p| p.index == i && p.var.ty == ty) {
+            return None;
+        }
+    }
+    // 9 lengths x 6 ranges x 4 patterns at most. All indices fit even i8.
+    for n in 0_usize..=8 {
+        for (start, end) in [
+            (0, n),
+            (1, n),
+            (0, 1),
+            (n.saturating_sub(1), n),
+            (n, n),
+            (1, n.saturating_sub(1)),
+        ] {
+            if start > end || end > n {
+                continue;
+            }
+            let mut args = [Value::Int(n as i128); 3];
+            args[lo] = Value::Int(start as i128);
+            args[hi] = Value::Int(end as i128);
+            for byte in [48, 56, 0, 255] {
+                let mut bytes = vec![48; n];
+                if start < end {
+                    bytes[start] = byte;
+                }
+                let mut elems = [None, None, None];
+                elems[slice] = Some(bytes);
+                if eval.run_with_elems(&f.name, &args, &elems) == target && !eval.unsure() {
+                    let mut values = [String::new(), String::new(), String::new()];
+                    values[lo] = start.to_string();
+                    values[hi] = end.to_string();
+                    values[slice] = format!("{:?}", elems[slice].as_ref()?);
+                    return Some(
+                        params
+                            .iter()
+                            .zip(values)
+                            .map(|(p, v)| format!("{}={v}", p.name))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                }
+            }
         }
     }
     None
