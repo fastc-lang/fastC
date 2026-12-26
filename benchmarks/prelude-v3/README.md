@@ -28,6 +28,12 @@ declarations and the non-generic functions. The `a * b` safety checks
 for `mul_sat_u32` and `mul_sat_u64` exhausted the Z3 resource budget
 in the prelude replay. Both functions retain runtime checks.
 
+`vec::clone` and `vec::concat` bring coverage to 94/565 (16.64%),
+117 concrete bodies and 16 generic declarations. The replay checks
+source indexes and arithmetic for `i32` and `Pair`. Destination writes
+still depend on the raw memory and allocation assumptions. `copy_range`
+retains its runtime postcondition on the returned vector's length.
+
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no
 fastC body. The numerator counts declarations marked for build-time V3
