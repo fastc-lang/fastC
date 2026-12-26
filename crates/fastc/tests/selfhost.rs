@@ -381,6 +381,27 @@ fn local_files(exe: &Path, project: &Path, source: &str) {
         expected,
         "{source}"
     );
+    let ranges = if failed {
+        "error\n".to_owned()
+    } else {
+        loader
+            .files()
+            .iter()
+            .map(|f| {
+                let path = Path::new(&f.path).strip_prefix(&src).unwrap();
+                format!(
+                    "{}:{} {}\n",
+                    f.base,
+                    f.base + f.text.len(),
+                    path.to_string_lossy().replace('\\', "/")
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        run_in(exe, &["--load", "--spans"], source, Some(&src)),
+        ranges
+    );
     for spans in [false, true] {
         let flags: &[&str] = if spans {
             &["--expand"]
@@ -428,6 +449,7 @@ fn module_loading(exe: &Path, root: &Path) {
         ("other.fc", "mod cycle;"),
         ("broken.fc", "mod broken {"),
         ("blank.fc", ""),
+        ("unicode.fc", "// café 🦀\r\nfn hello() {}\r\n"),
     ] {
         std::fs::write(src.join(path), text).unwrap();
     }
@@ -436,6 +458,7 @@ fn module_loading(exe: &Path, root: &Path) {
         "fn main() {}",
         "pub mod a;",
         "mod nested;",
+        "mod unicode; mod blank; mod common;",
         "mod inline_mod { mod a; }",
         "fn before() {} pub mod outer { mod blank; pub mod nested; fn inner() {} } fn after() {}",
         "mod a; mod missing;",
