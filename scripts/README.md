@@ -28,7 +28,11 @@ python3 scripts/check_parser_parity.py --fastc target/debug/fastc --grammar ../t
 ```
 
 The default suite includes compact syntax, generic enums, literals and
-specification declarations. It checks every ordered pair of the 18 binary
+specification declarations. Paired probes put implementation annotations
+on both `fn` and `spec fn`, including after a shared `@requires` prefix.
+They also reject test blocks and spec signatures nested inside modules.
+The editor still shares a root for both file extensions, so the compiler
+enforces the file-level distinction. The suite checks every ordered pair of the 18 binary
 operators in a return, an `if` condition and a specification precondition.
 Only seven repeated operators may chain, and none may chain directly in
 a precondition. Grouped probes exercise both sides of a binary expression

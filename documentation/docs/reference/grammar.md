@@ -67,6 +67,7 @@ test_block      ::= "test" "{" { test_fn } "}"
 test_domain     ::= IDENT "in" INT_LIT ".." INT_LIT         (* signed decimal bounds *)
 
 test_fn         ::= { DOC_COMMENT } { fn_annotation } [ "pub" ] [ "unsafe" ] fn_decl
+                  | { DOC_COMMENT } [ "pub" ] pred_decl
 ```
 
 `test` is a contextual keyword: only `test {` and `test "..." {` at the
@@ -535,7 +536,7 @@ Since 1.4. A spec file under `specs/` holds only these items:
 ```text
 spec_file       ::= { { DOC_COMMENT } spec_item }
 
-spec_item       ::= { spec_annotation } "spec" "fn" IDENT "(" [ param_list ] ")" "->" type ";"
+spec_item       ::= { spec_annotation } "spec" "fn" IDENT [ "[" "]" ] "(" [ param_list ] ")" "->" type ";"
                   | type_alias
                   | "type" IDENT ";"                     (* since 1.6: an opaque type *)
                   | const_decl                           (* since 1.6 *)
@@ -546,10 +547,14 @@ spec_annotation ::= "@requires" "(" expr ")"
                   | "@verify" "(" verify_level ")"
                   | "@example" "(" expr ")"              (* since 1.5 *)
                   | "@panics" "(" "never" ")"            (* since 1.5 *)
+                  | "@validator"                         (* since 1.6 *)
 ```
 
-A spec function has no body and no type parameters; a spec file cannot
-`use` or `mod`. Since 1.6 its types may include `Vec[T]`, `Str` and its
+A spec function has no body and no type parameters. The parser accepts
+an empty `[]` after its name. Only `@panics(never)` can appear on the
+signature; put `@panics(no_explicit)` and other implementation-specific
+annotations on the definition in `src/`. A spec file cannot `use` or
+`mod`. Since 1.6 its types may include `Vec[T]`, `Str` and its
 opaque types (`type Store;`, bound to a type of `src/` by the
 implementations), and its clauses may read `s.len` and `at(v, i)` of
 vectors and strings. See [Spec files](../language/spec-files.md).

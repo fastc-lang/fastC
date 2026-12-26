@@ -47,6 +47,9 @@ NEXT = {
 # Tree-sitter shares a root for source and specification files. Exercise
 # spec declarations here; the compiler enforces spec-only file contents.
 SPECS = {
+    "empty-generics": "spec fn id[](x: i32) -> i32;",
+    "validator": "@validator @verify(V3) @panics(never) spec fn valid(x: u8) -> bool;",
+    "example": "@example(id(1) == 1) @ensures(result == x) spec fn id(x: i32) -> i32;",
     "signature": "spec fn id(x: i32) -> i32;",
     "opaque": "type Store; spec fn size(s: ref(Store)) -> usize;",
     "refinement": "type N = i32 where self >= 0; spec fn next(x: N) -> N;",
@@ -54,13 +57,25 @@ SPECS = {
     "postcondition": "@ensures(result == (x + 1)) spec fn next(x: i32) -> i32;",
 }
 BAD_SPECS = {
+    "spec-variadic": "spec fn f(x: i32, ...) -> void;",
     "generic-spec": "spec fn id[T](x: T) -> T;",
     "spec-body": "spec fn f(x: i32) -> void {}",
     "spec-return": "spec fn f(x: i32);",
     "spec-semicolon": "spec fn f(x: i32) -> void",
     "spec-chain": "@requires(a && b && c) spec fn f(a: bool, b: bool, c: bool) -> void;",
 }
+for i, attribute in enumerate(("@stack(<= 64)", "@implements(a::b)", "@test",
+                               "@panics(no_explicit)", "@panics(always)", "@pure")):
+    for prefix in ("", "@requires(x > 0) "):
+        name = f"spec-attribute-{i}-{int(bool(prefix))}"
+        BAD_SPECS[name] = f"{prefix}{attribute} spec fn f(x: i32) -> void;"
+        NEXT[name + "-source"] = f"{prefix}{attribute} fn f(x: i32) -> void {{}}"
 BAD_NEXT = {
+    "nested-spec": "mod m { spec fn f(x: i32) -> void; }",
+    "nested-opaque-spec": "mod m { type Store; }",
+    "nested-tests": "mod m { test { fn f() {} } }",
+    "nested-named-test": 'mod m { test "simple" {} }',
+    "spec-in-test": "test { spec fn f(x: i32) -> void; }",
     "missing-multiplier": "fn f(x: u64) -> u64 { return mul_hi(x); }",
     "extra-float-argument": "fn f(x: f32ieee) -> bool { return is_nan(x, x); }",
     "missing-bit-cast-value": "fn f() -> u32 { return bit_cast(u32); }",
