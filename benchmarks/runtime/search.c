@@ -68,8 +68,64 @@ static Str binary(uint8_t *p, unsigned code) {
 }
 
 static uint8_t haystack[1024 * 1024];
-int main(void) {
+
+/* Report every offset on the untimed pass. Subsequent passes return
+   aggregate results so printing does not affect the measurements. */
+static int stylesheet(const char *path, char *pattern) {
+    FILE *f = fopen(path, "rb");
+    if (!f || fseek(f, 0, SEEK_END)) abort();
+    long size = ftell(f);
+    if (size <= 0 || fseek(f, 0, SEEK_SET)) abort();
+    size_t len = (size_t)size, width = strlen(pattern);
+    uint8_t *data = malloc(len);
+    if (!width || !data || fread(data, 1, len, f) != len) abort();
+    fclose(f);
+    Str needle = view((uint8_t *)pattern, width);
+    for (size_t run = 0; run < 22; ++run) {
+        size_t pos = 0, count = 0;
+        uint64_t sum = 0;
+        uint64_t start = run ? fc_time_monotonic_ns() : 0;
+        while (pos < len) {
+            Str text = view(data + pos, len - pos);
+            fc_opt_size_t got = search(&text, &needle);
+            if (!got.has_value) break;
+            if (len - pos < width || got.value > len - pos - width) abort();
+            pos += got.value;
+            if (!run) printf("offset %zu\n", pos);
+            sum += pos;
+            ++count;
+            pos += width;
+        }
+        if (!run) continue;
+        uint64_t end = fc_time_monotonic_ns();
+        if (!start || end <= start) abort();
+        printf("%zu %llu %llu\n", count, (unsigned long long)sum,
+               (unsigned long long)(end - start));
+    }
+    free(data);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3) return stylesheet(argv[1], argv[2]);
     uint8_t h[9], n[64];
+    n[0] = 0;
+    Str empty = view(NULL, 0);
+    if (str__byte_search(&empty, 0).has_value) abort();
+    /* Delimiters in spare capacity are not part of the string. */
+    memset(h, 'x', sizeof h);
+    h[8] = 0;
+    Str partial = view(h, 8);
+    partial.data.cap = sizeof h;
+    check(partial, view(n, 1));
+    h[7] = 0;
+    check(partial, view(n, 1));
+    n[0] = 'x';
+    n[1] = 0;
+    h[7] = 'x';
+    check(partial, view(n, 2));
+    h[7] = 0;
+    check(partial, view(n, 2));
     for (unsigned a = 1; a < 1024; ++a)
         for (unsigned b = 1; b < 128; ++b)
             check(binary(h, a), binary(n, b));
@@ -95,10 +151,16 @@ int main(void) {
         check(view(haystack, pos + len), view(n, len));
     }
     for (size_t len = 1; len <= 64; len *= 8) {
-        for (int shared = 0; shared < 3; ++shared) {
+        for (int shared = 0; shared < 4; ++shared) {
             memset(haystack, 'a', sizeof haystack);
             memset(n, shared ? 'a' : 'b', len);
             n[shared == 2 && len > 2 ? len - 2 : len - 1] = 'z';
+            /* Frequent final bytes with the wrong preceding byte.
+               Keep the first match late, including across the join. */
+            if (shared == 3 && len > 1) {
+                n[len - 2] = 'b';
+                for (size_t i = 1; i < sizeof haystack; i += 2) haystack[i] = 'z';
+            }
             Str text = view(haystack, sizeof haystack);
             Str needle = view(n, len);
             for (size_t run = 0; run < 22; ++run) {

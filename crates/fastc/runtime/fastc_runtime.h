@@ -2323,6 +2323,14 @@ static inline const uint8_t* fc_raw_null(void) {
     return (const uint8_t*)0;
 }
 
+/* Search only initialized bytes. Empty strings can have a null buffer.
+ * The allocation limit bounds the pointer difference by PTRDIFF_MAX. */
+static inline size_t fc_str_find_byte(uint8_t *data, size_t len, size_t start, uint8_t byte) {
+    if (start >= len) return len;
+    const uint8_t *found = (const uint8_t *)memchr(data + start, byte, len - start);
+    return found ? (size_t)(found - data) : len;
+}
+
 /* `mem::failed` (#295): did a `try_` allocation return null? */
 static inline bool fc_rawm_is_null(uint8_t* p) {
     return p == (uint8_t*)0;

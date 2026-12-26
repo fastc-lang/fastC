@@ -8174,6 +8174,19 @@ mod str {
         }
     }
 
+    extern "C" {
+        unsafe fn fc_str_find_byte(data: rawm(u8), n: usize, start: usize, byte: u8) -> usize;
+    }
+
+    // The runtime searches the initialized prefix, returning its length
+    // on a miss. Callers validate the offset before indexing.
+    @alloc(none)
+    fn scan_byte(s: ref(Str), start: usize, byte: u8) -> usize {
+        unsafe {
+            return fc_str_find_byte((deref(s)).data.data, (deref(s)).data.len, start, byte);
+        }
+    }
+
     /// Return the index of the first occurrence of `byte` in `s`, or
     /// `none(usize)` when not present. Linear scan. Useful for cheap
     /// tokenizers — split on a delimiter, find the next quote, etc.
@@ -8181,12 +8194,9 @@ mod str {
     @panics(never)
     pub fn byte_search(s: ref(Str), byte: u8) -> opt(usize) {
         let n: usize = byte_count(s);
-        let i: usize = cast(usize, 0);
-        while (i < n) {
-            if (byte_at(s, i) == byte) {
-                return some(i);
-            }
-            i = (i + cast(usize, 1));
+        let i = scan_byte(s, 0, byte);
+        if i < n {
+            return some(i);
         }
         return none(usize);
     }
@@ -8219,20 +8229,50 @@ mod str {
         }
         let last: usize = nn - 1;
         let final_byte: u8 = byte_at(needle, last);
+        let penultimate: u8 = byte_at(needle, last - 1);
         let end: usize = last;
         // On repetitive input, checking the byte that just failed can
         // avoid rescanning a long common prefix at every position.
-        let probe: usize = 0;
-        let expected: u8 = first;
+        let probe: usize = last;
+        let expected: u8 = final_byte;
         // Each end is in bounds. end >= last, so the start is valid
         // and every interior index is strictly below end.
         @invariant(end >= last)
-        @invariant(probe < last)
+        @invariant(probe <= last)
         while end < hn {
-            if (byte_at(haystack, end) == final_byte)
-                && (byte_at(haystack, (end - last) + probe) == expected)
-                && (byte_at(haystack, end - last) == first) {
+            let offset = last - probe;
+            let pos = end - offset;
+            if byte_at(haystack, pos) != expected {
+                // Check the next candidate inline for dense delimiters.
+                end += 1;
+                if end >= hn {
+                    return none(usize);
+                }
+                if byte_at(haystack, end - offset) != expected {
+                    let found = scan_byte(haystack, end - offset, expected);
+                    if (found < (end - offset)) || (found >= (hn - offset)) {
+                        return none(usize);
+                    }
+                    end = found + offset;
+                }
+            }
+            // Let a failed endpoint select the next scan too. Searching
+            // for a common suffix can otherwise visit every occurrence
+            // even when the prefix is rare.
+            if byte_at(haystack, end) != final_byte {
+                probe = last;
+                expected = final_byte;
+            } else if byte_at(haystack, end - last) != first {
+                probe = 0;
+                expected = first;
+            } else {
                 let i: usize = end - last;
+                if byte_at(haystack, end - 1) != penultimate {
+                    probe = last - 1;
+                    expected = penultimate;
+                    end += 1;
+                    continue;
+                }
                 let j: usize = 1;
                 @invariant(j <= last)
                 while (j < last) && (byte_at(haystack, i + j) == byte_at(needle, j)) {
