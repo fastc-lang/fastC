@@ -62,6 +62,13 @@ via `vec::clone` and `vec::concat`. Including their `u8` specializations,
 the suite covers 109/565 declarations (19.29%) and 154 concrete bodies.
 The `--concat` workload checks byte order, allocation and release counts.
 
+After trim, uppercase and split, the Linux suite covered 118/568 bodies.
+Adding `vec::release`, `vec::dispose`, `deque::release`, `str::dispose`,
+`str::lines` and `str::from_i64` raised the Windows replay to 124/568
+(21.83%), with 177 concrete bodies and 26 generic declarations. These
+checks cover the wrappers' trap obligations. Correct ownership and the
+behavior of the foreign deallocator remain separate requirements.
+
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no
 fastC body. The numerator counts declarations marked for build-time V3
