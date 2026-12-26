@@ -267,6 +267,28 @@ fn module_files_are_elided_from_their_records_only() {
 }
 
 #[test]
+fn dependency_paths_cross_inline_modules_without_matching_siblings() {
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod ab;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/a.fc",
+            "pub mod inline_group { pub mod leaf; }\n@requires(x >= 0)\npub fn f(x: i32) -> i32 { return x; }\n",
+        ),
+        ("src/leaf.fc", "pub fn g() -> i32 { return 1; }\n"),
+        ("src/ab.fc", "pub fn h() -> i32 { return 2; }\n"),
+    ]);
+    assert!(!p.agree().1.starts_with("error"));
+    assert_eq!(p.agree().0, 4);
+    p.edit("src/a.fc", "x >= 0", "x >= 1");
+    assert_eq!(p.agree().0, 2, "only the entry and ab stay elided");
+    p.edit("src/a.fc", "return x;", "return 1;");
+    assert_eq!(p.agree().0, 3, "a body edit leaves the leaf elided");
+}
+
+#[test]
 fn nested_module_files_and_mentions() {
     let p = Project::new(&[
         (

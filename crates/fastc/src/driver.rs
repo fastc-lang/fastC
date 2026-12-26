@@ -464,7 +464,7 @@ fn check_session(
 /// blanked units that missed again whole. Runs right after the module
 /// files are loaded, before anything (spec binding) changes their items.
 fn plan_units(ast: &mut File, session: &mut crate::db::units::Session) -> Result<(), CompileError> {
-    session.add_prelude();
+    time_pass("query_prelude", || session.add_prelude());
     let hits = time_pass("query_plan", || session.plan());
     for (u, hit) in session.units.iter().zip(&hits) {
         let name = if u.prelude {
@@ -2089,7 +2089,7 @@ fn expand_modules_in(
         files = time_pass("module_load", || {
             let mut loader = ModuleLoader::with_dep_dirs(project_root, dep_dirs);
             loader.set_session(session.take());
-            let expanded = loader.expand_modules(ast, source_dir);
+            let expanded = time_pass("module_expand", || loader.expand_modules(ast, source_dir));
             *session = loader.take_session();
             expanded?;
             if let Some(s) = session.as_mut() {

@@ -1397,22 +1397,26 @@ impl Session {
     /// The units each unit may see through a path ([`Self::deps`]).
     fn deps(&self) -> Vec<Vec<usize>> {
         let mut by_segment: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut by_path: HashMap<&[String], Vec<usize>> = HashMap::new();
         for (i, u) in self.units.iter().enumerate().filter(|(_, u)| !u.prelude) {
+            by_path.entry(&u.modpath).or_default().push(i);
             for seg in &u.modpath {
                 by_segment.entry(seg.as_str()).or_default().push(i);
             }
         }
-        let ancestors = |i: usize| -> Vec<usize> {
-            let mp = &self.units[i].modpath;
-            self.units
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| {
-                    !v.prelude && v.modpath.len() < mp.len() && mp.starts_with(&v.modpath)
-                })
-                .map(|(j, _)| j)
-                .collect()
-        };
+        // An interface can be visited from many roots. Resolve its strict
+        // prefixes once, skipping inline modules without a file of their own.
+        let ancestors: Vec<Vec<usize>> = self
+            .units
+            .iter()
+            .map(|u| {
+                (0..u.modpath.len())
+                    .filter_map(|len| by_path.get(&u.modpath[..len]))
+                    .flatten()
+                    .copied()
+                    .collect()
+            })
+            .collect();
         (0..self.units.len())
             .map(|i| {
                 let mut seen: HashSet<usize> = HashSet::new();
@@ -1423,7 +1427,7 @@ impl Session {
                     }
                 };
                 push(0, &mut seen, &mut queue);
-                for j in ancestors(i) {
+                for &j in &ancestors[i] {
                     push(j, &mut seen, &mut queue);
                 }
                 for m in &self.units[i].info.mentions {
@@ -1432,7 +1436,7 @@ impl Session {
                     }
                 }
                 while let Some(d) = queue.pop() {
-                    for j in ancestors(d) {
+                    for &j in &ancestors[d] {
                         push(j, &mut seen, &mut queue);
                     }
                     for m in &self.units[d].info.iface_mentions {
@@ -1496,7 +1500,7 @@ impl Session {
         self.deps = self.deps();
         self.units
             .iter()
-            .zip(self.deps.clone())
+            .zip(&self.deps)
             .map(|(u, d)| {
                 let mut text = format!(
                     "{}\0{}\0{}\0{}\0{}\0{}\0{}\n",
@@ -1508,7 +1512,7 @@ impl Session {
                     u.modpath.join("::"),
                     u.text_hash
                 );
-                for j in d.into_iter().filter(|_| !u.prelude) {
+                for &j in d.iter().filter(|_| !u.prelude) {
                     let v = &self.units[j];
                     text.push_str(&format!("{}\0{}\n", v.rel, v.info.fn_iface));
                 }
@@ -1521,7 +1525,7 @@ impl Session {
     /// it is elided; a blanked unit that is not must be parsed again
     /// whole (and put back with [`splice`]).
     pub fn plan(&mut self) -> Vec<bool> {
-        let keys = self.keys();
+        let keys = crate::timing::time_pass("query_keys", || self.keys());
         // Proving a program with `@panics(never)` or `@example` lowers it
         // to C, which needs every body.
         let proofs = self.prove && self.units.iter().any(|u| u.info.proofs);
