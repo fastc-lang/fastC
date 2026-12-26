@@ -8615,7 +8615,7 @@ mod str {
     }
 
     // Reverse the bytes of `s` from index `start` to its end, in place
-    // (`push_u64` and `push_hex_u64` write their digits backwards).
+    // (`push_u64` writes its digits backwards).
     // Trusted @terminates (#294): i and j move towards each other.
     @terminates
     @verify(V3)
@@ -8659,35 +8659,52 @@ mod str {
     /// `0` to at least `min_width` digits (`push_hex_u64(s, 255, 4)`
     /// appends `00ff`; a `min_width` of 0 or 1 gives the shortest form).
     /// Since 1.5.
-    // Trusted @terminates (#294): rest shrinks sixteenfold to 0 and digits moves up to min_width.
+    // Trusted @terminates (#294): the scan has at most 15 iterations;
+    // both output loops count down.
     // Proven when fastC is built (RFC 0033).
     @terminates
     @verify(V3)
     @panics(never)
     pub fn push_hex_u64(s: mref(Str), n: u64, min_width: usize) -> void {
-        // Digits least significant first, then the zero padding, then
-        // reverse the lot in place (as `push_u64` does). A u64 has 16
-        // digits at most, which bounds `digits` for the verifier.
-        let start: usize = (deref(s)).data.len;
+        // A field of at least 16 bytes fits every u64 without a scan.
+        let count: usize = min_width;
+        if count < 16 {
+            let scan: u64 = n / cast(u64, 16);
+            let digits: usize = 1;
+            while (scan > 0) && (digits < 16) {
+                digits += 1;
+                scan = scan / cast(u64, 16);
+            }
+            if digits > count {
+                count = digits;
+            }
+        }
+        vec::reserve(addrm((deref(s)).data), count);
+        let base: usize = (deref(s)).data.len;
+        if count > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
+            return;
+        }
+        let buf: rawm(u8) = (deref(s)).data.data;
+        let end: usize = base + count;
+        let pos: usize = end;
         let rest: u64 = n;
-        let digits: usize = cast(usize, 0);
-        let more: bool = true;
-        while (more && (digits < cast(usize, 16))) {
+        while (pos > base) && (rest > 0) {
+            pos -= 1;
             let nib: u8 = cast(u8, (rest % cast(u64, 16)));
             if (nib < cast(u8, 10)) {
-                push_byte(s, (cast(u8, 48) + nib));
+                mem::write_at(buf, pos, cast(u8, 48) + nib);
             } else {
-                push_byte(s, (cast(u8, 87) + nib));   // 'a' - 10
+                mem::write_at(buf, pos, cast(u8, 87) + nib);
             }
-            digits = (digits + cast(usize, 1));
             rest = (rest / cast(u64, 16));
-            more = (rest > cast(u64, 0));
         }
-        while (digits < min_width) {
-            push_byte(s, cast(u8, 48));
-            digits = (digits + cast(usize, 1));
+        // Includes the single zero digit when both arguments are zero.
+        while pos > base {
+            pos -= 1;
+            mem::write_at(buf, pos, cast(u8, 48));
         }
-        reverse_from(s, start);
+        (deref(s)).data.len = end;
     }
 
     /// Append `src` padded with `fill` bytes to at least `width` bytes:

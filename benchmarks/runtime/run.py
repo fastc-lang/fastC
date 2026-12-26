@@ -34,8 +34,9 @@ def measure(work, cc, label, mode, reference=False):
         flags.append("-DPADDED")
     if mode == "from_bytes" and not reference:
         flags.append("-DFROM_BYTES")
+    driver = "hex.c" if mode == "hex" else ("slice.c" if copy else "append.c")
     subprocess.run([cc, "-std=gnu11", "-O3", *flags, "-I", work,
-                    "-I", HERE.parents[1] / "runtime", HERE / ("slice.c" if copy else "append.c"),
+                    "-I", HERE.parents[1] / "runtime", HERE / driver,
                     "-o", exe], cwd=work, check=True)
     output = subprocess.check_output([exe], cwd=work, text=True)
     sizes = (64, 512, 4096, 32768) if copy else (8, 64, 512, 4096)
@@ -79,6 +80,8 @@ def main():
                        help="measure vec::extend on bytes")
     modes.add_argument("--padded", dest="mode", action="store_const", const="padded",
                        help="measure str::push_padded with 25 percent trailing padding")
+    modes.add_argument("--hex", dest="mode", action="store_const", const="hex",
+                       help="measure zero-padded str::push_hex_u64")
     modes.add_argument("--from-slice", dest="mode", action="store_const", const="from_slice",
                        help="measure vec::from_slice on bytes")
     modes.add_argument("--from-bytes", dest="mode", action="store_const", const="from_bytes",
@@ -98,12 +101,12 @@ def main():
                 continue
             path = Path(shutil.which(compiler) or compiler).resolve()
             source = HERE / ("slice.fc" if args.mode in COPY_MODES else "append.fc")
-            if args.mode in ("trim", "upper", "padded"):
+            if args.mode in ("trim", "upper", "padded", "hex"):
                 source = HERE / f"{args.mode}.fc"
             subprocess.run([path, "compile", source, "-o", work / "generated.c"],
                            cwd=work, check=True)
             measure(work, args.cc, name, args.mode)
-        reference = {"upper": "C-upper", "padded": "C-padded"}.get(args.mode, "memcpy")
+        reference = {"upper": "C-upper", "padded": "C-padded", "hex": "C-hex"}.get(args.mode, "memcpy")
         measure(work, args.cc, reference,
                 args.mode, reference=True)
 
