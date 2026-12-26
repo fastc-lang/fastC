@@ -6622,26 +6622,22 @@ mod vec {
     /// returned vec is packed (cap = a.len + b.len). Useful for
     /// non-destructive concatenation — `extend(dst, src)` is the
     /// in-place sibling.
+    @verify(V3)
+    @panics(never)
     pub fn concat[T](a: ref(Vec[T]), b: ref(Vec[T])) -> Vec[T] {
         let na: usize = (deref(a)).len;
         let nb: usize = (deref(b)).len;
         let n: usize = (na + nb);
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
-        let ab: rawm(T) = (deref(a)).data;
-        let bb: rawm(T) = (deref(b)).data;
         let i: usize = cast(usize, 0);
         while (i < na) {
-            unsafe {
-                at(dst_buf, i) = at(ab, i);
-            }
+            mem::write_at(dst_buf, i, get(a, i));
             i = (i + cast(usize, 1));
         }
         let j: usize = cast(usize, 0);
         while (j < nb) {
-            unsafe {
-                at(dst_buf, (na + j)) = at(bb, j);
-            }
+            mem::write_at(dst_buf, na + j, get(b, j));
             j = (j + cast(usize, 1));
         }
         return Vec {
@@ -6655,16 +6651,15 @@ mod vec {
     /// is set to `len` (packed) rather than copied from the source so
     /// the clone doesn't carry over any slack. The clone is fully
     /// independent — `release`ing either does not affect the other.
+    @verify(V3)
+    @panics(never)
     pub fn clone[T](src: ref(Vec[T])) -> Vec[T] {
         let n: usize = (deref(src)).len;
         let raw_buf: rawm(u8) = mem::alloc_array(n, sizeof(T));
-        let src_buf: rawm(T) = (deref(src)).data;
         let dst_buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                at(dst_buf, i) = at(src_buf, i);
-            }
+            mem::write_at(dst_buf, i, get(src, i));
             i = (i + cast(usize, 1));
         }
         return Vec {

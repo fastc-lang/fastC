@@ -49,6 +49,10 @@ fn ints() -> void {
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
     let other: Vec[i32] = vec::new(0);
+    let copied: Vec[i32] = vec::clone(addr(v));
+    let joined: Vec[i32] = vec::concat(addr(v), addr(copied));
+    vec::release(addrm(joined));
+    vec::release(addrm(copied));
     vec::extend(addrm(v), addr(other));
     vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
@@ -70,6 +74,10 @@ fn pairs() -> void {
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
     let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
+    let copied: Vec[Pair] = vec::clone(addr(v));
+    let joined: Vec[Pair] = vec::concat(addr(v), addr(copied));
+    vec::release(addrm(joined));
+    vec::release(addrm(copied));
     vec::extend(addrm(v), addr(other));
     vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
@@ -226,6 +234,10 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "vec__extend_i32",
         "vec__extend_Pair",
         "vec__extend_u8",
+        "vec__clone_i32",
+        "vec__clone_Pair",
+        "vec__concat_i32",
+        "vec__concat_Pair",
         "vec__reserve_i32",
         "vec__dedup_i32",
         "vec__binary_search_i32",
