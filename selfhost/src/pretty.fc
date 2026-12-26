@@ -1660,6 +1660,7 @@ fn struct_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
         push(out, bytes(" {"));
         for (let j: usize = 0; j < s.fields.len; j += 1) {
             if let some(f) = lookup(addr(p.ast.fields), render_entry(p, out, s.fields, j)) {
+                discard(gap_comments(p, out, f.start, nested(indent, 1), false, false));
                 nl(out, nested(indent, 1));
                 docs(p, out, f.docs, nested(indent, 1));
                 push_tok(p, out, f.name);
@@ -2044,9 +2045,43 @@ fn verify_attr(out: mref(Render), level: u8, indent: usize) {
     }
 }
 
+/// The AST separates the verification level from the contract lists.
+/// Recover a leading @verify(Vn) only when it directly precedes the
+/// first contract. The level itself always comes from the parsed AST.
+fn leading_verify(p: ref(Parser), out: mref(Render), f: FnDecl) -> bool {
+    if f.verify == 0 {
+        return false;
+    }
+    let clauses_list = f.requires;
+    if clauses_list.len == 0 {
+        clauses_list = f.ensures;
+    }
+    if clauses_list.len == 0 {
+        return false;
+    }
+    let id = render_entry(p, out, clauses_list, 0);
+    if let some(e) = lookup(addr(p.ast.exprs), id) {
+        let open = prior(p, e.start);
+        let attr = prior(p, open.start);
+        let close = prior(p, attr.start);
+        let level = prior(p, close.start);
+        let left = prior(p, level.start);
+        return ((attr.kind == T_AT_REQUIRES) || (attr.kind == T_AT_ENSURES)) && (close.kind == T_RPAREN) && (left.kind == T_LPAREN) && (before(
+            p,
+            left.start,
+        ) == T_AT_VERIFY);
+    }
+    out.failed = true;
+    return false;
+}
+
 /// The annotation block of a function, each clause on its own line.
 fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
     flags(p, out, f.annotations, indent);
+    let leading = leading_verify(p, out, f);
+    if leading {
+        verify_attr(out, f.verify, indent);
+    }
     clauses(p, out, bytes("@requires"), f.requires, indent, false);
     clauses(p, out, bytes("@ensures"), f.ensures, indent, f.requires.len > 0);
     if (f.requires.len > 0) || (f.ensures.len > 0) {
@@ -2074,7 +2109,9 @@ fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
         push(out, bytes("@test"));
         nl(out, indent);
     }
-    verify_attr(out, f.verify, indent);
+    if !leading {
+        verify_attr(out, f.verify, indent);
+    }
     if let some(imp) = f.implements {
         push(out, bytes("@implements("));
         push_name(p, addrm(out.text), imp.path);

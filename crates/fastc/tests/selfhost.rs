@@ -545,6 +545,10 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         "mod foo { fn a() {}\n// next\nfn b() {} }",
         "fn a() {}\n// section\n\n/// documentation\npub fn b() {}",
         "fn a() {}\n// next\nfn b() { discard(bytes(\"//\")); }",
+        "struct Pair {\n// first\nx: i32,\n// second\ny: i32,\n}",
+        "@verify(V3)\n@requires(x > 0)\nfn f(x: i32) {}",
+        "@overflow(wrap)\n@verify(V3)\n@ensures(result > x)\nfn f(x: u32) -> u32 { return x; }",
+        "@requires(x > 0)\n@verify(V2)\nfn f(x: i32) {}",
     ] {
         let expected = fastc::fmt::format(src, "comments.fc").unwrap();
         let printed = run(&exe, Some("--pretty"), src);
