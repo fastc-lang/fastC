@@ -1218,10 +1218,20 @@ fn pure_functions(
     }
     let mut fns = Vec::new();
     collect(items, &mut Vec::new(), &mut fns);
+    let elision = crate::db::units::elision().filter(|e| e.proving());
     // What each function calls, or `None` when it may write memory itself.
     let calls: Vec<(String, Option<Vec<String>>)> = fns
         .iter()
         .map(|(name, f)| {
+            // An elided body is empty. Recover its local writes and
+            // edges before computing the fixed point over this program.
+            if let Some(record) = elision
+                .as_ref()
+                .and_then(|e| e.get(f.span.start))
+                .and_then(|f| f.prove.as_ref())
+            {
+                return (name.clone(), record.memory_calls.clone());
+            }
             let mut ok = f.generics.is_empty() && !f.is_unsafe && !f.is_test;
             let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
             lower::for_each_stmt_in_block(&f.body, &mut |s| match s {
@@ -1303,9 +1313,25 @@ fn pure_functions(
             }
         }
         if pure.len() == before {
-            return pure;
+            break;
         }
     }
+    if let Some(e) = elision {
+        for ((_, f), (_, edges)) in fns.into_iter().zip(calls) {
+            if let Some(record) = e.get(f.span.start).and_then(|f| f.prove.as_ref()) {
+                if record
+                    .memory_deps
+                    .iter()
+                    .any(|(name, was_pure)| pure.contains(name) != *was_pure)
+                {
+                    e.mark_stale();
+                }
+            } else {
+                e.note_memory(f.span.start, edges);
+            }
+        }
+    }
+    pure
 }
 
 /// The struct and opaque types declared in the prelude (by their span),
