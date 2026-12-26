@@ -1311,12 +1311,18 @@ impl Session {
     /// the file's info is known and it may be elided, `None` to parse it
     /// whole.
     pub fn text_to_parse(&self, text: &str) -> Option<(String, UnitInfo, String)> {
+        let (info, hash) = self.blank_info(text)?;
+        Some((blank(text, &info), info, hash))
+    }
+
+    /// Delay constructing the blanked source until the parse cache misses.
+    pub(crate) fn blank_info(&self, text: &str) -> Option<(UnitInfo, String)> {
         let hash = hash_hex(text.as_bytes());
-        let info: UnitInfo = (*self.load_shared::<UnitInfo>("units", &hash)?).clone();
+        let info = self.load_shared::<UnitInfo>("units", &hash)?;
         if !info.elidable || info.fns.is_empty() {
             return None;
         }
-        Some((blank(text, &info), info, hash))
+        Some((Arc::unwrap_or_clone(info), hash))
     }
 
     /// Record a unit the loader parsed. `info` is `Some` when it was
@@ -1369,7 +1375,7 @@ impl Session {
         let base = crate::diag::files::PRELUDE_BASE;
         let hash = hash_hex(text.as_bytes());
         let info = match self.load_shared::<UnitInfo>("units", &hash) {
-            Some(info) => (*info).clone(),
+            Some(info) => Arc::unwrap_or_clone(info),
             None => {
                 let Ok((file, tokens)) =
                     crate::deps::parse_at(text, crate::diag::files::PRELUDE_FILE, base)

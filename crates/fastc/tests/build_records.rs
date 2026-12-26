@@ -349,7 +349,10 @@ fn builds_through_the_daemon_match_fresh_builds() {
 
     // Compare the same checks in fresh processes and on the live socket.
     // A failing JSON check must leave the daemon ready for the repair.
-    for broken in [false, true, false] {
+    // Populate records, parse blanked bodies, then reuse that parse
+    // before introducing a type error and restoring the original text.
+    let checks = [false, false, false, true, false];
+    for broken in checks {
         p.write("src/b.fc", B);
         if broken {
             p.edit("src/b.fc", "return x + 1;", "return false;");
@@ -383,7 +386,11 @@ fn builds_through_the_daemon_match_fresh_builds() {
     assert!(fastc::daemon::stop(root), "the daemon stops");
     let out = daemon.wait_with_output().unwrap();
     let log = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(log.matches("fastc daemon: served").count(), 5, "{log}");
+    assert_eq!(
+        log.matches("fastc daemon: served").count(),
+        checks.len() + served.len(),
+        "{log}"
+    );
 
     // The same two builds in fresh processes, from scratch.
     p.write("src/b.fc", B);
