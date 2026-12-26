@@ -82,7 +82,7 @@ pub fn verification_key(
     policy: &crate::verify::VerifyPolicy,
 ) -> String {
     format!(
-        "effects=3 level={} allow_unknown={} allow_runtime_checks={} smt={} syntactic={} rlimit={} \
+        "effects=4 level={} allow_unknown={} allow_runtime_checks={} smt={} syntactic={} rlimit={} \
          rlimit_max={} lint_smt={} solver={}{}",
         policy.level,
         policy.allow_unknown,

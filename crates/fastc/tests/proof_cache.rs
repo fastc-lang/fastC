@@ -118,6 +118,41 @@ fn read_value() -> i32 {
 }
 
 #[test]
+fn reordered_fields_do_not_reuse_pre_mutation_refinements() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("field_order");
+    let before = r#"
+type Pos = i32 where self > 0;
+struct Pair { a: i32, b: Pos, }
+@ensures(deref(p) == 0)
+fn reset(p: mref(i32)) -> i32 { deref(p) = 0; return 1; }
+fn read_value() -> i32 {
+    let x: i32 = 1;
+    let pair = Pair { b: x, a: reset(addrm(x)) };
+    return pair.b;
+}
+"#;
+    let after = before.replace("b: x, a: reset(addrm(x))", "a: reset(addrm(x)), b: x");
+    for (text, safe) in [(before, true), (after.as_str(), false), (before, true)] {
+        let (report, _) = run(text, Some(dir.path().to_owned()));
+        assert_matches_uncached(text, &report);
+        let field = report
+            .obligations
+            .iter()
+            .find(|o| {
+                o.function == "read_value" && o.kind == fastc::discharge::ObligationKind::Refinement
+            })
+            .unwrap();
+        assert_eq!(
+            matches!(field.status, fastc::discharge::Status::Proven { .. }),
+            safe
+        );
+    }
+}
+
+#[test]
 fn copied_length_changes_invalidate_the_range_proof() {
     if !z3_available() {
         return;
