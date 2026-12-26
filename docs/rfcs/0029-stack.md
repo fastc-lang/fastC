@@ -11,8 +11,14 @@
 
 ```fastc
 @stack(<= 4096)
-fn main() -> i32 { return 0; }
+fn task() -> i32 { return 0; }
+
+fn main() -> i32 { return task(); }
 ```
+
+This checks the task alone. A separate `@stack(<= 4096)` on `main`
+would also require frame evidence for the startup wrapper, which is
+unavailable on Windows.
 
 The limit is a nonnegative integer literal in bytes, inclusive, per emitted function. The entry for `main` includes the C entry wrapper. Run `fastc stack FILE [--output-format text|json]` for every emitted user function. JSON maps function names to `bytes`, `limit` and `reason`. Unknown sizes have null bytes and an explanation. A limit requires a finite result within budget at every verification level. Missing compiler evidence fails the analysis. Unannotated code incurs no extra compiler invocation unless explicitly queried.
 

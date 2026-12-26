@@ -174,7 +174,7 @@ struct P {
 }
 
 fn add(dst: mref(i32), src: ref(i32)) -> void {
-    deref(dst) = deref(dst) + deref(src);
+    deref(dst) = math::add_sat_i32(deref(dst), deref(src));
 }
 
 fn main() -> i32 {
@@ -185,7 +185,8 @@ fn main() -> i32 {
     vec::push(addrm(v), vec::get(addr(v), 0));   // the value is read first
     let n: i32 = cast(i32, vec::len(addr(v)));
     vec::release(addrm(v));
-    return (p.a + n) - 5;
+    if (p.a != 3) || (n != 2) { return 1; }
+    return 0;
 }
 ```
 
