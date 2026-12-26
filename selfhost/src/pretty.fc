@@ -143,7 +143,7 @@ fn ty(p: ref(Parser), out: mref(Str), t: usize) {
 fn cexpr(p: ref(Parser), out: mref(Str), c: usize) {
     match vec::get(addr(p.ast.cexprs), c) {
         CExpr_CInt(v) => {
-            str::push_u64(out, v);
+            parser::push_literal(p, out, v);
         }
         CExpr_CFloat(t) => {
             push_tok(p, out, t);
@@ -282,7 +282,7 @@ fn expr(p: ref(Parser), out: mref(Str), e: usize, indent: usize) {
     let x = vec::get(addr(p.ast.exprs), e);
     match x.kind {
         ExprKind_Int(v) => {
-            str::push_u64(out, v);
+            parser::push_literal(p, out, v);
         }
         ExprKind_Float(t) => {
             push_tok(p, out, t);
@@ -1230,11 +1230,24 @@ fn pred_decl(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
     byte(out, ';');
 }
 
+fn flags(p: ref(Parser), out: mref(Str), annotations: List, indent: usize) {
+    for (let j: usize = 0; j < annotations.len; j += 1) {
+        annotation(p, out, entry(p, annotations, j), indent);
+    }
+}
+
+fn verify_attr(out: mref(Str), level: u8, indent: usize) {
+    if level != 0 {
+        push(out, bytes("@verify(V"));
+        str::push_u64(out, cast(u64, level - 1));
+        byte(out, ')');
+        nl(out, indent);
+    }
+}
+
 /// The annotation block of a function, each clause on its own line.
 fn fn_attrs(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
-    for (let j: usize = 0; j < f.annotations.len; j += 1) {
-        annotation(p, out, entry(p, f.annotations, j), indent);
-    }
+    flags(p, out, f.annotations, indent);
     clauses(p, out, bytes("@requires"), f.requires, indent);
     clauses(p, out, bytes("@ensures"), f.ensures, indent);
     if let some(m) = f.mem {
@@ -1259,12 +1272,7 @@ fn fn_attrs(p: ref(Parser), out: mref(Str), f: FnDecl, indent: usize) {
         push(out, bytes("@test"));
         nl(out, indent);
     }
-    if f.verify != 0 {
-        push(out, bytes("@verify(V"));
-        str::push_u64(out, cast(u64, f.verify - 1));
-        byte(out, ')');
-        nl(out, indent);
-    }
+    verify_attr(out, f.verify, indent);
     if let some(imp) = f.implements {
         push(out, bytes("@implements("));
         push_name(p, out, imp.path);

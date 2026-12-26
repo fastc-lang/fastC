@@ -207,6 +207,11 @@ const EDGE_CASES: &[&str] = &[
     "test \"t\" (x in 3..1) {}",
     "test \"t\" (x in 0..2, x in 0..2) {}",
     "test \"t\" (x in 0..70000) {}",
+    "test \"limit\" (x in -128..128, y in 0..256) {}",
+    "test \"over\" (x in -128..128, y in 0..257) {}",
+    "test \"wide\" (x in -2147483648..2147483647) {}",
+    "test \"min\" (x in -2147483648..-2147483647) {}",
+    "use a::b::c::d; use aa::bb::{cc,dd}; use e::f::*;",
     "test { struct S {} }",
     "@stack(<= 1) struct S {}",
     "@stack(<= 1) @stack(<= 2) fn f() {}",
@@ -215,6 +220,19 @@ const EDGE_CASES: &[&str] = &[
     "mod m { //! @module = \"x\" extra\n }",
     "mod m { //! @module = x\n }",
     "mod m { //! @module \"x\"\n }",
+    "mod m { //! @module = \"unterminated\n }",
+    "mod m { //! @owns = \" , a, b , ,c, \"\n//! @depends = \"\"\n }",
+    "mod m { //! @module = \"m\"\n//! @invariants = \"one\"\n//! @invariants = \"two\"\n }",
+    "@verify(v3) fn f() -> u64 { return 0xFF_FF; }",
+    "@verify(V03) fn f() {}",
+    "fn f() { let a = 0b101; let b = 0o77; let c = 18446744073709551616; }",
+    "fn f() { let a = 18446744073709551615; let b = 0x1_0000_0000_0000_0000; }",
+    "const BIG: u64 = 170141183460469231731687303715884105727;",
+    "fn f() { let a = 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff; }",
+    "fn f() { let a = 0o2000000000000000000000; let b = 0b10000000000000000000000000000000000000000000000000000000000000000; }",
+    "170141183460469231731687303715884105728 0x80000000000000000000000000000000",
+    "@stack(<= 18446744073709551615) fn f() {}",
+    "@stack(<= 18446744073709551616) fn f() {}",
     "fn f() { let x = 'ab'; }",
     "fn f() { let s = \"\\q\"; }",
     "fn f() { cstr(1); }",
@@ -435,11 +453,20 @@ fn token_cursor_arithmetic_is_proven() {
         std::fs::copy(src.join(name), dir.path().join(name)).unwrap();
     }
     let parser = std::fs::read_to_string(src.join("parser.fc")).unwrap();
-    let (cursor, _) = parser.split_once("/// Do tokens `i` and `j`").unwrap();
+    let (cursor, _) = parser.split_once("fn is_int_tok(").unwrap();
     let mut cursor = cursor.to_owned();
-    let functions = ["peek", "peek_is", "prev_end", "prev_kind", "advance"];
+    let functions = [
+        "peek",
+        "peek_is",
+        "prev_end",
+        "prev_kind",
+        "advance",
+        "equal_spans",
+        "int_value",
+    ];
     for name in functions {
-        let signature = format!("fn {name}(");
+        let visibility = if name == "int_value" { "pub " } else { "" };
+        let signature = format!("{visibility}fn {name}(");
         assert_eq!(cursor.matches(&signature).count(), 1);
         cursor = cursor.replace(&signature, &format!("@verify(V3)\n{signature}"));
     }

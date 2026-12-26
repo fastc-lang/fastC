@@ -66,7 +66,8 @@ pub enum Type {
 // ---- constant expressions -----------------------------------------------
 
 pub enum CExpr {
-    CInt(u64),
+    /// Integer or character token, preserving the full literal.
+    CInt(usize),
     /// A float: its token (the dump leaves its value out, as the Rust
     /// tree keeps no spelling for it).
     CFloat(usize),
@@ -91,8 +92,8 @@ pub enum CExpr {
 // ---- expressions --------------------------------------------------------
 
 pub enum ExprKind {
-    /// An integer or character literal: its value.
-    Int(u64),
+    /// An integer or character literal: its token.
+    Int(usize),
     /// A float literal: its token (the dump prints the spelling).
     Float(usize),
     Bool(bool),
