@@ -19,6 +19,8 @@ CORE = {
     "two-parameters": "fn sum(x: i32, y: i32) -> i32 { return x + y; }",
     "contract": "@requires(x > 0) fn id(x: i32) -> i32 { return x; }",
     "implication": "@requires(x > 0 ==> y > 0 ==> z == 1) fn f() {}",
+    "predicate-arrow": "pred p(a: bool, b: bool) = a && b && a ==> (b ==> a);",
+    "predicate-quantifier": "pred p(a: bool, b: bool) = forall(i in 0..3, a && b && a ==> b);",
     "grouped-implication": "fn f() { @assert((a ==> b) ==> c); }",
     "nested": "mod a { mod b { fn zero() -> i32 { return 0; } } }",
 }
@@ -32,6 +34,7 @@ NEGATIVE = {
     "contract-chain": "@requires(a && b && c) fn flag(a: bool, b: bool, c: bool) -> void {}",
     "nested-chain": "@requires((a && b && c)) fn f() {}",
     "body-implication": "fn f() { return a ==> b; }",
+    "body-quantifier-arrow": "fn f() { return forall(i in 0..3, a ==> b); }",
     "split-implication": "@requires(a == > b) fn f() {}",
     "ghost-type": "fn f() -> void { ghost let y = 1; }",
     "empty-array": "fn f() -> void { let a: arr(i32, 0) = []; }",
@@ -61,6 +64,7 @@ SPECS = {
     "predicate": "pred positive(x: i32) = x > 0; @requires(positive(x)) spec fn f(x: i32) -> void;",
     "implied-result": "@ensures(x > 0 ==> result > 0) spec fn id(x: i32) -> i32;",
     "predicate-chain": "pred all(a: bool, b: bool) = a && b && a; spec fn f() -> void;",
+    "predicate-implication": "pred p(a: bool, b: bool) = a ==> b; spec fn f() -> void;",
     "postcondition": "@ensures(result == (x + 1)) spec fn next(x: i32) -> i32;",
 }
 BAD_SPECS = {
@@ -71,7 +75,7 @@ BAD_SPECS = {
     "spec-semicolon": "spec fn f(x: i32) -> void",
     "spec-chain": "@requires(a && b && c) spec fn f(a: bool, b: bool, c: bool) -> void;",
     "nested-spec-chain": "@requires(p(a && b && c)) spec fn f() -> void;",
-    "predicate-implication": "pred p(a: bool, b: bool) = a ==> b; spec fn f() -> void;",
+    "predicate-split": "pred p(a: bool, b: bool) = a == > b; spec fn f() -> void;",
 }
 for i, attribute in enumerate(("@stack(<= 64)", "@implements(a::b)", "@test",
                                "@panics(no_explicit)", "@panics(always)", "@pure")):
@@ -129,9 +133,17 @@ def compiler_nodes(text):
     nodes = re.findall(r"\((\w+)@(\d+):(\d+)", text)
     # Chain and implication lowering add synthetic parens coextensive
     # with their operands. Real parens include two extra delimiter bytes.
-    return sorted((k, int(a), int(b)) for i, (k, a, b) in enumerate(nodes)
-                  if k in KINDS.values() and not (
-                      k == "paren" and i + 1 < len(nodes) and nodes[i + 1][1:] == (a, b)))
+    # A named predicate lowers to a synthetic block covering exactly its
+    # return statement. A written block also spans both braces.
+    result = []
+    for i, (kind, a, b) in enumerate(nodes):
+        if kind not in KINDS.values():
+            continue
+        if i + 1 < len(nodes) and nodes[i + 1][1:] == (a, b):
+            if kind == "paren" or (kind == "block" and nodes[i + 1][0] == "return"):
+                continue
+        result.append((kind, int(a), int(b)))
+    return sorted(result)
 
 
 def compare(fc, ts, grammar, path, valid):

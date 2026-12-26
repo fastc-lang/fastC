@@ -190,6 +190,7 @@ const EDGE_CASES: &[&str] = &[
     "@requires(a + b + c) fn f() {}",
     "@requires((a + b) + c) fn f() {}",
     "@requires(x > 0 ==> y > 0 ==> z == 1) fn f() {}",
+    "pred guarded(a: bool, b: bool) = a && b && a ==> (b ==> a);",
     "fn f() { @assert((a ==> b) ==> c); }",
     "fn f() { return a ==> b; }",
     "@requires(a == > b) fn f() {}",
@@ -522,6 +523,10 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         (
             true,
             "@ensures(x > 0 ==> result > 0) spec fn id(x: i32) -> i32;",
+        ),
+        (
+            true,
+            "pred guard(a: bool, b: bool) = a ==> b; @requires(guard(x, y)) spec fn f(x: bool, y: bool) -> void;",
         ),
         (
             true,

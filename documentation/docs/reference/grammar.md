@@ -39,8 +39,10 @@ These are part of the syntax, and keep parsing unambiguous:
   Each side can contain one ordinary binary operator, so `x > 0 ==> result > 0`
   needs no extra grouping. Implication groups to the right: `a ==> b ==> c`
   means `a ==> (b ==> c)`. A chain can contain up to 32 arrows. Write
-  `==>` without spaces inside the arrow. Executable expressions and
-  `pred` definitions retain the ordinary expression grammar.
+  `==>` without spaces inside the arrow. Named predicates in `.fc` and
+  `.fcs` also accept implication. Each side in a predicate can use an
+  ordinary operator chain, as in `pred ready(a: bool, b: bool, c: bool) = a && b && c ==> c;`.
+  Ordinary function bodies still require `!(a) || (b)`.
 - **No C declarators.** Types are written with prefix constructors such as
   `ref(T)`, `slice(T)`, `arr(T, N)`.
 - **Every `let` has an initialiser**, and there is no `mut`: every binding
@@ -108,7 +110,8 @@ item_body       ::= fn_decl
                   | trait_decl
                   | pred_decl                        (* since 1.6 *)
 
-pred_decl       ::= "pred" IDENT "(" [ param_list ] ")" "=" expr ";"
+pred_decl       ::= "pred" IDENT "(" [ param_list ] ")" "=" pred_expr ";"
+pred_expr       ::= expr [ "==>" pred_expr ]
 ```
 
 `pred` is contextual: a predicate only where an item starts with `pred`
@@ -690,7 +693,8 @@ forms is accepted today. A reservation accepts no program by itself.
 | `machine Name {`, `session Name {` | contextual, item start only | state machines, session-typed channels |
 | `ascii "..."` | contextual, pattern position only | byte-string patterns |
 | `spec pred`, `spec const`, `spec type`, `use spec path::{...}`, `use spec(pkg) path::{...}` | contextual, declaration and import position only | reusable specs |
-| `old(e)`, infix `in`, `..=` and `==>` | contextual, contract clauses only (`old` in postconditions) | reusable specs |
+| `old(e)`, infix `in`, `..=` | contextual, contract clauses only (`old` in postconditions) | reusable specs |
+| `==>` | contract clauses and named predicates | implication |
 | `in` after the binder in `for x in e` | contextual | iteration |
 | postfix `?` and `?[path]` | tokens | error propagation |
 | `extern "C" isolated(policy = name)` | contextual | isolated C libraries |

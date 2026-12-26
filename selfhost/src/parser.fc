@@ -39,6 +39,7 @@ pub struct Parser {
     no_struct_lit: bool,
     /// Parsing a contract clause, where operator chains need parentheses.
     spec_expr: bool,
+    pred_expr: bool,
     /// Parsing a function body, where a declaration annotation is an
     /// error.
     in_fn: bool,
@@ -50,7 +51,7 @@ pub struct Parser {
 pub fn new_parser(src: slice(u8), toks: Vec[Token]) -> Parser {
     let p = Parser { src: src, toks: toks, pos: 0, ast: new_ast(), scratch: vec::new(
         cast(usize, 0),
-    ), failed: false, error_span: Span { start: 0, end: 0 }, error_kind: ERROR_PARSE, no_struct_lit: false, spec_expr: false, in_fn: false, test_blocks: 0 };
+    ), failed: false, error_span: Span { start: 0, end: 0 }, error_kind: ERROR_PARSE, no_struct_lit: false, spec_expr: false, pred_expr: false, in_fn: false, test_blocks: 0 };
     // Index 0 of the arenas a parser reads back holds a placeholder, so
     // the dummy index returned after an error is always valid.
     let l = empty_list();
@@ -741,7 +742,7 @@ pub fn parse_expr(p: mref(Parser)) -> usize {
     let outer = p.no_struct_lit;
     p.no_struct_lit = false;
     let e: usize = 0;
-    if p.spec_expr {
+    if p.spec_expr || p.pred_expr {
         e = parse_implication(p, 0);
     } else {
         e = parse_binary(p);
@@ -796,7 +797,7 @@ fn parse_condition(p: mref(Parser)) -> usize {
 /// operator outside a contract (`a + b + c` is `(a + b) + c`, the inner
 /// pair in a parenthesis whose span is its contents').
 fn at_implication(p: ref(Parser)) -> bool {
-    if !p.spec_expr || !check(p, T_EQEQ) || (peek(p, 1) != T_GT) {
+    if !(p.spec_expr || p.pred_expr) || !check(p, T_EQEQ) || (peek(p, 1) != T_GT) {
         return false;
     }
     let pos = p.pos;
@@ -2963,7 +2964,10 @@ fn parse_pred(p: mref(Parser), is_pub: bool, docs: List, in_test: bool) -> usize
         return 0;
     }
     consume(p, T_EQ);
+    let outer = p.pred_expr;
+    p.pred_expr = true;
     let value = parse_expr(p);
+    p.pred_expr = outer;
     consume(p, T_SEMI);
     f.end = prev_end(p);
     let v = get_expr(p, value);
