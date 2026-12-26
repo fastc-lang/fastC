@@ -1,0 +1,30 @@
+name: Vector proof differential
+on:
+  push:
+    branches: [ci/vector-differential]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      FASTC_TEST_CC: gcc
+      FASTC_SOUNDNESS_COMPILERS: gcc,clang
+      FASTC_SOUNDNESS_OPT: O0,O2
+      FASTC_SOUNDNESS_PROGRAMS: "12"
+      FASTC_SOUNDNESS_JOBS: "2"
+      RUST_MIN_STACK: "67108864"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - run: cargo test --locked -p fastc --test soundness_differential proven_obligations_never_fail_at_runtime -- --nocapture
+      - run: cargo test --locked -p fastc --test v3_adoption local_vec_elements_are_tracked_soundly
+      - run: cargo test --locked -p fastc --test text_codecs --test safe_code_holes --test stdlib_str_collections --test heap_ownership -- --test-threads=2
