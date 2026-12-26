@@ -6442,13 +6442,13 @@ mod vec {
     /// checked at runtime (an out-of-range index traps).
     @requires(i < (deref(v)).len)
     @requires(j < (deref(v)).len)
+    @verify(V3)
+    @panics(never)
     pub fn swap[T](v: mref(Vec[T]), i: usize, j: usize) -> void {
         let buf: rawm(T) = (deref(v)).data;
-        unsafe {
-            let tmp: T = at(buf, i);
-            at(buf, i) = at(buf, j);
-            at(buf, j) = tmp;
-        }
+        let tmp: T = mem::read_at(buf, i);
+        mem::write_at(buf, i, mem::read_at(buf, j));
+        mem::write_at(buf, j, tmp);
     }
 
     /// Insert `x` at index `i`, shifting the elements at `i` and after
@@ -6739,6 +6739,9 @@ mod vec {
 
     /// Reverse the vec in place. O(n/2). No allocation; reuses the
     /// existing buffer.
+    @alloc(none)
+    @verify(V3)
+    @panics(never)
     pub fn reverse[T](v: mref(Vec[T])) -> void {
         let n: usize = (deref(v)).len;
         if (n < cast(usize, 2)) {
@@ -6747,12 +6750,12 @@ mod vec {
         let buf: rawm(T) = (deref(v)).data;
         let i: usize = cast(usize, 0);
         let j: usize = (n - cast(usize, 1));
+        @invariant(j < n)
         while (i < j) {
-            unsafe {
-                let tmp: T = at(buf, i);
-                at(buf, i) = at(buf, j);
-                at(buf, j) = tmp;
-            }
+            @assert((i < n) && (j < n));
+            let tmp: T = mem::read_at(buf, i);
+            mem::write_at(buf, i, mem::read_at(buf, j));
+            mem::write_at(buf, j, tmp);
             i = (i + cast(usize, 1));
             j = (j - cast(usize, 1));
         }
