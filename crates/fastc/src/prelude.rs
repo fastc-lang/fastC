@@ -6088,6 +6088,9 @@ mod vec {
     @verify(V3)
     @panics(never)
     pub fn with_capacity[T](seed: T, cap: usize) -> Vec[T] {
+        if cap > ((~cast(usize, 0)) / cast(usize, 2)) {
+            mem::capacity_overflow();
+        }
         if (cap == cast(usize, 0)) {
             return Vec {
                 data: cast(rawm(T), null(rawm(u8))),
@@ -6183,7 +6186,14 @@ mod vec {
     /// Like `with_capacity`, but `err(AllocError_OutOfMemory)` (or
     /// `CapacityOverflow`) instead of a trap when the buffer can't be
     /// allocated. Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_with_capacity[T](seed: T, cap: usize) -> res(Vec[T], AllocError) {
+        // Match reserve's length limit even if the optimizer elides an
+        // allocation whose result is used only to check for failure.
+        if cap > ((~cast(usize, 0)) / cast(usize, 2)) {
+            return err(AllocError_CapacityOverflow);
+        }
         let raw_buf: rawm(u8) = mem::try_alloc_array(cap, sizeof(T));
         if (mem::failed(raw_buf)) {
             return err(AllocError_OutOfMemory);
@@ -6191,9 +6201,7 @@ mod vec {
         let buf: rawm(T) = cast(rawm(T), raw_buf);
         let i: usize = cast(usize, 0);
         while (i < cap) {
-            unsafe {
-                at(buf, i) = seed;
-            }
+            mem::write_at(buf, i, seed);
             i = (i + cast(usize, 1));
         }
         return ok(Vec {
@@ -8055,6 +8063,8 @@ mod str {
 
     /// Like `with_cap`, but `err(..)` instead of a trap when the buffer
     /// can't be allocated. Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_with_cap(cap: usize) -> res(Str, AllocError) {
         if let ok(v) = vec::try_with_capacity(cast(u8, 0), cap) {
             return ok(Str { data: v });
@@ -8066,6 +8076,8 @@ mod str {
     /// Like `push_byte`, but `err(AllocError_OutOfMemory)`, with `s`
     /// unchanged, when growing it fails; `ok(new length)` otherwise.
     /// Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_push_byte(s: mref(Str), b: u8) -> res(usize, AllocError) {
         return vec::try_push(addrm((deref(s)).data), b);
     }
@@ -8565,6 +8577,8 @@ mod str {
 
     /// Like `push_str`, but `err(..)`, with `s` unchanged, when growing
     /// it fails; `ok(new length)` otherwise. Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_push_str(s: mref(Str), src: ref(Str)) -> res(usize, AllocError) {
         let n: usize = (deref(src)).data.len;
         if let err(e) = vec::try_reserve(addrm((deref(s)).data), n) {
@@ -8576,6 +8590,8 @@ mod str {
 
     /// Like `push_bytes`, but `err(..)`, with `s` unchanged, when growing
     /// it fails; `ok(new length)` otherwise. Since 1.6 (#295).
+    @verify(V3)
+    @panics(never)
     pub fn try_push_bytes(s: mref(Str), b: slice(u8)) -> res(usize, AllocError) {
         if let err(e) = vec::try_reserve(addrm((deref(s)).data), b.len) {
             return err(e);
