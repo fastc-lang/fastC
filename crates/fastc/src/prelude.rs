@@ -8514,9 +8514,8 @@ mod str {
     //
     // Explicit pushes instead of format strings: each call appends to an
     // existing `Str`, so a line is built in order with no varargs and no
-    // format language to get wrong. `src` may be the same `Str` as `s`
-    // (`push_str(addrm(a), addr(a))` doubles `a`): room is made before
-    // the source buffer is read.
+    // format language to get wrong. The destination is exclusively
+    // borrowed; use a separate source string.
 
     /// Append every byte of `src` to `s`. Since 1.5.
     // Proven when fastC is built (RFC 0033).
@@ -8546,13 +8545,24 @@ mod str {
 
     /// Append the bytes of a slice (for example `bytes("...")`, which,
     /// unlike `cstr`, may contain NUL bytes). Since 1.5.
+    // Reserve once and publish the new length after the copy, as in
+    // push_str. The exclusive destination cannot alias the input slice.
+    @verify(V3)
+    @panics(never)
     pub fn push_bytes(s: mref(Str), b: slice(u8)) -> void {
         vec::reserve(addrm((deref(s)).data), b.len);
+        let base: usize = (deref(s)).data.len;
+        if (b.len > ((~cast(usize, 0)) - base)) {
+            mem::capacity_overflow();
+            return;
+        }
+        let to: rawm(u8) = (deref(s)).data.data;
         let i: usize = cast(usize, 0);
         while (i < b.len) {
-            push_byte(s, at(b, i));
+            mem::write_at(to, (base + i), at(b, i));
             i = (i + cast(usize, 1));
         }
+        (deref(s)).data.len = (base + b.len);
     }
 
     /// Like `push_str`, but `err(..)`, with `s` unchanged, when growing

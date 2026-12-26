@@ -978,6 +978,7 @@ fn text(s: mref(Str), t: ref(Str), n: i64) -> void {
     str::push_u64(s, cast(u64, n));
     str::push_hex_u64(s, cast(u64, n), cast(usize, 4));
     str::push_str(s, t);
+    str::push_bytes(s, bytes("a\0b"));
     str::push_padded(s, t, cast(usize, 8), cast(u8, 32), true);
 }
 @panics(never)
@@ -1119,6 +1120,7 @@ fn main() -> i32 {
     str::push_u64(addrm(s), cast(u64, 1));
     str::push_hex_u64(addrm(s), cast(u64, 1), cast(usize, 4));
     str::push_str(addrm(s), addr(t));
+    str::push_bytes(addrm(s), bytes("a\0b"));
     str::push_padded(addrm(s), addr(t), cast(usize, 8), cast(u8, 32), true);
     let d: Deque[i32] = deque::new(0);
     deque::push_back(addrm(d), 1);
@@ -1159,6 +1161,7 @@ fn main() -> i32 {
         "str__push_hex_u64",
         "str__reverse_from",
         "str__push_str",
+        "str__push_bytes",
         "str__push_padded",
         "str__from_i64",
         "str__push_byte",
