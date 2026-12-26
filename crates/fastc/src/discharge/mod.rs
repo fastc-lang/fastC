@@ -1907,25 +1907,6 @@ fn discharge_program_for(
     if inlined {
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
-            // A cached module can have blank bodies but live contracts.
-            // Only calls in those clauses can use the new inline definitions.
-            if lw.decl.body.stmts.is_empty()
-                && lw.decl.decreases.is_none()
-                && !lw
-                    .decl
-                    .requires
-                    .iter()
-                    .chain(&lw.decl.ensures)
-                    .any(|clause| {
-                        let mut calls = false;
-                        crate::vir::lower::visit(clause, &mut |e| {
-                            calls |= matches!(e, Expr::Call { .. });
-                        });
-                        calls
-                    })
-            {
-                continue;
-            }
             lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
         }
     }
@@ -1944,11 +1925,6 @@ fn discharge_program_for(
         ctx.callee_ensures = table;
         for name in &program.order {
             let lw = program.fns.get_mut(name).expect("collected");
-            // The callee table only changes lifted calls in executable
-            // statements. Specification calls already use the inline table.
-            if lw.decl.body.stmts.is_empty() {
-                continue;
-            }
             lw.vir = crate::vir::lower::lower_function_in(lw.decl, name, lw.types, Some(&ctx));
         }
         stable_from_records(&mut program, false);
