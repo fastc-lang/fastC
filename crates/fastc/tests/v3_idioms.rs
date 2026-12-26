@@ -60,6 +60,168 @@ fn assert_some_unproven(r: &DischargeReport, func: &str) {
     );
 }
 
+#[test]
+fn local_map_size_and_membership_follow_the_key_value() {
+    if !z3() {
+        eprintln!("skipping: z3 not on PATH");
+        return;
+    }
+    let src = r#"
+@verify(V3)
+@ensures(result)
+fn roundtrip(k: i32) -> bool {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    let empty = hashmap::empty_map(addr(m));
+    discard(hashmap::put(addrm(m), k, 1));
+    let found = hashmap::has_key(addr(m), addr(k));
+    discard(hashmap::put(addrm(m), k, 2));
+    let n = hashmap::count_map(addr(m));
+    discard(hashmap::drop_key(addrm(m), addr(k)));
+    let gone = !hashmap::has_key(addr(m), addr(k));
+    let left = m.len;
+    hashmap::release_map(addrm(m));
+    return empty && found && (n == 1) && gone && (left == 0);
+}
+
+fn update(dst: mref(i32), key: i32, v: i32) { deref(dst) = v; }
+fn take(key: i32, v: i32) {}
+fn zero(dst: mref(i32)) { deref(dst) = 0; }
+
+@verify(V3)
+@ensures(result)
+fn callbacks(k: i32) -> bool {
+    let m: HashMap[i32, i32] = hashmap::seeded_map(0, 0, cast(u64, 1), cast(u64, 2));
+    let inserted = hashmap::entry(addrm(m), k, 1, update);
+    let updated = hashmap::entry(addrm(m), k, 2, update);
+    let found = hashmap::get_mut(addrm(m), addr(k), zero);
+    let n = m.len;
+    let remains = hashmap::remove_with(addrm(m), addr(k), take);
+    let gone = !hashmap::has_key(addr(m), addr(k));
+    return inserted && updated && found && (n == 1) && !remains && gone && (m.len == 0);
+}
+
+@verify(V3)
+@ensures(result)
+fn fallible(k: i32) -> bool {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    let r = hashmap::try_insert(addrm(m), k, 1);
+    let found = is_some(hashmap::lookup(addr(m), addr(k)));
+    return (is_ok(r) == found) && ((m.len == 1) == found);
+}
+
+@verify(V3)
+@ensures(result)
+fn tags() -> bool {
+    let m: HashMap[i32, i32] = hashmap::with_cap_map(0, 0, cast(usize, 8));
+    let k: i32 = 3;
+    let first = hashmap::put(addrm(m), 3, 1);
+    let second = hashmap::put(addrm(m), k, 2);
+    let removed = hashmap::drop_key(addrm(m), addr(k));
+    let missing = hashmap::drop_key(addrm(m), addr(k));
+    return !is_some(first) && is_some(second) && is_some(removed) && !is_some(missing);
+}
+
+@ensures(result)
+fn may_fail(k: i32) -> bool {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    discard(hashmap::try_insert(addrm(m), k, 1));
+    return hashmap::has_key(addr(m), addr(k));
+}
+
+struct NeverEqual { id: i32, }
+impl Hash for NeverEqual {
+    fn hash(self: ref(Self)) -> usize { return cast(usize, 0); }
+}
+impl Eq for NeverEqual {
+    fn eq(self: ref(Self), other: ref(Self)) -> bool { return false; }
+}
+
+@ensures(result)
+fn custom_key() -> bool {
+    let k: NeverEqual = NeverEqual { id: 1 };
+    let m: HashMap[NeverEqual, i32] = hashmap::new_map(k, 0);
+    discard(hashmap::put(addrm(m), k, 1));
+    return hashmap::has_key(addr(m), addr(k));
+}
+
+@verify(V3)
+@ensures(result)
+fn two_keys(k: u64, j: u64) -> bool {
+    let m: HashMap[u64, i32] = hashmap::new_map(k, 0);
+    discard(hashmap::put(addrm(m), k, 1));
+    discard(hashmap::put(addrm(m), j, 2));
+    let n = m.len;
+    discard(hashmap::drop_key(addrm(m), addr(j)));
+    let gone = !hashmap::has_key(addr(m), addr(j));
+    if k == j { return gone && (n == 1) && (m.len == 0); }
+    return gone && (n == 2) && (m.len == 1);
+}
+
+@ensures(result)
+fn other_key(k: i32, j: i32) -> bool {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    discard(hashmap::put(addrm(m), k, 1));
+    discard(hashmap::put(addrm(m), j, 2));
+    discard(hashmap::drop_key(addrm(m), addr(j)));
+    return !hashmap::has_key(addr(m), addr(k));
+}
+
+@ensures(result)
+fn changed_key() -> bool {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    let k: i32 = 1;
+    discard(hashmap::put(addrm(m), k, 1));
+    k = 2;
+    return hashmap::has_key(addr(m), addr(k));
+}
+
+@ensures(result)
+fn conditional(k: i32, insert: bool) -> bool {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    if insert {
+        discard(hashmap::put(addrm(m), k, 1));
+    }
+    return hashmap::has_key(addr(m), addr(k));
+}
+
+fn clear(m: mref(HashMap[i32, i32]), k: i32) {
+    discard(hashmap::drop_key(m, addr(k)));
+}
+
+@ensures(result)
+fn lent(k: i32) -> bool {
+    let m: HashMap[i32, i32] = hashmap::new_map(0, 0);
+    discard(hashmap::put(addrm(m), k, 1));
+    clear(addrm(m), k);
+    return hashmap::has_key(addr(m), addr(k));
+}
+
+fn main() -> i32 { return 0; }
+"#;
+    let r = report(src);
+    for f in ["roundtrip", "callbacks", "fallible", "tags", "two_keys"] {
+        assert_all_proven(&r, f);
+    }
+    for f in [
+        "changed_key",
+        "conditional",
+        "lent",
+        "other_key",
+        "may_fail",
+        "custom_key",
+    ] {
+        let claim = r
+            .obligations
+            .iter()
+            .find(|o| o.function == f && o.kind == ObligationKind::Ensures)
+            .unwrap();
+        assert!(
+            !proven(&claim.status),
+            "{f}: a false postcondition was proven"
+        );
+    }
+}
+
 /// `(i < n) && (vec::get(v, i) == c)`: the call runs only when `i < n`, as
 /// in C, so its bound is proven; the same call on the left of `&&` is not.
 #[test]

@@ -80,6 +80,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{self, BinOp, Block, ElseBranch, FnDecl, Stmt as AStmt, TypeExpr, UnaryOp};
 use crate::typecheck::FnTypes;
+mod maps;
+pub(super) use maps::MapOp;
 
 use super::{
     ArithOp, BitOp, CheckGoal, CmpOp, Ctx, Expr, FTest, FloatTy, Function, IntTy, PreludeTypes,
@@ -683,10 +685,11 @@ pub struct Lowerer<'a> {
     /// Does every container parameter keep its entry length throughout the
     /// body ([`lens_stable`])?
     lens_stable: bool,
-    /// Local `Vec`s whose length is tracked ([`trackable_vecs`]): the
+    /// Local containers whose length is tracked ([`trackable_containers`]): the
     /// variable holding it, by source name.
     local_lens: HashMap<String, Var>,
-    /// The locals [`trackable_vecs`] found, before their `let` is reached.
+    maps: HashMap<String, maps::LocalMap>,
+    /// The locals [`trackable_containers`] found, before their `let` is reached.
     trackable: HashSet<String>,
     /// `mref(Vec[T])` parameters whose length is tracked through the body
     /// ([`trackable_mref_params`]): their entry length, by name.
@@ -1222,7 +1225,7 @@ fn lower_function_with(
     let prelude = ctx.map(|c| &c.prelude);
     lw.lens_stable = lens_stable(f, prelude);
     lw.unstable_lens = unstable_lens(f, prelude, ctx.map(|c| &c.alias_covered));
-    lw.trackable = trackable_vecs(f);
+    lw.trackable = trackable_containers(f, ctx);
     let mref_tracked = trackable_mref_params(f, prelude);
     {
         let scan = scan(f, Some(types));
@@ -2309,6 +2312,7 @@ impl<'a> Lowerer<'a> {
             rebound_params: HashSet::new(),
             lens_stable: false,
             local_lens: HashMap::new(),
+            maps: HashMap::new(),
             trackable: HashSet::new(),
             mref_entry_lens: HashMap::new(),
             entry_clause: false,
@@ -2978,6 +2982,11 @@ impl<'a> Lowerer<'a> {
                                 value: Expr::Int(0, IntTy::USIZE),
                             });
                             self.local_lens.insert(name.clone(), len);
+                        } else if self.trackable.contains(name.as_str())
+                            && let Some((callee, t)) = maps::constructor(init, self.ctx)
+                            && self.lookup(&callee).is_none()
+                        {
+                            self.init_map(name, t, out);
                         }
                         self.bind(name, Binding::Opaque);
                     }
@@ -3845,6 +3854,14 @@ impl<'a> Lowerer<'a> {
         // and its `@ensures` may be assumed once it returns (#87).
         let direct = self.lookup(&callee).is_none();
         let key = callee.replace("::", "__");
+        let map_op = args
+            .first()
+            .and_then(address_of_local)
+            .filter(|(name, _)| self.maps.contains_key(*name))
+            .and_then(|_| self.ctx?.map_fns.get(&callee).copied());
+        if map_op.is_some() && !direct {
+            return Err("an indirect call on a tracked map".into());
+        }
         let refined_sig = direct
             .then(|| self.ctx.and_then(|c| c.refinements?.signature(&key)))
             .flatten();
@@ -3967,7 +3984,7 @@ impl<'a> Lowerer<'a> {
             (None, None) => None,
         };
         let refined_params = refined_sig.filter(|sig| sig.params.iter().any(Option::is_some));
-        if refined_params.is_some() || ensures.is_some() {
+        if refined_params.is_some() || ensures.is_some() || map_op.is_some() {
             // Arguments are evaluated left to right into temporaries.
             // Those for refined parameters are checked at the call, before
             // the callee runs. An assumed `@ensures` reads the arguments'
@@ -4110,6 +4127,9 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        if let Some(op) = map_op {
+            self.map_call(op, args, &vargs, dest.as_ref(), span.start);
+        }
         // A tracked local `Vec` lent mutably to the callee: its new length.
         for a in args {
             let lent = match strip_parens(a) {
@@ -4130,6 +4150,7 @@ impl<'a> Lowerer<'a> {
                 _ => None,
             };
             if let Some(name) = lent
+                && !self.maps.contains_key(name)
                 && let Some(len) = self.local_lens.get(name.as_str()).cloned()
             {
                 let mut stmts = Vec::new();
@@ -5936,20 +5957,26 @@ fn is_vec_constructor(e: &ast::Expr) -> bool {
     })
 }
 
-/// The local `Vec`s of `f` whose length VIR can track: declared once, by a
-/// `let` of a `Vec` type, and otherwise used only as `addr(v)` or
+/// The local containers of `f` whose length VIR can track: declared once, by a
+/// `let` of a vector or map, and otherwise used only as `addr(v)` or
 /// `addrm(v)` directly in a call's arguments, or as `v.len`. Nothing can
 /// then hold a reference to `v` past a call, so only the calls that
-/// receive `addrm(v)` change its length, and each is seen.
-fn trackable_vecs(f: &FnDecl) -> HashSet<String> {
+/// receive `addrm(v)` change its length, and each is seen. For maps require
+/// every borrow to be the receiver of a recognized prelude operation.
+fn trackable_containers(f: &FnDecl, ctx: Option<&super::Ctx<'_>>) -> HashSet<String> {
     let mut declared: HashMap<&str, usize> = HashMap::new();
     let mut vec_lets: HashSet<&str> = HashSet::new();
+    let mut maps = HashSet::new();
     for p in &f.params {
         *declared.entry(p.name.as_str()).or_default() += 1;
     }
     for_each_stmt_in_block(&f.body, &mut |s| match s {
-        AStmt::Let { name, ty, .. } => {
+        AStmt::Let { name, ty, init, .. } => {
             *declared.entry(name.as_str()).or_default() += 1;
+            if !f.is_unsafe && maps::constructor(init, ctx).is_some() {
+                maps.insert(name.as_str());
+                vec_lets.insert(name.as_str());
+            }
             let is_vec = match ty {
                 TypeExpr::NamedGeneric(n, _) => n == "Vec",
                 TypeExpr::Named(n) => n.starts_with("Vec_"),
@@ -5992,12 +6019,17 @@ fn trackable_vecs(f: &FnDecl) -> HashSet<String> {
             ast::Expr::Ident { name, .. } if vec_lets.contains(name.as_str()) => {
                 uses.entry(name.clone()).or_default().0 += 1;
             }
-            ast::Expr::Call { args, .. } => {
-                for a in args {
+            ast::Expr::Call { callee, args, .. } => {
+                for (i, a) in args.iter().enumerate() {
                     if let ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } =
                         strip_parens(a)
                         && let ast::Expr::Ident { name, .. } = strip_parens(operand)
                         && vec_lets.contains(name.as_str())
+                        && (!maps.contains(name.as_str())
+                            || (i == 0
+                                && callee_name(callee).is_some_and(|n| {
+                                    ctx.is_some_and(|c| c.map_fns.contains_key(&n))
+                                })))
                     {
                         uses.entry(name.clone()).or_default().1 += 1;
                     }

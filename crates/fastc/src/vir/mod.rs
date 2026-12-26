@@ -1023,6 +1023,8 @@ pub struct Ctx<'a> {
     /// (`vec::len` and its instances), by mangled name: a call is that
     /// length (since 1.6, #245).
     pub len_accessors: std::collections::HashSet<String>,
+    /// Resolved prelude HashMap specializations, by qualified name.
+    map_fns: std::collections::HashMap<String, lower::MapOp>,
     /// The prelude's types ([`PreludeTypes`]).
     pub prelude: PreludeTypes,
     /// The struct, enum and opaque types (by name, after
@@ -1090,6 +1092,7 @@ impl<'a> Ctx<'a> {
             returns: Default::default(),
             pure_fns: Default::default(),
             len_accessors: Default::default(),
+            map_fns: Default::default(),
             prelude: Default::default(),
             alias_covered: Default::default(),
             enums: Default::default(),
@@ -1099,6 +1102,14 @@ impl<'a> Ctx<'a> {
             inline_why: Default::default(),
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
+        // mono emits specializations as top-level functions.
+        for item in &file.items {
+            if let crate::ast::Item::Fn(f) = item
+                && let Some(op) = lower::MapOp::of(f)
+            {
+                ctx.map_fns.insert(f.name.clone(), op);
+            }
+        }
         ctx.alias_covered = collect_alias_covered(&file.items);
         collect_structs(&file.items, &mut Vec::new(), &mut ctx.structs);
         // Inside a module its structs are spelled bare (`Guard`): also
