@@ -3253,6 +3253,28 @@ impl<'a> Lowerer<'a> {
                             self.bind(name, Binding::Opaque);
                             return Ok(());
                         }
+                        // Evaluate the call once, capturing its length via
+                        // the callee's postcondition. Its elements are
+                        // unknown, unlike a vector built from empty.
+                        // Prelude code can overwrite the length directly.
+                        if init.span().start < crate::diag::files::PRELUDE_BASE
+                            && self.trackable.contains(name.as_str())
+                            && let ast::Expr::Call { callee, .. } = strip_parens(init)
+                            && let Some(key) = self.direct_prelude_name(callee)
+                            && !self.is_vec_constructor(init)
+                            && self
+                                .ctx
+                                .and_then(|ctx| ctx.callee_ensures.get(&key))
+                                .filter(|e| !e.clauses.is_empty())
+                                .and_then(|e| e.result.as_ref())
+                                .is_some_and(|v| v.name.ends_with(super::LEN_SUFFIX))
+                        {
+                            let len = self.fresh(&format!("{}.len", name), Ty::Int(IntTy::USIZE));
+                            self.assign(&len, init, out)?;
+                            self.local_lens.insert(name.clone(), len);
+                            self.bind(name, Binding::Opaque);
+                            return Ok(());
+                        }
                         self.effect(init, out)?;
                         // `let v: Vec[T] = vec::new(seed);`: an empty
                         // vector whose length is tracked from here on.

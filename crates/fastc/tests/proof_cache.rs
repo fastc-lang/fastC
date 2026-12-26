@@ -80,6 +80,41 @@ fn assert_matches_uncached(src: &str, cached: &DischargeReport) {
     assert_eq!(snapshot(cached), snapshot(&fresh), "cached report is stale");
 }
 
+#[test]
+fn copied_length_changes_invalidate_the_range_proof() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("copy_range");
+    let src = r#"
+fn copy() -> usize {
+    let v: Vec[u8] = vec::from_slice(bytes("abc"));
+    let part: Vec[u8] = vec::copy_range(addr(v), 1, 3);
+    let n = vec::len(addr(part));
+    vec::release(addrm(part));
+    vec::release(addrm(v));
+    return n;
+}
+"#;
+    let shorter = src.replace("abc", "ab");
+    for (text, safe) in [(src, true), (shorter.as_str(), false), (src, true)] {
+        let (r, _) = run(text, Some(dir.path().to_owned()));
+        assert_matches_uncached(text, &r);
+        let bounds: Vec<_> = r
+            .obligations
+            .iter()
+            .filter(|o| o.function.contains("->vec__copy_range"))
+            .collect();
+        assert!(!bounds.is_empty());
+        assert_eq!(
+            bounds
+                .iter()
+                .all(|o| matches!(o.status, fastc::discharge::Status::Proven { .. })),
+            safe
+        );
+    }
+}
+
 const BASE: &str = r#"
 @ensures(result > x)
 fn inc(x: i32) -> i32 {

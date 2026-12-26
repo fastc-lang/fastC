@@ -156,7 +156,13 @@ fn specialise_user_types(
     ),
 ) {
     for (mangled, generic, subst) in instances {
-        if !crate::prelude::is_prelude_fn(&prelude.0, &prelude.1, mangled)
+        // Keep the typed return-length contracts of the verified copy
+        // operations available to callers outside prelude proof runs.
+        let copy = matches!(
+            generic.as_str(),
+            "vec__clone" | "vec__concat" | "vec__from_slice" | "vec__copy_range"
+        );
+        if (copy || !crate::prelude::is_prelude_fn(&prelude.0, &prelude.1, mangled))
             && subst.values().all(|ty| match ty {
                 crate::ast::TypeExpr::Primitive(_) => true,
                 // Use the checker's type identity and pointer metadata.
@@ -1659,8 +1665,7 @@ fn analyze_loaded(
     specialise_user_types(&mut types, &instances, &prelude_fns);
     // A run that proves the prelude (`DischargeConfig::prove_prelude`)
     // gives its proven generic functions' specialisations the types of
-    // the generic body, so VIR can model them. A user build never
-    // discharges them, so it has no use for those types.
+    // the generic body, including instances not needed by user builds.
     if discharge_config.prove_prelude {
         let proven = crate::prelude::proven_by_build_names(&mono_ast.items);
         for (mangled, generic, subst) in &instances {
