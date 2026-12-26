@@ -3,7 +3,7 @@
 //! The output is one canonical layout (four-space indentation, one item
 //! or statement per line, source grouping on conditions). It is not
 //! `fastc fmt`: it keeps docs, leading line comments and line comments
-//! around statements, but can still drop other comments.
+//! between declarations and statements, but can still drop other comments.
 //! Integer and character expressions keep
 //! their source spelling, including base prefixes, separators and escapes.
 //! What it guarantees is that the Rust parser reads the output back to
@@ -803,7 +803,19 @@ fn gap_comments(
     trailing: bool,
     close: bool,
 ) -> bool {
-    let i = horizontal(p.src, prior(p, stop).end);
+    return comments_from(p, out, prior(p, stop).end, stop, indent, trailing, close);
+}
+
+fn comments_from(
+    p: ref(Parser),
+    out: mref(Render),
+    start: usize,
+    stop: usize,
+    indent: usize,
+    trailing: bool,
+    close: bool,
+) -> bool {
+    let i = horizontal(p.src, start);
     if trailing && plain_line(p.src, i) {
         i = line_end(p.src, i);
     }
@@ -818,7 +830,7 @@ fn gap_comments(
         if !plain_line(p.src, i) {
             break;
         }
-        if blank && !close {
+        if (!printed && close && (stop == p.src.len) && (indent == 0)) || (blank && !close) {
             byte(out, '\n');
         }
         nl(out, indent);
@@ -1332,11 +1344,43 @@ fn layout(p: ref(Parser), out: mref(Render), id: usize) -> ItemLayout {
                     if is_pred(p, out, d.annotations) {
                         return ItemLayout { group: 5, start: d.start, end: d.end };
                     }
-                    return separate();
+                    return ItemLayout { group: 0, start: d.start, end: d.end };
                 }
             }
-            _ => {
-                return separate();
+            Item_ProtoItem(i) => {
+                if let some(d) = lookup(addr(p.ast.protos), i) {
+                    return ItemLayout { group: 6, start: d.start, end: d.end };
+                }
+            }
+            Item_StructItem(i) => {
+                if let some(d) = lookup(addr(p.ast.structs), i) {
+                    return ItemLayout { group: 0, start: d.start, end: d.end };
+                }
+            }
+            Item_EnumItem(i) => {
+                if let some(d) = lookup(addr(p.ast.enums), i) {
+                    return ItemLayout { group: 0, start: d.start, end: d.end };
+                }
+            }
+            Item_ModItem(i) => {
+                if let some(d) = lookup(addr(p.ast.mods), i) {
+                    return ItemLayout { group: 0, start: d.start, end: d.end };
+                }
+            }
+            Item_ImplItem(i) => {
+                if let some(d) = lookup(addr(p.ast.impls), i) {
+                    return ItemLayout { group: 0, start: d.start, end: d.end };
+                }
+            }
+            Item_TraitItem(i) => {
+                if let some(d) = lookup(addr(p.ast.traits), i) {
+                    return ItemLayout { group: 0, start: d.start, end: d.end };
+                }
+            }
+            Item_ExternItem(i) => {
+                if let some(d) = lookup(addr(p.ast.externs), i) {
+                    return ItemLayout { group: 0, start: d.start, end: d.end };
+                }
             }
         }
     }
@@ -1365,17 +1409,41 @@ fn blank_between(prev: ItemLayout, next: ItemLayout, src: slice(u8)) -> bool {
     return false;
 }
 
+fn item_gap(
+    p: ref(Parser),
+    out: mref(Render),
+    prev: ItemLayout,
+    current: ItemLayout,
+    indent: usize,
+) {
+    if blank_between(prev, current, p.src) {
+        byte(out, '\n');
+    }
+    discard(comments_from(p, out, prev.end, current.start, indent, true, false));
+    nl(out, indent);
+}
+
+fn item_tail(p: ref(Parser), out: mref(Render), end: usize) {
+    let start = horizontal(p.src, end);
+    if plain_line(p.src, start) {
+        byte(out, ' ');
+        discard(line_comment(out, p.src, start));
+    }
+}
+
 /// The items of `l`, separated by blank lines except within a group.
 fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     let prev = separate();
     for (let i: usize = 0; i < l.len; i += 1) {
         let id = render_entry(p, out, l, i);
         let current = layout(p, out, id);
-        if (i > 0) && blank_between(prev, current, p.src) {
-            byte(out, '\n');
+        if i > 0 {
+            item_gap(p, out, prev, current, indent);
+        } else {
+            nl(out, indent);
         }
-        nl(out, indent);
         item(p, out, id, indent, false);
+        item_tail(p, out, current.end);
         prev = current;
     }
 }
@@ -2111,12 +2179,16 @@ pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     for (let i: usize = 0; i < root.len; i += 1) {
         let id = render_entry(p, out, root, i);
         let current = layout(p, out, id);
-        if (i > 0) && blank_between(prev, current, p.src) {
-            byte(out, '\n');
+        if i > 0 {
+            item_gap(p, out, prev, current, 0);
         }
         item(p, out, id, 0, spec);
-        byte(out, '\n');
+        item_tail(p, out, current.end);
         prev = current;
+    }
+    if root.len > 0 {
+        discard(comments_from(p, out, prev.end, p.src.len, 0, true, true));
+        byte(out, '\n');
     }
     if !out.failed && uses_crlf(p.src) {
         let converted = crlf_text(addr(out.text));
