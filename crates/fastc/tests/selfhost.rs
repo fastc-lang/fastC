@@ -176,6 +176,12 @@ const EDGE_CASES: &[&str] = &[
     "fn f(a: i32, ...) {}",
     "extern \"C\" { fn f(a: i32, ..., b: i32); }",
     "struct S { /// d\n }",
+    "/// outer\nstruct S { /// inner\nx: i32, }\n/// choice\nenum E { /// variant\nA, }",
+    "/// trait\ntrait T { /// method\nfn f(); }\n/// impl\nimpl T for S { /// body\nfn f() {} }",
+    "extern \"C\" { /// handle\nopaque Handle;\n/// call\nfn close(h: ref(Handle)) -> i32; }",
+    "/// number\ntype N = i32;\n/// constant\nconst K: i32 = 1;\n/// check\npred positive(x: N) = x > 0;",
+    "test { /// first\nfn a() {} /// second\nfn b() {} }",
+    "test { struct NotATest { n: i32, } }",
     "enum E { A, /// d\n }",
     "fn f() { switch x { case 1: } }",
     "fn f() { switch x { case 1: {} case 2: return; } }",
@@ -191,6 +197,10 @@ const EDGE_CASES: &[&str] = &[
     "fn f() { if let _ = x {} }",
     "fn f() { if let E_V(a) = x {} else if y {} }",
     "fn f() { match x { some(a) => {} } }",
+    "fn f() { match x { none => {}, some(a) => {}, } }",
+    "fn f() { match x { err(e) => { match y { none => {} _ => {} } }, ok(a) => {} } }",
+    "fn f() { match x { ok(a) => {} _ => {} err(e) => {} } }",
+    "fn f() { match x { some(a) => {} E_V(b) => {} } }",
     "fn f() { match x { some(a) => {} none => {} _ => {} } }",
     "fn f() { match x { _ => {} some(a) => {} } }",
     "fn f() { match x { some(a) => {} ok(b) => {} } }",
@@ -206,6 +216,7 @@ const EDGE_CASES: &[&str] = &[
     "fn f() { let a = []; }",
     "test \"t\" (x in 3..1) {}",
     "test \"t\" (x in 0..2, x in 0..2) {}",
+    "fn f(x: i32) {} test \"a\" (x in 0..2) {} test \"b\" (x in 0..2) {}",
     "test \"t\" (x in 0..70000) {}",
     "test \"limit\" (x in -128..128, y in 0..256) {}",
     "test \"over\" (x in -128..128, y in 0..257) {}",
@@ -353,6 +364,10 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     let mut spec_tokens_same = 0;
     for (valid, text) in [
         (true, "/// Handle\ntype Store; spec fn open() -> Store;"),
+        (
+            true,
+            "/// limit\nconst K: i32 = 1;\n/// predicate\npred positive(x: i32) = x > 0;\n/// signature\nspec fn get() -> i32;",
+        ),
         (true, "type N = i32 where self >= 0; const MAX: i32 = 9;"),
         (
             true,

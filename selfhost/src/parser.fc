@@ -1671,27 +1671,26 @@ fn add_arm(p: mref(Parser), pattern: usize, body: usize, start: usize, end: usiz
     return i;
 }
 
-fn block_end(p: ref(Parser), b: usize) -> usize {
-    return vec::get(addr(p.ast.blocks), b).end;
-}
-
-fn get_pat(p: ref(Parser), i: usize) -> Pattern {
-    return vec::get(addr(p.ast.pats), i);
+fn store_pattern(p: mref(Parser), pat: Pattern) -> usize {
+    let i = vec::len(addr(p.ast.pats));
+    vec::push(addrm(p.ast.pats), pat);
+    return i;
 }
 
 /// `if let E_V(x) = e { } [else { }]`: a match with `if_let` set whose
 /// else block is a final `_` arm.
 fn parse_if_let_variant(p: mref(Parser), start: usize) -> usize {
-    let pat = parse_pattern(p);
-    if is(get_pat(p, pat).kind, PatKind_Wild) {
+    let pattern = parse_pattern(p);
+    if is(pattern.kind, PatKind_Wild) {
         fail(p);
         return 0;
     }
+    let pat = store_pattern(p, pattern);
     consume(p, T_EQ);
     let scrutinee = parse_expr_before_block(p);
     let then_block = parse_block(p);
     let m = mark(p);
-    push_s(p, add_arm(p, pat, then_block, get_pat(p, pat).start, block_end(p, then_block)));
+    push_s(p, add_arm(p, pat, then_block, pattern.start, prev_end(p)));
     if check(p, T_ELSE) {
         let else_start = cur_start(p);
         advance(p);
@@ -1706,7 +1705,7 @@ fn parse_if_let_variant(p: mref(Parser), start: usize) -> usize {
             start: else_start,
             end: else_start,
         });
-        push_s(p, add_arm(p, wi, body, else_start, block_end(p, body)));
+        push_s(p, add_arm(p, wi, body, else_start, prev_end(p)));
     }
     let arms = finish(p, m);
     return add_stmt(p, StmtKind_Match(scrutinee, arms, true), start, prev_end(p));
@@ -1740,22 +1739,28 @@ fn try_parse_match(p: mref(Parser)) -> opt(usize) {
     let scrutinee = parse_condition(p);
     consume(p, T_LBRACE);
     let m = mark(p);
+    let tags = Tags { first: 0, positive: false, negative: false, wildcard: false, variant: false };
     while !check(p, T_RBRACE) && !at_end(p) {
-        let pat = parse_pattern(p);
+        let pattern = parse_pattern(p);
+        tags = check_pattern(p, tags, pattern.kind);
+        let pat = store_pattern(p, pattern);
         consume(p, T_FATARROW);
         if !check(p, T_LBRACE) {
             fail(p);
         }
         let body = parse_block(p);
+        let end = prev_end(p);
         accept(p, T_COMMA);
-        push_s(p, add_arm(p, pat, body, get_pat(p, pat).start, block_end(p, body)));
+        push_s(p, add_arm(p, pat, body, pattern.start, end));
     }
     let arms = finish(p, m);
     consume(p, T_RBRACE);
     if arms.len == 0 {
         fail(p);
     }
-    check_tag_arms(p, arms);
+    if (tags.first != 0) && (tags.wildcard == (tags.positive && tags.negative)) {
+        fail(p);
+    }
     return some(add_stmt(p, StmtKind_Match(scrutinee, arms, false), start, prev_end(p)));
 }
 
@@ -1774,8 +1779,8 @@ fn parse_binder(p: mref(Parser)) -> usize {
 }
 
 /// `_`, a variant `E_V(x, _)` / `E_W`, or `some(x)` / `none` / `ok(v)` /
-/// `err(e)`: its index in `Ast.pats`.
-fn parse_pattern(p: mref(Parser)) -> usize {
+/// `err(e)`: the pattern before insertion in `Ast.pats`.
+fn parse_pattern(p: mref(Parser)) -> Pattern {
     let start = cur_start(p);
     let k = cur(p);
     let kind = PatKind_Wild;
@@ -1818,9 +1823,7 @@ fn parse_pattern(p: mref(Parser)) -> usize {
     } else {
         fail(p);
     }
-    let i = vec::len(addr(p.ast.pats));
-    vec::push(addrm(p.ast.pats), Pattern { kind: kind, start: start, end: prev_end(p) });
-    return i;
+    return Pattern { kind: kind, start: start, end: prev_end(p) };
 }
 
 /// The `opt` / `res` side of a `some` / `none` / `ok` / `err` kind.
@@ -1828,62 +1831,51 @@ fn tag_is_opt(k: u8) -> bool {
     return (k == T_SOME) || (k == T_NONE);
 }
 
-/// A match over `some(x)` / `none` / `ok(v)` / `err(e)` patterns: one
-/// family, each tag at most once, `_` last and only if a tag is missing,
-/// and both tags covered.
-fn check_tag_arms(p: mref(Parser), arms: List) {
-    let first: u8 = 0;
-    for (let i: usize = 0; i < arms.len; i += 1) {
-        let arm = vec::get(addr(p.ast.arms), list_at(addr(p.ast), arms, i));
-        if let PatKind_Tag(t, b) = get_pat(p, arm.pattern).kind {
-            if first == 0 {
-                first = t;
-            }
-        }
-    }
-    if first == 0 {
-        return;
-    }
-    let is_opt = tag_is_opt(first);
-    let seen_pos = false;
-    let seen_neg = false;
-    let wildcard = false;
-    for (let i: usize = 0; i < arms.len; i += 1) {
-        let arm = vec::get(addr(p.ast.arms), list_at(addr(p.ast), arms, i));
-        if wildcard {
-            fail(p);
-            return;
-        }
-        match get_pat(p, arm.pattern).kind {
-            PatKind_Wild => {
-                wildcard = true;
-            }
-            PatKind_Variant(n, h, bs) => {
-                fail(p);
-                return;
-            }
-            PatKind_Tag(t, b) => {
-                if tag_is_opt(t) != is_opt {
-                    fail(p);
-                    return;
-                }
-                let positive = (t == T_SOME) || (t == T_OK);
-                if (positive && seen_pos) || (!positive && seen_neg) {
-                    fail(p);
-                    return;
-                }
-                if positive {
-                    seen_pos = true;
-                } else {
-                    seen_neg = true;
-                }
-            }
-        }
-    }
-    let covered = seen_pos && seen_neg;
-    if wildcard == covered {
+struct Tags {
+    first: u8,
+    positive: bool,
+    negative: bool,
+    wildcard: bool,
+    variant: bool,
+}
+
+/// Validate option/result tags while the pattern is still in hand.
+/// A match without tags leaves enum coverage to the type checker.
+fn check_pattern(p: mref(Parser), tags: Tags, kind: PatKind) -> Tags {
+    if (tags.first != 0) && tags.wildcard {
         fail(p);
+        return tags;
     }
+    match kind {
+        PatKind_Wild => {
+            tags.wildcard = true;
+        }
+        PatKind_Variant(n, h, bs) => {
+            tags.variant = true;
+            if tags.first != 0 {
+                fail(p);
+            }
+        }
+        PatKind_Tag(t, b) => {
+            if tags.first == 0 {
+                tags.first = t;
+            }
+            if tags.variant || tags.wildcard || (tag_is_opt(t) != tag_is_opt(tags.first)) {
+                fail(p);
+                return tags;
+            }
+            let positive = (t == T_SOME) || (t == T_OK);
+            if (positive && tags.positive) || (!positive && tags.negative) {
+                fail(p);
+            }
+            if positive {
+                tags.positive = true;
+            } else {
+                tags.negative = true;
+            }
+        }
+    }
+    return tags;
 }
 
 // ---- items --------------------------------------------------------------
@@ -1965,15 +1957,7 @@ pub fn parse_file(p: mref(Parser)) {
             }
             if accept(p, T_LBRACE) {
                 while !check(p, T_RBRACE) && !at_end(p) {
-                    let it = parse_item(p);
-                    if let Item_FnItem(f) = vec::get(addr(p.ast.items), it) {
-                        let d = vec::get(addr(p.ast.fns), f);
-                        d.is_test = true;
-                        vec::set(addrm(p.ast.fns), f, d);
-                        push_s(p, it);
-                    } else {
-                        fail(p);
-                    }
+                    push_s(p, parse_item_in(p, true));
                 }
                 consume(p, T_RBRACE);
                 continue;
@@ -2025,23 +2009,32 @@ fn domain_product(count: u64, lo: i64, hi: i64) -> u64 {
     return product;
 }
 
+/// Domain parameters are appended consecutively before the body is parsed.
+fn duplicate_domain(p: ref(Parser), params: ref(Vec[Param]), first: usize, name: usize) -> bool {
+    for (let i: usize = first; i < vec::len(params); i += 1) {
+        let other = vec::get(params, i);
+        if same_text(p, other.name, name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// `test "name" [(x in lo..hi, ...)] { ... }` after the name: a test
 /// function, `__fc_test_<n>`.
 fn parse_test_block(p: mref(Parser), name: usize, start: usize) -> usize {
     let f = empty_fn();
     let pm = mark(p);
     let d0 = vec::len(addr(p.ast.doms));
+    let first = vec::len(addr(p.ast.params));
     if accept(p, T_LPAREN) {
         let count: u64 = 1;
         while !at_end(p) {
             let ps = cur_start(p);
             let pe = cur_end(p);
             let pname = expect_ident(p);
-            for (let i: usize = pm; i < vec::len(addr(p.scratch)); i += 1) {
-                let other = vec::get(addr(p.ast.params), vec::get(addr(p.scratch), i));
-                if same_text(p, other.name, pname) {
-                    fail(p);
-                }
+            if duplicate_domain(p, addr(p.ast.params), first, pname) {
+                fail(p);
             }
             if !cur_is(p, bytes("in")) {
                 fail(p);
@@ -2093,59 +2086,13 @@ fn parse_test_block(p: mref(Parser), name: usize, start: usize) -> usize {
     return add_item(p, Item_FnItem(add_fn(p, f)));
 }
 
-/// Set the docs of the item `it`, for the kinds that keep them.
-fn attach_docs(p: mref(Parser), it: usize, docs: List) {
-    if docs.len == 0 {
-        return;
-    }
-    match vec::get(addr(p.ast.items), it) {
-        Item_FnItem(i) => {
-            let d = vec::get(addr(p.ast.fns), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.fns), i, d);
-        }
-        Item_StructItem(i) => {
-            let d = vec::get(addr(p.ast.structs), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.structs), i, d);
-        }
-        Item_EnumItem(i) => {
-            let d = vec::get(addr(p.ast.enums), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.enums), i, d);
-        }
-        Item_ConstItem(i) => {
-            let d = vec::get(addr(p.ast.consts), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.consts), i, d);
-        }
-        Item_TraitItem(i) => {
-            let d = vec::get(addr(p.ast.traits), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.traits), i, d);
-        }
-        Item_ImplItem(i) => {
-            let d = vec::get(addr(p.ast.impls), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.impls), i, d);
-        }
-        Item_AliasItem(i) => {
-            let d = vec::get(addr(p.ast.aliases), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.aliases), i, d);
-        }
-        Item_OpaqueItem(i) => {
-            let d = vec::get(addr(p.ast.opaques), i);
-            d.docs = docs;
-            vec::set(addrm(p.ast.opaques), i, d);
-        }
-        _ => {}
-    }
-}
-
 /// A top-level item (or one inside a `mod` body): its index in
 /// `Ast.items`.
 pub fn parse_item(p: mref(Parser)) -> usize {
+    return parse_item_in(p, false);
+}
+
+fn parse_item_in(p: mref(Parser), in_test: bool) -> usize {
     let docs = collect_docs(p);
     let repr: u8 = 0;
     if check(p, T_AT_REPR) {
@@ -2158,6 +2105,14 @@ pub fn parse_item(p: mref(Parser)) -> usize {
     }
     let k = cur(p);
     let it: usize = 0;
+    let pred = cur_is(p, bytes("pred")) && (peek(p, 1) == T_IDENT) && ((peek(p, 2) == T_LPAREN) || (peek(
+        p,
+        2,
+    ) == T_LBRACKET));
+    if in_test && (k != T_FN) && (k != T_UNSAFE) && !pred {
+        fail(p);
+        return 0;
+    }
     if (k == T_FN) || (k == T_UNSAFE) {
         let is_unsafe = accept(p, T_UNSAFE);
         if !check(p, T_FN) {
@@ -2167,13 +2122,15 @@ pub fn parse_item(p: mref(Parser)) -> usize {
         let f = parse_fn_decl(p, is_unsafe);
         f.is_pub = is_pub;
         f = merge_outer_attrs(p, f, outer);
+        f.docs = docs;
+        f.is_test = f.is_test || in_test;
         it = add_item(p, Item_FnItem(add_fn(p, f)));
     } else if (k == T_STRUCT) || (k == T_ENUM) {
-        it = parse_struct_or_enum(p, repr);
+        it = parse_struct_or_enum(p, repr, docs);
     } else if k == T_CONST {
-        it = parse_const_decl(p);
+        it = parse_const_decl(p, docs);
     } else if k == T_OPAQUE {
-        it = parse_opaque(p);
+        it = parse_opaque(p, docs);
     } else if k == T_EXTERN {
         it = parse_extern(p);
     } else if k == T_USE {
@@ -2181,29 +2138,25 @@ pub fn parse_item(p: mref(Parser)) -> usize {
     } else if k == T_MOD {
         it = parse_mod(p, is_pub);
     } else if k == T_IMPL {
-        it = parse_impl(p);
+        it = parse_impl(p, docs);
     } else if k == T_TRAIT {
-        it = parse_trait(p);
-    } else if cur_is(p, bytes("pred")) && (peek(p, 1) == T_IDENT) && ((peek(p, 2) == T_LPAREN) || (peek(
-        p,
-        2,
-    ) == T_LBRACKET)) {
+        it = parse_trait(p, docs);
+    } else if pred {
         if !attrs_empty(p, outer) {
             fail(p);
             return 0;
         }
-        it = parse_pred(p, is_pub);
+        it = parse_pred(p, is_pub, docs, in_test);
     } else if cur_is(p, bytes("type")) && ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(
         p,
         2,
     ) == T_EQ) {
-        it = parse_type_alias(p);
+        it = parse_type_alias(p, docs);
     } else {
         fail(p);
         return 0;
     }
     drop_to(p, outer.mark);
-    attach_docs(p, it, docs);
     return it;
 }
 
@@ -2246,9 +2199,13 @@ fn push_pair(p: mref(Parser), tag: usize, value: usize) {
 
 /// The values tagged `tag` among the pairs from `a.mark`, as a list.
 fn attr_list(p: mref(Parser), a: Attrs, tag: usize) -> List {
-    let m = mark(p);
+    let m = vec::len(addr(p.scratch));
     let k = a.mark;
     while (k < m) && ((m - k) >= 2) {
+        if m > vec::len(addr(p.scratch)) {
+            fail(p);
+            return empty_list();
+        }
         if vec::get(addr(p.scratch), k) == tag {
             push_s(p, vec::get(addr(p.scratch), k + 1));
         }
@@ -2821,8 +2778,10 @@ fn concat_lists(p: mref(Parser), a: List, b: List) -> List {
 
 /// `pred name(params) = e;`: a pure function returning `bool` whose body
 /// is `return e;`, both spanning `e`.
-fn parse_pred(p: mref(Parser), is_pub: bool) -> usize {
+fn parse_pred(p: mref(Parser), is_pub: bool, docs: List, in_test: bool) -> usize {
     let f = empty_fn();
+    f.docs = docs;
+    f.is_test = in_test;
     f.start = cur_start(p);
     advance(p);
     f.name = expect_ident(p);
@@ -2860,7 +2819,7 @@ fn parse_pred(p: mref(Parser), is_pub: bool) -> usize {
 
 /// `fn name[...](params) [-> T];`: a prototype, its index in
 /// `Ast.protos`.
-fn parse_proto(p: mref(Parser), is_unsafe: bool, allow_variadic: bool) -> usize {
+fn parse_proto(p: mref(Parser), is_unsafe: bool, allow_variadic: bool, docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_FN);
     let name = expect_ident(p);
@@ -2886,29 +2845,23 @@ fn parse_proto(p: mref(Parser), is_unsafe: bool, allow_variadic: bool) -> usize 
         ret: ret,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     };
     vec::push(addrm(p.ast.protos), proto);
     return i;
 }
 
-fn set_proto_docs(p: mref(Parser), i: usize, docs: List) {
-    let d = vec::get(addr(p.ast.protos), i);
-    d.docs = docs;
-    vec::set(addrm(p.ast.protos), i, d);
-}
-
 // ---- other items --------------------------------------------------------
 
 /// `struct` or `enum` (with its `@repr`): its item index.
-fn parse_struct_or_enum(p: mref(Parser), repr: u8) -> usize {
+fn parse_struct_or_enum(p: mref(Parser), repr: u8, docs: List) -> usize {
     if check(p, T_STRUCT) {
-        return add_item(p, Item_StructItem(parse_struct(p, repr)));
+        return add_item(p, Item_StructItem(parse_struct(p, repr, docs)));
     }
-    return add_item(p, Item_EnumItem(parse_enum(p, repr)));
+    return add_item(p, Item_EnumItem(parse_enum(p, repr, docs)));
 }
 
-fn parse_struct(p: mref(Parser), repr: u8) -> usize {
+fn parse_struct(p: mref(Parser), repr: u8, item_docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_STRUCT);
     let name = expect_type_binding(p);
@@ -2940,13 +2893,13 @@ fn parse_struct(p: mref(Parser), repr: u8) -> usize {
         fields: fields,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: item_docs,
     };
     vec::push(addrm(p.ast.structs), s);
     return i;
 }
 
-fn parse_enum(p: mref(Parser), repr: u8) -> usize {
+fn parse_enum(p: mref(Parser), repr: u8, item_docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_ENUM);
     let name = expect_type_binding(p);
@@ -2989,7 +2942,7 @@ fn parse_enum(p: mref(Parser), repr: u8) -> usize {
         variants: variants,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: item_docs,
     };
     vec::push(addrm(p.ast.enums), e);
     return i;
@@ -3007,18 +2960,18 @@ pub fn parse_spec_file(p: mref(Parser)) {
         let a = parse_attrs(p);
         let it: usize = 0;
         if cur_is(p, bytes("spec")) && (peek(p, 1) == T_FN) {
-            it = parse_spec_fn(p, a);
+            it = parse_spec_fn(p, a, docs);
         } else if !attrs_empty(p, a) {
             fail(p);
         } else if check(p, T_CONST) {
-            it = parse_const_decl(p);
+            it = parse_const_decl(p, docs);
         } else if cur_is(p, bytes("pred")) {
-            it = parse_pred(p, true);
+            it = parse_pred(p, true, docs, false);
         } else if cur_is(p, bytes("type")) {
             if (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_SEMI) {
-                it = parse_spec_opaque(p);
+                it = parse_spec_opaque(p, docs);
             } else if ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(p, 2) == T_EQ) {
-                it = parse_type_alias(p);
+                it = parse_type_alias(p, docs);
             } else {
                 fail(p);
             }
@@ -3027,14 +2980,13 @@ pub fn parse_spec_file(p: mref(Parser)) {
         }
         drop_to(p, a.mark);
         if !p.failed {
-            attach_docs(p, it, docs);
             push_s(p, it);
         }
     }
     p.ast.root = finish(p, m);
 }
 
-fn parse_spec_opaque(p: mref(Parser)) -> usize {
+fn parse_spec_opaque(p: mref(Parser), docs: List) -> usize {
     let start = cur_start(p);
     advance(p);
     let name = expect_ident(p);
@@ -3047,14 +2999,15 @@ fn parse_spec_opaque(p: mref(Parser)) -> usize {
         refinement: none(usize),
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     };
     vec::push(addrm(p.ast.aliases), a);
     return add_item(p, Item_AliasItem(i));
 }
 
-fn parse_spec_fn(p: mref(Parser), a: Attrs) -> usize {
+fn parse_spec_fn(p: mref(Parser), a: Attrs, docs: List) -> usize {
     let f = empty_fn();
+    f.docs = docs;
     f.start = cur_start(p);
     f.is_pub = true;
     advance(p);
@@ -3097,7 +3050,7 @@ fn check_spec_annotations(p: mref(Parser), annotations: List) {
 }
 
 /// `type Name = T [where e];`.
-fn parse_type_alias(p: mref(Parser)) -> usize {
+fn parse_type_alias(p: mref(Parser), docs: List) -> usize {
     let start = cur_start(p);
     advance(p);
     let name = expect_type_binding(p);
@@ -3116,13 +3069,13 @@ fn parse_type_alias(p: mref(Parser)) -> usize {
         refinement: refinement,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     };
     vec::push(addrm(p.ast.aliases), a);
     return add_item(p, Item_AliasItem(i));
 }
 
-fn parse_const_decl(p: mref(Parser)) -> usize {
+fn parse_const_decl(p: mref(Parser), docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_CONST);
     let name = expect_ident(p);
@@ -3138,14 +3091,14 @@ fn parse_const_decl(p: mref(Parser)) -> usize {
         value: value,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     };
     vec::push(addrm(p.ast.consts), c);
     return add_item(p, Item_ConstItem(i));
 }
 
 /// `opaque Name;`: its index in `Ast.opaques`.
-fn parse_opaque_decl(p: mref(Parser)) -> usize {
+fn parse_opaque_decl(p: mref(Parser), docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_OPAQUE);
     let name = expect_type_binding(p);
@@ -3155,31 +3108,13 @@ fn parse_opaque_decl(p: mref(Parser)) -> usize {
         name: name,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: docs,
     });
     return i;
 }
 
-fn parse_opaque(p: mref(Parser)) -> usize {
-    return add_item(p, Item_OpaqueItem(parse_opaque_decl(p)));
-}
-
-fn set_struct_docs(p: mref(Parser), i: usize, docs: List) {
-    let d = vec::get(addr(p.ast.structs), i);
-    d.docs = docs;
-    vec::set(addrm(p.ast.structs), i, d);
-}
-
-fn set_enum_docs(p: mref(Parser), i: usize, docs: List) {
-    let d = vec::get(addr(p.ast.enums), i);
-    d.docs = docs;
-    vec::set(addrm(p.ast.enums), i, d);
-}
-
-fn set_opaque_docs(p: mref(Parser), i: usize, docs: List) {
-    let d = vec::get(addr(p.ast.opaques), i);
-    d.docs = docs;
-    vec::set(addrm(p.ast.opaques), i, d);
+fn parse_opaque(p: mref(Parser), docs: List) -> usize {
+    return add_item(p, Item_OpaqueItem(parse_opaque_decl(p, docs)));
 }
 
 /// `extern "ABI" { items }`.
@@ -3200,20 +3135,16 @@ fn parse_extern(p: mref(Parser)) -> usize {
         let k = cur(p);
         if (k == T_FN) || (k == T_UNSAFE) {
             let is_unsafe = accept(p, T_UNSAFE);
-            let pi = parse_proto(p, is_unsafe, true);
-            set_proto_docs(p, pi, docs);
+            let pi = parse_proto(p, is_unsafe, true, docs);
             push_s(p, add_item(p, Item_ProtoItem(pi)));
         } else if k == T_STRUCT {
-            let si = parse_struct(p, repr);
-            set_struct_docs(p, si, docs);
+            let si = parse_struct(p, repr, docs);
             push_s(p, add_item(p, Item_StructItem(si)));
         } else if k == T_ENUM {
-            let ei = parse_enum(p, repr);
-            set_enum_docs(p, ei, docs);
+            let ei = parse_enum(p, repr, docs);
             push_s(p, add_item(p, Item_EnumItem(ei)));
         } else if k == T_OPAQUE {
-            let oi = parse_opaque_decl(p);
-            set_opaque_docs(p, oi, docs);
+            let oi = parse_opaque_decl(p, docs);
             push_s(p, add_item(p, Item_OpaqueItem(oi)));
         } else {
             fail(p);
@@ -3327,7 +3258,7 @@ fn parse_mod(p: mref(Parser), is_pub: bool) -> usize {
 }
 
 /// `impl Type { methods }` or `impl Trait for Type { methods }`.
-fn parse_impl(p: mref(Parser)) -> usize {
+fn parse_impl(p: mref(Parser), item_docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_IMPL);
     let first = expect_type_name(p);
@@ -3367,7 +3298,7 @@ fn parse_impl(p: mref(Parser)) -> usize {
         methods: methods,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: item_docs,
     };
     vec::push(addrm(p.ast.impls), b);
     return add_item(p, Item_ImplItem(i));
@@ -3380,7 +3311,7 @@ fn is_method_annotation(k: u8) -> bool {
 }
 
 /// `trait Name { prototypes }`.
-fn parse_trait(p: mref(Parser)) -> usize {
+fn parse_trait(p: mref(Parser), item_docs: List) -> usize {
     let start = cur_start(p);
     consume(p, T_TRAIT);
     let name = expect_type_binding(p);
@@ -3394,8 +3325,7 @@ fn parse_trait(p: mref(Parser)) -> usize {
             fail(p);
             break;
         }
-        let pi = parse_proto(p, is_unsafe, false);
-        set_proto_docs(p, pi, docs);
+        let pi = parse_proto(p, is_unsafe, false, docs);
         push_s(p, add_item(p, Item_ProtoItem(pi)));
     }
     let methods = finish(p, m);
@@ -3406,7 +3336,7 @@ fn parse_trait(p: mref(Parser)) -> usize {
         methods: methods,
         start: start,
         end: prev_end(p),
-        docs: empty_list(),
+        docs: item_docs,
     });
     return add_item(p, Item_TraitItem(i));
 }
