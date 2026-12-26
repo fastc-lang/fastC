@@ -80,6 +80,56 @@ fn expect(r: &DischargeReport, function: &str, kind: ObligationKind, want: &str,
     }
 }
 
+#[test]
+fn copied_vectors_track_length_and_invalidate_on_mutation() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@ensures(result == 7)
+fn joined() -> usize {
+    let a: Vec[u8] = vec::from_slice(bytes("a\0b"));
+    let b: Vec[u8] = vec::clone(addr(a));
+    let c: Vec[u8] = vec::concat(addr(a), addr(b));
+    let d: Vec[u8] = vec::copy_range(addr(c), 0, 6);
+    vec::push(addrm(d), cast(u8, 0));
+    let n = vec::len(addr(d));
+    vec::release(addrm(d));
+    vec::release(addrm(c));
+    vec::release(addrm(b));
+    vec::release(addrm(a));
+    return n;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let r = report(src);
+    assert!(
+        r.obligations
+            .iter()
+            .filter(|o| o.function.contains("->vec__copy_range"))
+            .all(|o| word(o) == "proven")
+    );
+    expect(&r, "joined", ObligationKind::Ensures, "proven", src);
+    let wrong = src.replace("result == 7", "result == 6");
+    assert_ne!(
+        word(of(&report(&wrong), "joined", ObligationKind::Ensures)[0]),
+        "proven"
+    );
+    let changed = src.replace("let n =", "shrink(addrm(d)); let n =")
+        + "\nfn shrink(v: mref(Vec[u8])) { vec::clear(v); }\n";
+    assert_ne!(
+        word(of(&report(&changed), "joined", ObligationKind::Ensures)[0]),
+        "proven"
+    );
+    let short = src.replace("0, 6", "0, 7");
+    assert!(
+        report(&short)
+            .obligations
+            .iter()
+            .any(|o| o.function.contains("->vec__copy_range") && word(o) != "proven")
+    );
+}
+
 /// The modelled-or-not verdict for each user function of `src`.
 fn modelled(src: &str, function: &str) -> Result<(), String> {
     let fns = fastc::vir_program(src, "t.fc", VerifyLevel::V3).unwrap();

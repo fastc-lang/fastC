@@ -453,6 +453,13 @@ so these calls are the only way its length changes. A `main` that pushes
 and then reads what it pushed is proven; a loop that pushes needs an
 `@invariant` relating `v.len` to its counter.
 
+The same restrictions apply to vectors initialized by `vec::from_slice`,
+`vec::clone`, `vec::concat` or `vec::copy_range`. For these calls the
+initial length follows from the prelude function's `@ensures` when VIR
+can specialize its types and bind the arguments. A copy starts with
+unknown elements. For example, copying six bytes and pushing one proves
+a length of seven; it gives no proof about the first byte's value.
+
 ### Vectors and strings (RFC 0017, since 1.6)
 
 A `ref(Vec[T])` or `ref(Str)` parameter is a **view**: a length
