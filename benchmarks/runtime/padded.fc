@@ -1,0 +1,8 @@
+fn main() -> i32 {
+    let out = str::with_cap(64);
+    let src = str::from_bytes(bytes("a\0b"));
+    str::push_padded(addrm(out), addr(src), 8, 32, false);
+    str::dispose(addrm(src));
+    str::dispose(addrm(out));
+    return 0;
+}

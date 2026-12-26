@@ -10,6 +10,14 @@ The driver calls `str::push_bytes` with dynamic slices. The reference uses
 a capacity check and `memcpy` on the same preallocated string. Both use
 a non-inlined call per append.
 
+`--padded` appends fields with 25% trailing fill bytes. The C reference
+uses `memcpy` and `memset`. Before timing, the generated function also
+appends a string to itself for lengths 0 through 4096, with both alignments
+and widths below and above the source length. On Windows x64 with Clang,
+8 MiB in 4096-byte fields took 11.679 ms median at `1e5eba1d`, 0.462 ms
+with direct writes and 0.625 ms in C. For 8-byte fields the corresponding
+times were 24.513, 11.990 and 6.053 ms. These are single-host measurements.
+
 Use `--trim` to measure `str::trim` against a C whitespace scan and
 `memcpy`. Each timed input has a leading tab, a binary payload ending in
 NUL and a trailing CR. Sizes and throughput count retained bytes. The

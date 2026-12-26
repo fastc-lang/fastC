@@ -8691,28 +8691,34 @@ mod str {
         if (n < width) {
             pad = (width - n);
         }
-        vec::reserve(addrm((deref(s)).data), (n + pad));
+        let count: usize = n + pad;
+        vec::reserve(addrm((deref(s)).data), count);
+        let base: usize = (deref(s)).data.len;
+        if count > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
+            return;
+        }
+        // Capture both buffers after growth. The original prefix stays
+        // intact even when the source and destination are the same Str.
+        let from: rawm(u8) = (deref(src)).data.data;
+        let to: rawm(u8) = (deref(s)).data.data;
+        let text: usize = base;
+        let padding: usize = base + n;
+        if right_align {
+            text = base + pad;
+            padding = base;
+        }
         let i: usize = cast(usize, 0);
-        if (right_align) {
-            while (i < pad) {
-                push_byte(s, fill);
-                i = (i + cast(usize, 1));
-            }
+        while i < pad {
+            mem::write_at(to, padding + i, fill);
+            i += 1;
         }
-        // Copy exactly the `n` bytes counted on entry: if `src` is `s`,
-        // its length already includes the left padding pushed above.
         let j: usize = cast(usize, 0);
-        while (j < n) {
-            let from: rawm(u8) = (deref(src)).data.data;
-            push_byte(s, mem::read_at(from, j));
-            j = (j + cast(usize, 1));
+        while j < n {
+            mem::write_at(to, text + j, mem::read_at(from, j));
+            j += 1;
         }
-        if (!right_align) {
-            while (i < pad) {
-                push_byte(s, fill);
-                i = (i + cast(usize, 1));
-            }
-        }
+        (deref(s)).data.len = base + count;
     }
 
     /// A new `Str` holding `n` in base 10 (`push_i64` into an empty
