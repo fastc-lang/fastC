@@ -1061,6 +1061,42 @@ fn replay_loop_postconditions_only_on_admissible_inputs() {
 }
 
 #[test]
+fn replay_handles_boolean_flags_mixed_triples_and_empty_inputs() {
+    if !z3_available() {
+        return;
+    }
+    for (params, requires, input) in [
+        ("", "", "no arguments"),
+        ("flag: bool", "@requires(flag)", "flag=true"),
+        (
+            "flag: bool, n: u8",
+            "@requires(!flag) @requires(n == 3)",
+            "flag=false, n=3",
+        ),
+        (
+            "n: u8, flag: bool, offset: i32",
+            "@requires(n == 3) @requires(flag) @requires(offset < 0)",
+            "n=3, flag=true, offset=-1",
+        ),
+    ] {
+        let src = format!(
+            "{requires} @ensures(result < 3) fn count({params}) -> i32 {{
+            let i: i32 = 0;
+            while i < 3 {{ i += 1; }}
+            return i;
+        }}"
+        );
+        let status = ensures_status(&src);
+        assert!(
+            matches!(&status, Status::Runtime { reason } if reason.contains(&format!("reproduced this @ensures failure with {input};"))),
+            "{status:?}"
+        );
+        let valid = ensures_status(&src.replace("result < 3", "result <= 3"));
+        assert!(!matches!(valid, Status::Runtime { reason } if reason.contains("reproduced")));
+    }
+}
+
+#[test]
 fn replay_loop_preserves_parameter_order_and_both_ranges() {
     if !z3_available() {
         return;

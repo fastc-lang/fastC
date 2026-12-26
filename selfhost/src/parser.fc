@@ -803,8 +803,7 @@ fn at_implication(p: ref(Parser)) -> bool {
     if pos >= vec::len(addr(p.toks)) {
         return false;
     }
-    let next = tok(p, pos + 1);
-    return cur_end(p) == next.start;
+    return cur_end(p) == tok(p, pos + 1).start;
 }
 
 fn parse_implication(p: mref(Parser), depth: usize) -> usize {

@@ -87,6 +87,51 @@ fn modelled(src: &str, function: &str) -> Result<(), String> {
     f.body.as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
+#[test]
+fn projected_struct_calls_keep_effects_and_produce_fresh_fields() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+struct Token { start: i32, }
+@requires(x >= 0)
+fn next(x: i32) -> Token { return Token { start: x }; }
+fn reset(n: mref(Token)) -> Token {
+    n.start = 0;
+    return Token { start: 1 };
+}
+@requires(x >= 0)
+@ensures(result == 0)
+fn good(x: i32) -> i32 { let s = next(x).start; return s - s; }
+fn bad() -> i32 { return next(-1).start; }
+@requires(n.start == 1)
+@ensures(result == 1)
+fn changed(n: mref(Token)) -> i32 { discard(reset(n).start); return n.start; }
+@ensures(result == 0)
+fn distinct() -> i32 { return next(0).start - next(1).start; }
+fn main() -> i32 { return good(0); }
+"#;
+    for name in ["good", "bad", "changed", "distinct"] {
+        modelled(src, name).unwrap_or_else(|why| panic!("{name}: {why}"));
+    }
+    let r = report(src);
+    expect(&r, "good", ObligationKind::Ensures, "proven", src);
+    for name in ["changed", "distinct"] {
+        assert_ne!(word(of(&r, name, ObligationKind::Ensures)[0]), "proven");
+    }
+    for (caller, valid) in [("good", true), ("bad", false)] {
+        let calls: Vec<_> = r
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.kind == ObligationKind::CallSite && o.function.starts_with(&format!("{caller}::"))
+            })
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(word(calls[0]) == "proven", valid);
+    }
+}
+
 const GUARD: &str = "struct Guard {
     authed: bool,
     failures: u32,

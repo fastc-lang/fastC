@@ -2,6 +2,7 @@
 //! Never change proof status, solver evidence or the generated checks.
 use super::{ContractObligation, Lowered, Status};
 use crate::ast::{PrimitiveType, TypeExpr};
+use crate::vir::Ty;
 use crate::vir::eval::{Evaluator, Outcome, Value};
 
 pub(super) fn explain_loop(lw: &Lowered<'_>, ob: &mut ContractObligation) {
@@ -21,7 +22,7 @@ pub(super) fn explain_loop(lw: &Lowered<'_>, ob: &mut ContractObligation) {
 
 fn replay(lw: &Lowered<'_>, index: usize) -> Option<String> {
     let f = &lw.vir;
-    if !(1..=2).contains(&lw.decl.params.len()) {
+    if lw.decl.params.len() > 3 {
         return None;
     };
     // Without all callees an earlier contract failure could be missed.
@@ -32,59 +33,24 @@ fn replay(lw: &Lowered<'_>, index: usize) -> Option<String> {
     }
     let mut eval = Evaluator::new(std::slice::from_ref(f)).with_fuel(1024);
     let target = Outcome::Contract(format!("{} @ensures[{index}]", f.name));
-    if let [left, right] = lw.decl.params.as_slice() {
-        if matches!(left.ty, TypeExpr::Slice(_)) || matches!(right.ty, TypeExpr::Slice(_)) {
-            return replay_indexed(lw, &mut eval, target);
-        }
-        let [x, y] = f.params.as_slice() else {
-            return None;
-        };
-        if (x.index, y.index) != (0, 1)
-            || !matches!(left.ty, TypeExpr::Primitive(_))
-            || !matches!(right.ty, TypeExpr::Primitive(_))
-        {
-            return None;
-        }
-        let (crate::vir::Ty::Int(tx), crate::vir::Ty::Int(ty)) = (x.var.ty, y.var.ty) else {
-            return None;
-        };
-        // At most 12 × 12 runs. Check each argument against its own
-        // machine range before passing it to the mathematical evaluator.
-        let candidates = |min: i128, max: i128| {
-            [0, 1, 2, 3, 4, 8, 16, -1, -2, -8, min, max]
-                .into_iter()
-                .filter(move |v| (min..=max).contains(v))
-        };
-        for a in candidates(tx.min(), tx.max()) {
-            for b in candidates(ty.min(), ty.max()) {
-                if eval.run_with_elems(&f.name, &[Value::Int(a), Value::Int(b)], &[]) == target
-                    && !eval.unsure()
-                {
-                    return Some(format!("{}={a}, {}={b}", left.name, right.name));
-                }
-            }
-        }
-        return None;
+    let params = &lw.decl.params;
+    if params
+        .iter()
+        .all(|p| matches!(p.ty, TypeExpr::Primitive(_)))
+    {
+        return replay_scalars(lw, &mut eval, target);
     }
-    let param = &lw.decl.params[0];
+    if params.len() == 2 {
+        return replay_indexed(lw, &mut eval, target);
+    }
+    let [param] = params.as_slice() else {
+        return None;
+    };
     let mut fails = |n, elems: &[Option<Vec<i128>>]| {
         eval.run_with_elems(&f.name, &[Value::Int(n)], elems) == target && !eval.unsure()
     };
     let name = &param.name;
     match &param.ty {
-        TypeExpr::Primitive(_) => {
-            let [p] = f.params.as_slice() else {
-                return None;
-            };
-            let crate::vir::Ty::Int(t) = p.var.ty else {
-                return None;
-            };
-            for n in (0..=16).chain(-8..0).chain([t.min(), t.max()]) {
-                if (t.min()..=t.max()).contains(&n) && fails(n, &[]) {
-                    return Some(format!("{name}={n}"));
-                }
-            }
-        }
         TypeExpr::Slice(elem) if matches!(**elem, TypeExpr::Primitive(PrimitiveType::U8)) => {
             // Empty, repeated bytes and a single changed byte in a short digit string.
             let mut breaks = |bytes: &[u8]| {
@@ -119,10 +85,67 @@ fn replay(lw: &Lowered<'_>, index: usize) -> Option<String> {
     None
 }
 
+/// Enumerate a small Cartesian product in declaration order. Each argument
+/// has its own machine range; the last argument varies fastest.
+fn replay_scalars(lw: &Lowered<'_>, eval: &mut Evaluator<'_>, target: Outcome) -> Option<String> {
+    let f = &lw.vir;
+    let params = &lw.decl.params;
+    if f.params.len() != params.len() {
+        return None;
+    }
+    let mut domains = Vec::new();
+    for (i, p) in f.params.iter().enumerate() {
+        if p.index != i || Ty::of(&params[i].ty) != Some(p.var.ty) {
+            return None;
+        }
+        let values = match p.var.ty {
+            Ty::Bool => vec![Value::Bool(false), Value::Bool(true)],
+            Ty::Int(t) => {
+                let candidates: Vec<_> = match params.len() {
+                    1 => (0..=16).chain(-8..0).chain([t.min(), t.max()]).collect(),
+                    2 => vec![0, 1, 2, 3, 4, 8, 16, -1, -2, -8, t.min(), t.max()],
+                    3 => vec![0, 1, 2, 3, -1, t.max()],
+                    _ => return None,
+                };
+                candidates
+                    .into_iter()
+                    .filter(|x| (t.min()..=t.max()).contains(x))
+                    .map(Value::Int)
+                    .collect()
+            }
+            _ => return None,
+        };
+        domains.push(values);
+    }
+    // At most 6^3 = 216 executions; an empty parameter list runs once.
+    let mut args = vec![Value::Int(0); params.len()];
+    for mut index in 0..domains.iter().map(Vec::len).product::<usize>() {
+        for (arg, domain) in args.iter_mut().zip(&domains).rev() {
+            *arg = domain[index % domain.len()];
+            index /= domain.len();
+        }
+        if eval.run_with_elems(&f.name, &args, &[]) == target && !eval.unsure() {
+            if args.is_empty() {
+                return Some("no arguments".into());
+            }
+            let mut input = Vec::new();
+            for (p, value) in params.iter().zip(args) {
+                let text = match value {
+                    Value::Int(x) => x.to_string(),
+                    Value::Bool(x) => x.to_string(),
+                    _ => return None,
+                };
+                input.push(format!("{}={text}", p.name));
+            }
+            return Some(input.join(", "));
+        }
+    }
+    None
+}
+
 /// Try an index or limit alongside a short byte slice. Slice length and
 /// elements share one source position, even when the slice comes second.
 fn replay_indexed(lw: &Lowered<'_>, eval: &mut Evaluator<'_>, target: Outcome) -> Option<String> {
-    use crate::vir::Ty;
     let params = &lw.decl.params;
     let slice = params.iter().position(|p| {
         matches!(&p.ty, TypeExpr::Slice(t) if matches!(**t, TypeExpr::Primitive(PrimitiveType::U8)))

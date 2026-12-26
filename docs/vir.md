@@ -962,6 +962,12 @@ mref(Guard)`, `n: mref(u32)`. The **places** there are variables:
 
 Counterexamples name them as the source does (`deref(g).tokens=0`).
 
+In an executable expression, a scalar field of a struct returned by
+value (`next(p).start`) gets a fresh unknown value. VIR evaluates the
+call first, including its argument checks and writes through mutable
+references. Two calls need not return the same field. Bind the scalar
+to a local to use that one value more than once.
+
 - **On entry** every place is known: a `@requires` reads it, and a call
   site is an obligation against the caller's value.
 - **In the body** a read is the variable, a write (`deref(g).tokens =

@@ -578,12 +578,16 @@ impl Formatter {
         self.write(keyword);
         if self.compact {
             self.write(" ");
-            match cond {
-                Expr::Paren { inner, .. } if !super::compact::needs_parens(inner) => {
-                    self.format_expr(inner)
+            // Strip every redundant outer pair in one pass. Keep the
+            // last one if a struct literal could be read as the block.
+            let mut bare = cond;
+            while let Expr::Paren { inner, .. } = bare {
+                if super::compact::needs_parens(inner) {
+                    break;
                 }
-                _ => self.format_expr(cond),
+                bare = inner;
             }
+            self.format_expr(bare);
             self.write(" ");
         } else if self.surface {
             self.write(" ");

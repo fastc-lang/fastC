@@ -1,5 +1,28 @@
 # Incremental builds at scale: results
 
+## Linux resident checks (`94f3a768`)
+
+[Ubuntu release run](https://github.com/fastc-lang/fastC/actions/runs/51953471011),
+Z3 4.13.3. `matrix.py --fastc fresh=target/release/fastc --fastc
+resident+daemon=target/release/fastc --sizes 10k,100k --commands check
+--edits cold,noop,body --runs 2 --work "$RUNNER_TEMP"` interleaved fresh
+processes and daemon requests. Each request had to appear in the daemon
+log. Times are wall seconds, one cold run and the faster of two warm runs.
+
+| Lines | Process | Cold | No change | Body edit | Resident MiB after body edit (max) |
+|---|---|---:|---:|---:|---:|
+| 10K | Fresh | 0.51 | 0.09 | 0.12 | — |
+| 10K | Daemon | 0.50 | 0.08 | 0.10 | 33 |
+| 100K | Fresh | 3.21 | 0.56 | 0.62 | — |
+| 100K | Daemon | 3.28 | 0.48 | 0.54 | 96 |
+
+The daemon's resident memory after a request differs from peak memory
+during a check. Its 10K sample was below 64 MiB, but 100 ms exceeds
+#31's 10 ms target. At 100K, 540 ms exceeds #231's 100 ms target.
+These runs measured checks only. The socket regression compared output
+and exit status for a working program, a type error and a repair before
+reusing the same daemon for two builds.
+
 ## Windows release compiler (`f5e30629`)
 
 `cargo build --locked --release -p fastc --bin fastc`, Windows x64,
