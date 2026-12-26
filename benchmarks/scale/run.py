@@ -30,9 +30,11 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -52,6 +54,16 @@ def run(cmd, cwd, env, check=True):
     return elapsed, usage.ru_utime + usage.ru_stime, usage.ru_maxrss / 1024.0, text
 
 
+def isolated_env(work):
+    env = dict(os.environ)
+    for key in ("FASTC_CACHE_DIR", "FASTC_DAEMON", "FASTC_INCREMENTAL",
+                "FASTC_CACHE_READONLY", "FASTC_BUILD_CACHE"):
+        env.pop(key, None)
+    home = os.path.abspath(os.path.join(work, "xdg-cache"))
+    env.update(XDG_CACHE_HOME=home, FASTC_USER_CACHE_HOME=home)
+    return env
+
+
 class Bench:
     def __init__(self, args):
         self.fastc = os.path.abspath(args.fastc)
@@ -59,9 +71,7 @@ class Bench:
         self.work = os.path.abspath(args.work)
         self.runs = args.runs
         self.cold_runs = args.cold_runs
-        self.env = dict(os.environ)
-        self.env["XDG_CACHE_HOME"] = os.path.join(self.work, "xdg-cache")
-        self.env["FASTC_USER_CACHE_HOME"] = os.path.abspath(self.env["XDG_CACHE_HOME"])
+        self.env = isolated_env(self.work)
         self.edit_n = 1
 
     def fixture(self, name):
@@ -91,8 +101,10 @@ class Bench:
                 "rss_mb": round(max(rss), 1)}, out
 
     def clear_caches(self, root):
-        for d in [".fastc", "build", os.path.join(self.work, "xdg-cache")]:
-            shutil.rmtree(os.path.join(root, d), ignore_errors=True)
+        for path in [os.path.join(root, ".fastc"), os.path.join(root, "build"),
+                     self.env["FASTC_USER_CACHE_HOME"]]:
+            if os.path.lexists(path):
+                shutil.rmtree(path)
 
     def size(self, size):
         res = {}
@@ -107,7 +119,8 @@ class Bench:
         res["lines"] = lines
         res["modules"] = len(os.listdir(os.path.join(root, "src"))) - 1
         check = [self.fastc, "check", main]
-        res["check_cold"], _ = self.measure(check, root, self.runs)
+        res["check_cold"], _ = self.measure(
+            check, root, self.cold_runs, before=lambda: self.clear_caches(root))
         res["check_noop"], _ = self.measure(check, root, self.runs)
         for kind in ["body", "contract"]:
             res[f"check_{kind}"], _ = self.measure(
@@ -157,7 +170,17 @@ def main():
     ap.add_argument("--cold-runs", type=int, default=1)
     ap.add_argument("--generator")
     args = ap.parse_args()
+    if not all(re.fullmatch(r"[0-9]+k", s) for s in args.sizes.split(",")):
+        ap.error("expected comma-separated fixture sizes, e.g. 10k,100k")
+    if min(args.runs, args.cold_runs) < 1:
+        ap.error("run counts must be positive")
     os.makedirs(args.work, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.work) as work:
+        args.work = work
+        measure_sizes(args)
+
+
+def measure_sizes(args):
     b = Bench(args)
     z3 = subprocess.run(["z3", "--version"], capture_output=True, text=True).stdout.strip()
     cc = subprocess.run(["cc", "--version"], capture_output=True, text=True).stdout.splitlines()[0]
