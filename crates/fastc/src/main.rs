@@ -1279,11 +1279,9 @@ enum Commands {
     /// Serve `fastc build` for this project from a long-lived process
     /// (experimental, Unix)
     ///
-    /// Runs in the foreground until stopped. A `fastc build` run with
-    /// `FASTC_DAEMON=1` in the project is built by the daemon, which keeps
-    /// the unchanged modules' records and parsed files in memory between
-    /// builds (RFC 0015, #231, #31). The build and its output are the same
-    /// as without it.
+    /// Runs in the foreground until stopped. With `FASTC_DAEMON=1`,
+    /// `fastc build` and `fastc check` reuse decoded records and parsed
+    /// module files between requests (RFC 0015, #231, #31).
     #[command(hide = true)]
     Daemon {
         /// Stop the project's daemon instead
@@ -1583,9 +1581,33 @@ enum TargetAction {
 /// overflows on ordinary programs.
 const MAIN_STACK_BYTES: usize = 64 << 20;
 
+/// The command already emitted its diagnostic. Only the outermost CLI
+/// may exit the process: a daemon worker must return to the listener.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error("check failed")]
+struct CheckReported;
+
+#[test]
+fn daemon_check_recovers_after_a_json_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("input.fc");
+    let check = || {
+        run_for_daemon(vec![
+            "fastc".into(),
+            "check".into(),
+            "--output-format".into(),
+            "json".into(),
+            file.display().to_string(),
+        ])
+    };
+    std::fs::write(&file, "fn f() -> i32 { return false; }").unwrap();
+    assert_eq!(check(), 1);
+    std::fs::write(&file, "fn f() -> i32 { return 1; }").unwrap();
+    assert_eq!(check(), 0);
+}
+
 fn main() -> Result<()> {
-    // `FASTC_DAEMON=1 fastc build` in a project whose daemon is running:
-    // the daemon builds it (RFC 0015 phase 4).
+    // Forward eligible build/check requests (RFC 0015 phase 4).
     #[cfg(unix)]
     if let Some(code) = fastc::daemon::forward(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code);
@@ -1596,6 +1618,7 @@ fn main() -> Result<()> {
         .spawn(real_main)
         .into_diagnostic()?;
     match worker.join() {
+        Ok(Err(report)) if report.is::<CheckReported>() => std::process::exit(1),
         Ok(Err(report)) if is_compile_error(&report) => {
             // A compile error points at the guide (since 1.6).
             let text = format!("{report:?}");
@@ -1628,7 +1651,7 @@ fn needs_guide(d: &dyn miette::Diagnostic) -> bool {
 /// Run the command line `args` in this process on a fresh thread, as
 /// `main` does, and return its exit code: how `fastc daemon` serves a
 /// request.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 fn run_for_daemon(args: Vec<String>) -> i32 {
     let worker = std::thread::Builder::new()
         .name("fastc".to_string())
@@ -1643,6 +1666,7 @@ fn run_for_daemon(args: Vec<String>) -> i32 {
             };
             match real_main_with(cli) {
                 Ok(()) => 0,
+                Err(report) if report.is::<CheckReported>() => 1,
                 Err(report) if is_compile_error(&report) => {
                     let text = format!("{report:?}");
                     eprintln!("Error: {text}");
@@ -2006,7 +2030,8 @@ fn real_main_with(cli: Cli) -> Result<()> {
                 Ok(lints) => lints,
                 Err(e) => {
                     if matches!(output_format, CliCheckFormat::Json) {
-                        json_error_exit(&e, &filename);
+                        print_json_error(&e, &filename);
+                        return Err(CheckReported.into());
                     }
                     return Err(e.with_file_name(&filename).into());
                 }
@@ -2060,7 +2085,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
                      misleading_contracts = \"deny\"",
                     lints.len()
                 );
-                std::process::exit(1);
+                return Err(CheckReported.into());
             }
         }
 
@@ -6453,6 +6478,11 @@ fn parse_level(s: &str) -> Result<fastc::verify::VerifyLevel, String> {
 /// `--output-format json` and exit 1, so agents get structured
 /// diagnostics instead of miette's rendered text.
 fn json_error_exit(err: &fastc::diag::CompileError, filename: &str) -> ! {
+    print_json_error(err, filename);
+    std::process::exit(1);
+}
+
+fn print_json_error(err: &fastc::diag::CompileError, filename: &str) {
     let diags = fastc::diag::json::flatten_compile_error(err, filename);
     println!(
         "{{\n  \"status\": \"error\",\n  \"file\": \"{}\",\n  \"diagnostics\": {},\n  \"hint\": \"{}\"\n}}",
@@ -6460,7 +6490,6 @@ fn json_error_exit(err: &fastc::diag::CompileError, filename: &str) -> ! {
         fastc::diag::json::diagnostics_array_json(&diags).trim_end(),
         escape_json(fastc::guide::ERROR_HINT)
     );
-    std::process::exit(1);
 }
 
 /// Report why `fastc test` could not run the tests, and exit 2: a JSON
