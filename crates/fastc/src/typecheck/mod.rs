@@ -207,13 +207,7 @@ impl<'a> TypeChecker<'a> {
             return None;
         }
         match self.field_owner(base) {
-            Some(s) => self
-                .refined_fields
-                .get(&(
-                    s.rsplit("::").next().unwrap_or(&s).to_string(),
-                    field.clone(),
-                ))
-                .cloned(),
+            Some(s) => self.refined_fields.get(&(s, field.clone())).cloned(),
             None => {
                 self.error_with_hint(
                     format!(

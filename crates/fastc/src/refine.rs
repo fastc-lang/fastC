@@ -134,7 +134,7 @@ pub struct Refinements {
     pub defs: BTreeMap<String, RefineDef>,
     /// Functions with a refined parameter or return type, by mangled name.
     pub fns: HashMap<String, FnRefine>,
-    /// `(struct name, field)` -> refined alias.
+    /// `(qualified struct path, field)` -> refined alias.
     pub fields: HashMap<(String, String), String>,
     /// `(function, value span)` -> flow. Arguments are not in here: they
     /// are found at each call from the callee's [`FnRefine`].
@@ -548,6 +548,11 @@ pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), Comp
     }
     // Signatures and struct fields first: bodies need them.
     p.signatures(&file.items, &mut Vec::new());
+    // A literal's struct can be local, inherited or imported. Resolve it
+    // with the same declaration and import tables as the ordinary pass.
+    if !p.out.fields.is_empty() && p.resolver.is_none() {
+        p.resolver = Some(crate::resolve::Resolver::alias_scopes(source, &file));
+    }
     p.items(&mut file.items, &mut Vec::new());
     if p.errors.is_empty() {
         Ok((file, p.out))
@@ -933,7 +938,7 @@ impl Prep<'_> {
                         if let Some(r) = self.refined_name(&field.ty) {
                             self.out
                                 .fields
-                                .insert((s.name.clone(), field.name.clone()), r);
+                                .insert((display(path, &s.name), field.name.clone()), r);
                         }
                     }
                 }
@@ -1824,10 +1829,18 @@ impl FnWalk {
                 p.expand(ty, false, span);
             }
             Expr::StructLit { name, fields, .. } => {
-                let s = bare(name).to_string();
+                let owner = if name.contains("::") {
+                    name.clone()
+                } else {
+                    p.resolver
+                        .as_ref()
+                        .and_then(|r| r.visible_type(&p.scope, name))
+                        .unwrap_or(name)
+                        .to_string()
+                };
                 for f in fields {
                     if ctx == Ctx::Exec
-                        && let Some(r) = p.out.fields.get(&(s.clone(), f.name.clone())).cloned()
+                        && let Some(r) = p.out.fields.get(&(owner.clone(), f.name.clone())).cloned()
                     {
                         p.record(&self.fn_name, &f.value, r, FlowKind::Field);
                     }

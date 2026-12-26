@@ -844,6 +844,62 @@ fn weakening_a_predicate_invalidates_cached_proofs() {
 }
 
 #[test]
+fn same_named_struct_fields_use_the_declaring_modules_refinement() {
+    let src = r#"
+type Pos = i32 where self > 0;
+type Neg = i32 where self < 0;
+mod a {
+    pub struct Point { x: Pos, }
+    pub fn make() -> Point { return Point { x: 5 }; }
+    pub fn write(p: mref(Point)) { p.x = -2; }
+}
+mod b {
+    pub struct Point { x: Neg, }
+    pub fn make() -> Point { return Point { x: -6 }; }
+    pub fn write(p: mref(Point)) { deref(p).x = 3; }
+}
+mod plain {
+    pub struct Point { x: i32, }
+    pub fn make() -> Point { let p = Point { x: 0 }; p.x = 0; return p; }
+}
+use a::Point;
+fn imported() -> Point { return Point { x: -7 }; }
+fn main() -> i32 { discard(a::make()); discard(b::make()); discard(plain::make()); return 0; }
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, valid) in [
+        ("a__make", true),
+        ("b__make", true),
+        ("a__write", false),
+        ("b__write", false),
+        ("imported", false),
+    ] {
+        let checks = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(checks.len(), 1, "{name}");
+        if prove {
+            assert_eq!(proven(checks[0]), valid, "{name}: {:?}", checks[0]);
+        }
+    }
+    assert!(status(&report, "plain__make", ObligationKind::Refinement).is_empty());
+    assert_eq!(run_c("field_paths", &c), c_compiler().map(|_| Some(0)));
+    for module in ["a", "b"] {
+        let bad = src.replace(
+            "discard(plain::make());",
+            &format!("let p = {module}::make(); {module}::write(addrm(p));"),
+        );
+        let (c, _) = compile(&bad, false);
+        if let Some(code) = run_c("wrong_field", &c) {
+            assert_ne!(
+                code,
+                Some(0),
+                "{module}::write accepted the other predicate"
+            );
+        }
+    }
+}
+
+#[test]
 fn refined_fields_of_module_structs_are_checked_through_references() {
     let src = r#"
 use link::Conn;
