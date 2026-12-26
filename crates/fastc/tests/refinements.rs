@@ -648,6 +648,115 @@ fn main() -> i32 {
 }
 
 #[test]
+fn field_refinements_observe_earlier_writes_only() {
+    if !z3_available() {
+        return;
+    }
+    for (fields, safe) in [
+        ("a: reset(addrm(x)), b: x", false),
+        ("b: x, a: reset(addrm(x))", true),
+    ] {
+        let src = format!(
+            r#"
+type Pos = i32 where self > 0;
+struct Pair {{ a: i32, b: Pos, }}
+fn reset(p: mref(i32)) -> i32 {{ deref(p) = 0; return 1; }}
+fn main() -> i32 {{
+    let x: i32 = 1;
+    let pair = Pair {{ {fields} }};
+    return pair.b;
+}}
+"#
+        );
+        let (c, report) = compile(&src, true);
+        let checks = status(&report, "main", ObligationKind::Refinement);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(proven(checks[0]), safe, "{fields}: {checks:?}");
+        assert_eq!(c.contains("refinement Pos"), !safe);
+        if let Some(exit) = run_c("field_order", &c) {
+            let trap = if cfg!(windows) { Some(3) } else { None };
+            assert_eq!(exit, if safe { Some(1) } else { trap });
+        }
+    }
+}
+
+#[test]
+fn a_store_index_can_mutate_a_refined_initializer() {
+    let src = r#"
+type Pos = i32 where self > 0;
+struct Pair { b: Pos, }
+@ensures(result == 0)
+fn reset(p: mref(i32)) -> usize { deref(p) = 0; return 0; }
+fn main() -> i32 {
+    let x: i32 = 1;
+    let a: arr(Pair, 1) = [Pair { b: 1 }];
+    at(a, reset(addrm(x))) = Pair { b: x };
+    return x;
+}
+"#;
+    let (c, report) = compile(src, z3_available());
+    let field = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Refinement && &src[o.span.clone()] == "x")
+        .expect("field flow for x");
+    assert!(!proven(&field.status));
+    let body = fn_body(&c, "fc_user_main");
+    assert!(!body.contains("fc_user___tmp"), "{body}");
+    assert_eq!(body.matches("reset(").count(), 1, "{body}");
+    assert!(
+        body.find("reset(").unwrap() < body.rfind("refinement Pos").unwrap(),
+        "{body}"
+    );
+    if let Some(exit) = run_c("store_field", &c) {
+        assert_eq!(exit, if cfg!(windows) { Some(3) } else { None });
+    }
+}
+
+#[test]
+fn void_postconditions_cover_implicit_and_explicit_returns() {
+    let src = r#"
+@ensures(x > 0)
+fn positive(x: i32) -> void { if x > 0 { return; } }
+fn main() -> i32 { positive(1); positive(0); return 0; }
+"#;
+    for (level, expected) in [
+        (VerifyLevel::V0, 0),
+        (VerifyLevel::V1, 2),
+        (VerifyLevel::V2, 2),
+    ] {
+        let (c, _) = compile_at(src, level, z3_available());
+        assert_eq!(
+            fn_body(&c, "positive").matches("fc_contract_fail(").count(),
+            expected
+        );
+        if let Some(exit) = run_c("void_return", &c) {
+            let trap = if cfg!(windows) { Some(3) } else { None };
+            assert_eq!(exit, if expected == 0 { Some(0) } else { trap });
+        }
+    }
+}
+
+#[test]
+fn implicit_void_return_checks_the_state_after_defers() {
+    let src = r#"
+@ensures(deref(p) == 1)
+fn finish(p: mref(i32)) -> void {
+    defer { deref(p) = 1; }
+    deref(p) = 0;
+}
+fn main() -> i32 { let x: i32 = 0; finish(addrm(x)); return x - 1; }
+"#;
+    let (c, _) = compile_at(src, VerifyLevel::V1, false);
+    let body = fn_body(&c, "finish");
+    assert_eq!(body.matches("fc_contract_fail(").count(), 1, "{body}");
+    assert!(body.find("= 1;").unwrap() < body.find("fc_contract_fail(").unwrap());
+    if let Some(exit) = run_c("defer_void", &c) {
+        assert_eq!(exit, Some(0));
+    }
+}
+
+#[test]
 fn locals_cannot_hide_a_refined_callee() {
     let e = rejected(
         r#"
