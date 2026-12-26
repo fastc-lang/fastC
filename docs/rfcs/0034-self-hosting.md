@@ -48,10 +48,14 @@ Every `examples/**/*.fc` file (130) and the prelude parse identically: **100% of
 
 **Formatter comparison.** Run `python3 scripts/check_selfhost_fmt.py
 --fastc target/release/fastc --selfhost PATH` with a compiled front end.
-The script reads tracked `.fc` files, compares output bytes and prints
+The script reads tracked `.fc` and `.fcs` files, compares output bytes and prints
 the selfhost result a second time. Joint syntax rejections are reported
 separately. CI fails on acceptance differences and unstable output.
-Use `--list` for differing paths or `--strict` to require byte equality
+CI also requires byte equality on every accepted tracked specification.
+Add `--spec-dir ../rbrowse` to include a local checkout's `.fcs` files
+in a separate strict comparison. Both printers write to stdout; the
+comparison leaves specifications and approvals untouched.
+Use `--list` for differing source paths or `--strict` to require byte equality
 on every accepted input. This complements the syntax-tree comparison:
 normalized trees can hide dropped comments and visibility keywords.
 

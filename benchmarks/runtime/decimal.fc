@@ -1,0 +1,6 @@
+fn main() -> i32 {
+    let out = str::with_cap(20);
+    str::push_u64(addrm(out), cast(u64, 123));
+    str::dispose(addrm(out));
+    return 0;
+}

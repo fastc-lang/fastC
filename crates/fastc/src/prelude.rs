@@ -8613,47 +8613,51 @@ mod str {
     /// Append `n` in base 10: digits only, no leading zeros, `0` for
     /// zero. `push_u64(s, 18446744073709551615)` appends all 20 digits.
     /// Since 1.5.
-    // Trusted @terminates (#294): rest shrinks tenfold to 0.
+    // Trusted @terminates (#294): scan shrinks by 10000 and the write
+    // cursor moves back by two bytes per iteration.
     // Proven when fastC is built (RFC 0033).
     @terminates
     @verify(V3)
     @panics(never)
     pub fn push_u64(s: mref(Str), n: u64) -> void {
-        // Digits least significant first, then reverse them in place.
-        // Only constant divisors, so the generated C has no division check.
-        let start: usize = (deref(s)).data.len;
-        let rest: u64 = n;
-        push_byte(s, (cast(u8, 48) + cast(u8, (rest % cast(u64, 10)))));
-        rest = (rest / cast(u64, 10));
-        while (rest > cast(u64, 0)) {
-            push_byte(s, (cast(u8, 48) + cast(u8, (rest % cast(u64, 10)))));
-            rest = (rest / cast(u64, 10));
+        // A u64 has at most five groups of four digits.
+        let scan = n;
+        let count: usize = 1;
+        @invariant(count <= 17)
+        while (scan >= 10000) && (count <= 13) {
+            scan = scan / 10000;
+            count += 4;
         }
-        reverse_from(s, start);
-    }
-
-    // Reverse the bytes of `s` from index `start` to its end, in place
-    // (`push_u64` writes its digits backwards).
-    // Trusted @terminates (#294): i and j move towards each other.
-    @terminates
-    @verify(V3)
-    @panics(never)
-    fn reverse_from(s: mref(Str), start: usize) -> void {
-        let buf: rawm(u8) = (deref(s)).data.data;
-        let i: usize = start;
-        let j: usize = (deref(s)).data.len;
-        if (j < i) {
-            // `start` is a length `s` had before: not reached.
+        if scan >= 1000 {
+            count += 3;
+        } else if scan >= 100 {
+            count += 2;
+        } else if scan >= 10 {
+            count += 1;
+        }
+        vec::reserve(addrm((deref(s)).data), count);
+        let base = (deref(s)).data.len;
+        if count > ((~cast(usize, 0)) - base) {
+            mem::capacity_overflow();
             return;
         }
-        @invariant(i <= j)
-        while ((j - i) > cast(usize, 1)) {
-            j = (j - cast(usize, 1));
-            let t: u8 = mem::read_at(buf, i);
-            mem::write_at(buf, i, mem::read_at(buf, j));
-            mem::write_at(buf, j, t);
-            i = (i + cast(usize, 1));
+        let buf: rawm(u8) = (deref(s)).data.data;
+        let end = base + count;
+        let pos = end;
+        let rest = n;
+        @invariant(pos >= base)
+        while (pos - base) >= 2 {
+            let pair = cast(u8, rest % 100);
+            rest = rest / 100;
+            pos -= 1;
+            mem::write_at(buf, pos, cast(u8, 48) + (pair % 10));
+            pos -= 1;
+            mem::write_at(buf, pos, cast(u8, 48) + (pair / 10));
         }
+        if pos > base {
+            mem::write_at(buf, base, cast(u8, 48) + cast(u8, rest % 10));
+        }
+        (deref(s)).data.len = end;
     }
 
     /// Append `n` in base 10 with a leading `-` when negative. Exact for

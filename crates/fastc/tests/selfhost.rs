@@ -486,6 +486,32 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         assert_eq!(run(&exe, Some("--pretty"), src), expected, "{src}");
     }
 
+    for src in [
+        "@requires(true)\n// about the result\n@ensures(result) spec fn valid() -> bool;",
+        "@ensures(true) // first\n// second\n@ensures((result || true)) spec fn valid() -> bool;",
+    ] {
+        let expected = fastc::fmt::format_spec(src, "comments.fcs").unwrap();
+        assert_eq!(run_flags(&exe, &["--spec", "--pretty"], src), expected);
+    }
+    for width in [99, 100, 101] {
+        let suffix = "(input: slice(u8), count: usize) -> bool;";
+        let name = "f".repeat(width - "spec fn ".len() - suffix.len());
+        let src = format!("spec fn {name}{suffix}");
+        let expected = fastc::fmt::format_spec(&src, "width.fcs").unwrap();
+        assert_eq!(expected.contains("(\n"), width > 100);
+        assert_eq!(run_flags(&exe, &["--spec", "--pretty"], &src), expected);
+        for src in [
+            format!(
+                "mod m {{ fn {name}(input: slice(u8), count: usize) -> bool {{ return true; }} }}"
+            ),
+            format!("pred {name}(input: slice(u8), count: usize) = true;"),
+            format!("extern \"C\" {{ fn {name}(input: slice(u8), count: usize, ...) -> bool; }}"),
+        ] {
+            let expected = fastc::fmt::format(&src, "width.fc").unwrap();
+            assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
+        }
+    }
+
     for op in ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"] {
         let src = format!("fn change() -> void {{ x {op}= 2; x = (x {op} 2); }}");
         let expected = fastc::fmt::format(&src, "assign.fc").unwrap();
