@@ -11,3 +11,4 @@ One page per release: what shipped, or what is planned. The organisation profile
 - [fastC 1.7: trust](1.7.md)
 - [fastC 1.8: self-hosting and ecosystem](1.8.md)
 - [fastC 2.0: fully verified compiler](2.0.md)
+- [fastC 2.1: libraries and large programs](2.1.md)
