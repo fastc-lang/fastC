@@ -109,6 +109,20 @@ alone, Windows median times moved from 14.759 to 14.333 ms for tokens,
 17.174 to 17.274 ms for syntax, and 16.228 to 16.372 ms for pretty output.
 These measurements show no consistent end-to-end frontend improvement.
 
+## Copying a slice into a new vector
+
+Run `run.py --from-slice --fastc PATH --baseline PREVIOUS`. Each sample
+copies 8 MiB in independent vectors, including allocation, comparison
+and release in all three timings. The C reference uses the same allocator
+and `memcpy`. The driver checks lengths 0 through 4096 before timing,
+including embedded zeros. Empty inputs allocate nothing; each nonempty
+copy requires one exact allocation, no resizes and one release.
+
+On Windows with Clang `-O3`, 4096-byte chunks took 0.617 ms median
+with the seed-and-push implementation, 0.461 ms with a single copy
+and 0.448 ms in the C reference. At 64 bytes the corresponding medians
+were 7.468, 6.866 and 6.698 ms. Timing remains informational.
+
 ## Substring search
 
 ```sh
