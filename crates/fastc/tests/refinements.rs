@@ -858,6 +858,41 @@ fn weakening_a_predicate_invalidates_cached_proofs() {
 }
 
 #[test]
+fn qualified_struct_literals_follow_the_nearest_module_and_its_field_rules() {
+    let src = r#"
+type Pos = i32 where self > 0;
+type Neg = i32 where self < 0;
+mod local { pub struct Point { x: Neg, } }
+mod outer {
+    pub mod local { pub struct Point { x: Pos, } }
+    pub fn read() -> i32 { let p = local::Point { x: 3 }; return p.x; }
+}
+fn main() -> i32 {
+    let n = local::Point { x: -4 };
+    let p = outer::local::Point { x: 1 };
+    return (outer::read() + n.x) + p.x;
+}
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, count) in [("main", 2), ("outer__read", 1)] {
+        let checks = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(checks.len(), count);
+        if prove {
+            assert!(checks.into_iter().all(proven));
+        }
+    }
+    if let Some(code) = run_c("qualified_points", &c) {
+        assert_eq!(code, Some(0));
+        let (bad, _) = compile(&src.replace("x: 3", "x: -3"), false);
+        assert_ne!(run_c("wrong_point", &bad).unwrap(), Some(0));
+    }
+    assert!(
+        rejected(&src.replace("outer::local::Point", "outer::missing::Point")).contains("missing")
+    );
+}
+
+#[test]
 fn same_named_struct_fields_use_the_declaring_modules_refinement() {
     let src = r#"
 type Pos = i32 where self > 0;

@@ -1829,15 +1829,12 @@ impl FnWalk {
                 p.expand(ty, false, span);
             }
             Expr::StructLit { name, fields, .. } => {
-                let owner = if name.contains("::") {
-                    name.clone()
-                } else {
-                    p.resolver
-                        .as_ref()
-                        .and_then(|r| r.visible_type(&p.scope, name))
-                        .unwrap_or(name)
-                        .to_string()
-                };
+                let owner = p
+                    .resolver
+                    .as_ref()
+                    .and_then(|r| r.visible_type(&p.scope, name))
+                    .unwrap_or(name)
+                    .to_string();
                 for f in fields {
                     if ctx == Ctx::Exec
                         && let Some(r) = p.out.fields.get(&(owner.clone(), f.name.clone())).cloned()
