@@ -741,6 +741,11 @@ Proof
   strip_tac >> irule arith_checked >> Cases_on `op` >> fs[]
 QED
 
+fun mark_exp label : tactic = fn goal =>
+  (TextIO.print ("compile_exp_correct: " ^ label ^ "\n");
+   TextIO.flushOut TextIO.stdOut;
+   ALL_TAC goal);
+
 val split_pure_tac : tactic =
   qpat_assum `compile_exp _ _ _ _ = _` (fn th =>
     Cases_on `compile_pure nu ^(rand (lhs (concl th)))`);
@@ -1002,7 +1007,8 @@ val cast_tac : tactic =
    rename1 `wt_expr _ _ ea (TInt tf)` >>
    ihq_tac [`n`, `pa`, `xa`, `n1`, `ps`, `TInt tf`] >> simp[] >> rw[] >>
    gvs[virSemanticsTheory.eval_def, AllCaseEqs()] >>
-   TRY (metis_tac[] >> NO_TAC) >>
+   mark_exp "cast: choose result case" >>
+   TRY (qpat_assum `eval 64 sg _ = ETrap` (K ALL_TAC) >> metis_tac[] >> NO_TAC) >>
    rename1 `eval 64 sg ea = EOk (VInt z)` >>
    imp_res_tac eval_ok_typed >> fs[has_type_def] >>
    qexists_tac `lc` >> simp[] >> rpt strip_tac >>
@@ -1034,11 +1040,13 @@ Theorem compile_exp_correct:
     (eval 64 sg e = ETrap ==>
        ?r. evaluate (pr, ps) = (r, ps with locals := FEMPTY) /\ trapped r)
 Proof
-  Induct >> rpt gen_tac >> strip_tac >> split_pure_tac >> TRY (pure_tac >> NO_TAC) >>
+  mark_exp "induction" >> Induct >> rpt gen_tac >> strip_tac >>
+  mark_exp "pure split" >> split_pure_tac >> TRY (pure_tac >> NO_TAC) >>
   qpat_x_assum `compile_exp _ _ _ _ = _` mp_tac >> simp[Once compile_exp_def] >>
   gvs[compile_pure_def]
-  >| [not_tac, neg_tac, arith_tac, cmp_tac,
-      short_case_tac "0" `wt_expr _ _ (EAnd _ _) _`,
-      short_case_tac "1" `wt_expr _ _ (EOr _ _) _`,
-      cast_tac]
+  >| [mark_exp "not" >> not_tac, mark_exp "neg" >> neg_tac,
+      mark_exp "arith" >> arith_tac, mark_exp "cmp" >> cmp_tac,
+      mark_exp "and" >> short_case_tac "0" `wt_expr _ _ (EAnd _ _) _`,
+      mark_exp "or" >> short_case_tac "1" `wt_expr _ _ (EOr _ _) _`,
+      mark_exp "cast" >> cast_tac]
 QED

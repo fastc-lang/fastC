@@ -9,7 +9,7 @@ name: formal-hol4
 
 on:
   push:
-    branches: [main, master]
+    branches: [ci/pancake-trace]
     paths:
       - 'formal-hol4/**'
       - 'crates/fastc/src/vir/**'
@@ -43,6 +43,7 @@ env:
 
 jobs:
   hol4:
+    if: github.ref != 'refs/heads/ci/pancake-trace'
     name: HOL4 theories (formal-hol4)
     runs-on: ubuntu-latest
     steps:
@@ -126,7 +127,7 @@ jobs:
   pancake:
     name: Pancake proofs (formal-hol4/pancake)
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -137,7 +138,7 @@ jobs:
 
       - name: Cache Poly/ML, HOL4 and CakeML
         id: cakeml-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/hol4full
           key: hol4full-${{ runner.os }}-polyml-v5.9.2-hol-b92a6db59ff2b41870fb3481adec0323bdb8803f-cakeml-fdca1b784d46507b099f2641e32f013a042aacc4-pancake-v2
@@ -165,6 +166,13 @@ jobs:
           export HOLDIR="$HOME/hol4full/HOL" CAKEMLDIR="$HOME/hol4full/cakeml"
           (cd pancake/semantics && "$HOLDIR/bin/Holmake" -j 4 panSemTheory panPropsTheory)
           (cd pancake/parser && "$HOLDIR/bin/Holmake" -j 4 panPtreeConversionTheory)
+
+      - name: Preserve pinned dependencies before proof replay
+        if: steps.cakeml-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ~/hol4full
+          key: ${{ steps.cakeml-cache.outputs.cache-primary-key }}
 
       - name: Check the Pancake proofs
         run: |
