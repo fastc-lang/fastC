@@ -107,6 +107,10 @@ fn pairs() -> void {
 }
 fn text() -> void {
     let binary = str::from_bytes(bytes("a\0b"));
+    let copied = str::clone_str(addr(binary));
+    let joined = str::concat_str(addr(binary), addr(copied));
+    str::dispose(addrm(joined));
+    str::dispose(addrm(copied));
     str::dispose(addrm(binary));
     let s: Str = str::make();
     let t: Str = str::from_i64(cast(i64, -42));
@@ -273,6 +277,10 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__with_cap",
         "str__push_byte",
         "str__from_bytes",
+        "str__clone_str",
+        "str__concat_str",
+        "vec__clone_u8",
+        "vec__concat_u8",
         "vec__push_i32",
         "vec__push_Pair",
         "vec__extend_i32",
