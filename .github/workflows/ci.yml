@@ -551,8 +551,8 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Install gcc and z3
-        run: sudo apt-get update && sudo apt-get install -y gcc z3
+      - name: Install gcc, z3 and GNU time
+        run: sudo apt-get update && sudo apt-get install -y gcc z3 time
 
       - name: Build fastc (release)
         run: cargo build --locked --release -p fastc

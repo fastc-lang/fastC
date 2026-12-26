@@ -84,9 +84,11 @@ process startup and pipe I/O. `--lines-only` skips the frontend.
 Each variant also reports executable bytes and one separate, untimed
 run's peak resident memory in MiB. This run reads the same input from a
 temporary file and must reproduce every output byte. Windows measures
-peak working set using the original child handle. Unix uses `wait4` and
-can include memory inherited at process startup, especially significant
-for small programs. Unavailable counters appear as `n/a`. Compare these
+peak working set using the original child handle. On Linux install GNU
+`time` at `/usr/bin/time` (Ubuntu package `time`). It runs the program
+from a small parent so Python's retained output buffers cannot set the
+child's peak RSS. Other Unix platforms use `wait4` directly and may
+include memory inherited at startup. Unavailable counters appear as `n/a`. Compare these
 values only within one platform and launcher configuration.
 
 Windows x64 Clang `-O3`, `e3d4472e` to `0b889e0f`: the line workload
