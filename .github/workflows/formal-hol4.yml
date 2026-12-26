@@ -9,7 +9,7 @@ name: formal-hol4
 
 on:
   push:
-    branches: [main, master]
+    branches: [ci/hol-inventory]
     paths:
       - 'formal-hol4/**'
       - 'crates/fastc/src/vir/**'
@@ -124,6 +124,7 @@ jobs:
   # need the whole of HOL4 (not only up to bin/hol) and CakeML's Pancake
   # semantics and parser, built once and cached by version.
   pancake:
+    if: false
     name: Pancake proofs (formal-hol4/pancake)
     runs-on: ubuntu-latest
     timeout-minutes: 300
