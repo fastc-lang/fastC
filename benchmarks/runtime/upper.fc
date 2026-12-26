@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    let s = str::from_bytes(bytes("a\0Z"));
+    let upper = str::to_upper(addr(s));
+    str::dispose(addrm(upper));
+    str::dispose(addrm(s));
+    return 0;
+}
