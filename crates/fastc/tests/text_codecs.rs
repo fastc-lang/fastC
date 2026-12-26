@@ -85,6 +85,8 @@ fn text() -> void {
     str::push_i64(addrm(s), cast(i64, -7));
     str::push_hex_u64(addrm(s), cast(u64, 255), cast(usize, 4));
     str::push_str(addrm(s), addr(t));
+    discard(str::byte_at(addr(t), 0));
+    discard(str::get_byte(addr(t), 0));
     str::push_padded(addrm(s), addr(t), cast(usize, 8), cast(u8, 32), true);
     str::dispose(addrm(s));
     str::dispose(addrm(t));
@@ -214,6 +216,8 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__push_u64",
         "str__push_str",
         "str__push_padded",
+        "str__byte_at",
+        "str__get_byte",
     ] {
         assert!(trusted.contains(f), "{f} not among {trusted:?}");
     }

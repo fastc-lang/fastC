@@ -17,7 +17,7 @@
 
 use str::from_cstr;
 use str::byte_count;
-use str::byte_at;
+use str::get_byte;
 use str::push_byte;
 use str::make;
 use str::dispose;
@@ -239,7 +239,7 @@ fn check_tokens(tokens: ref(Vec[Token])) -> i32 {
     let n7: i32 = cast(i32, byte_count(addr(t7.value)));   // 2 ("30")
     let first_byte: i32 = -1;
     if (n3 > 0) {
-        first_byte = cast(i32, byte_at(addr(t3.value), cast(usize, 0)));
+        first_byte = cast(i32, unwrap_or(get_byte(addr(t3.value), 0), cast(u8, 0)));
     }
 
     drop_token(addrm(t0));

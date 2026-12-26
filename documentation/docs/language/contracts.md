@@ -763,7 +763,11 @@ A clause reads a vector's or string's length and elements, through any
 `ref` / `mref`: `v.len`, `s.len` (a `Str`'s length in bytes, also usable
 in code), and `at(v, i)` / `at(s, i)` for vectors of integers or `bool`
 and for strings (clauses only; in code, `vec::get` and `str::byte_at`).
-An `at` past the end traps, like a slice's.
+An `at` past the end traps, like a slice's. For `str::byte_at(s, i)`,
+prove `i < s.len` with a guard or a precondition. This also works inside
+`@panics(never)` functions. When a missing byte is expected, use
+`str::get_byte(s, i)`: it returns `none` outside the string and `some(b)`
+for every byte in range, including a zero byte.
 
 The verifier models a `ref(Vec[T])` or `ref(Str)` parameter's length and
 integer elements, and `vec::len`, `vec::get`, `str::byte_count` and
