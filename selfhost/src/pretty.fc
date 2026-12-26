@@ -717,8 +717,13 @@ fn expr_3(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
             ExprKind_Closure(params, ret, body) => {
                 byte(out, '|');
                 param_list(p, out, params);
-                push(out, bytes("| -> "));
-                ty(p, out, ret);
+                byte(out, '|');
+                if let some(b) = lookup(addr(p.ast.blocks), body) {
+                    return_type(p, out, ret, b.start);
+                } else {
+                    out.failed = true;
+                    return;
+                }
                 byte(out, ' ');
                 block(p, out, body, indent);
             }
@@ -834,14 +839,22 @@ fn header_comments(out: mref(Render), src: slice(u8)) {
         if blank {
             byte(out, '\n');
         }
-        if !plain_line(src, i) && !lexer::starts_with_at(src, i, bytes("//!")) {
+        if lexer::starts_with_at(src, i, bytes("/*")) {
+            let t = lexer::comment(src, i);
+            if (t.kind != T_BLOCK_COMMENT) || (t.end <= i) {
+                break;
+            }
+            lexer::push_text(addrm(out.text), src, i, t.end);
+            i = horizontal(src, t.end);
+        } else if plain_line(src, i) || lexer::starts_with_at(src, i, bytes("//!")) {
+            i = line_comment(out, src, i);
+        } else {
             break;
         }
-        i = line_comment(out, src, i);
         byte(out, '\n');
         printed = true;
         blank = false;
-        if i < src.len {
+        if (i < src.len) && (at(src, i) == '\n') {
             i += 1;
         }
     }
@@ -1467,6 +1480,9 @@ fn layout(p: ref(Parser), out: mref(Render), id: usize) -> ItemLayout {
 }
 
 fn blank_between(prev: ItemLayout, next: ItemLayout, src: slice(u8)) -> bool {
+    if (prev.group == 6) && (next.group == 6) {
+        return false;
+    }
     if (prev.group == 0) || (prev.group != next.group) {
         return true;
     }
@@ -1510,13 +1526,18 @@ fn item_tail(p: ref(Parser), out: mref(Render), end: usize) {
 }
 
 /// The items of `l`, separated by blank lines except within a group.
-fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
+fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize, compact: bool) {
     let prev = separate();
     for (let i: usize = 0; i < l.len; i += 1) {
         let id = render_entry(p, out, l, i);
         let current = layout(p, out, id);
         if i > 0 {
-            item_gap(p, out, prev, current, indent);
+            if compact {
+                discard(comments_from(p, out, prev.end, current.start, indent, true, false));
+                nl(out, indent);
+            } else {
+                item_gap(p, out, prev, current, indent);
+            }
         } else {
             let start = current.start;
             let prev_tok = prior(p, start);
@@ -1535,9 +1556,9 @@ fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
 }
 
 /// `{`, the items of `l` one level in, `}`.
-fn item_block(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
+fn item_block(p: ref(Parser), out: mref(Render), l: List, indent: usize, compact: bool) {
     push(out, bytes(" {"));
-    item_lines(p, out, l, nested(indent, 1));
+    item_lines(p, out, l, nested(indent, 1), compact);
     nl(out, indent);
     byte(out, '}');
 }
@@ -1601,7 +1622,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
                 visibility(p, out, x.start);
                 push(out, bytes("extern "));
                 push_tok(p, out, x.abi);
-                item_block(p, out, x.items, indent);
+                item_block(p, out, x.items, indent, true);
             } else {
                 out.failed = true;
                 return;
@@ -1623,7 +1644,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
                     push(out, bytes(" for "));
                 }
                 push_tok(p, out, b.target);
-                item_block(p, out, b.methods, indent);
+                item_block(p, out, b.methods, indent, false);
             } else {
                 out.failed = true;
                 return;
@@ -1635,7 +1656,7 @@ fn item_rest(p: ref(Parser), out: mref(Render), node: Item, indent: usize, spec:
                 visibility(p, out, t.start);
                 push(out, bytes("trait "));
                 push_tok(p, out, t.name);
-                item_block(p, out, t.methods, indent);
+                item_block(p, out, t.methods, indent, false);
             } else {
                 out.failed = true;
                 return;
@@ -1721,12 +1742,15 @@ fn mod_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
         if let some(hi) = m.header {
             if let some(h) = lookup(addr(p.ast.headers), hi) {
                 header_lines(p, out, h.lines, nested(indent, 1));
+                if m.items.len > 0 {
+                    byte(out, '\n');
+                }
             } else {
                 out.failed = true;
                 return;
             }
         }
-        item_lines(p, out, m.items, nested(indent, 1));
+        item_lines(p, out, m.items, nested(indent, 1), false);
         nl(out, indent);
         byte(out, '}');
     } else {
@@ -1853,7 +1877,8 @@ fn params_layout(
 }
 
 fn return_type(p: ref(Parser), out: mref(Render), ret: usize, end: usize) {
-    if before(p, end) == T_RPAREN {
+    let k = before(p, end);
+    if (k == T_RPAREN) || (k == T_OR) || (k == T_OROR) {
         if let some(t) = lookup(addr(p.ast.types), ret) {
             if is(t, Type_Void) {
                 return;
@@ -2085,7 +2110,7 @@ fn is_pred(p: ref(Parser), out: mref(Render), l: List) -> bool {
     return false;
 }
 
-/// `test "name" (x in lo..hi, ...) { ... }`
+/// `test "name"(x in lo..hi, ...) { ... }`
 fn test_block(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
     push(out, bytes("test "));
     if let some(t) = f.test_name {
@@ -2098,7 +2123,7 @@ fn test_block(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
 
 fn test_domains(p: ref(Parser), out: mref(Render), f: FnDecl) {
     if f.params.len > 0 {
-        push(out, bytes(" ("));
+        byte(out, '(');
         for (let j: usize = 0; j < f.params.len; j += 1) {
             if let some(pr) = lookup(addr(p.ast.params), render_entry(p, out, f.params, j)) {
                 if let some(dm) = lookup(addr(p.ast.doms), render_entry(p, out, f.test_domains, j)) {
@@ -2207,6 +2232,177 @@ fn examples(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     }
 }
 
+/// First token of a run of attributes before `fn`, ignoring visibility.
+/// Stop at the first token that cannot belong to a preceding attribute.
+fn attr_start(p: ref(Parser), end: usize) -> usize {
+    let i = end;
+    while i > 0 {
+        let j = i - 1;
+        if tok(p, j).kind == T_RPAREN {
+            let depth: usize = 1;
+            @invariant(j < i)
+            @invariant(depth <= (i - j))
+            while (j > 0) && (depth > 0) {
+                j -= 1;
+                let k = tok(p, j).kind;
+                if k == T_LPAREN {
+                    depth -= 1;
+                } else if k == T_RPAREN {
+                    depth += 1;
+                }
+            }
+            if (depth > 0) || (j == 0) {
+                break;
+            }
+            j -= 1;
+        }
+        let kind = tok(p, j).kind;
+        if (kind < T_AT_STACK) || (kind > T_AT_OVERFLOW) {
+            break;
+        }
+        i = j;
+    }
+    return i;
+}
+
+fn purity_attr(out: mref(Render), purity: u8, indent: usize) {
+    if purity == PURITY_PURE {
+        push(out, bytes("@purity(pure)"));
+    } else if purity == PURITY_EFFECT {
+        push(out, bytes("@purity(effect)"));
+    } else {
+        push(out, bytes("@purity(io)"));
+    }
+    nl(out, indent);
+}
+
+fn implements_attr(p: ref(Parser), out: mref(Render), imp: Implements, indent: usize) {
+    push(out, bytes("@implements("));
+    push_name(p, addrm(out.text), imp.path);
+    byte(out, ')');
+    nl(out, indent);
+}
+
+/// Attribute printers finish with a newline. Move it after any comments
+/// between the previous clause and the next attribute or declaration.
+fn attr_gap(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
+    if i == 0 {
+        return;
+    }
+    let stop = tok(p, i).start;
+    let end = tok(p, i - 1).end;
+    let start = horizontal(p.src, end);
+    let pos = start;
+    while (pos < stop) && (pos < p.src.len) && (lexer::byte(p.src, pos) == '\n') {
+        pos = horizontal(p.src, pos + 1);
+    }
+    if !plain_line(p.src, pos) {
+        return;
+    }
+    let mark = last_newline(addr(out.text));
+    vec::truncate(addrm(out.text.data), mark);
+    item_tail(p, out, end);
+    discard(comments_from(p, out, end, stop, indent, true, false));
+    nl(out, indent);
+}
+
+fn last_newline(text: ref(Str)) -> usize {
+    let n = str::byte_count(text);
+    let mark = n;
+    @invariant(mark <= n)
+    while mark > 0 {
+        mark -= 1;
+        if str::byte_at(text, mark) == '\n' {
+            return mark;
+        }
+    }
+    return n;
+}
+
+fn implemented(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
+    if let some(imp) = f.implements {
+        implements_attr(p, out, imp, indent);
+    }
+}
+
+fn complex_attrs(f: FnDecl) -> bool {
+    return !is_none(f.mem) || !is_none(f.decreases) || !is(f.complexity, BigO_NoBigO);
+}
+
+/// Use source order for ordinary declarations. Only the order comes
+/// from tokens; expressions and annotation values come from the AST.
+fn ordered_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) -> bool {
+    let name = f.name;
+    if (name == 0) || (name >= vec::len(addr(p.toks))) || f.is_test || f.is_unsafe {
+        return false;
+    }
+    if complex_attrs(f) {
+        return false;
+    }
+    let end = name - 1;
+    if tok(p, end).kind != T_FN {
+        return false;
+    }
+    if (end > 0) && (tok(p, end - 1).kind == T_PUB) {
+        end -= 1;
+    }
+    let start = attr_start(p, end);
+    if start == end {
+        return false;
+    }
+    let r: usize = 0;
+    let e: usize = 0;
+    let x: usize = 0;
+    let a: usize = 0;
+    for (let i: usize = start; i < end; i += 1) {
+        let k = tok(p, i).kind;
+        if (k < T_AT_STACK) || (k > T_AT_OVERFLOW) {
+            continue;
+        }
+        if i > start {
+            attr_gap(p, out, i, indent);
+        }
+        if k == T_AT_REQUIRES {
+            if r >= f.requires.len {
+                return false;
+            }
+            clause(p, out, bytes("@requires"), render_entry(p, out, f.requires, r), indent);
+            r += 1;
+            nl(out, indent);
+        } else if k == T_AT_ENSURES {
+            if e >= f.ensures.len {
+                return false;
+            }
+            clause(p, out, bytes("@ensures"), render_entry(p, out, f.ensures, e), indent);
+            e += 1;
+            nl(out, indent);
+        } else if k == T_AT_EXAMPLE {
+            if x >= f.examples.len {
+                return false;
+            }
+            clause(p, out, bytes("@example"), render_entry(p, out, f.examples, x), indent);
+            x += 1;
+            nl(out, indent);
+        } else if k == T_AT_VERIFY {
+            verify_attr(out, f.verify, indent);
+        } else if k == T_AT_PANICS {
+            panics(p, out, f.panics, indent);
+        } else if k == T_AT_PURITY {
+            purity_attr(out, f.purity, indent);
+        } else if k == T_AT_IMPLEMENTS {
+            implemented(p, out, f, indent);
+        } else {
+            if a >= f.annotations.len {
+                return false;
+            }
+            annotation(p, out, render_entry(p, out, f.annotations, a), indent);
+            a += 1;
+        }
+    }
+    attr_gap(p, out, end, indent);
+    return (r == f.requires.len) && (e == f.ensures.len) && (x == f.examples.len) && (a == f.annotations.len);
+}
+
 /// The annotation block of a function, each clause on its own line.
 fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
     flags(p, out, f.annotations, indent);
@@ -2226,17 +2422,10 @@ fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
     }
     panics(p, out, f.panics, indent);
     if f.purity != PURITY_NONE {
-        if f.purity == PURITY_PURE {
-            push(out, bytes("@purity(pure)"));
-        } else if f.purity == PURITY_EFFECT {
-            push(out, bytes("@purity(effect)"));
-        } else {
-            push(out, bytes("@purity(io)"));
-        }
-        nl(out, indent);
+        purity_attr(out, f.purity, indent);
     }
     complexity(p, out, f.complexity, indent);
-    if f.is_test {
+    if f.is_test && (f.test_group == 0) {
         push(out, bytes("@test"));
         nl(out, indent);
     }
@@ -2244,10 +2433,7 @@ fn fn_attrs(p: ref(Parser), out: mref(Render), f: FnDecl, indent: usize) {
         verify_attr(out, f.verify, indent);
     }
     if let some(imp) = f.implements {
-        push(out, bytes("@implements("));
-        push_name(p, addrm(out.text), imp.path);
-        byte(out, ')');
-        nl(out, indent);
+        implements_attr(p, out, imp, indent);
     }
     examples(p, out, f.examples, indent);
     if let some(dc) = f.decreases {
@@ -2280,7 +2466,11 @@ fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize, spec: boo
         if f.is_unsafe && !f.is_pub {
             push(out, bytes("unsafe "));
         }
-        fn_attrs(p, out, f, indent);
+        let mark = str::byte_count(addr(out.text));
+        if !ordered_attrs(p, out, f, indent) {
+            vec::truncate(addrm(out.text.data), mark);
+            fn_attrs(p, out, f, indent);
+        }
         if f.is_pub {
             push(out, bytes("pub "));
             if f.is_unsafe {
@@ -2332,6 +2522,20 @@ fn crlf_text(src: ref(Str)) -> Str {
     return text;
 }
 
+fn test_group(p: ref(Parser), id: usize) -> usize {
+    if let some(node) = lookup(addr(p.ast.items), id) {
+        match node {
+            Item_FnItem(i) => {
+                if let some(f) = lookup(addr(p.ast.fns), i) {
+                    return f.test_group;
+                }
+            }
+            _ => {}
+        }
+    }
+    return 0;
+}
+
 /// The source of a parsed file, or `error` when it did not parse.
 pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     if p.failed {
@@ -2341,15 +2545,33 @@ pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     let root = p.ast.root;
     header_comments(out, p.src);
     let prev = separate();
+    let group: usize = 0;
     for (let i: usize = 0; i < root.len; i += 1) {
         let id = render_entry(p, out, root, i);
         let current = layout(p, out, id);
-        if i > 0 {
-            item_gap(p, out, prev, current, 0);
+        let next = test_group(p, id);
+        if (group != 0) && (next != group) {
+            push(out, bytes("\n}"));
         }
-        item(p, out, id, 0, spec);
+        let indent: usize = 0;
+        if (next != 0) && (group == next) {
+            indent = 1;
+        }
+        if i > 0 {
+            item_gap(p, out, prev, current, indent);
+        }
+        if (next != 0) && (group != next) {
+            push(out, bytes("test {"));
+            indent = 1;
+            nl(out, indent);
+        }
+        group = next;
+        item(p, out, id, indent, spec);
         item_tail(p, out, current.end);
         prev = current;
+    }
+    if group != 0 {
+        push(out, bytes("\n}"));
     }
     if root.len > 0 {
         discard(comments_from(p, out, prev.end, p.src.len, 0, true, true));
