@@ -15,6 +15,32 @@ struct Project {
     paths: Vec[Str],
     tree: Str,
     render: bool,
+    next: usize,
+}
+
+const MODULE_BASE: usize = 268435456;
+const PRELUDE_BASE: usize = 1073741824;
+
+/// Match SourceFiles::next_module_base, including the EOF position and
+/// growth allowance. Reject layouts that would enter the prelude.
+fn advance(project: mref(Project), size: usize) -> bool {
+    if size >= PRELUDE_BASE {
+        return false;
+    }
+    let needed = size + 1 + (size / 4);
+    let slot: usize = 4096;
+    while slot < needed {
+        if slot >= PRELUDE_BASE {
+            return false;
+        }
+        slot = slot * 2;
+    }
+    let base = project.next;
+    if (base >= PRELUDE_BASE) || (slot > (PRELUDE_BASE - base)) {
+        return false;
+    }
+    project.next = base + slot;
+    return true;
 }
 
 fn candidate(dir: ref(Str), name: ref(Str), suffix: slice(u8)) -> Str {
@@ -71,8 +97,13 @@ fn load_file(
         return false;
     }
     if let some(src) = fs::read_to_str(rd, path) {
+        let base = project.next;
+        if !advance(project, str::byte_count(addr(src))) {
+            str::dispose(addrm(src));
+            return false;
+        }
         vec::push(addrm(project.paths), str::clone_str(path));
-        let imports = parse_source(str::as_bytes(addrm(src)), project.render, level);
+        let imports = parse_source(str::as_bytes(addrm(src)), project.render, level, base);
         str::dispose(addrm(src));
         if let some(names) = imports {
             return expand(rd, project, names, dir, depth);
@@ -110,12 +141,13 @@ fn visit(
     depth: usize,
     render: bool,
     level: usize,
+    base: opt(usize),
 ) -> bool {
     if depth == 0 {
         return false;
     }
     if m.inline {
-        return walk(names, p, m.items, depth - 1, render, level);
+        return walk(names, p, m.items, depth - 1, render, level, base);
     }
     let t = parser::tok(p, m.name);
     return copy_name(names, p.src, t.start, t.end, level);
@@ -148,6 +180,7 @@ fn walk(
     depth: usize,
     render: bool,
     level: usize,
+    base: opt(usize),
 ) -> bool {
     // Stack the names in reverse declaration order for consuming pops.
     let i = items.len;
@@ -164,7 +197,7 @@ fn walk(
                             if render {
                                 text(names, vec::from_slice(bytes(")")));
                             }
-                            if !visit(names, p, m, depth, render, nested(level, 1)) {
+                            if !visit(names, p, m, depth, render, nested(level, 1), base) {
                                 return false;
                             }
                         } else {
@@ -175,7 +208,7 @@ fn walk(
                 }
                 if render {
                     let out = Render { text: str::make(), failed: false };
-                    dump::declaration(p, addrm(out), id, level);
+                    dump::declaration(p, addrm(out), id, level, base);
                     text(names, vec::clone(addr(out.text.data)));
                     str::dispose(addrm(out.text));
                     if out.failed {
@@ -198,7 +231,12 @@ fn drop_part(part: mref(Part[Vec[u8]])) {
 
 /// Copy names and any requested tree fragments, so no source view survives
 /// parsing. Release each parser before descending into the next file.
-fn parse_source(src: slice(u8), render: bool, level: usize) -> opt(Vec[Part[Vec[u8]]]) {
+fn parse_source(
+    src: slice(u8),
+    render: bool,
+    level: usize,
+    offset: usize,
+) -> opt(Vec[Part[Vec[u8]]]) {
     if !utf8::is_valid(src) {
         return none(Vec[Part[Vec[u8]]]);
     }
@@ -208,7 +246,11 @@ fn parse_source(src: slice(u8), render: bool, level: usize) -> opt(Vec[Part[Vec[
     parser::parse_file(addrm(p));
     let seed: Part[Vec[u8]] = Part { data: vec::new(cast(u8, 0)), level: 0 };
     let names = vec::new(seed);
-    let valid = !p.failed && walk(addrm(names), addr(p), p.ast.root, 64, render, level);
+    let base = some(offset);
+    if cli::has_flag(cstr("no-spans")) {
+        base = none(usize);
+    }
+    let valid = !p.failed && walk(addrm(names), addr(p), p.ast.root, 64, render, level, base);
     parser::release_parser(addrm(p));
     if !valid {
         vec::release_with(addrm(names), drop_part);
@@ -260,10 +302,17 @@ fn print_paths(files: ref(Vec[Str])) {
 
 pub fn load(rd: ref(CapFsRead), src: slice(u8), render: bool) {
     let root = str::make();
-    let project = Project { paths: vec::new(str::make()), tree: str::make(), render: render };
+    let project = Project {
+        paths: vec::new(str::make()),
+        tree: str::make(),
+        render: render,
+        next: MODULE_BASE,
+    };
     let valid = false;
-    if let some(names) = parse_source(src, render, 0) {
-        valid = expand(rd, addrm(project), names, addr(root), 64);
+    if (src.len < MODULE_BASE) {
+        if let some(names) = parse_source(src, render, 0, 0) {
+            valid = expand(rd, addrm(project), names, addr(root), 64);
+        }
     }
     if valid {
         if render {

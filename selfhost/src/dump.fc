@@ -85,17 +85,22 @@ fn quote_literal(src: slice(u8), out: mref(Render), start: usize, end: usize) {
 }
 
 /// `@start:end`, when spans are dumped.
-fn push_span(out: mref(Render), spans: bool, start: usize, end: usize) {
-    if spans {
+fn push_span(out: mref(Render), spans: opt(usize), start: usize, end: usize) {
+    if let some(base) = spans {
+        let room = ~cast(usize, 0) - base;
+        if (start > room) || (end > room) {
+            out.failed = true;
+            return;
+        }
         str::push_byte(addrm(out.text), '@');
-        push_u64(out, cast(u64, start));
+        push_u64(out, cast(u64, base + start));
         str::push_byte(addrm(out.text), ':');
-        push_u64(out, cast(u64, end));
+        push_u64(out, cast(u64, base + end));
     }
 }
 
 /// `(head@start:end`
-fn open(out: mref(Render), spans: bool, head: slice(u8), start: usize, end: usize) {
+fn open(out: mref(Render), spans: opt(usize), head: slice(u8), start: usize, end: usize) {
     str::push_byte(addrm(out.text), '(');
     push(out, head);
     push_span(out, spans, start, end);
@@ -291,9 +296,9 @@ fn cexpr(p: ref(Parser), out: mref(Render), c: usize) {
 
 // ---- expressions --------------------------------------------------------
 
-/// The state of a dump: the tree, and whether spans are printed.
+/// The base added to local byte offsets, or none to omit spans.
 struct D {
-    spans: bool,
+    spans: opt(usize),
 }
 
 /// ` e`
@@ -1242,8 +1247,8 @@ fn header_lines(p: ref(Parser), out: mref(Render), lines: List) {
 
 /// Render one declaration for the loader. Module bodies and the closing
 /// parenthesis are emitted by the loader after it expands their children.
-pub fn declaration(p: ref(Parser), out: mref(Render), id: usize, indent: usize) {
-    let d = D { spans: false };
+pub fn declaration(p: ref(Parser), out: mref(Render), id: usize, indent: usize, base: opt(usize)) {
+    let d = D { spans: base };
     if indent > 0 {
         line(out, indent);
     }
@@ -1633,7 +1638,11 @@ pub fn dump_file(p: ref(Parser), out: mref(Render), spans: bool) {
         push(out, bytes("error\n"));
         return;
     }
-    let d = D { spans: spans };
+    let base = none(usize);
+    if spans {
+        base = some(cast(usize, 0));
+    }
+    let d = D { spans: base };
     let root = p.ast.root;
     for (let i: usize = 0; i < root.len; i += 1) {
         item(p, out, d, render_entry(p, out, root, i), 0);

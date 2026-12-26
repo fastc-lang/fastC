@@ -381,16 +381,35 @@ fn local_files(exe: &Path, project: &Path, source: &str) {
         expected,
         "{source}"
     );
-    let tree = if failed {
-        "error\n".to_string()
-    } else {
-        fastc::syntax_dump::dump_file(&ast, false)
-    };
-    assert_eq!(
-        run_in(exe, &["--expand"], source, Some(&src)),
-        tree,
-        "{source}"
-    );
+    for spans in [false, true] {
+        let flags: &[&str] = if spans {
+            &["--expand"]
+        } else {
+            &["--expand", "--no-spans"]
+        };
+        let tree = if failed {
+            "error\n".to_string()
+        } else {
+            fastc::syntax_dump::dump_file(&ast, spans)
+        };
+        let actual = run_in(exe, flags, source, Some(&src));
+        if actual != tree {
+            let at = actual
+                .bytes()
+                .zip(tree.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let context = |s: &str| {
+                String::from_utf8_lossy(&s.as_bytes()[at.saturating_sub(50)..s.len().min(at + 90)])
+                    .into_owned()
+            };
+            panic!(
+                "module tree differs at {at} ({flags:?}): Rust {:?}, selfhost {:?}",
+                context(&tree),
+                context(&actual)
+            );
+        }
+    }
 }
 
 fn module_loading(exe: &Path, root: &Path) {
@@ -427,6 +446,12 @@ fn module_loading(exe: &Path, root: &Path) {
         "mod invalid;",
     ] {
         local_files(exe, tmp.path(), source);
+    }
+    // 3276 + 1 + floor(3276 / 4) exactly fills a 4096-byte slot.
+    // Grow and undo it, checking offsets of the following declaration.
+    for size in [3276, 3277, 3276] {
+        std::fs::write(src.join("padded.fc"), " ".repeat(size)).unwrap();
+        local_files(exe, tmp.path(), "mod padded; mod common;");
     }
     // The probe has an explicit depth budget. A failure after loading
     // the first 64 files must discard the whole list.
