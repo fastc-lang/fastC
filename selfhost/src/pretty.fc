@@ -834,14 +834,22 @@ fn header_comments(out: mref(Render), src: slice(u8)) {
         if blank {
             byte(out, '\n');
         }
-        if !plain_line(src, i) && !lexer::starts_with_at(src, i, bytes("//!")) {
+        if lexer::starts_with_at(src, i, bytes("/*")) {
+            let t = lexer::comment(src, i);
+            if (t.kind != T_BLOCK_COMMENT) || (t.end <= i) {
+                break;
+            }
+            lexer::push_text(addrm(out.text), src, i, t.end);
+            i = horizontal(src, t.end);
+        } else if plain_line(src, i) || lexer::starts_with_at(src, i, bytes("//!")) {
+            i = line_comment(out, src, i);
+        } else {
             break;
         }
-        i = line_comment(out, src, i);
         byte(out, '\n');
         printed = true;
         blank = false;
-        if i < src.len {
+        if (i < src.len) && (at(src, i) == '\n') {
             i += 1;
         }
     }

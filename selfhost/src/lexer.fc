@@ -472,7 +472,7 @@ fn char_lit(src: slice(u8), pos: usize) -> Token {
 /// A comment at `pos` (a `/`), or a token of length 0 if none starts
 /// there.
 @requires(pos < src.len)
-fn comment(src: slice(u8), pos: usize) -> Token {
+pub fn comment(src: slice(u8), pos: usize) -> Token {
     let next = byte(src, pos + 1);
     if next == '/' {
         let j = pos;
