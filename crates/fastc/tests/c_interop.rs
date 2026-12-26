@@ -258,11 +258,7 @@ fn test_vec_reduce_compiles() {
 
 #[test]
 fn test_vec_extend_str_eq_compiles() {
-    // Stage 1.1 slice 16: `vec::extend` (mod-internal generic-to-
-    // generic at one more remove) + `str::eq` (byte-wise compare
-    // reaching through `Str.data.data` to the embedded vec's raw
-    // buffer, exercising the nested-Field projection added in
-    // slice 10).
+    // Generic vector extension and byte-wise string comparison.
     compile_and_verify("examples/vec_extend_str_eq_demo.fc");
 }
 

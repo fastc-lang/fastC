@@ -1508,7 +1508,8 @@ qualify: `str::push_i64`, `push_u64`, `push_hex_u64`, `push_str`,
 `byte_search`, `starts_with`, `ends_with`, `eq`, `find` and `contains_str`;
 `deque::new`, `push_back`, `push_front`,
 `pop_back`, `pop_front`, `front`, `back`; `vec::truncate`, `reserve`,
-`dedup`, `binary_search`. So do `vec::push` and `str::push_byte`, and
+`dedup`, `binary_search` and in the 2.1 preview `extend`.
+So do `vec::push` and `str::push_byte`, and
 the 1.6 `vec::try_push` and `try_reserve`. The ones with an index
 `@requires` (`vec::insert_at`, `remove_at`, `copy_range`, `deque::get`),
 the parsers (their `@ensures` stays a runtime check) and `hashset` (its
