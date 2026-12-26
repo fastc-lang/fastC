@@ -34,11 +34,12 @@ jobs:
       - name: Runtime proofs and binary output
         run: |
           export FASTC_PRELUDE_REPORT="$RUNNER_TEMP/prelude.md"
-          cargo test --locked --release -p fastc --test text_codecs --test stdlib_str_collections --test annotations_v13 --no-fail-fast -- --test-threads=2
+          cargo test --locked --release -p fastc --test text_codecs --test stdlib_str_collections --test annotations_v13 --test ffi_wrappers --test stdlib_net_csv --no-fail-fast -- --test-threads=2
           cat "$FASTC_PRELUDE_REPORT"
           python3 -B benchmarks/runtime/test_programs.py
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --extend
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-slice
           python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
       - name: Compare resident and fresh checks
         if: '!cancelled()'
