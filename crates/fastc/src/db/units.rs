@@ -66,7 +66,7 @@ use crate::discharge::record::{Files, ObRec, SpanRec};
 use crate::lexer::{Span, Spanned, Token};
 
 /// Bumped whenever the key inputs or a record format change.
-pub(crate) const FORMAT: &str = "fastc-query-v9";
+pub(crate) const FORMAT: &str = "fastc-query-v10";
 
 /// A body (the span of its block, braces included) that may be elided,
 /// relative to the start of its file.

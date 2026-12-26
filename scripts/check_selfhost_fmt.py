@@ -40,16 +40,25 @@ def compare(rust, frontend, suffix, strict, list_paths, paths=None):
     def pretty(source):
         return subprocess.check_output([frontend, *flags, "--pretty"], input=source, cwd=ROOT)
 
-    exact = accepted = rejected = failed = 0
+    exact = accepted = rejected = failed = syntax = 0
     for path in filter(None, paths):
         source = (ROOT / path).read_bytes()
+        tree = subprocess.check_output([rust, "dump-syntax", path], cwd=ROOT)
+        parsed = subprocess.check_output([frontend, *flags], input=source, cwd=ROOT)
+        tokens = subprocess.check_output([rust, "dump-syntax", "--tokens", path], cwd=ROOT)
+        lexed = subprocess.check_output([frontend, "--tokens"], input=source, cwd=ROOT)
+        if tokens != lexed or tree != parsed:
+            stage = "tokens" if tokens != lexed else "syntax tree"
+            print(f"{path}: {stage} differ", file=sys.stderr)
+            failed += 1
+            continue
+        syntax += 1
         expected = subprocess.run([rust, "fmt", path, "-o", "-"], cwd=ROOT,
                                   capture_output=True)
         actual = pretty(source)
         if expected.returncode:
             # Only exclude syntax errors. A crash or formatter failure on
             # parseable source must never improve the reported percentage.
-            tree = subprocess.check_output([rust, "dump-syntax", path], cwd=ROOT)
             if tree == actual == b"error\n":
                 rejected += 1
                 continue
@@ -57,14 +66,14 @@ def compare(rust, frontend, suffix, strict, list_paths, paths=None):
             failed += 1
             continue
         accepted += 1
-        if actual == b"error\n" or pretty(actual) != actual:
+        if tree == b"error\n" or actual == b"error\n" or pretty(actual) != actual:
             print(f"{path}: rejected or unstable", file=sys.stderr)
             failed += 1
         elif expected.stdout == actual:
             exact += 1
         elif list_paths or strict:
             print(path)
-    print(f"{label} Rust fmt byte matches: {exact}/{accepted}; "
+    print(f"{label} matching tokens and trees: {syntax}; Rust fmt byte matches: {exact}/{accepted}; "
           f"joint syntax rejections: {rejected}; errors: {failed}")
     return int(not accepted or failed or (strict and exact != accepted))
 

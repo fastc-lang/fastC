@@ -69,6 +69,14 @@ Adding `vec::release`, `vec::dispose`, `deque::release`, `str::dispose`,
 checks cover the wrappers' trap obligations. Correct ownership and the
 behavior of the foreign deallocator remain separate requirements.
 
+After bounded string append, coverage reached 133/567. Adding `str::empty`,
+`str::byte_count` and deque construction, length, emptiness, indexed read,
+front and clear brought Windows replay to 141/567 (24.87%), with 208
+concrete bodies and 37 generic declarations. Both `i32` and `Pair` exercise
+the new deque operations. `deque::get` still requires a valid index.
+The proof relies on `mem::read_at` and the deque representation; it does
+not independently establish the contents or validity of the raw buffer.
+
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no
 fastC body. The numerator counts declarations marked for build-time V3

@@ -381,6 +381,34 @@ pub(crate) fn places_of(params: &[TypeExpr], ctx: Option<&Ctx<'_>>) -> Vec<Place
         let TypeExpr::Named(n) = inner.as_ref() else {
             continue;
         };
+        if let Some(c) = ctx {
+            if c.prelude.with_cap.contains(n) {
+                out.push(Place {
+                    param: i,
+                    field: Some("cap".into()),
+                    ty: Ty::Int(IntTy::USIZE),
+                });
+                continue;
+            }
+            if n == "Str"
+                && let Some(TypeExpr::Named(data)) = &c.prelude.str_data
+                && c.prelude.with_cap.contains(data)
+            {
+                for field in ["data.len", "data.cap"] {
+                    // Shared strings already bind their length through
+                    // the immutable byte view. Do not shadow that variable.
+                    if field == "data.len" && matches!(ty, TypeExpr::Ref(_)) {
+                        continue;
+                    }
+                    out.push(Place {
+                        param: i,
+                        field: Some(field.into()),
+                        ty: Ty::Int(IntTy::USIZE),
+                    });
+                }
+                continue;
+            }
+        }
         for (f, fty) in ctx.and_then(|c| c.structs.get(n)).into_iter().flatten() {
             if let Some(t) = place_ty(fty) {
                 out.push(Place {
@@ -395,6 +423,18 @@ pub(crate) fn places_of(params: &[TypeExpr], ctx: Option<&Ctx<'_>>) -> Vec<Place
                     field: Some(format!("{}.len", f)),
                     ty: Ty::Int(IntTy::USIZE),
                 });
+                // Track the actual capacity field independently of length.
+                // No spare space is assumed. A mutable loan of the whole
+                // container invalidates both places via places_lent.
+                if let TypeExpr::Named(container) = fty
+                    && ctx.is_some_and(|c| c.prelude.with_cap.contains(container))
+                {
+                    out.push(Place {
+                        param: i,
+                        field: Some(format!("{}.cap", f)),
+                        ty: Ty::Int(IntTy::USIZE),
+                    });
+                }
             }
         }
     }
@@ -461,6 +501,13 @@ fn contains_type(outer: &TypeExpr, inner: &TypeExpr, ctx: Option<&Ctx<'_>>, dept
         return true;
     }
     match outer {
+        TypeExpr::Named(n) if n == "Str" && ctx.is_some_and(|c| c.prelude.str_data.is_some()) => {
+            ctx.and_then(|c| c.prelude.str_data.as_ref())
+                .is_some_and(|data| contains_type(data, inner, ctx, depth + 1))
+        }
+        TypeExpr::Named(n) if ctx.is_some_and(|c| c.prelude.with_cap.contains(n)) => {
+            matches!(inner, TypeExpr::Primitive(ast::PrimitiveType::Usize))
+        }
         TypeExpr::Opt(t) | TypeExpr::Arr(t, _) => contains_type(t, inner, ctx, depth + 1),
         TypeExpr::Res(a, b) => {
             contains_type(a, inner, ctx, depth + 1) || contains_type(b, inner, ctx, depth + 1)
@@ -2556,7 +2603,7 @@ impl<'a> Lowerer<'a> {
                 };
                 match (name_of(root), strip_parens(root)) {
                     (Some(n), _) => (n, Some(field.clone())),
-                    // `deref(s).data.len`: a container field's length.
+                    // A container field's length or capacity.
                     (
                         None,
                         ast::Expr::Field {
@@ -2564,12 +2611,12 @@ impl<'a> Lowerer<'a> {
                             field: f,
                             ..
                         },
-                    ) if field == "len" => {
+                    ) if field == "len" || field == "cap" => {
                         let r = match strip_parens(inner) {
                             ast::Expr::Deref { operand, .. } => operand.as_ref(),
                             b => b,
                         };
-                        (name_of(r)?, Some(format!("{}.len", f)))
+                        (name_of(r)?, Some(format!("{f}.{field}")))
                     }
                     _ => return None,
                 }
