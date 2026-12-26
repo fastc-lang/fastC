@@ -8185,8 +8185,9 @@ mod str {
     /// `some(cast(usize, 0))` — every string contains the empty
     /// string at position 0.
     ///
-    /// Check the endpoints before scanning the interior. Uses constant
-    /// space and O(haystack.len * needle.len) time in the worst case.
+    /// Check the endpoints and the most recent mismatch before scanning
+    /// the interior. Uses constant space and O(haystack.len * needle.len)
+    /// time in the worst case.
     // Trusted @terminates (#294): end advances to hn, j up to last.
     @terminates
     @verify(V3)
@@ -8207,19 +8208,29 @@ mod str {
         let last: usize = nn - 1;
         let final_byte: u8 = byte_at(needle, last);
         let end: usize = last;
+        // On repetitive input, checking the byte that just failed can
+        // avoid rescanning a long common prefix at every position.
+        let probe: usize = 0;
+        let expected: u8 = first;
         // Each end is in bounds. end >= last, so the start is valid
         // and every interior index is strictly below end.
         @invariant(end >= last)
+        @invariant(probe < last)
         while end < hn {
-            if (byte_at(haystack, end) == final_byte) && (byte_at(haystack, end - last) == first) {
+            if (byte_at(haystack, end) == final_byte)
+                && (byte_at(haystack, (end - last) + probe) == expected)
+                && (byte_at(haystack, end - last) == first) {
                 let i: usize = end - last;
                 let j: usize = 1;
+                @invariant(j <= last)
                 while (j < last) && (byte_at(haystack, i + j) == byte_at(needle, j)) {
                     j += 1;
                 }
                 if j == last {
                     return some(i);
                 }
+                probe = j;
+                expected = byte_at(needle, j);
             }
             end += 1;
         }
