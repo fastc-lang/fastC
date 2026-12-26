@@ -1,0 +1,48 @@
+name: Matched loader measurements
+on:
+  push:
+    branches: [ci/loader-scale]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - run: sudo apt-get update && sudo apt-get install -y z3 time
+      - name: Build matched release binaries
+        run: |
+          file=crates/fastc/src/deps/loader.rs
+          git restore --source=dbec6139e854c5a647afdbc26c72767b6fd9b02b -- "$file"
+          git diff --exit-code dbec6139e854c5a647afdbc26c72767b6fd9b02b -- crates
+          cargo build --locked --release -p fastc --bin fastc
+          cp target/release/fastc "$RUNNER_TEMP/original"
+          git restore -- "$file"
+          cargo build --locked --release -p fastc --bin fastc
+          cargo test --locked --release -p fastc --lib -- deps::loader::tests diag::files::tests
+          python3 -B benchmarks/scale/test_matrix.py
+          python3 -B benchmarks/runtime/test_programs.py
+          python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
+          python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc clang
+      - name: Compare cold and resident checks
+        run: |
+          python3 -B benchmarks/scale/matrix.py \
+            --fastc "original+daemon=$RUNNER_TEMP/original" \
+            --fastc inplace+daemon=target/release/fastc \
+            --sizes 10k,50k,100k,250k --commands check --edits cold,noop,body \
+            --runs 4 --work "$RUNNER_TEMP" > "$RUNNER_TEMP/scale.json"
+          python3 -B benchmarks/scale/matrix.py --report "$RUNNER_TEMP/scale.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: loader-scale
+          path: ${{ runner.temp }}/scale.json
+          retention-days: 7
