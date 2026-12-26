@@ -31,6 +31,10 @@ jobs:
       - name: Predicate proofs and stateful verification
         run: |
           cargo test --locked --release -p fastc --test discharge --test spec_calls --test v3_stateful --test selfhost --no-fail-fast -- --test-threads=2
+      - name: Runtime proofs and binary output
+        run: |
+          cargo test --locked --release -p fastc --test text_codecs --test stdlib_str_collections --test annotations_v13 --no-fail-fast -- --test-threads=2
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
       - name: Compare resident and fresh checks
         if: '!cancelled()'
         run: |
