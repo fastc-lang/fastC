@@ -127,6 +127,18 @@ Use `--from-bytes` instead of `--from-slice` to measure `str::from_bytes`
 under the same checks. The driver transfers ownership of the returned
 string's backing vector and releases it after the comparison.
 
+`--concat` splits each binary input at one third of its length, joins
+the two parts with `str::concat_str` and compares against two `memcpy`
+calls. Empty output needs no allocation. Nonempty output must be packed
+in one allocation without resizes. The previous runtime is allowed to
+grow its buffer; the table reports resize counts across 8 MiB per sample.
+`peak_bytes` is the largest single output allocation, excluding inputs.
+
+On Windows x64 with Clang `-O3`, 2,048 joins producing 4,096 bytes
+each went from 20,480 resizes at `e3d4472e` to zero. Two runs measured
+7.231 and 9.957 ms baseline medians, 0.503 and 0.477 ms with packed
+copies and 1.106 and 0.628 ms for C. Timing is informational.
+
 On Windows with Clang `-O3`, 4096-byte chunks took 0.617 ms median
 with the seed-and-push implementation, 0.461 ms with a single copy
 and 0.448 ms in the C reference. At 64 bytes the corresponding medians

@@ -461,6 +461,46 @@ fn main() -> i32 {
 }
 
 #[test]
+fn string_copies_are_packed_and_independent() {
+    stdout_of(
+        "packed_strings",
+        r#"
+fn main() -> i32 {
+    let a = str::from_bytes(bytes("a\0"));
+    let b = str::from_bytes(bytes("BCD"));
+    let empty = str::make();
+    let zero = str::concat_str(addr(empty), addr(empty));
+    let copy = str::clone_str(addr(a));
+    let ab = str::concat_str(addr(a), addr(b));
+    let aa = str::concat_str(addr(a), addr(a));
+    let tail = str::concat_str(addr(empty), addr(b));
+    str::dispose(addrm(empty));
+    str::dispose(addrm(a));
+    str::dispose(addrm(b));
+    if (zero.data.cap != 0) || (zero.data.len != 0) { return 1; }
+    if (copy.data.cap != 2) || (str::byte_at(addr(copy), 1) != 0) { return 2; }
+    if (ab.data.cap != 5) || (ab.data.len != 5) { return 3; }
+    if (aa.data.cap != 4) || (str::byte_at(addr(aa), 2) != 97) { return 4; }
+    if (tail.data.cap != 3) || (str::byte_at(addr(tail), 0) != 66) { return 5; }
+    str::push_byte(addrm(copy), 90);
+    str::push_byte(addrm(zero), 42);
+    let i: usize = 0;
+    while i < 5 {
+        if str::byte_at(addr(ab), i) != at(bytes("a\0BCD"), i) { return 6; }
+        i += 1;
+    }
+    str::dispose(addrm(zero));
+    str::dispose(addrm(copy));
+    str::dispose(addrm(ab));
+    str::dispose(addrm(aa));
+    str::dispose(addrm(tail));
+    return 0;
+}
+"#,
+    );
+}
+
+#[test]
 fn repeat_keeps_binary_data_and_short_circuits_empty_strings() {
     let src = r#"
 fn main() -> i32 {

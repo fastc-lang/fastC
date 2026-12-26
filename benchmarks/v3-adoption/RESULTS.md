@@ -12,6 +12,22 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
+## Windows integration through #567
+
+Compiler `886f0ca5`, corpus `43b639c8`, Windows x64, Z3 4.13.3,
+two workers and 64 trials. This run supplies `baseline.json`.
+
+| Corpus | Before | After | Programs edited | Clauses added | Intentional traps excluded |
+|---|---:|---:|---:|---:|---:|
+| Examples | 116/125 (92.8%) | 125/125 (100%) | 9 | 14 | 5 |
+| Documentation | 156/188 (83.0%) | 178/188 (94.7%) | 22 | 28 | 17 |
+| Total | 272/313 (86.9%) | 303/313 (96.8%) | 31 | 42 | 22 |
+
+All five examples that failed in the [Linux run through #558](https://github.com/fastc-lang/fastC/actions/runs/51969779464)
+passed on Windows before fixes. The ten outstanding documentation programs
+include both Linux `@stack` examples: Windows cannot bound the CRT calls
+inside the `main` wrapper. The runner keeps both in the denominator.
+
 ## Linux integration through #554
 
 [Ubuntu release run 51968188545](https://github.com/fastc-lang/fastC/actions/runs/51968188545)
