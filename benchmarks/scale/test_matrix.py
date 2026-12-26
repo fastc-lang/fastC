@@ -12,6 +12,16 @@ import matrix
 
 
 class Measurements(unittest.TestCase):
+    def test_daemon_fallback_cannot_reuse_a_previous_sample(self):
+        with tempfile.TemporaryDirectory() as work:
+            side = matrix.Side("dev+daemon", "fastc", work, "fastc", {})
+            side.log_path = Path(work, "daemon.log")
+            side.log_offset = 0
+            side.log_path.write_bytes(b"starting\nfastc daemon: served `fastc check` in root: exit 0\n")
+            side.require_served()
+            with self.assertRaisesRegex(SystemExit, "fallback timing"):
+                side.require_served()
+
     def test_matrix_rejects_ambiguous_comparisons_before_running(self):
         for extra in (["--fastc", "dev=other"], ["--fastc", "=other"],
                       ["--sizes", "10k,10k"], ["--sizes", "unknown"]):
