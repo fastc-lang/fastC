@@ -68,10 +68,7 @@ pub fn release_parser(p: mref(Parser)) {
 
 /// Token `i`, or `eof` at the end of the source past the last one.
 pub fn tok(p: ref(Parser), i: usize) -> Token {
-    if i < vec::len(addr(p.toks)) {
-        return vec::get(addr(p.toks), i);
-    }
-    return Token { kind: T_EOF, start: p.src.len, end: p.src.len };
+    return lexer::token_at(addr(p.toks), i, p.src.len);
 }
 
 /// A path has one separator token between successive names.
@@ -1942,7 +1939,7 @@ fn parse_repr(p: mref(Parser)) -> u8 {
 fn validate_tokens(p: mref(Parser)) {
     let n = vec::len(addr(p.toks));
     for (let i: usize = 0; i < n; i += 1) {
-        let k = vec::get(addr(p.toks), i).kind;
+        let k = tok(p, i).kind;
         if (k == T_INVALID_STRING) || (k == T_INVALID_CHAR) {
             fail(p);
         }

@@ -452,6 +452,13 @@ fn token_cursor_arithmetic_is_proven() {
     for name in ["tokens.fc", "lexer.fc", "ast.fc"] {
         std::fs::copy(src.join(name), dir.path().join(name)).unwrap();
     }
+    let ast = dir.path().join("ast.fc");
+    let source = std::fs::read_to_string(&ast).unwrap();
+    std::fs::write(
+        &ast,
+        source.replace("pub fn nested(", "@verify(V3)\npub fn nested("),
+    )
+    .unwrap();
     let parser = std::fs::read_to_string(src.join("parser.fc")).unwrap();
     let (cursor, _) = parser.split_once("fn is_int_tok(").unwrap();
     let mut cursor = cursor.to_owned();
@@ -488,8 +495,11 @@ fn token_cursor_arithmetic_is_proven() {
         String::from_utf8_lossy(&out.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    for name in functions {
-        let target = format!("parser::{name}");
+    for target in functions
+        .into_iter()
+        .map(|name| format!("parser::{name}"))
+        .chain(["ast::nested".to_owned()])
+    {
         let checks: Vec<_> = report["checks"]
             .as_array()
             .unwrap()

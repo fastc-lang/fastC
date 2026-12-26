@@ -569,7 +569,7 @@ fn expr_4(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
 fn block(p: ref(Parser), out: mref(Str), d: D, b: usize, indent: usize) {
     let bl = vec::get(addr(p.ast.blocks), b);
     open(out, d.spans, bytes("block"), bl.start, bl.end);
-    stmt_lines(p, out, d, bl.stmts, indent + 1);
+    stmt_lines(p, out, d, bl.stmts, nested(indent, 1));
     str::push_byte(out, ')');
 }
 
@@ -794,12 +794,12 @@ fn stmt_2(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
             operand(p, out, d, scrutinee, indent);
             for (let j: usize = 0; j < arms.len; j += 1) {
                 let arm = vec::get(addr(p.ast.arms), list_at(addr(p.ast), arms, j));
-                line(out, indent + 1);
+                line(out, nested(indent, 1));
                 open(out, d.spans, bytes("arm"), arm.start, arm.end);
                 str::push_byte(out, ' ');
                 pattern(p, out, d, arm.pattern);
                 str::push_byte(out, ' ');
-                block(p, out, d, arm.body, indent + 1);
+                block(p, out, d, arm.body, nested(indent, 1));
                 str::push_byte(out, ')');
             }
             str::push_byte(out, ')');
@@ -841,17 +841,17 @@ fn stmt_3(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
             operand(p, out, d, e, indent);
             for (let j: usize = 0; j < cases.len; j += 1) {
                 let c = vec::get(addr(p.ast.cases), list_at(addr(p.ast), cases, j));
-                line(out, indent + 1);
+                line(out, nested(indent, 1));
                 open(out, d.spans, bytes("case"), c.start, c.end);
                 str::push_byte(out, ' ');
                 cexpr(p, out, c.value);
-                stmt_lines(p, out, d, c.stmts, indent + 2);
+                stmt_lines(p, out, d, c.stmts, nested(indent, 2));
                 str::push_byte(out, ')');
             }
             if let some(stmts) = dflt {
-                line(out, indent + 1);
+                line(out, nested(indent, 1));
                 push(out, bytes("(default"));
-                stmt_lines(p, out, d, stmts, indent + 2);
+                stmt_lines(p, out, d, stmts, nested(indent, 2));
                 str::push_byte(out, ')');
             }
             str::push_byte(out, ')');
@@ -988,7 +988,7 @@ fn item(p: ref(Parser), out: mref(Str), d: D, it: usize, indent: usize) {
             ty(p, out, c.ty);
             str::push_byte(out, ' ');
             cexpr(p, out, c.value);
-            docs(p, out, c.docs, indent + 1);
+            docs(p, out, c.docs, nested(indent, 1));
             str::push_byte(out, ')');
         }
         Item_OpaqueItem(i) => {
@@ -996,7 +996,7 @@ fn item(p: ref(Parser), out: mref(Str), d: D, it: usize, indent: usize) {
             open(out, d.spans, bytes("opaque"), o.start, o.end);
             str::push_byte(out, ' ');
             push_tok(p, out, o.name);
-            docs(p, out, o.docs, indent + 1);
+            docs(p, out, o.docs, nested(indent, 1));
             str::push_byte(out, ')');
         }
         _ => {
@@ -1013,7 +1013,7 @@ fn item_2(p: ref(Parser), out: mref(Str), d: D, it: usize, indent: usize) {
             open(out, d.spans, bytes("extern"), x.start, x.end);
             str::push_byte(out, ' ');
             quote_string(p, out, x.abi);
-            item_lines(p, out, d, x.items, indent + 1);
+            item_lines(p, out, d, x.items, nested(indent, 1));
             str::push_byte(out, ')');
         }
         Item_UseItem(i) => {
@@ -1031,8 +1031,8 @@ fn item_2(p: ref(Parser), out: mref(Str), d: D, it: usize, indent: usize) {
                 push(out, bytes(" for "));
                 push_tok(p, out, t);
             }
-            docs(p, out, b.docs, indent + 1);
-            item_lines(p, out, d, b.methods, indent + 1);
+            docs(p, out, b.docs, nested(indent, 1));
+            item_lines(p, out, d, b.methods, nested(indent, 1));
             str::push_byte(out, ')');
         }
         Item_TraitItem(i) => {
@@ -1040,8 +1040,8 @@ fn item_2(p: ref(Parser), out: mref(Str), d: D, it: usize, indent: usize) {
             open(out, d.spans, bytes("trait"), t.start, t.end);
             str::push_byte(out, ' ');
             push_tok(p, out, t.name);
-            docs(p, out, t.docs, indent + 1);
-            item_lines(p, out, d, t.methods, indent + 1);
+            docs(p, out, t.docs, nested(indent, 1));
+            item_lines(p, out, d, t.methods, nested(indent, 1));
             str::push_byte(out, ')');
         }
         Item_AliasItem(i) => {
@@ -1055,7 +1055,7 @@ fn item_2(p: ref(Parser), out: mref(Str), d: D, it: usize, indent: usize) {
                 push(out, bytes(" where"));
                 operand(p, out, d, r, indent);
             }
-            docs(p, out, a.docs, indent + 1);
+            docs(p, out, a.docs, nested(indent, 1));
             str::push_byte(out, ')');
         }
         _ => {}
@@ -1121,7 +1121,7 @@ fn mod_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
     }
     if let some(hi) = m.header {
         let h = vec::get(addr(p.ast.headers), hi);
-        line(out, indent + 1);
+        line(out, nested(indent, 1));
         push(out, bytes("(header"));
         for (let j: usize = 0; j < h.lines.len; j += 1) {
             let body = parser::inner_doc_text(p.src, tok(p, list_at(addr(p.ast), h.lines, j)));
@@ -1142,7 +1142,7 @@ fn mod_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
         header_values(p, out, bytes("invariants"), h.invariants);
         str::push_byte(out, ')');
     }
-    item_lines(p, out, d, m.items, indent + 1);
+    item_lines(p, out, d, m.items, nested(indent, 1));
     str::push_byte(out, ')');
 }
 
@@ -1152,17 +1152,17 @@ fn struct_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
     str::push_byte(out, ' ');
     push_tok(p, out, s.name);
     repr(out, s.repr);
-    docs(p, out, s.docs, indent + 1);
-    generics(p, out, d, s.generics, indent + 1);
+    docs(p, out, s.docs, nested(indent, 1));
+    generics(p, out, d, s.generics, nested(indent, 1));
     for (let j: usize = 0; j < s.fields.len; j += 1) {
         let f = vec::get(addr(p.ast.fields), list_at(addr(p.ast), s.fields, j));
-        line(out, indent + 1);
+        line(out, nested(indent, 1));
         open(out, d.spans, bytes("field"), f.start, f.end);
         str::push_byte(out, ' ');
         push_tok(p, out, f.name);
         str::push_byte(out, ' ');
         ty(p, out, f.ty);
-        docs(p, out, f.docs, indent + 2);
+        docs(p, out, f.docs, nested(indent, 2));
         str::push_byte(out, ')');
     }
     str::push_byte(out, ')');
@@ -1174,11 +1174,11 @@ fn enum_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
     str::push_byte(out, ' ');
     push_tok(p, out, e.name);
     repr(out, e.repr);
-    docs(p, out, e.docs, indent + 1);
-    generics(p, out, d, e.generics, indent + 1);
+    docs(p, out, e.docs, nested(indent, 1));
+    generics(p, out, d, e.generics, nested(indent, 1));
     for (let j: usize = 0; j < e.variants.len; j += 1) {
         let v = vec::get(addr(p.ast.variants), list_at(addr(p.ast), e.variants, j));
-        line(out, indent + 1);
+        line(out, nested(indent, 1));
         open(out, d.spans, bytes("variant"), v.start, v.end);
         str::push_byte(out, ' ');
         push_tok(p, out, v.name);
@@ -1187,7 +1187,7 @@ fn enum_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
             ty_list(p, out, v.fields);
             str::push_byte(out, ')');
         }
-        docs(p, out, v.docs, indent + 2);
+        docs(p, out, v.docs, nested(indent, 2));
         str::push_byte(out, ')');
     }
     str::push_byte(out, ')');
@@ -1212,10 +1212,10 @@ fn proto(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
     if f.variadic {
         push(out, bytes(" variadic"));
     }
-    docs(p, out, f.docs, indent + 1);
-    generics(p, out, d, f.generics, indent + 1);
-    params(p, out, d, f.params, indent + 1);
-    ret_line(p, out, f.ret, indent + 1);
+    docs(p, out, f.docs, nested(indent, 1));
+    generics(p, out, d, f.generics, nested(indent, 1));
+    params(p, out, d, f.params, nested(indent, 1));
+    ret_line(p, out, f.ret, nested(indent, 1));
     str::push_byte(out, ')');
 }
 
@@ -1330,7 +1330,7 @@ fn push_i64(out: mref(Str), v: i64) {
 
 fn fn_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
     let f = vec::get(addr(p.ast.fns), i);
-    let n = indent + 1;
+    let n = nested(indent, 1);
     open(out, d.spans, bytes("fn"), f.start, f.end);
     str::push_byte(out, ' ');
     if f.name == NO_TOK {
