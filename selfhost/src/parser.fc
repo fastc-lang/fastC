@@ -227,7 +227,7 @@ fn same_text(p: ref(Parser), i: usize, j: usize) -> bool {
     return equal_spans(p.src, a.start, a.end, b.start, b.end);
 }
 
-fn equal_spans(src: slice(u8), a: usize, end_a: usize, b: usize, end_b: usize) -> bool {
+pub fn equal_spans(src: slice(u8), a: usize, end_a: usize, b: usize, end_b: usize) -> bool {
     if (a > end_a) || (end_a > src.len) || (b > end_b) || (end_b > src.len) {
         return false;
     }
@@ -3598,7 +3598,7 @@ fn is_blank(c: u8) -> bool {
 }
 
 /// `start..end` without its leading and trailing whitespace.
-fn trim(src: slice(u8), start: usize, end: usize) -> Span {
+pub fn trim(src: slice(u8), start: usize, end: usize) -> Span {
     if (start > end) || (end > src.len) {
         return Span { start: 0, end: 0 };
     }

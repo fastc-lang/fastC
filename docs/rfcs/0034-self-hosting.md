@@ -61,6 +61,14 @@ Use `--list` for differing source paths or `--strict` to require byte equality
 on every accepted input. This complements the syntax-tree comparison:
 normalized trees can hide dropped comments and visibility keywords.
 
+**Module headers.** `selfhost --modules` reads one source file from stdin
+and prints `ok` or `error`. It checks required header fields, unique
+ownership, declared imports and architecture layer order. Add `--strict`
+to require headers on all inline modules in that file. The differential
+test compares these decisions with `module_graph::validate` and
+`module_graph::check_strict`. This mode treats the input as project source.
+It does not open external modules, resolve imported symbols or read manifests.
+
 **First diagnostic.** `selfhost --diagnostic` reads source from stdin;
 add `--spec` for specifications. It prints `ok` on success or a rule ID
 and a half-open byte range on rejection, for example `E_PARSE 6 7`.
