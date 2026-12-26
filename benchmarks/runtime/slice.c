@@ -26,6 +26,8 @@ static NOINLINE Vec_u8 copy_bytes(fc_slice_uint8_t s) {
         memcpy(v.data, s.data, s.len);
     }
     return v;
+#elif defined(FROM_BYTES)
+    return str__from_bytes(s).data;
 #else
     return vec__from_slice_u8(s);
 #endif

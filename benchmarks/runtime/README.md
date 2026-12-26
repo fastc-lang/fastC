@@ -123,6 +123,10 @@ and `memcpy`. The driver checks lengths 0 through 4096 before timing,
 including embedded zeros. Empty inputs allocate nothing; each nonempty
 copy requires one exact allocation, no resizes and one release.
 
+Use `--from-bytes` instead of `--from-slice` to measure `str::from_bytes`
+under the same checks. The driver transfers ownership of the returned
+string's backing vector and releases it after the comparison.
+
 On Windows with Clang `-O3`, 4096-byte chunks took 0.617 ms median
 with the seed-and-push implementation, 0.461 ms with a single copy
 and 0.448 ms in the C reference. At 64 bytes the corresponding medians

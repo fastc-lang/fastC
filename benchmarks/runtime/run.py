@@ -10,21 +10,24 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def measure(work, cc, label, reference=False, extend=False, from_slice=False):
+def measure(work, cc, label, mode, reference=False):
+    copy = mode in ("from_slice", "from_bytes")
     exe = work / ("append.exe" if os.name == "nt" else "append")
     flags = ["-DREFERENCE"] if reference else []
-    if extend:
+    if mode == "extend" and not reference:
         flags.append("-DEXTEND")
+    if mode == "from_bytes" and not reference:
+        flags.append("-DFROM_BYTES")
     subprocess.run([cc, "-std=gnu11", "-O3", *flags, "-I", work,
-                    "-I", HERE.parents[1] / "runtime", HERE / ("slice.c" if from_slice else "append.c"),
+                    "-I", HERE.parents[1] / "runtime", HERE / ("slice.c" if copy else "append.c"),
                     "-o", exe], cwd=work, check=True)
     output = subprocess.check_output([exe], cwd=work, text=True)
-    sizes = (64, 512, 4096, 32768) if from_slice else (8, 64, 512, 4096)
+    sizes = (64, 512, 4096, 32768) if copy else (8, 64, 512, 4096)
     samples = {n: [] for n in sizes}
     for line in output.splitlines():
         n, ns, allocs, resizes, peak = map(int, line.split())
         total = 8 * 1024 * 1024
-        expected = (total // n, 0, n) if from_slice else (1, 0, total)
+        expected = (total // n, 0, n) if copy else (1, 0, total)
         if (allocs, resizes, peak) != expected or ns <= 0:
             raise ValueError(f"unexpected runtime counters: {line}")
         samples[n].append(ns)
@@ -43,8 +46,12 @@ def main():
     parser.add_argument("--baseline")
     parser.add_argument("--cc", default="clang")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--extend", action="store_true", help="measure vec::extend on bytes")
-    modes.add_argument("--from-slice", action="store_true", help="measure vec::from_slice on bytes")
+    modes.add_argument("--extend", dest="mode", action="store_const", const="extend",
+                       help="measure vec::extend on bytes")
+    modes.add_argument("--from-slice", dest="mode", action="store_const", const="from_slice",
+                       help="measure vec::from_slice on bytes")
+    modes.add_argument("--from-bytes", dest="mode", action="store_const", const="from_bytes",
+                       help="measure str::from_bytes")
     args = parser.parse_args()
     print("variant    bytes  median_ms     p95_ms      MiB/s  exe_bytes")
     with tempfile.TemporaryDirectory() as tmp:
@@ -53,11 +60,11 @@ def main():
             if not compiler:
                 continue
             path = Path(shutil.which(compiler) or compiler).resolve()
-            source = HERE / ("slice.fc" if args.from_slice else "append.fc")
+            source = HERE / ("slice.fc" if args.mode in ("from_slice", "from_bytes") else "append.fc")
             subprocess.run([path, "compile", source, "-o", work / "generated.c"],
                            cwd=work, check=True)
-            measure(work, args.cc, name, extend=args.extend, from_slice=args.from_slice)
-        measure(work, args.cc, "memcpy", reference=True, from_slice=args.from_slice)
+            measure(work, args.cc, name, args.mode)
+        measure(work, args.cc, "memcpy", args.mode, reference=True)
 
 
 if __name__ == "__main__":
