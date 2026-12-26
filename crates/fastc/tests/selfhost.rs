@@ -62,8 +62,15 @@ fn run(exe: &Path, flag: Option<&str>, input: &str) -> String {
 }
 
 fn run_flags(exe: &Path, flags: &[&str], input: &str) -> String {
+    run_in(exe, flags, input, None)
+}
+
+fn run_in(exe: &Path, flags: &[&str], input: &str, cwd: Option<&Path>) -> String {
     use std::io::Write;
     let mut cmd = Command::new(exe);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     cmd.args(flags);
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -352,6 +359,148 @@ fn malformed_arena_handles_discard_partial_output() {
     }
 }
 
+fn local_files(exe: &Path, project: &Path, source: &str) {
+    let src = project.join("src");
+    let mut ast = fastc::parse(source, "main.fc").unwrap();
+    let mut loader = fastc::deps::ModuleLoader::new(project);
+    let expected = if loader.expand_modules(&mut ast, &src).is_err() {
+        "error\n".to_string()
+    } else {
+        loader
+            .files()
+            .iter()
+            .map(|file| {
+                let path = Path::new(&file.path).strip_prefix(&src).unwrap();
+                format!("{}\n", path.to_string_lossy().replace('\\', "/"))
+            })
+            .collect()
+    };
+    assert_eq!(
+        run_in(exe, &["--load"], source, Some(&src)),
+        expected,
+        "{source}"
+    );
+}
+
+fn module_loading(exe: &Path, root: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("nested")).unwrap();
+    std::fs::create_dir_all(src.join("a")).unwrap();
+    for (path, text) in [
+        ("nested/mod.fc", "mod child; mod common;"),
+        ("nested/child.fc", "fn nested() {}"),
+        ("child.fc", "invalid"),
+        ("common.fc", "pub fn common() {}"),
+        ("a.fc", "mod common;"),
+        ("a/mod.fc", "invalid"),
+        ("cycle.fc", "mod other;"),
+        ("other.fc", "mod cycle;"),
+        ("broken.fc", "mod broken {"),
+    ] {
+        std::fs::write(src.join(path), text).unwrap();
+    }
+    std::fs::write(src.join("invalid.fc"), [0xff]).unwrap();
+    for source in [
+        "fn main() {}",
+        "pub mod a;",
+        "mod nested;",
+        "mod inline_mod { mod a; }",
+        "mod a; mod missing;",
+        "mod cycle;",
+        "mod common; mod common;",
+        "mod nested; mod a;",
+        "mod broken;",
+        "mod invalid;",
+    ] {
+        local_files(exe, tmp.path(), source);
+    }
+    // The probe has an explicit depth budget. A failure after loading
+    // the first 64 files must discard the whole list.
+    for i in 0..64 {
+        std::fs::write(
+            src.join(format!("unit{i}.fc")),
+            format!("mod unit{};", i + 1),
+        )
+        .unwrap();
+    }
+    std::fs::write(src.join("unit64.fc"), "").unwrap();
+    let paths: String = (1..=64).map(|i| format!("unit{i}.fc\n")).collect();
+    assert_eq!(run_in(exe, &["--load"], "mod unit1;", Some(&src)), paths);
+    for input in ["mod unit0;", "mod common; /*"] {
+        assert_eq!(run_in(exe, &["--load"], input, Some(&src)), "error\n");
+    }
+    let project = root.join("selfhost");
+    local_files(
+        exe,
+        &project,
+        &std::fs::read_to_string(project.join("src/main.fc")).unwrap(),
+    );
+}
+
+fn module_headers(exe: &Path) {
+    let module = |name: &str, owns: &str, layer: &str, deps: &str, body: &str| {
+        format!(
+            "mod {name} {{\n//! @module = \"{name}\"\n//! @owns = \"{owns}\"\n\
+             //! @arch = \"{layer}\"\n//! @depends = \"{deps}\"\n\
+             //! @threading = \"single\"\n//! @invariants = \"valid\"\n{body}\n}}\n"
+        )
+    };
+    let base = module("base", "a,b", "low", "", "use base::x;");
+    let ui = module("ui", "c", "high", "base", "use base::{x, y};");
+    let mut cases = vec![
+        "mod legacy {} mod external;".to_string(),
+        "mod external;".to_string(),
+        "mod parent { mod child {} }".to_string(),
+        base.clone(),
+        format!("{base}{ui}"),
+        format!("{ui}{base}"),
+        format!("{base}{}", ui.replace("\"c\"", "\"b\"")),
+        base.replace("a,b", "a,a"),
+        ui.replace("base::{x, y}", "other::*"),
+        module("parent", "p", "high", "base", &base),
+        module("parent", "p", "high", "", &base),
+        format!("{base}{ui}{}", module("other", "z", "low", "ui", "")),
+    ];
+    for key in [
+        "module",
+        "owns",
+        "arch",
+        "depends",
+        "threading",
+        "invariants",
+    ] {
+        cases.push(
+            base.lines()
+                .filter(|line| !line.starts_with(&format!("//! @{key} ")))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    for source in cases {
+        compare_modules(exe, &source, &source);
+    }
+    assert_eq!(run(exe, Some("--modules"), "mod broken {"), "error\n");
+}
+
+fn compare_modules(exe: &Path, name: &str, source: &str) {
+    let file = fastc::parse(source, "header.fc").unwrap();
+    for strict in [false, true] {
+        let accepted = fastc::module_graph::validate(&file, source).is_ok()
+            && (!strict || fastc::module_graph::check_strict(&file, source, &|_| true).is_ok());
+        let flags: &[&str] = if strict {
+            &["--modules", "--strict"]
+        } else {
+            &["--modules"]
+        };
+        assert_eq!(
+            run_flags(exe, flags, source),
+            if accepted { "ok\n" } else { "error\n" },
+            "{name} strict={strict}"
+        );
+    }
+}
+
 /// Remove each token once, including delimiters and operators. Some edits
 /// remain valid; compare their trees too, without assuming rejection.
 fn deletion_cases(exe: &Path, problems: &mut Vec<String>) {
@@ -443,6 +592,8 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     let level = if z3() { "V3" } else { "V2" };
     eprintln!("self-hosted differential test: {level}");
     let exe = build_selfhost(&cc, &root, dir.path(), level);
+    module_headers(&exe);
+    module_loading(&exe, &root);
 
     // Syntax dumps normalize values. Compare the printed bytes too, so
     // decimalizing a mask or an escaped character cannot go unnoticed.
@@ -671,6 +822,9 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
             continue;
         }
         parsed += 1;
+        if theirs.contains("(mod@") {
+            compare_modules(&exe, name, text);
+        }
         let pretty = run(&exe, Some("--pretty"), text);
         let reparsed = dump_ast(&pretty, false);
         let again = run(&exe, Some("--pretty"), &pretty);
@@ -853,7 +1007,11 @@ fn token_cursor_arithmetic_is_proven() {
         "int_value",
     ];
     for name in functions {
-        let visibility = if name == "int_value" { "pub " } else { "" };
+        let visibility = if matches!(name, "int_value" | "equal_spans") {
+            "pub "
+        } else {
+            ""
+        };
         let signature = format!("{visibility}fn {name}(");
         assert_eq!(cursor.matches(&signature).count(), 1);
         cursor = cursor.replace(&signature, &format!("@verify(V3)\n{signature}"));

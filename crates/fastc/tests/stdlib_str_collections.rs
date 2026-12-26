@@ -109,6 +109,35 @@ fn stdout_of(label: &str, src: &str) -> Option<String> {
 }
 
 #[test]
+fn subslices_specialize_nested_generic_calls() {
+    let source = r#"
+fn size[T](s: slice(T)) -> usize { return s.len; }
+fn copy(names: mref(Vec[Vec[u8]]), src: slice(u8)) {
+    if src.len >= 3 {
+        vec::push(names, vec::from_slice(at(src, 1..3)));
+    }
+}
+fn main() -> i32 {
+    let names = vec::new(vec::new(cast(u8, 0)));
+    copy(addrm(names), bytes("abc"));
+    if let some(v) = vec::pop(addrm(names)) {
+        io::put_char(cast(i32, vec::get(addr(v), 0)));
+        io::put_char(cast(i32, vec::get(addr(v), 1)));
+        vec::release(addrm(v));
+    }
+    vec::release(addrm(names));
+    let a: arr(i32, 3) = [10, 20, 30];
+    io::print_int(cast(i32, size(at(a, 1..3))));
+    io::print_int(cast(i32, size(at(a, 2..2))));
+    return 0;
+}
+"#;
+    if let Some(out) = stdout_of("subslice_generic", source) {
+        assert_eq!(out, "bc20");
+    }
+}
+
+#[test]
 fn trim_keeps_binary_contents_and_independent_storage() {
     let _ = stdout_of(
         "trim_binary",
