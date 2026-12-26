@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-COPY_MODES = ("from_slice", "from_bytes", "concat", "trim")
+COPY_MODES = ("from_slice", "from_bytes", "concat", "trim", "upper")
 
 
 def measure(work, cc, label, mode, reference=False):
@@ -16,6 +16,10 @@ def measure(work, cc, label, mode, reference=False):
     exe = work / ("append.exe" if os.name == "nt" else "append")
     flags = ["-DREFERENCE"] if reference else []
     old_concat = mode == "concat" and label == "baseline"
+    if mode == "upper":
+        flags.append("-DUPPER")
+        if label == "baseline":
+            flags.append("-DOLD_UPPER")
     if mode == "trim":
         flags.append("-DTRIM")
         if label == "baseline":
@@ -42,6 +46,8 @@ def measure(work, cc, label, mode, reference=False):
         actual = (allocs, resizes, peak)
         if old_concat:
             expected = (total // n, resizes, n)
+        if mode == "upper" and label == "baseline" and resizes:
+            expected = (total // n, (n.bit_length() - 3) * (total // n), n)
         if mode == "trim" and label == "baseline":
             if allocs == 2 * (total // n):
                 # Both buffers grow from four bytes by doubling. The first
@@ -77,6 +83,8 @@ def main():
                        help="measure str::concat_str on two binary strings")
     modes.add_argument("--trim", dest="mode", action="store_const", const="trim",
                        help="measure str::trim with whitespace on both ends")
+    modes.add_argument("--upper", dest="mode", action="store_const", const="upper",
+                       help="measure ASCII str::to_upper over binary input")
     args = parser.parse_args()
     print("variant    bytes  median_ms     p95_ms      MiB/s  exe_bytes   allocs  resizes peak_bytes")
     with tempfile.TemporaryDirectory() as tmp:
@@ -86,12 +94,13 @@ def main():
                 continue
             path = Path(shutil.which(compiler) or compiler).resolve()
             source = HERE / ("slice.fc" if args.mode in COPY_MODES else "append.fc")
-            if args.mode == "trim":
-                source = HERE / "trim.fc"
+            if args.mode in ("trim", "upper"):
+                source = HERE / f"{args.mode}.fc"
             subprocess.run([path, "compile", source, "-o", work / "generated.c"],
                            cwd=work, check=True)
             measure(work, args.cc, name, args.mode)
-        measure(work, args.cc, "memcpy", args.mode, reference=True)
+        measure(work, args.cc, "C-upper" if args.mode == "upper" else "memcpy",
+                args.mode, reference=True)
 
 
 if __name__ == "__main__":
