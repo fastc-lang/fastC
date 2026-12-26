@@ -81,6 +81,73 @@ fn expect(r: &DischargeReport, function: &str, kind: ObligationKind, want: &str,
 }
 
 #[test]
+fn earlier_operands_survive_later_mutable_calls() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@ensures(result == 0)
+@ensures(deref(dst) == 2)
+fn reset(dst: mref(i32)) -> i32 {
+    deref(dst) = 2;
+    return 0;
+}
+@ensures(result == a)
+fn first(a: i32, b: i32) -> i32 { discard(b); return a; }
+@ensures(result == 1)
+fn binary() -> i32 {
+    let x: i32 = 1;
+    return x + reset(addrm(x));
+}
+@ensures(result == 1)
+fn args() -> i32 {
+    let x: i32 = 1;
+    return first(x, reset(addrm(x)));
+}
+@ensures(result == 1)
+fn fallback() -> i32 {
+    let x: i32 = 1;
+    return unwrap_or(some(x), reset(addrm(x)));
+}
+@ensures(result == 255)
+@ensures(deref(dst) == 3)
+fn change(dst: mref(u8)) -> u8 {
+    deref(dst) = 3;
+    return 255;
+}
+@ensures(result == 1)
+fn high() -> u8 {
+    let x: u8 = 2;
+    return mul_hi(x, change(addrm(x)));
+}
+@ensures(result == 3)
+@ensures(deref(dst) == 1)
+fn end_index(dst: mref(usize)) -> usize {
+    deref(dst) = 1;
+    return 3;
+}
+@requires(s.len >= 3)
+@ensures(result == 1)
+fn range_len(s: slice(u8)) -> usize {
+    let start: usize = 2;
+    let part = at(s, start..end_index(addrm(start)));
+    return part.len;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let correct = report(src);
+    let wrong = report(&src.replace("result == 1", "result == 2"));
+    for name in ["binary", "args", "fallback", "high", "range_len"] {
+        expect(&correct, name, ObligationKind::Ensures, "proven", src);
+        assert_ne!(
+            word(of(&wrong, name, ObligationKind::Ensures)[0]),
+            "proven",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn copied_vectors_track_length_and_invalidate_on_mutation() {
     if !z3() {
         return;

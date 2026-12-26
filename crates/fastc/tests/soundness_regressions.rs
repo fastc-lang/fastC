@@ -73,6 +73,37 @@ fn run_c(c: &str, dir: &Path, name: &str) -> Option<(bool, String)> {
     ))
 }
 
+#[test]
+fn a_later_write_cannot_hide_an_overflow_in_the_original_operands() {
+    let src = r#"
+@ensures(result == 1)
+@ensures(deref(x) == 0)
+fn clear(x: mref(i32)) -> i32 {
+    deref(x) = 0;
+    return 1;
+}
+fn main() -> i32 {
+    let x: i32 = 2147483647;
+    let sum = x + clear(addrm(x));
+    discard(sum);
+    return 0;
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, level) in [("v1", VerifyLevel::V1), ("v2", VerifyLevel::V2)] {
+        let (c, report) = compile(src, level);
+        if level == VerifyLevel::V2 {
+            assert!(
+                report.checks.iter().any(|check| check.function == "main"
+                    && !matches!(check.status, Status::Proven { .. }))
+            );
+        }
+        if let Some((ok, _)) = run_c(&c, dir.path(), name) {
+            assert!(!ok, "{name} should trap at INT_MAX + 1");
+        }
+    }
+}
+
 /// The syntactic tier folded literal arithmetic with unbounded integers,
 /// so a clause whose `i32` arithmetic overflows (and so traps) was
 /// "proven", and V2 removed the check together with its trap.
