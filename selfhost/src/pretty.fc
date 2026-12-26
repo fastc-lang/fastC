@@ -313,8 +313,6 @@ fn members(p: ref(Parser), out: mref(Render), e: usize, first: bool, indent: usi
                 members(p, out, ungroup(p, out, l), true, indent);
                 if op == T_OROR {
                     push(out, bytes(", "));
-                } else {
-                    push(out, bytes("..="));
                 }
                 members(p, out, ungroup(p, out, r), false, indent);
                 return;
@@ -325,6 +323,10 @@ fn members(p: ref(Parser), out: mref(Render), e: usize, first: bool, indent: usi
                 if op == T_EQEQ {
                     byte(out, '{');
                 }
+            } else if op == T_LT {
+                push(out, bytes(".."));
+            } else if op == T_LTEQ {
+                push(out, bytes("..="));
             }
             expr(p, out, r, indent);
             return;

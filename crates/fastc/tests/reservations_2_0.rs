@@ -252,12 +252,8 @@ fn contextual_reservations_are_rejected_today() {
              fn f(x: res(i32, i32)) -> res(i32, i32) { let y: i32 = x?[g]; return ok(y); }",
         ),
         (
-            "`in` and `..=` in a contract",
-            "@ensures(result in 0..=3) fn f(x: i32) -> i32 { return 0; }",
-        ),
-        (
-            "`in` in a contract",
-            "@ensures(result in 0..3) fn f(x: i32) -> i32 { return 0; }",
+            "membership outside a contract",
+            "fn f(x: i32) -> bool { return x in 0..3; }",
         ),
         (
             "`old(x)` in a postcondition",

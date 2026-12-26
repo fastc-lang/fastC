@@ -1281,12 +1281,14 @@ fn ensures_status(src: &str) -> Status {
 fn literal_membership_in_contracts_and_predicates() {
     let src = "pred ws(b: u8) = b in {0x09, 10, 32};\n\
         @ensures(x in 0..=3 ==> result in {0, 1, 2, 3})\n\
+        @ensures(x in 0..4 ==> result in 0..4)\n\
         @ensures(x in {4} ==> result == 4)\nfn id(x: i32) -> i32 { return x; }";
     for format in [fastc::fmt::format, fastc::fmt::format_compact] {
         let printed = format(src, "set.fc").unwrap();
         assert!(
             printed.contains("in {0x09, 10, 32}")
                 && printed.contains("in 0..=3")
+                && printed.contains("in 0..4")
                 && printed.contains("in {4}"),
             "{printed}"
         );
@@ -1296,7 +1298,8 @@ fn literal_membership_in_contracts_and_predicates() {
         "x in {}",
         "x in {1,}",
         "x in {y}",
-        "x in 1..2",
+        "x in 1..",
+        "x in 1..2..3",
         "x in 1.. =2",
         "f() in {1}",
         "x in {1} && true",
@@ -1324,6 +1327,14 @@ fn literal_membership_in_contracts_and_predicates() {
         let id =
             "@ensures(x in 0..=3 ==> result in {0, 1, 2, 3}) fn id(x: i32) -> i32 { return x; }";
         assert!(matches!(ensures_status(id), Status::Proven { .. }));
+        let exclusive = "@ensures(result in 0..4) fn f() -> i32 { return 3; }";
+        assert!(matches!(ensures_status(exclusive), Status::Proven { .. }));
+        for range in ["0..3", "3..3", "4..2"] {
+            assert!(matches!(
+                ensures_status(&exclusive.replace("0..4", range)),
+                Status::Disproved { .. }
+            ));
+        }
         assert!(matches!(
             ensures_status(&id.replace(", 3}", "}")),
             Status::Disproved { .. }
