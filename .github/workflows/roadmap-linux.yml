@@ -40,7 +40,12 @@ jobs:
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --extend
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-slice
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --from-bytes
           python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
+      - name: Recursive measures, lexer parity and executable examples
+        run: |
+          cargo test --locked --release -p fastc --test termination --test selfhost_probe --test examples_run --no-fail-fast -- --test-threads=2
+          cargo test --locked --release -p fastc --test pancake_backend the_integer_examples_are_in_the_fragment
       - name: Compare resident and fresh checks
         if: '!cancelled()'
         run: |
@@ -48,4 +53,6 @@ jobs:
           python3 -B benchmarks/scale/matrix.py --report "$RUNNER_TEMP/scale.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check adoption on examples and documentation separately
         if: '!cancelled()'
-        run: python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 2 --trials 64 --check benchmarks/v3-adoption/baseline.json --tolerance 10 --min-percent 90
+        run: |
+          python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 2 --trials 64 --check benchmarks/v3-adoption/baseline.json --tolerance 10 --min-percent 90 --out "$RUNNER_TEMP/adoption.json"
+          jq -r '.programs[] | select(.after.passes != true) | [.name, .after.blockers[0].function, .after.blockers[0].goal] | @tsv' "$RUNNER_TEMP/adoption.json"
