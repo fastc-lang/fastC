@@ -6561,10 +6561,13 @@ impl<'a> Lowerer<'a> {
                 out.extend(lifted);
                 // A store into a slice whose elements VIR models (RFC 0012):
                 // the C evaluates the value after the target, then stores.
-                if let (Some((len, elems)), Some(index)) = (self.tracked_elems(base), index) {
+                if let (Some((len, elems)), Some(mut index)) = (self.tracked_elems(base), index) {
                     let t = elems_ty(&elems);
                     let saved = self.lifted.replace(Vec::new());
                     let value = self.expr(rhs);
+                    // Bounds were checked on the original index. Use that
+                    // same value for the store even if the RHS rewrites it.
+                    self.capture_before_writes(&mut index, 0);
                     let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
                     match value {
                         Ok(value) if value.ty() == Ty::Int(t) => {
