@@ -271,7 +271,7 @@ fn signed_min_divided_by_minus_one_traps() {
 }
 
 #[test]
-fn loop_models_are_inconclusive() {
+fn loop_models_stay_runtime_with_or_without_replay() {
     need_z3!();
     let src = "@ensures(result > 100)\nfn f(x: i32) -> i32 {\n\
                let i: i32 = 0; while (i < x) { i = (i + 1); } return i; }";
@@ -279,7 +279,24 @@ fn loop_models_are_inconclusive() {
     let Status::Runtime { reason } = &ob.status else {
         panic!("{:?}", ob.status);
     };
-    assert!(reason.contains("loop"), "{}", reason);
+    assert!(
+        reason.contains("reference evaluator reproduced"),
+        "{reason}"
+    );
+    assert!(reason.contains("x=0"), "{reason}");
+
+    // Without an invariant the solver can choose a loop exit that the
+    // evaluator cannot reach. Never present that model as a real input.
+    let accurate = src.replace(
+        "@ensures(result > 100)",
+        "@requires(x >= 0)\n@ensures(result == x)",
+    );
+    let ob = ensures(&accurate, "f");
+    let Status::Runtime { reason } = &ob.status else {
+        panic!("{:?}", ob.status);
+    };
+    assert!(reason.contains("loop"), "{reason}");
+    assert!(!reason.contains("reproduced"), "{reason}");
 }
 
 #[test]

@@ -1159,6 +1159,50 @@ fn replay_does_not_attribute_an_earlier_failure_to_a_later_clause() {
 }
 
 #[test]
+fn replay_byte_ranges_preserves_order_and_checks_both_limits() {
+    if !z3_available() {
+        return;
+    }
+    let src = r#"
+        @requires(s.len == 3)
+        @requires(start == 1)
+        @requires(end == 3)
+        @requires(at(s, start) == 56)
+        @ensures(result == 0)
+        fn scan(s: slice(u8), start: usize, end: usize) -> i32 {
+            let found: i32 = 0;
+            for (let i: usize = start; i < end; i += 1) {
+                if at(s, i) == 56 { found = 1; }
+            }
+            return found;
+        }
+    "#;
+    for (signature, expected) in [
+        (
+            "s: slice(u8), start: usize, end: usize",
+            "s=[48, 56, 48], start=1, end=3",
+        ),
+        (
+            "start: usize, s: slice(u8), end: usize",
+            "start=1, s=[48, 56, 48], end=3",
+        ),
+        (
+            "start: usize, end: usize, s: slice(u8)",
+            "start=1, end=3, s=[48, 56, 48]",
+        ),
+    ] {
+        let input = src.replace("s: slice(u8), start: usize, end: usize", signature);
+        let status = ensures_status(&input);
+        assert!(
+            matches!(&status, Status::Runtime { reason } if reason.contains(expected)),
+            "{status:?}"
+        );
+    }
+    let safe = ensures_status(&src.replace("result == 0", "result == 1"));
+    assert!(!matches!(safe, Status::Runtime { reason } if reason.contains("reproduced")));
+}
+
+#[test]
 fn replay_indexed_bytes_in_either_parameter_order() {
     if !z3_available() {
         return;
