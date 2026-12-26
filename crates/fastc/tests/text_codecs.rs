@@ -80,6 +80,7 @@ fn ints() -> void {
     vec::dedup(addrm(v));
     let x: i32 = 3;
     discard(vec::binary_search(addr(v), addr(x)));
+    discard(vec::remove_at(addrm(v), 0));
     discard(vec::pop(addrm(v)));
     vec::release(addrm(v));
     let d: Deque[i32] = deque::new(0);
@@ -121,6 +122,7 @@ fn pairs() -> void {
     vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), Pair { a: 1, b: cast(u8, 2) }));
+    discard(vec::remove_at(addrm(v), 0));
     discard(vec::pop(addrm(v)));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
     vec::release(addrm(v));
