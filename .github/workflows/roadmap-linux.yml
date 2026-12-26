@@ -28,6 +28,9 @@ jobs:
         run: |
           cargo test --locked --release -p fastc --bin fastc --test build_records --test refinements --test module_queries --no-fail-fast -- --test-threads=2
           python3 -B benchmarks/scale/test_matrix.py
+      - name: Predicate proofs and stateful verification
+        run: |
+          cargo test --locked --release -p fastc --test discharge --test spec_calls --test v3_stateful --test selfhost --no-fail-fast -- --test-threads=2
       - name: Compare resident and fresh checks
         if: '!cancelled()'
         run: |
