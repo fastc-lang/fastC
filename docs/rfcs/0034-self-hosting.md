@@ -46,6 +46,15 @@ Every `examples/**/*.fc` file (130) and the prelude parse identically: **100% of
 
 **Performance.** On a 91,600-line input (the prelude ten times), the fastC-written front end, compiled with `cc -O2`, lexes, parses and dumps the tree in 0.11 s using 58 MB; the release Rust `fastc dump-syntax` takes 0.19 s and 155 MB for the same output. (The comparison is of the two dump paths, not of the compiler's front end inside a build.) Compiling `selfhost/` takes about 1 s with a release `fastc` on an idle machine, 90% of it in the type checker, and `cc -O2` takes 9 s on the 19,600 lines of C.
 
+**Formatter comparison.** Run `python3 scripts/check_selfhost_fmt.py
+--fastc target/release/fastc --selfhost PATH` with a compiled front end.
+The script reads tracked `.fc` files, compares output bytes and prints
+the selfhost result a second time. Joint syntax rejections are reported
+separately. CI fails on acceptance differences and unstable output.
+Use `--list` for differing paths or `--strict` to require byte equality
+on every accepted input. This complements the syntax-tree comparison:
+normalized trees can hide dropped comments and visibility keywords.
+
 **First diagnostic.** `selfhost --diagnostic` reads source from stdin;
 add `--spec` for specifications. It prints `ok` on success or a rule ID
 and a half-open byte range on rejection, for example `E_PARSE 6 7`.
