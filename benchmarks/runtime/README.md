@@ -128,6 +128,11 @@ with the seed-and-push implementation, 0.461 ms with a single copy
 and 0.448 ms in the C reference. At 64 bytes the corresponding medians
 were 7.468, 6.866 and 6.698 ms. Timing remains informational.
 
+On [Ubuntu through #550](https://github.com/fastc-lang/fastC/actions/runs/51966813852),
+the same 4096-byte workload took 0.998, 0.167 and 0.169 ms with GCC.
+Clang already optimized the previous version: 0.166, 0.165 and
+0.167 ms respectively. Both passed the byte and allocation checks.
+
 ## Substring search
 
 ```sh

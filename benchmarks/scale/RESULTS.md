@@ -1,5 +1,10 @@
 # Incremental builds at scale: results
 
+The [Ubuntu release run through #554](https://github.com/fastc-lang/fastC/actions/runs/51968188545)
+measured 90 ms fresh and 80 ms resident for a 10K body edit, and 560 ms
+fresh and 470 ms resident at 100K. Neither resident time meets its target.
+The variation across hosted runs below matters when comparing changes.
+
 ## Linux repeat through #541 (`db73f6bb`)
 
 The [combined release run](https://github.com/fastc-lang/fastC/actions/runs/51962608037)
