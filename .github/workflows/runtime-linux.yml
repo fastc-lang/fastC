@@ -1,0 +1,38 @@
+name: Runtime comparison
+on:
+  push:
+    branches: [ci/runtime-linux]
+permissions:
+  contents: read
+jobs:
+  append:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      FASTC_TEST_CC: gcc
+      RUST_MIN_STACK: "67108864"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Build baseline and candidate
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/before" 27a62c48^
+          cargo build --locked -p fastc --bin fastc --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$PWD/target"
+          cp target/debug/fastc "$RUNNER_TEMP/baseline"
+          cargo clean -p fastc
+          cargo build --locked -p fastc --bin fastc
+      - name: Prove prelude and check runtime
+        run: cargo test --locked -p fastc --test text_codecs --test runtime_regressions --test stdlib_str_collections -- --test-threads=2
+      - name: Compare generated appends
+        run: |
+          for cc in gcc clang; do
+            python3 -B benchmarks/runtime/run.py --cc "$cc" --baseline "$RUNNER_TEMP/baseline" --fastc target/debug/fastc
+          done
