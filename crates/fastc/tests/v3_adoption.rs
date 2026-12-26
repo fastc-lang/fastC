@@ -206,6 +206,38 @@ fn switch_return_coverage_requires_a_default_and_no_escape() {
 }
 
 #[test]
+fn generic_vector_reads_of_named_values_keep_the_index_obligation() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let source = r#"
+struct Token { kind: u8, }
+enum Event { Start, Stop, }
+fn lookup[T](v: ref(Vec[T]), i: usize) -> opt(T) {
+    if i < vec::len(v) {
+        let x = vec::get(v, i);
+        return some(x);
+    }
+    return none(T);
+}
+fn token(v: ref(Vec[Token]), i: usize) -> opt(Token) { return lookup(v, i); }
+fn event(v: ref(Vec[Event]), i: usize) -> opt(Event) { return lookup(v, i); }
+fn main() -> i32 { return 0; }
+"#;
+    write(tmp.path(), "lookup.fc", source);
+    assert!(passes_v3(tmp.path(), "lookup.fc"));
+    write(
+        tmp.path(),
+        "lookup.fc",
+        &source.replace("i < vec", "i <= vec"),
+    );
+    assert!(!passes_v3(tmp.path(), "lookup.fc"));
+    write(tmp.path(), "lookup.fc", source);
+    assert!(passes_v3(tmp.path(), "lookup.fc"));
+}
+
+#[test]
 fn scalar_generic_instances_have_independent_proofs() {
     if !z3_available() {
         return;
