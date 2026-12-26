@@ -956,6 +956,48 @@ fn claims_that_hold_keep_holding_from_records() {
 }
 
 #[test]
+fn length_accessor_survives_caller_edits_and_invalidates_on_body_change() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\nfn main() -> i32 { return 0; }\n",
+        ),
+        (
+            "src/a.fc",
+            "pub fn size(v: ref(Vec[i32])) -> usize { return (deref(v)).len; }\npub fn other() -> i32 { return 1; }\n",
+        ),
+        (
+            "src/b.fc",
+            "use a::size;\n@requires((deref(v)).len > 0)\n@ensures(result > 0)\npub fn caller(v: ref(Vec[i32])) -> usize { return size(v); }\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"meets_v3\": true"), "{first}");
+    p.edit("src/b.fc", "len > 0", "len > 1");
+    let (hits, edited) = p.prove_agree();
+    assert!(
+        hits > 0 && edited.contains("\"meets_v3\": true"),
+        "{edited}"
+    );
+    p.edit("src/a.fc", "(deref(v)).len", "0");
+    let (_, changed) = p.prove_agree();
+    assert!(changed.contains("\"meets_v3\": false"), "{changed}");
+    assert!(
+        changed
+            .lines()
+            .any(|line| line.contains("\"clause\": \"ensures\"")
+                && line.contains("\"runtime_check\": true")),
+        "{changed}"
+    );
+    assert_eq!(p.prove_agree().1, changed);
+    p.edit("src/a.fc", "return 0;", "return (deref(v)).len;");
+    assert_eq!(p.prove_agree().1, edited);
+}
+
+#[test]
 fn resident_proof_replaces_decoded_caller_after_effect_change() {
     if !z3_available() {
         return;

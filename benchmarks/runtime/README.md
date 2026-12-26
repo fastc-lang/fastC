@@ -288,7 +288,11 @@ Single-byte needles additionally exercise `str::byte_search` directly.
 Add `--baseline /path/to/previous/fastc` for a comparison. The timed
 workload searches a 1 MiB buffer filled with `a` for a match near the
 end. The needle starts with either `b` or a shared prefix of `a` bytes
-and ends in `z`. One-byte needles are identical in both columns. Each
-cell is the median of 11 searches after warm-up. This stresses late
-matches with a rare final byte. If endpoints are common and the interior
-differs near its end, the worst case remains quadratic.
+and ends in `z`. The shared-ends case moves the `z` to the penultimate byte
+so both endpoints match throughout the scan. One-byte needles are
+identical in all three cases. The C comparison uses `memchr` to locate
+the final byte and remembers the last mismatch. Each row reports the
+median and nearest-rank p95 over 21 searches after warm-up, median
+throughput through the end of the first match, and the size of the
+whole test executable. Remembering a mismatch helps on repeated input, but
+varying mismatch positions can still produce quadratic work.

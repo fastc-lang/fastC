@@ -92,7 +92,7 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v13";
+const FORMAT: &str = "fastc-fn-proof-v14";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
@@ -257,13 +257,16 @@ impl FnIndex<'_> {
 }
 
 /// The parts of a function other functions' proofs may depend on: its
-/// signature and its contracts.
+/// signature, contracts and whether its body can be a length accessor.
 fn interface(f: &FnDecl) -> String {
     let mut s = String::new();
     for p in &f.params {
         s.push_str(&format!("{}:{:?},", p.name, p.ty));
     }
     s.push_str(&format!("->{:?}", f.return_type));
+    if crate::vir::lower::has_len_accessor_body(f) {
+        s.push_str("\u{1}length-accessor");
+    }
     for r in &f.requires {
         s.push_str("\u{1}requires ");
         s.push_str(&crate::fmt::expr_to_source(r));
