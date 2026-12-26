@@ -22,7 +22,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-      - run: sudo apt-get update && sudo apt-get install -y z3
+      - run: sudo apt-get update && sudo apt-get install -y z3 time
       - run: cargo build --locked --release -p fastc --bin fastc
       - name: Daemon, modules and refinement checks
         run: |
@@ -30,11 +30,16 @@ jobs:
           python3 -B benchmarks/scale/test_matrix.py
       - name: Predicate proofs and stateful verification
         run: |
-          cargo test --locked --release -p fastc --test discharge --test spec_calls --test v3_stateful --test selfhost --no-fail-fast -- --test-threads=2
+          cargo test --locked --release -p fastc --test discharge --test spec_calls --test v3_stateful --test v3_counters --test selfhost --no-fail-fast -- --test-threads=2
       - name: Runtime proofs and binary output
         run: |
+          export FASTC_PRELUDE_REPORT="$RUNNER_TEMP/prelude.md"
           cargo test --locked --release -p fastc --test text_codecs --test stdlib_str_collections --test annotations_v13 --no-fail-fast -- --test-threads=2
+          cat "$FASTC_PRELUDE_REPORT"
+          python3 -B benchmarks/runtime/test_programs.py
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --extend
+          python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
       - name: Compare resident and fresh checks
         if: '!cancelled()'
         run: |
