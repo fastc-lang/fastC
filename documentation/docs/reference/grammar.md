@@ -37,7 +37,8 @@ These are part of the syntax, and keep parsing unambiguous:
   either. Unary operators apply to the operand that follows them.
 - **Membership (2.1 preview, #331).** In a contract or a named predicate,
   `x in {1, 9, 11}` tests equality with any listed integer and
-  `x in 0..=3` includes both endpoints. Use a single identifier on the
+  `x in 0..=3` includes both endpoints. `x in 0..3` excludes 3, so
+  `x in 3..3` is always false. Use a single identifier on the
   left and unsigned literal spellings on the right. The literals must
   fit the subject's type. Sets have 1–32 entries and no trailing comma.
   Write `..=` without internal spaces. A reversed range is empty.
@@ -119,7 +120,7 @@ item_body       ::= fn_decl
 
 pred_decl       ::= "pred" IDENT "(" [ param_list ] ")" "=" pred_expr ";"
 pred_expr       ::= (expr | membership) [ "==>" pred_expr ]
-membership      ::= IDENT "in" ("{" integer { "," integer } "}" | integer "..=" integer)
+membership      ::= IDENT "in" ("{" integer { "," integer } "}" | integer (".." | "..=") integer)
 ```
 
 `pred` is contextual: a predicate only where an item starts with `pred`
@@ -703,7 +704,7 @@ forms is accepted today. A reservation accepts no program by itself.
 | `spec pred`, `spec const`, `spec type`, `use spec path::{...}`, `use spec(pkg) path::{...}` | contextual, declaration and import position only | reusable specs |
 | `old(e)`, infix `in`, `..=` | contextual, contract clauses only (`old` in postconditions) | reusable specs |
 | `==>` | contract clauses and named predicates | implication |
-| `in` | contract clauses and named predicates | integer set or inclusive range membership |
+| `in` | contract clauses and named predicates | integer set or range membership (`lo..hi` excludes `hi`; `lo..=hi` includes it) |
 | `in` after the binder in `for x in e` | contextual | iteration |
 | postfix `?` and `?[path]` | tokens | error propagation |
 | `extern "C" isolated(policy = name)` | contextual | isolated C libraries |

@@ -497,6 +497,7 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         "x in {0}",
         "x in {0x09, 10, 32}",
         "x in 1..=9 ==> y in {1, 3} ==> z",
+        "x in 0..9 ==> y in 0..=8",
         "(x ==> y) ==> z",
         "!(x) || (y)",
         "(x == 1) || (x == 2)",
@@ -621,6 +622,7 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
             true,
             "@ensures(x > 0 ==> result > 0) spec fn id(x: i32) -> i32;",
         ),
+        (true, "@ensures(result in 0..3) spec fn pick() -> i32;"),
         (
             true,
             "pred guard(a: bool, b: bool) = a ==> b; @requires(guard(x, y)) spec fn f(x: bool, y: bool) -> void;",

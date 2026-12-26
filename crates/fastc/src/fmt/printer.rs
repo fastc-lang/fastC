@@ -1835,10 +1835,15 @@ impl Formatter {
             else {
                 return false;
             };
-            let Expr::Binary { rhs: value, .. } = &**test else {
+            let Expr::Binary {
+                op: comparison,
+                rhs: value,
+                ..
+            } = &**test
+            else {
                 return false;
             };
-            values.push(value);
+            values.push((comparison, value));
             node = prev;
         }
         let Expr::Binary {
@@ -1852,8 +1857,14 @@ impl Formatter {
         self.format_expr(subject);
         self.write(if range { " in " } else { " in {" });
         self.format_expr(first);
-        for v in values.into_iter().rev() {
-            self.write(if range { "..=" } else { ", " });
+        for (comparison, v) in values.into_iter().rev() {
+            self.write(if !range {
+                ", "
+            } else if *comparison == BinOp::Lt {
+                ".."
+            } else {
+                "..="
+            });
             self.format_expr(v);
         }
         if !range {

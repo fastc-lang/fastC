@@ -812,6 +812,7 @@ fn parse_membership(p: mref(Parser)) -> usize {
     let subject = parse_primary(p);
     advance(p);
     let set = accept(p, T_LBRACE);
+    let upper = T_LT;
     let prev: usize = 0;
     let i: usize = 0;
     while i < 32 {
@@ -827,7 +828,7 @@ fn parse_membership(p: mref(Parser)) -> usize {
             join = T_ANDAND;
             op = T_GTEQ;
             if i > 0 {
-                op = T_LTEQ;
+                op = upper;
             }
         }
         let test = add_expr(p, ExprKind_Binary(op, subject, v), start, end);
@@ -840,11 +841,14 @@ fn parse_membership(p: mref(Parser)) -> usize {
         }
         if !set && (i == 0) {
             consume(p, T_DOTDOT);
-            if prev_end(p) != cur_start(p) {
-                fail(p);
-                return 0;
+            if check(p, T_EQ) {
+                if prev_end(p) != cur_start(p) {
+                    fail(p);
+                    return 0;
+                }
+                advance(p);
+                upper = T_LTEQ;
             }
-            consume(p, T_EQ);
         } else if !set {
             return combined;
         } else if !accept(p, T_COMMA) {

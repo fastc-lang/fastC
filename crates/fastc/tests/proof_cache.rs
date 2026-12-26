@@ -530,6 +530,29 @@ fn caller(s: slice(u8)) -> i32 {
     assert_matches_uncached(&writes, &report);
 }
 
+#[test]
+fn changing_range_inclusivity_invalidates_the_proof() {
+    use fastc::discharge::{ObligationKind, Status};
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("membership");
+    for (range, inclusive) in [("0..=3", true), ("0.. 3", false), ("0..=3", true)] {
+        let src = format!("@ensures(result in {range}) fn pick() -> i32 {{ return 3; }}");
+        let (report, _) = run(&src, Some(dir.path().to_path_buf()));
+        assert_matches_uncached(&src, &report);
+        let goal = report
+            .obligations
+            .iter()
+            .find(|o| o.function == "pick" && o.kind == ObligationKind::Ensures)
+            .expect("membership postcondition");
+        assert!(matches!(
+            (inclusive, &goal.status),
+            (true, Status::Proven { .. }) | (false, Status::Disproved { .. })
+        ));
+    }
+}
+
 /// Adding a variant to an enum with payloads changes what `is(..)` means
 /// for its last variant (RFC 0011), without changing the function's text:
 /// the function cache must miss, and the verdict must follow the enum.
