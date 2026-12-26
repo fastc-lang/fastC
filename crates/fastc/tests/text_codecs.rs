@@ -50,6 +50,8 @@ fn pair_copy(s: slice(Pair)) -> Vec[Pair] {
 }
 fn ints() -> void {
     if let ok(v) = vec::try_with_capacity(0, 8) {
+        vec::push_within(addrm(v), 1);
+        vec::truncate(addrm(v), 0);
         vec::release(addrm(v));
     }
     let bytes_copy = vec::from_slice(bytes("A\0B"));
@@ -86,6 +88,8 @@ fn ints() -> void {
 }
 fn pairs() -> void {
     if let ok(v) = vec::try_with_capacity(Pair { a: 1, b: cast(u8, 2) }, 8) {
+        vec::push_within(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+        vec::truncate(addrm(v), 0);
         vec::release(addrm(v));
     }
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
@@ -118,6 +122,8 @@ fn pairs() -> void {
 fn text() -> void {
     let binary = str::from_bytes(bytes("a\0b"));
     if let ok(buf) = str::try_with_cap(1) {
+        str::push_byte_within(addrm(buf), 65);
+        vec::truncate(addrm(buf.data), 0);
         discard(str::try_push_byte(addrm(buf), 0));
         discard(str::try_push_str(addrm(buf), addr(binary)));
         discard(str::try_push_bytes(addrm(buf), bytes("ab")));
@@ -332,6 +338,12 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "vec__try_with_capacity_Pair",
         "vec__try_with_capacity_u8",
         "vec__try_push_u8",
+        "vec__push_within_i32",
+        "vec__push_within_u8",
+        "vec__push_within_Pair",
+        "vec__truncate_i32",
+        "vec__truncate_u8",
+        "vec__truncate_Pair",
         "vec__try_reserve_u8",
         "str__from_i64",
         "str__dispose",

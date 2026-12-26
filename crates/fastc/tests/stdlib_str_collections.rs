@@ -894,6 +894,28 @@ fn main() -> i32 {
     }
 }
 
+#[test]
+fn truncate_keeps_capacity_and_reuses_the_suffix() {
+    let src = r#"
+fn main() -> i32 {
+    let v = vec::with_capacity(0, 2);
+    vec::push_within(addrm(v), 1);
+    vec::push_within(addrm(v), 2);
+    vec::truncate(addrm(v), 3);
+    io::print_int(vec::get(addr(v), 1));
+    vec::truncate(addrm(v), 1);
+    vec::push_within(addrm(v), 3);
+    io::print_int(vec::get(addr(v), 0));
+    io::print_int(vec::get(addr(v), 1));
+    vec::release(addrm(v));
+    return 0;
+}
+"#;
+    if let Some(output) = stdout_of("truncate_reuse", src) {
+        assert_eq!(output, "213");
+    }
+}
+
 /// #250: `vec::set` overwrites an element in place; `vec::replace` moves
 /// a new one in and the old one out, so it works for `Str` elements too;
 /// an index past the end fails the `@requires`.
@@ -1134,6 +1156,32 @@ fn main() -> i32 {
 
 #[test]
 fn out_of_range_indices_fail_their_contracts() {
+    assert_traps(
+        "vec_full",
+        r#"
+fn main() -> i32 {
+    let v = vec::with_capacity(0, 1);
+    vec::push_within(addrm(v), 42);
+    vec::truncate(addrm(v), 2);
+    vec::push_within(addrm(v), 43);
+    vec::release(addrm(v));
+    return 0;
+}
+"#,
+        "push_within",
+    );
+    assert_traps(
+        "str_full",
+        r#"
+fn main() -> i32 {
+    let s = str::make();
+    str::push_byte_within(addrm(s), 65);
+    str::dispose(addrm(s));
+    return 0;
+}
+"#,
+        "push_byte_within",
+    );
     assert_traps(
         "vec_insert_oob",
         r#"
