@@ -1,6 +1,7 @@
 """Compile each machine's transition matrix and compare it to interpreted traces."""
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -39,22 +40,31 @@ def conformance(machine):
     yield "}"
 
 
+def executable(command):
+    """Resolve PATH names and relative paths before changing directory."""
+    found = shutil.which(command)
+    if found is None:
+        raise FileNotFoundError(f"compiler not found: {command}")
+    return str(Path(found).absolute())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path)
     parser.add_argument("--fastc", default="fastc")
     parser.add_argument("--cc", default="cc")
     args = parser.parse_args()
+    fastc, cc = executable(args.fastc), executable(args.cc)
     m = Machine(args.file.read_text(encoding="utf-8"))
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "main.fc").write_text("\n".join(conformance(m)) + "\n", encoding="utf-8")
-        subprocess.run([args.fastc, "compile", "main.fc", "-o", "main.c"], cwd=root, check=True)
+        subprocess.run([fastc, "compile", "main.fc", "-o", "main.c"], cwd=root, check=True)
         if Path(args.cc).stem.lower() in {"cl", "clang-cl"}:
             cc_args = ["/nologo", "/std:c11", "main.c", "/Fecheck.exe"]
         else:
             cc_args = ["-std=c11", "main.c", "-o", "check.exe"]
-        subprocess.run([args.cc, *cc_args], cwd=root, check=True)
+        subprocess.run([cc, *cc_args], cwd=root, check=True)
         subprocess.run([str(root / "check.exe")], cwd=root, check=True, timeout=30)
     print(f"{len(m.table)} pairs matched: {m.digest}")
 
