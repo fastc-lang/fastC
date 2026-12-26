@@ -77,7 +77,7 @@ finding a bug already there, before a release).
 | 42 | [#575](https://github.com/fastc-lang/fastC/pull/575) | A mutable call could change what VIR read for an earlier operand or argument. The C backend also needed to save a sub-slice's lower bound before evaluating the upper bound. | F | lowering to VIR and C | 1.6 (lent locals, #271) | 1.6 | review |
 | 43 | [#608](https://github.com/fastc-lang/fastC/pull/608) | Rebuilding inlined predicates lost a cached callee's parameter assignments, allowing an invalid postcondition assumption. | F | module proof records | 1.6 (#303) | 1.6 | review |
 | 44 | [#609](https://github.com/fastc-lang/fastC/pull/609) | A cached caller could still assume an unchanged slice after a helper started writing to it, directly or transitively. | F | module proof records | 1.6 (#303) | 1.6 | review |
-| 45 | [#641](https://github.com/fastc-lang/fastC/pull/641), [#645](https://github.com/fastc-lang/fastC/pull/645) | A field refinement could be checked before a preceding field or target index changed its value. Regression: `field_refinements_observe_earlier_writes_only`. | F | lowering to VIR and C | Field checks since 1.2 (#135); first affected release under review | 1.6 | review |
+| 45 | [#641](https://github.com/fastc-lang/fastC/pull/641), [#645](https://github.com/fastc-lang/fastC/pull/645) | A field refinement could be checked before a preceding field or target index changed its value. Regression: `field_refinements_observe_earlier_writes_only`. The 1.5 verifier kept the check for `PO-099dbb417e` because the body took a local's address. | F | lowering to VIR and C | 1.6 (lent locals, #271) | 1.6 | review |
 | 46 | [#645](https://github.com/fastc-lang/fastC/pull/645) | A slice store could use the index after a mutation in the right-hand side, although the original index had passed the bounds check. | F | lowering to VIR and C | 1.6 (slice element tracking, #238) | 1.6 | review |
 | 47 | [#645](https://github.com/fastc-lang/fastC/pull/645) | An implicit void return omitted runtime postconditions. The checks now follow deferred statements. | U | lowering to C | 1.0 (runtime postconditions) | 1.6 | review |
 | 48 | [#511](https://github.com/fastc-lang/fastC/pull/511) | A root alias such as `a__Value` could inherit the predicate of `a::Value`, proving an invalid return or dropping a division guard. Refinement keys now preserve module boundaries. | F | refinement predicates | 1.2 (#135) | 1.6 | review |
@@ -110,8 +110,7 @@ own nothing).
 | 1.2 | 1 | 0 | 0 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
-| 1.6 (fixed before release) | 7 | 2 | 2 | 0 |
-| First release under review (#45) | 1 | 0 | 0 | 0 |
+| 1.6 (fixed before release) | 8 | 2 | 2 | 0 |
 
 (#147, which only lost proofs, is not counted.)
 
