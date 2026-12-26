@@ -3,6 +3,35 @@
 #include "generated.c"
 #undef main
 
+#ifdef REFERENCE
+/* Use libc to skip windows with the wrong final byte. Remember the
+   last interior mismatch as in the fastC implementation. */
+static fc_opt_size_t search(Str *h, Str *n) {
+    size_t hn = h->data.len, nn = n->data.len;
+    if (!nn) return (fc_opt_size_t){.has_value = true, .value = 0};
+    if (nn > hn) return (fc_opt_size_t){0};
+    const uint8_t *text = h->data.data, *pattern = n->data.data;
+    size_t last = nn - 1, probe = 0, end = last;
+    while (end < hn) {
+        const uint8_t *p = memchr(text + end, pattern[last], hn - end);
+        if (!p) break;
+        end = (size_t)(p - text);
+        size_t start = end - last;
+        if (text[start + probe] == pattern[probe]) {
+            size_t j = 0;
+            while (j < last && text[start + j] == pattern[j]) ++j;
+            if (j == last)
+                return (fc_opt_size_t){.has_value = true, .value = start};
+            probe = j;
+        }
+        ++end;
+    }
+    return (fc_opt_size_t){0};
+}
+#else
+#define search str__find
+#endif
+
 static Str view(uint8_t *p, size_t n) {
     Str s = {0};
     s.data.data = p;
@@ -14,7 +43,7 @@ static void check(Str h, Str n) {
     size_t i = 0;
     while (i + n.data.len <= h.data.len &&
            memcmp(h.data.data + i, n.data.data, n.data.len)) ++i;
-    fc_opt_size_t got = str__find(&h, &n);
+    fc_opt_size_t got = search(&h, &n);
     if (got.has_value != (i + n.data.len <= h.data.len) ||
         (got.has_value && got.value != i)) abort();
     if (str__contains_str(&h, &n) != got.has_value) abort();
@@ -72,15 +101,16 @@ int main(void) {
             n[shared == 2 && len > 2 ? len - 2 : len - 1] = 'z';
             Str text = view(haystack, sizeof haystack);
             Str needle = view(n, len);
-            for (size_t run = 0; run < 12; ++run) {
+            for (size_t run = 0; run < 22; ++run) {
                 /* Move the first match each run. */
                 size_t pos = sizeof haystack - (run + 1) * len;
                 memcpy(haystack + pos, n, len);
                 uint64_t start = fc_time_monotonic_ns();
-                fc_opt_size_t got = str__find(&text, &needle);
+                fc_opt_size_t got = search(&text, &needle);
                 uint64_t end = fc_time_monotonic_ns();
                 if (!got.has_value || got.value != pos || !start || end <= start) abort();
-                if (run) printf("%zu %d %llu\n", len, shared, (unsigned long long)(end - start));
+                if (run) printf("%zu %d %zu %llu\n", len, shared, pos + len,
+                                (unsigned long long)(end - start));
             }
         }
     }
