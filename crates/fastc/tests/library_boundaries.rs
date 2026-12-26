@@ -421,6 +421,35 @@ fn saturating_functions_are_proven_at_v3() {
 }
 
 #[test]
+fn checked_addition_reports_overflow_without_trapping() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@panics(never)
+@ensures(result)
+fn boundaries() -> bool {
+    let min: i64 = -9223372036854775807 - 1;
+    let a = math::checked_add_i64(min, -1);
+    let b = math::checked_add_i64(9223372036854775807, 1);
+    let c = math::checked_add_u64(18446744073709551615, 1);
+    let d = math::checked_add_i64(min, 0);
+    let e = math::checked_add_u64(18446744073709551614, 1);
+    return is_none(a) && is_none(b) && is_none(c) && is_some(d) && is_some(e);
+}
+fn main() -> i32 { discard(boundaries()); return 0; }
+"#;
+    let (c, _) = compile_at(src, VerifyLevel::V3);
+    for name in ["math__checked_add_i64", "math__checked_add_u64"] {
+        let code = body(&c, name);
+        assert!(
+            !code.contains("fc_contract") && !code.contains("_overflow("),
+            "{code}"
+        );
+    }
+}
+
+#[test]
 fn proven_saturating_prelude_calls_are_trap_free() {
     if !z3() {
         return;
