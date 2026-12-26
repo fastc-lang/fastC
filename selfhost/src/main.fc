@@ -23,6 +23,7 @@ mod pretty;
 use tokens::*;
 use lexer::Token;
 use parser::Parser;
+use ast::Render;
 
 fn dump_tokens(src: slice(u8), toks: ref(Vec[Token]), out: mref(Str)) {
     let n = vec::len(toks);
@@ -41,10 +42,10 @@ fn dump_tokens(src: slice(u8), toks: ref(Vec[Token]), out: mref(Str)) {
 /// view of a `Str` can only be passed to a call whose result holds no
 /// reference, so this prints rather than returning the text.)
 fn run(src: slice(u8)) -> i32 {
-    let out = str::make();
+    let out = Render { text: str::make(), failed: false };
     let toks = lexer::lex(src);
     if cli::has_flag(cstr("tokens")) {
-        dump_tokens(src, addr(toks), addrm(out));
+        dump_tokens(src, addr(toks), addrm(out.text));
         vec::release(addrm(toks));
     } else {
         let p = parser::new_parser(src, lexer::strip_comments(src, addr(toks)));
@@ -62,8 +63,14 @@ fn run(src: slice(u8)) -> i32 {
         }
         parser::release_parser(addrm(p));
     }
-    io::print_str(addr(out));
-    str::dispose(addrm(out));
+    if out.failed {
+        let message = str::from_cstr(cstr("error\n"));
+        io::print_str(addr(message));
+        str::dispose(addrm(message));
+    } else {
+        io::print_str(addr(out.text));
+    }
+    str::dispose(addrm(out.text));
     return 0;
 }
 

@@ -33,11 +33,11 @@ use std::process::{Command, Stdio};
 use fastc::syntax_dump::{dump_ast, dump_spec_ast, dump_tokens};
 
 /// Build `selfhost/` into an executable in `dir`.
-fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path) -> PathBuf {
+fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path, level: &str) -> PathBuf {
     let c_file = dir.join("selfhost.c");
-    // At the default safety level: the Power of 10 rules hold.
+    // Keep the default Power of 10 profile at both verification levels.
     let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
-        .arg("compile")
+        .args(["compile", "--level", level])
         .arg(root.join("selfhost/src/main.fc"))
         .arg("-o")
         .arg(&c_file)
@@ -49,7 +49,7 @@ fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path) -> PathBuf {
         String::from_utf8_lossy(&out.stderr)
     );
     let exe = common::exe_path(dir, "selfhost");
-    let runtime = root.join("runtime");
+    let runtime = common::workspace_root().join("runtime");
     cc.must_build("selfhost", &c_file, &[runtime.as_path()], &exe, &["-O2"]);
     exe
 }
@@ -286,6 +286,43 @@ const EDGE_CASES: &[&str] = &[
 ];
 
 #[test]
+fn malformed_arena_handles_discard_partial_output() {
+    let Some(cc) = common::compilers().into_iter().next() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("selfhost/src");
+    std::fs::create_dir_all(&src).unwrap();
+    for file in std::fs::read_dir(common::workspace_root().join("selfhost/src")).unwrap() {
+        let file = file.unwrap();
+        if file.path().extension().is_some_and(|ext| ext == "fc") {
+            std::fs::copy(file.path(), src.join(file.file_name())).unwrap();
+        }
+    }
+    let main = src.join("main.fc");
+    let original = std::fs::read_to_string(&main).unwrap();
+    let parse = "parser::parse_file(addrm(p));";
+    assert_eq!(original.matches(parse).count(), 1);
+    let broken = original.replace(
+        parse,
+        r#"parser::parse_file(addrm(p));
+        if p.ast.root.len == 1 {
+            p.ast.root.off = ~cast(usize, 0);
+        } else if p.ast.root.len == 2 {
+            vec::set(addrm(p.ast.lists), p.ast.root.off + 1, ~cast(usize, 0));
+        }"#,
+    );
+    std::fs::write(main, broken).unwrap();
+    // The deliberate corrupting write has no proof; exercise its runtime checks.
+    let exe = build_selfhost(&cc, dir.path(), dir.path(), "V2");
+    for flag in [None, Some("--pretty")] {
+        assert_eq!(run(&exe, flag, "fn a() {}"), "error\n");
+        assert_eq!(run(&exe, flag, "fn a() {} fn b() {}"), "error\n");
+        assert_ne!(run(&exe, flag, "fn a() {} fn b() {} fn c() {}"), "error\n");
+    }
+}
+
+#[test]
 fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     let Some(cc) = common::compilers().into_iter().next() else {
         eprintln!("skipping: no C compiler");
@@ -293,7 +330,9 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     };
     let root = common::workspace_root();
     let dir = tempfile::tempdir().unwrap();
-    let exe = build_selfhost(&cc, &root, dir.path());
+    let level = if z3() { "V3" } else { "V2" };
+    eprintln!("self-hosted differential test: {level}");
+    let exe = build_selfhost(&cc, &root, dir.path(), level);
 
     let mut corpus: Vec<(String, String)> = vec![(
         "<prelude>".to_string(),
@@ -455,8 +494,7 @@ fn z3() -> bool {
     fastc::discharge::SmtBackend::detect().is_available()
 }
 
-/// Check the cursor arithmetic in isolation so normal V2 builds still
-/// work without Z3. The token arena and the rest of the parser remain V2.
+/// Check cursor arithmetic in isolation for focused proof diagnostics.
 #[test]
 fn token_cursor_arithmetic_is_proven() {
     if !z3() {
