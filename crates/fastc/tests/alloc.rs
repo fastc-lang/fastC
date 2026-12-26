@@ -395,8 +395,40 @@ fn main() -> i32 {
         return 2;
     }
     hashmap::release_map(addrm(m));
-    str::dispose(addrm(s));
     vec::release(addrm(v));
+    return try_strings(s);
+}
+
+fn try_strings(s: Str) -> i32 {
+    if let ok(buf) = str::try_with_cap(1) {
+        str::push_byte_within(addrm(buf), 65);
+        if let err(e) = str::try_push_bytes(addrm(buf), bytes("B\0C")) {
+            discard(e);
+            let intact = (str::byte_count(addr(buf)) == 1) && (str::byte_at(addr(buf), 0) == 65);
+            str::dispose(addrm(buf));
+            str::dispose(addrm(s));
+            if intact { return 16; }
+            return 30;
+        }
+        // Appending s requires another growth. Failure must leave the
+        // original bytes, including the embedded zero, available.
+        if let err(e) = str::try_push_str(addrm(buf), addr(s)) {
+            discard(e);
+            let intact = (str::byte_count(addr(buf)) == 4) && (str::byte_at(addr(buf), 2) == 0);
+            str::dispose(addrm(buf));
+            str::dispose(addrm(s));
+            if intact { return 17; }
+            return 4;
+        }
+        let complete = (str::byte_count(addr(buf)) == 5) && (str::byte_at(addr(buf), 4) == 65);
+        str::dispose(addrm(buf));
+        str::dispose(addrm(s));
+        if !complete { return 5; }
+    } else err(e) {
+        discard(e);
+        str::dispose(addrm(s));
+        return 15;
+    }
     return 0;
 }
 "#;
@@ -434,7 +466,8 @@ fn try_apis_report_failure_instead_of_trapping() {
     if asan {
         cmd.args(["-fsanitize=address", "-fno-omit-frame-pointer"]);
     }
-    let built = cmd.arg(&c).arg("-o").arg(&bin).arg("-lm").output().unwrap();
+    let math = (!cfg!(target_env = "msvc")).then_some("-lm");
+    let built = cmd.arg(&c).arg("-o").arg(&bin).args(math).output().unwrap();
     assert!(
         built.status.success(),
         "{}",
@@ -445,9 +478,13 @@ fn try_apis_report_failure_instead_of_trapping() {
         if let Some(b) = budget {
             r.env("FASTC_ALLOC_FAIL_AFTER", b.to_string());
         }
-        r.env("ASAN_OPTIONS", "detect_leaks=1:allocator_may_return_null=1")
-            .output()
-            .unwrap()
+        // Windows supports AddressSanitizer but has no LeakSanitizer.
+        let options = if cfg!(windows) {
+            "allocator_may_return_null=1"
+        } else {
+            "detect_leaks=1:allocator_may_return_null=1"
+        };
+        r.env("ASAN_OPTIONS", options).output().unwrap()
     };
     let full = run(None);
     assert_eq!(
@@ -457,6 +494,7 @@ fn try_apis_report_failure_instead_of_trapping() {
         String::from_utf8_lossy(&full.stderr)
     );
     let mut seen = std::collections::BTreeSet::new();
+    let trap_exit = if cfg!(windows) { Some(3) } else { None };
     for budget in 0..40 {
         let o = run(Some(budget));
         let code = o.status.code();
@@ -465,7 +503,9 @@ fn try_apis_report_failure_instead_of_trapping() {
         // (`vec::new`, `str::make`, `hashmap::new_map`) the budget hit;
         // never a sanitizer report.
         assert!(
-            !err.contains("ERROR: AddressSanitizer") && matches!(code, None | Some(0 | 10..=14)),
+            !err.contains("ERROR: AddressSanitizer")
+                && (matches!(code, Some(0 | 10..=17))
+                    || (code == trap_exit && err.contains("runtime safety check failed"))),
             "budget {}: exit {:?}\n{}",
             budget,
             code,
@@ -476,9 +516,28 @@ fn try_apis_report_failure_instead_of_trapping() {
         }
     }
     // Every fallible API's error path was taken by some budget.
-    for want in [11, 12, 13, 14] {
+    for want in [11, 12, 13, 14, 15, 16, 17] {
         assert!(seen.contains(&want), "never failed at {}: {:?}", want, seen);
     }
+
+    // Optimizers may remove an unused allocation/free pair and its
+    // null check. SIZE_MAX must still be rejected before allocation.
+    let optimized = Command::new(&cc)
+        .args(["-std=c11", "-O2", "-I"])
+        .arg(workspace_root().join("runtime"))
+        .arg(&c)
+        .arg("-o")
+        .arg(&bin)
+        .args(math)
+        .output()
+        .unwrap();
+    assert!(
+        optimized.status.success(),
+        "{}",
+        String::from_utf8_lossy(&optimized.stderr)
+    );
+    let full = run(None);
+    assert_eq!(full.status.code(), Some(0), "{full:?}");
 
     // The infallible push traps when the allocator fails.
     let trap = "fn main() -> i32 {\n    let v: Vec[i32] = vec::new(0);\n    vec::push(addrm(v), 1);\n    vec::release(addrm(v));\n    return 0;\n}\n";
@@ -497,7 +556,7 @@ fn try_apis_report_failure_instead_of_trapping() {
         .arg(&c)
         .arg("-o")
         .arg(&bin)
-        .arg("-lm")
+        .args(math)
         .output()
         .unwrap();
     assert!(built.status.success());
