@@ -776,7 +776,9 @@ val neg_tac : tactic =
     (strip_assume_tac o ONCE_REWRITE_RULE[wt_expr_cases]) >>
   gvs[ints_ok_def] >> imp_res_tac atomize_mono >>
   ih_tac `ps` >> simp[] >> rw[]
-  >- (gvs[virSemanticsTheory.eval_def, AllCaseEqs(), neg_def, COND_RAND, lift_def] >>
+  (* Eliminate lift at the result equality. Distributing every conditional
+     with COND_RAND also expands unrelated terms in the induction context. *)
+  >- (gvs[virSemanticsTheory.eval_def, AllCaseEqs(), lift_eq, neg_def] >>
       rename1 `eval 64 sg a = EOk (VInt z)` >>
       `in_range 64 i z` by (drule_all eval_ok_typed >> simp[has_type_def]) >>
       drule atomize_correct >>
@@ -789,7 +791,7 @@ val neg_tac : tactic =
           irule evaluate_seq_none_eq >> qexists_tac `ps with locals := lc'` >> fs[])
       >- (irule frame_trans >> qexists_tac `lc` >> qexists_tac `n1` >> fs[]) >>
       rw[enc_def] >> irule eval_neg_word >> fs[]) >>
-  gvs[virSemanticsTheory.eval_def, AllCaseEqs(), neg_def, COND_RAND, lift_def] >>
+  gvs[virSemanticsTheory.eval_def, AllCaseEqs(), lift_eq, neg_def] >>
   FIRST [seq_trap_tac >> NO_TAC,
          `in_range 64 i (min_of 64 i)` by
            (drule_all eval_ok_typed >> simp[has_type_def]) >>
@@ -1002,7 +1004,8 @@ val cast_tac : tactic =
    rename1 `wt_expr _ _ ea (TInt tf)` >>
    ihq_tac [`n`, `pa`, `xa`, `n1`, `ps`, `TInt tf`] >> simp[] >> rw[] >>
    gvs[virSemanticsTheory.eval_def, AllCaseEqs()] >>
-   TRY (metis_tac[] >> NO_TAC) >>
+   (* Only the trap branch is discharged by the induction hypothesis. *)
+   TRY (qpat_assum `eval 64 sg _ = ETrap` (K ALL_TAC) >> metis_tac[] >> NO_TAC) >>
    rename1 `eval 64 sg ea = EOk (VInt z)` >>
    imp_res_tac eval_ok_typed >> fs[has_type_def] >>
    qexists_tac `lc` >> simp[] >> rpt strip_tac >>
