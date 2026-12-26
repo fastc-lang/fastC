@@ -148,6 +148,46 @@ fn main() -> i32 { return 0; }
 }
 
 #[test]
+fn library_record_fields_require_current_bounds() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+use crypto::Sha256;
+fn update(ctx: mref(Sha256), chunk: slice(u8)) -> bool {
+    let limit: u64 = 2305843009213693951;
+    let n = cast(u64, chunk.len);
+    if n > limit { return false; }
+    if deref(ctx).total > (limit - n) { return false; }
+    let data: Vec[u8] = vec::from_slice(chunk);
+    crypto::sha256_update(ctx, addr(data));
+    vec::release(addrm(data));
+    return true;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let statuses = |s: &str| {
+        report(s)
+            .obligations
+            .iter()
+            .filter(|o| {
+                o.function.ends_with("sha256_update") && o.function.starts_with("update::call")
+            })
+            .map(word)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(statuses(src), ["proven"]);
+    let missing = src.replace("if deref(ctx).total > (limit - n) { return false; }", "");
+    assert_ne!(statuses(&missing), ["proven"]);
+    // The first call may change the total. Its old bound no longer suffices.
+    let call = "crypto::sha256_update(ctx, addr(data));";
+    let twice = src.replace(call, &format!("{call}\n    {call}"));
+    let outcomes = statuses(&twice);
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(outcomes.iter().filter(|s| **s == "proven").count(), 1);
+}
+
+#[test]
 fn copied_vectors_track_length_and_invalidate_on_mutation() {
     if !z3() {
         return;

@@ -1037,7 +1037,7 @@ pub struct Ctx<'a> {
     /// pointer outside the prelude's own containers, no function value,
     /// no type VIR can't see. See [`collect_alias_covered`].
     pub alias_covered: std::collections::HashSet<String>,
-    /// The fields of every user struct that is not generic, by every
+    /// Fields of non-generic user and library module structs, by every
     /// name a parameter type may spell it (`Guard`, `guard::Guard`): what
     /// a place behind a reference parameter can be (#271).
     pub structs: std::collections::HashMap<String, Vec<(String, crate::ast::TypeExpr)>>,
@@ -1509,7 +1509,7 @@ pub fn collect_alias_covered(items: &[crate::ast::Item]) -> std::collections::Ha
     covered
 }
 
-/// User structs that are not generic, with their fields (#271), by their
+/// Non-generic user and library module structs with their fields (#271), by their
 /// name, their path (`guard::Guard`) and their mangled path.
 fn collect_structs(
     items: &[crate::ast::Item],
@@ -1519,7 +1519,10 @@ fn collect_structs(
     for item in items {
         match item {
             crate::ast::Item::Struct(s)
-                if s.generics.is_empty() && s.span.start < crate::diag::files::PRELUDE_BASE =>
+                // Built-in containers at the prelude root have dedicated
+                // views. Module records use ordinary field and alias rules.
+                if s.generics.is_empty()
+                    && (s.span.start < crate::diag::files::PRELUDE_BASE || !path.is_empty()) =>
             {
                 let fields: Vec<(String, crate::ast::TypeExpr)> = s
                     .fields
