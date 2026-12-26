@@ -92,6 +92,7 @@ class Side:
         self.work = os.path.join(work, f"compiler-{index}")
         self.gen = gen
         self.env = dict(env, XDG_CACHE_HOME=os.path.join(self.work, "xdg-cache"))
+        self.env["FASTC_USER_CACHE_HOME"] = os.path.abspath(self.env["XDG_CACHE_HOME"])
         # Never pick up a shared proof cache or daemon from the caller.
         self.env.pop("FASTC_CACHE_DIR", None)
         self.env.pop("FASTC_DAEMON", None)

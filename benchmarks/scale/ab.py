@@ -47,6 +47,7 @@ def main():
             sys.exit(f"unknown step {w!r}; known: {', '.join(STEPS)}")
     env = dict(os.environ)
     env["XDG_CACHE_HOME"] = os.path.join(os.path.abspath(args.work), "xdg-cache")
+    env["FASTC_USER_CACHE_HOME"] = env["XDG_CACHE_HOME"]
     name = f"scale_{args.size}"
     sides = {}
     gen = os.path.abspath(args.after)

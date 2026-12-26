@@ -70,7 +70,7 @@ pub fn cache_root_for(path: &Path) -> Option<PathBuf> {
     {
         return Some(root);
     }
-    Some(dirs::cache_dir()?.join("fastc").join("proofs"))
+    Some(crate::cache_admin::user_cache()?.join("proofs"))
 }
 
 /// Resolve the file to prove: an explicit path, or the project's

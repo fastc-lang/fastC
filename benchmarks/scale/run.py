@@ -61,6 +61,7 @@ class Bench:
         self.cold_runs = args.cold_runs
         self.env = dict(os.environ)
         self.env["XDG_CACHE_HOME"] = os.path.join(self.work, "xdg-cache")
+        self.env["FASTC_USER_CACHE_HOME"] = os.path.abspath(self.env["XDG_CACHE_HOME"])
         self.edit_n = 1
 
     def fixture(self, name):

@@ -31,11 +31,24 @@ fn project(extra_manifest: &str) -> Project {
     .unwrap();
     std::fs::write(root.join("src/main.fc"), SRC).unwrap();
     let cache = tmp.path().join("cache");
-    Project {
+    let p = Project {
         _tmp: tmp,
         root,
         cache,
+    };
+    // Fail closed before any test can evict real user entries.
+    let info = p.info();
+    let locations = info["caches"].as_array().unwrap();
+    assert!(locations.iter().any(|c| c["scope"] == "user"));
+    for c in locations {
+        let path = Path::new(c["path"].as_str().unwrap());
+        assert!(
+            path.starts_with(p._tmp.path())
+                || path.starts_with(p._tmp.path().canonicalize().unwrap()),
+            "unisolated cache: {path:?}"
+        );
     }
+    p
 }
 
 impl Project {
@@ -45,6 +58,9 @@ impl Project {
             .current_dir(&self.root)
             .env("HOME", &self.cache)
             .env("XDG_CACHE_HOME", &self.cache)
+            .env("FASTC_USER_CACHE_HOME", &self.cache)
+            .env_remove("FASTC_CACHE_DIR")
+            .env_remove("FASTC_BUILD_CACHE")
             .env_remove("FASTC_CACHE_MAX_SIZE");
         for (k, v) in env {
             c.env(k, v);
@@ -73,14 +89,7 @@ impl Project {
     }
 
     fn project_build_dir(&self) -> PathBuf {
-        // dirs::cache_dir() is $XDG_CACHE_HOME on Linux and
-        // ~/Library/Caches on macOS; HOME points at the same directory.
-        let linux = self.cache.join("fastc/project");
-        if linux.exists() {
-            linux
-        } else {
-            self.cache.join("Library/Caches/fastc/project")
-        }
+        self.cache.join("fastc/project")
     }
 }
 
@@ -347,6 +356,7 @@ fn a_build_cache_hit_never_reuses_another_files_line_names() {
             .current_dir(tmp.path().join(dir))
             .env("HOME", &cache)
             .env("XDG_CACHE_HOME", &cache)
+            .env("FASTC_USER_CACHE_HOME", &cache)
             .output()
             .expect("spawn fastc");
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -372,7 +382,7 @@ fn a_build_cache_hit_never_reuses_another_files_line_names() {
 fn a_project_copy_does_not_reuse_the_first_checkouts_line_names() {
     let p = project("");
     let (c1, _) = build_c(&p);
-    let first_root = p.root.display().to_string();
+    let first_root = p.root.display().to_string().replace('\\', "\\\\");
     assert!(c1.contains(&first_root), "absolute #line expected:\n{c1}");
 
     let copy = p.root.parent().unwrap().join("app_copy");
@@ -384,6 +394,7 @@ fn a_project_copy_does_not_reuse_the_first_checkouts_line_names() {
         .current_dir(&copy)
         .env("HOME", &p.cache)
         .env("XDG_CACHE_HOME", &p.cache)
+        .env("FASTC_USER_CACHE_HOME", &p.cache)
         .output()
         .expect("spawn fastc");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
