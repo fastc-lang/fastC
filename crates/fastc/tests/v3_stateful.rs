@@ -109,6 +109,22 @@ fn alias_vec(s: mref(Str), v: mref(Vec[u8])) {
 fn alias_cap(s: mref(Str), k: mref(usize)) {
     deref(k) = 8;
 }
+@requires((deref(s)).data.cap == 0)
+@ensures((deref(s)).data.cap == 0)
+fn replaced(s: mref(Str)) {
+    deref(s) = str::with_cap(8);
+}
+@requires((deref(s)).data.cap == 0)
+@ensures((deref(s)).data.cap == 0)
+fn escaped(s: mref(Str)) {
+    let r = addrm((deref(s)).data);
+    vec::reserve(r, 8);
+}
+@requires((deref(s)).data.cap == 0)
+@ensures((deref(s)).data.cap == 0)
+fn rebound(s: mref(Str), other: mref(Str)) {
+    s = other;
+}
 fn main() -> i32 { return 0; }
 "#;
     let r = report(src);
@@ -120,7 +136,14 @@ fn main() -> i32 { return 0; }
             .expect("push_within must have a call-site bound");
         assert_eq!(word(call) == "proven", proven, "{caller} {:?}", call.status);
     }
-    for name in ["grown", "alias_vec", "alias_cap"] {
+    for name in [
+        "grown",
+        "alias_vec",
+        "alias_cap",
+        "replaced",
+        "escaped",
+        "rebound",
+    ] {
         assert_ne!(
             word(of(&r, name, ObligationKind::Ensures)[0]),
             "proven",
