@@ -40,7 +40,7 @@ exactly one I/O surface area.
 | Cap type | Purpose | Lifetime |
 |---|---|---|
 | `CapFsRead` | read files and directories: `fs::read_bytes`, `read_to_str`, `list_dir`, `stat`, `exists` | held by `main` until drop |
-| `CapFsWrite` | create, write, append, rename and remove files and directories: `fs::write_bytes`, `append_str`, `create_dir`, `remove_dir`, `remove_file`, `rename` | same |
+| `CapFsWrite` | create, write, append, sync, rename and remove files and directories: `fs::write_bytes`, `write_bytes_sync`, `append_bytes_sync`, `append_str`, `create_dir`, `remove_dir`, `remove_file`, `rename` | same |
 | `CapNetConnect` | outbound network connections: `http::get_status`, `net::connect_tcp` (since 1.5) | same |
 | `CapNetListen` | bind ports and accept connections: `net::listen_tcp` (since 1.5) | same |
 | `CapProcSpawn` | spawn child processes: `proc::run`, `proc::output` (argv array, no shell) | same |
