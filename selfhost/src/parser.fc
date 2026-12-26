@@ -2225,10 +2225,7 @@ fn parse_item_in(p: mref(Parser), in_test: bool) -> usize {
     }
     let k = cur(p);
     let it: usize = 0;
-    let pred = cur_is(p, bytes("pred")) && (peek(p, 1) == T_IDENT) && ((peek(p, 2) == T_LPAREN) || (peek(
-        p,
-        2,
-    ) == T_LBRACKET));
+    let pred = at_pred(p);
     if (k == T_FN) || (k == T_UNSAFE) {
         let is_unsafe = accept(p, T_UNSAFE);
         if !check(p, T_FN) {
@@ -3081,6 +3078,11 @@ fn parse_enum(p: mref(Parser), repr: u8, item_docs: List) -> usize {
     return i;
 }
 
+fn at_pred(p: ref(Parser)) -> bool {
+    let delimiter = peek(p, 2);
+    return cur_is(p, bytes("pred")) && (peek(p, 1) == T_IDENT) && ((delimiter == T_LPAREN) || (delimiter == T_LBRACKET));
+}
+
 /// A specification owns signatures and contracts, never executable bodies.
 pub fn parse_spec_file(p: mref(Parser)) {
     validate_tokens(p, true);
@@ -3093,24 +3095,25 @@ pub fn parse_spec_file(p: mref(Parser)) {
         let attr_pos = p.pos;
         let a = parse_attrs(p);
         let it: usize = 0;
+        let pred = at_pred(p);
+        let is_opaque = cur_is(p, bytes("type")) && (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_SEMI);
+        let type_name = (peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED);
+        let alias = cur_is(p, bytes("type")) && type_name && (peek(p, 2) == T_EQ);
         if cur_is(p, bytes("spec")) && (peek(p, 1) == T_FN) {
             it = parse_spec_fn(p, a, docs, attr_pos);
+        } else if !(check(p, T_CONST) || pred || is_opaque || alias) {
+            // Only a recognized declaration can have misplaced attributes.
+            fail(p);
         } else if !attrs_empty(p, a) {
             fail_token(p, attr_pos);
         } else if check(p, T_CONST) {
             it = parse_const_decl(p, docs);
-        } else if cur_is(p, bytes("pred")) {
+        } else if pred {
             it = parse_pred(p, true, docs, false);
-        } else if cur_is(p, bytes("type")) {
-            if (peek(p, 1) == T_IDENT) && (peek(p, 2) == T_SEMI) {
-                it = parse_spec_opaque(p, docs);
-            } else if ((peek(p, 1) == T_IDENT) || (peek(p, 1) == T_UNTRUSTED)) && (peek(p, 2) == T_EQ) {
-                it = parse_type_alias(p, docs);
-            } else {
-                fail(p);
-            }
+        } else if is_opaque {
+            it = parse_spec_opaque(p, docs);
         } else {
-            fail(p);
+            it = parse_type_alias(p, docs);
         }
         drop_to(p, a.mark);
         if !p.failed {

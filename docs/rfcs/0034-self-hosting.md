@@ -48,7 +48,9 @@ Every `examples/**/*.fc` file (130) and the prelude parse identically: **100% of
 add `--spec` for specifications. It prints `ok` on success or a rule ID
 and a half-open byte range on rejection, for example `E_PARSE 6 7`.
 The differential test compares the first diagnostic with Rust's JSON
-diagnostic representation. Messages, secondary errors, hints and fix-its
+diagnostic representation. The test also deletes one token at a time from
+six source and spec fixtures and compares the resulting tree or rejection.
+Messages, secondary errors, hints and fix-its
 remain to be ported. The ordinary tree dump still prints `error` on failure.
 
 **Verification.** `selfhost/` builds at the default V2 and the standard Power of 10 profile. With Z3 available, `fastc prove --level V3 selfhost/src/main.fc` checks the entire front end. The differential test compiles it at V3 when Z3 is present and at V2 otherwise. A separate V2 fixture corrupts the root list offset and a second item handle; both renderers must discard partial output and report `error`.
@@ -96,7 +98,7 @@ Each phase is ported only when the phase before it matches the Rust compiler on 
 
 | # | Phase (Rust module) | Rust lines | Notes |
 |---|---|---:|---|
-| 1 | lexer, parser, AST, formatter (`lexer`, `parser`, `ast`, `fmt`) | 8,400 + 3,800 | The port includes `.fc` and `.fcs` parsing. Parse diagnostics (about 350 error sites, 120 of them with hints), their fix-its and `fastc fmt` remain open. |
+| 1 | lexer, parser, AST, formatter (`lexer`, `parser`, `ast`, `fmt`) | 8,400 + 3,800 | The port includes `.fc` and `.fcs` parsing and first diagnostic codes and spans. Diagnostic text, hints, fix-its, secondary errors and `fastc fmt` remain open. |
 | 2 | module loading, desugaring, elaboration, constants (`module_graph`, `desugar`, `elaborate`, `consteval`) | 3,100 | Needs a file-system capability (exists) and a string interner. |
 | 3 | name resolution (`resolve`) | 3,500 | Symbol tables: `HashMap[Str, usize]` from the prelude. |
 | 4 | type checking (`typecheck`: inference of literals, ownership and moves, escape analysis, no-alias, views, sum types) | 12,300 | The largest and subtlest phase; typed-tree dump first. |
