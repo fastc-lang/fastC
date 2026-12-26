@@ -238,6 +238,7 @@ Each of these can make a program or build that passed 1.5 fail. Where `fastc fix
 
 ### Fixed
 
+- Vector length proofs now require a direct call to a prelude declaration. A user-defined function with a similar name could cause a false postcondition to pass and lose its runtime check (#329, #544, soundness record entry 41).
 - Split C builds preserve definition offsets after inserting IEEE checks. Constant tables of slices use ISO C brace initializers (#440). Cast literal array indices retain bounds checks without MSVC warning C4127.
 - Noninteractive spec approval errors explain the human approval step. Diagnostic help respects declared specs, points to the relevant module or spec file, and counts all verification blockers (#441, #450).
 
@@ -287,6 +288,7 @@ These bugs were in 1.6 changes on main, most from combining them, and were fixed
 
 ### Documentation and process
 
+- The decimal parser regression from #403 exercises the last value that fits in `u32` and separate addition and multiplication overflows.
 - The grammar and RFC 0031 distinguish 1.6 syntax from planned 2.0 reservations (#244, #326).
 - Windows CI checks C and Rust hosts linking two libraries (#307) and constant slice tables (#440). Nightly differential tests split the same global program indices across eight jobs to address timeouts.
 

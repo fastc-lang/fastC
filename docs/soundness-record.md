@@ -73,13 +73,15 @@ finding a bug already there, before a release).
 | 38 | [#422](https://github.com/fastc-lang/fastC/issues/422) | The slice-view rule (RFC 0017) read a call's generic struct result only through its type arguments: `fn keep(s: slice(u8)) -> Holder[i32]`, with a `slice(u8)` field, let a view of a vector ride out of the call in that field and be read after `vec::release`, a heap use-after-free in safe code. Fields are now read at the instance's arguments, by every analysis (test `generic_structs::a_view_cannot_ride_out_in_a_generic_struct_field`, corpus case `generic-struct-view-rides-out-in-a-field`). Never released. | U | typecheck | 1.6, before release (RFC 0017's views, #270) | 1.6 ([#424](https://github.com/fastc-lang/fastC/pull/424) for #422, before release) | review |
 | 39 | [#422](https://github.com/fastc-lang/fastC/issues/422) | The untrusted-data rule (RFC 0025) read a generic struct's fields without its type arguments when asking whether a value holds a mutable reference: a trusted `Box[Inner]`, with `Inner` holding an `mref` to a local, could be passed as `untrusted(Box[Inner])`, and the callee could store peer data through it into the trusted local, which then decided a branch with no validator. Now refused (test `generic_structs::untrusted_reads_a_generic_struct_at_its_arguments`, corpus case `generic-struct-mref-hidden-from-untrusted`). Never released. | G | typecheck | 1.6, before release (RFC 0025, #314) | 1.6 ([#424](https://github.com/fastc-lang/fastC/pull/424) for #422, before release) | review |
 | 40 | [#421](https://github.com/fastc-lang/fastC/pull/421) | `[v; N]` copies `v` into every element, and took any enum value to own nothing: `[Name_Given(s); 2]`, with a `Str` payload, made two owners of one buffer in safe code (a double free or a use after free once either is released). Ownership now follows the payloads, at a generic instance's type arguments too, and such a `[v; N]` is refused like any owning value (corpus case `owning-enum-duplicated-by-an-array-repeat`, test `sum_types::analyses_see_generic_payloads`). Never released. | U | typecheck | 1.6, before release ([#241](https://github.com/fastc-lang/fastC/pull/241)'s enum payloads, for [#243](https://github.com/fastc-lang/fastC/issues/243), with [#356](https://github.com/fastc-lang/fastC/pull/356)'s `[v; N]`, for [#292](https://github.com/fastc-lang/fastC/issues/292)) | 1.6 ([#421](https://github.com/fastc-lang/fastC/pull/421), before release) | review (found while writing generic enums, #421) |
+| 41 | [#329](https://github.com/fastc-lang/fastC/issues/329), [#544](https://github.com/fastc-lang/fastC/pull/544) | Vector length reasoning could mistake a user function for a specialized prelude reader, constructor or mutation and discharge a false postcondition. These shortcuts now require a direct call to a prelude declaration. Test: `v3_counters::vector_effects_require_prelude_identity`. | F | lowering to VIR | 1.6 (container readers and local vector lengths, before release) | 1.6 (backport of #544, before release) | review |
 
-Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 three: #32, a
+Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 four: #32, a
 shape the syntactic tier took for a tautology without asking the type;
 #35, where two 1.6 changes (`match` binders and local vector lengths)
 met on main before a release, found while rebasing a third change onto
-them; and #36, a gap in 1.6's container lengths that a corpus case for
-another 1.6 change found before a release. #37, also never released, let
+them; #36, a gap in 1.6's container lengths that a corpus case for
+another 1.6 change found before a release; and #41, which attributed
+prelude behavior to user functions. #37, also never released, let
 `fastc prove` report allocation and termination claims as holding from
 incomplete proof records. #38 and #40, also never released, let safe
 code free memory it could still read: #40 when two 1.6 changes (enum
@@ -99,13 +101,13 @@ own nothing).
 | 1.1 | 0 | 0 | 3 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
-| 1.6 (fixed before release) | 2 | 2 | 2 | 0 |
+| 1.6 (fixed before release) | 3 | 2 | 2 | 0 |
 
 (#147, which only lost proofs, is not counted.)
 
 | Net | Bugs found |
 |---|---|
-| review | 24 |
+| review | 25 |
 | harness | 5 |
 | tutorial | 3 |
 | corpus | 4 |
