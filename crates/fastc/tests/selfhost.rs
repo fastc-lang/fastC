@@ -444,6 +444,19 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
     eprintln!("self-hosted differential test: {level}");
     let exe = build_selfhost(&cc, &root, dir.path(), level);
 
+    // Syntax dumps normalize values. Compare the printed bytes too, so
+    // decimalizing a mask or an escaped character cannot go unnoticed.
+    for literal in ["0xFF_00", "0b1010_0011", "0o755", "1_000", "'a'", r"'\n'"] {
+        for src in [
+            format!("const MASK: i32 = {literal};"),
+            format!("fn value() -> i32 {{ return {literal}; }}"),
+        ] {
+            let expected = fastc::fmt::format(&src, "literal.fc").unwrap();
+            assert!(expected.contains(literal), "{expected}");
+            assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
+        }
+    }
+
     let mut corpus: Vec<(String, String)> = vec![(
         "<prelude>".to_string(),
         fastc::prelude::PRELUDE_SRC.to_string(),
