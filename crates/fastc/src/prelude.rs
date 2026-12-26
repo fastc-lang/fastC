@@ -8068,15 +8068,14 @@ mod str {
     /// Return the index of the first occurrence of `byte` in `s`, or
     /// `none(usize)` when not present. Linear scan. Useful for cheap
     /// tokenizers — split on a delimiter, find the next quote, etc.
+    @verify(V3)
+    @panics(never)
     pub fn byte_search(s: ref(Str), byte: u8) -> opt(usize) {
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+        let n: usize = byte_count(s);
         let i: usize = cast(usize, 0);
         while (i < n) {
-            unsafe {
-                if (at(buf, i) == byte) {
-                    return some(i);
-                }
+            if (byte_at(s, i) == byte) {
+                return some(i);
             }
             i = (i + cast(usize, 1));
         }
@@ -8093,31 +8092,32 @@ mod str {
     /// space and O(haystack.len * needle.len) time in the worst case.
     // Trusted @terminates (#294): end advances to hn, j up to last.
     @terminates
+    @verify(V3)
+    @panics(never)
     pub fn find(haystack: ref(Str), needle: ref(Str)) -> opt(usize) {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn == cast(usize, 0)) {
             return some(cast(usize, 0));
         }
         if (nn > hn) {
             return none(usize);
         }
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
-        let first: u8 = mem::read_at(nbuf, 0);
+        let first: u8 = byte_at(needle, 0);
         if nn == 1 {
             return byte_search(haystack, first);
         }
         let last: usize = nn - 1;
-        let final_byte: u8 = mem::read_at(nbuf, last);
+        let final_byte: u8 = byte_at(needle, last);
         let end: usize = last;
         // Each end is in bounds. end >= last, so the start is valid
         // and every interior index is strictly below end.
+        @invariant(end >= last)
         while end < hn {
-            if (mem::read_at(hbuf, end) == final_byte) && (mem::read_at(hbuf, end - last) == first) {
+            if (byte_at(haystack, end) == final_byte) && (byte_at(haystack, end - last) == first) {
                 let i: usize = end - last;
                 let j: usize = 1;
-                while (j < last) && (mem::read_at(hbuf, i + j) == mem::read_at(nbuf, j)) {
+                while (j < last) && (byte_at(haystack, i + j) == byte_at(needle, j)) {
                     j += 1;
                 }
                 if j == last {
@@ -8132,6 +8132,8 @@ mod str {
     /// True when `haystack` contains `needle` somewhere. Thin
     /// wrapper around `find` that discards the position. Useful
     /// when you only care about membership.
+    @verify(V3)
+    @panics(never)
     pub fn contains_str(haystack: ref(Str), needle: ref(Str)) -> bool {
         let pos: opt(usize) = find(haystack, needle);
         let found: bool = false;
@@ -8144,21 +8146,19 @@ mod str {
     /// True when `haystack` ends with `needle`'s bytes. Empty needle
     /// returns true vacuously. Mirror of `starts_with` walking from
     /// the end.
+    @verify(V3)
+    @panics(never)
     pub fn ends_with(haystack: ref(Str), needle: ref(Str)) -> bool {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn > hn) {
             return false;
         }
         let offset: usize = (hn - nn);
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
         let i: usize = cast(usize, 0);
         while (i < nn) {
-            unsafe {
-                if (at(hbuf, (offset + i)) != at(nbuf, i)) {
-                    return false;
-                }
+            if (byte_at(haystack, offset + i) != byte_at(needle, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }
@@ -8167,20 +8167,18 @@ mod str {
 
     /// True when `haystack` begins with `needle`'s bytes. An empty
     /// needle returns true vacuously. Linear-time byte compare.
+    @verify(V3)
+    @panics(never)
     pub fn starts_with(haystack: ref(Str), needle: ref(Str)) -> bool {
-        let hn: usize = len(addr((deref(haystack)).data));
-        let nn: usize = len(addr((deref(needle)).data));
+        let hn: usize = byte_count(haystack);
+        let nn: usize = byte_count(needle);
         if (nn > hn) {
             return false;
         }
-        let hbuf: rawm(u8) = (deref(haystack)).data.data;
-        let nbuf: rawm(u8) = (deref(needle)).data.data;
         let i: usize = cast(usize, 0);
         while (i < nn) {
-            unsafe {
-                if (at(hbuf, i) != at(nbuf, i)) {
-                    return false;
-                }
+            if (byte_at(haystack, i) != byte_at(needle, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }
@@ -8474,20 +8472,18 @@ mod str {
     /// Byte-wise equality. Two strings are equal when they have the
     /// same length and every byte matches in order. O(n) compare —
     /// no early hash check yet because str doesn't memoize a hash.
+    @verify(V3)
+    @panics(never)
     pub fn eq(a: ref(Str), b: ref(Str)) -> bool {
-        let na: usize = len(addr((deref(a)).data));
-        let nb: usize = len(addr((deref(b)).data));
+        let na: usize = byte_count(a);
+        let nb: usize = byte_count(b);
         if (na != nb) {
             return false;
         }
-        let ba: rawm(u8) = (deref(a)).data.data;
-        let bb: rawm(u8) = (deref(b)).data.data;
         let i: usize = cast(usize, 0);
         while (i < na) {
-            unsafe {
-                if (at(ba, i) != at(bb, i)) {
-                    return false;
-                }
+            if (byte_at(a, i) != byte_at(b, i)) {
+                return false;
             }
             i = (i + cast(usize, 1));
         }

@@ -1001,6 +1001,12 @@ fn text(s: mref(Str), t: ref(Str), n: i64) -> void {
     str::push_hex_u64(s, cast(u64, n), cast(usize, 4));
     str::push_str(s, t);
     str::push_bytes(s, bytes("a\0b"));
+    discard(str::byte_search(t, 0));
+    discard(str::eq(t, t));
+    discard(str::starts_with(t, t));
+    discard(str::ends_with(t, t));
+    discard(str::find(t, t));
+    discard(str::contains_str(t, t));
     str::push_padded(s, t, cast(usize, 8), cast(u8, 32), true);
 }
 @panics(never)
