@@ -4460,7 +4460,11 @@ impl<'a> Lowerer<'a> {
         let mut arg_payloads: Vec<Option<Expr>> = vec![None; args.len()];
         // Locals passed by `addrm(x)` (#271): the callee may write them.
         let mut written: Vec<Binding> = Vec::new();
+        let mut arg_ends = Vec::with_capacity(args.len());
         for (ai, a) in args.iter().enumerate() {
+            if ai > 0 {
+                arg_ends.push(self.lifted.as_ref().expect("lifting").len());
+            }
             // `addr(x)` / `addrm(x)` of a local VIR models, which the scan
             // allowed only directly as an argument of a call that can't
             // return the address: the callee reads (and, through `addrm`,
@@ -4547,6 +4551,22 @@ impl<'a> Lowerer<'a> {
                         crate::fmt::expr_to_source(a)
                     ));
                 }
+            }
+        }
+        // Insert snapshots from right to left so earlier offsets remain
+        // valid. A reference denotes the place at call time, not a copy.
+        for (i, end) in arg_ends.into_iter().enumerate().rev() {
+            if matches!(
+                self.types.get(&args[i]),
+                Some(TypeExpr::Ref(_) | TypeExpr::Mref(_))
+            ) {
+                continue;
+            }
+            if let Some(v) = &mut vargs[i] {
+                self.capture_before_writes(v, end);
+            }
+            if let Some(p) = &mut arg_payloads[i] {
+                self.capture_before_writes(p, end);
             }
         }
         let ret = self.types.get(e).and_then(|t| match self.ty_of(t) {
@@ -5815,8 +5835,10 @@ impl<'a> Lowerer<'a> {
                 args,
                 ..
             } => {
-                let a = self.expr(&args[0])?;
+                let mut a = self.expr(&args[0])?;
+                let end = self.lifted.as_ref().map_or(0, Vec::len);
                 let b = self.expr(&args[1])?;
+                self.capture_before_writes(&mut a, end);
                 match (a.ty(), b.ty()) {
                     (Ty::Int(t), Ty::Int(u)) if t == u && !t.signed && !t.size => mul_hi(a, b, t),
                     _ => {
@@ -5956,11 +5978,16 @@ impl<'a> Lowerer<'a> {
                     .get(e)
                     .and_then(|t| self.ty_of(t))
                     .ok_or("unwrap_or of a type VIR does not model")?;
-                let (t, payload) = self.tagged(value)?;
+                let (mut t, mut payload) = self.tagged(value)?;
+                let end = self.lifted.as_ref().map_or(0, Vec::len);
                 let d = match payload {
                     Some(_) => self.try_expr(default).filter(|d| d.ty() == ty),
                     None => None,
                 };
+                self.capture_before_writes(&mut t, end);
+                if let Some(p) = &mut payload {
+                    self.capture_before_writes(p, end);
+                }
                 match (payload, d) {
                     (Some(p), Some(d)) if p.ty() == ty => {
                         // In a body, `d` is evaluated whatever the variant:
@@ -6280,10 +6307,13 @@ impl<'a> Lowerer<'a> {
             return Err("a sub-slice is not modelled here".into());
         }
         let bounds = if self.inert(base) {
-            match (self.expr(lo), self.expr(hi)) {
-                (Ok(l), Ok(h))
+            let lower = self.expr(lo);
+            let end = self.lifted.as_ref().expect("lifting").len();
+            match (lower, self.expr(hi)) {
+                (Ok(mut l), Ok(h))
                     if l.ty() == Ty::Int(IntTy::USIZE) && h.ty() == Ty::Int(IntTy::USIZE) =>
                 {
+                    self.capture_before_writes(&mut l, end);
                     Some((l, h))
                 }
                 _ => None,
@@ -6631,8 +6661,32 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    // A VIR expression reads its variables when its enclosing statement
+    // executes. If a later operand overwrites one, save the earlier value
+    // just after its own effects, before lifting the later operand's calls.
+    fn capture_before_writes(&mut self, value: &mut Expr, end: usize) {
+        let Some(stmts) = &self.lifted else { return };
+        if stmts.len() == end {
+            return;
+        }
+        let mut writes = Vec::new();
+        assigned_vars(&stmts[end..], &mut writes);
+        if writes.iter().any(|v| super::vc::mentions(value, &v.name)) {
+            let tmp = self.fresh("operand", value.ty());
+            let old = std::mem::replace(value, Expr::Var(tmp.clone()));
+            self.lifted.as_mut().expect("lifting").insert(
+                end,
+                Stmt::Assign {
+                    var: tmp,
+                    value: old,
+                },
+            );
+        }
+    }
+
     fn binary(&mut self, op: BinOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Expr, String> {
-        let l = self.expr(lhs)?;
+        let mut l = self.expr(lhs)?;
+        let end = self.lifted.as_ref().map_or(0, Vec::len);
         let r = match op {
             // In a body, the right operand's calls and safety checks run
             // only when the left one doesn't decide the result, as in C:
@@ -6681,7 +6735,11 @@ impl<'a> Lowerer<'a> {
                 self.short_circuit -= 1;
                 r?
             }
-            _ => self.expr(rhs)?,
+            _ => {
+                let r = self.expr(rhs)?;
+                self.capture_before_writes(&mut l, end);
+                r
+            }
         };
         if l.ty() != r.ty() {
             return Err("operands of different types".into());

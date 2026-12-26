@@ -5500,7 +5500,13 @@ fn collect_addr_taken_expr(expr: &ast::Expr, out: &mut HashSet<String>) {
                 collect_addr_taken_expr(&f.value, out);
             }
         }
-        _ => {}
+        // Include sub-slice bounds, array elements and float builtins.
+        // Missing an address here makes is_stable reorder mutable reads.
+        _ => {
+            for child in expr.children() {
+                collect_addr_taken_expr(child, out);
+            }
+        }
     }
 }
 
