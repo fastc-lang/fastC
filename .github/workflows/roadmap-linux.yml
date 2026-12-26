@@ -33,6 +33,8 @@ jobs:
           cargo test --locked --release -p fastc --test reservations_2_0 --test quantifiers -- --test-threads=2
       - name: Daemon, modules and refinement checks
         run: |
+          cargo test --locked --release -p fastc --lib -- diag::files::tests deps::loader::tests
+          cargo test --locked --release -p fastc --test cli_module --test module_diagnostics -- --test-threads=2
           cargo test --locked --release -p fastc --test cache_cli --test cache_isolation --test shared_proof_cache --no-fail-fast -- --test-threads=2
           cargo test --locked --release -p fastc --test generic_structs --test sum_types --test closure_captures --no-fail-fast -- --test-threads=2
           cargo test --locked --release -p fastc --bin fastc --test build_records --test refinements --test module_queries --no-fail-fast -- --test-threads=2
