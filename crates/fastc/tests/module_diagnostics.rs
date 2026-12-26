@@ -5,6 +5,40 @@
 use std::path::Path;
 use std::process::Command;
 
+#[test]
+fn distinct_functions_cannot_share_a_flattened_path() {
+    for (first, second, left, right) in [
+        ("fn a__f() {}", "mod a { pub fn f() {} }", "a__f", "a::f"),
+        (
+            "mod a { mod b { fn f() {} } }",
+            "mod a__b { fn f() {} }",
+            "a::b::f",
+            "a__b::f",
+        ),
+        (
+            "mod a_ { fn f() {} }",
+            "mod a { fn _f() {} }",
+            "a_::f",
+            "a::_f",
+        ),
+    ] {
+        for source in [format!("{first}\n{second}"), format!("{second}\n{first}")] {
+            let error = fastc::compile(&source, "main.fc").unwrap_err().to_string();
+            assert!(
+                error.contains("share the generated name")
+                    && error.contains(left)
+                    && error.contains(right),
+                "{error}"
+            );
+        }
+    }
+    fastc::compile(
+        "fn a__g() {} mod a { pub fn f() {} } fn main() -> i32 { a__g(); a::f(); return 0; }",
+        "main.fc",
+    )
+    .unwrap();
+}
+
 fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
         .prefix("fastc_moddiag_")
