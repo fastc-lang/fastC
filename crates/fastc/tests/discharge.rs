@@ -1061,6 +1061,34 @@ fn replay_loop_postconditions_only_on_admissible_inputs() {
 }
 
 #[test]
+fn replay_loop_preserves_parameter_order_and_both_ranges() {
+    if !z3_available() {
+        return;
+    }
+    let src = r#"
+        @requires(n >= 3)
+        @requires(offset < 0)
+        @ensures(result > offset)
+        fn count(n: u8, offset: i32) -> i32 {
+            let i: u8 = 0;
+            let sum: i32 = offset;
+            while (i < n) {
+                if i == 3 { sum = 0; }
+                i += 1;
+            }
+            return sum;
+        }
+    "#;
+    let status = ensures_status(src);
+    assert!(
+        matches!(&status, Status::Runtime { reason } if reason.contains("n=3, offset=-1")),
+        "{status:?}"
+    );
+    let valid = ensures_status(&src.replace("result > offset", "result >= offset"));
+    assert!(!matches!(valid, Status::Runtime { reason } if reason.contains("reproduced")));
+}
+
+#[test]
 fn replay_does_not_attribute_an_earlier_failure_to_a_later_clause() {
     if !z3_available() {
         return;

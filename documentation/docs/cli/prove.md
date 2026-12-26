@@ -34,7 +34,7 @@ PO-40be07478c  transfer   ensures   result >= 0    DISPROVED: amount=1 balance=0
 
 ## Reproducing a loop failure
 
-A solver model can describe a loop state that the invariants allow but execution never reaches. For an inconclusive `@ensures`, fastC also tries running the function from entry in its reference evaluator. This bounded search covers functions without calls that take one integer or one `slice(u8)`. It tries small and boundary integers, and selected byte patterns up to eight bytes long.
+A solver model can describe a loop state that the invariants allow but execution never reaches. For an inconclusive `@ensures`, fastC also tries running the function from entry in its reference evaluator. This bounded search covers functions without calls that take one or two integers or one `slice(u8)`. It tries small and boundary integers (at most 144 pairs for two arguments), and selected byte patterns up to eight bytes long.
 
 If the same clause fails, the reason includes the input, for example `s=[56, 48]` (ASCII `80`). Use it in a regression test. The status stays `runtime`, the check remains in the executable, and `solver_model` in JSON still describes the solver's original state. If replay finds no failure, the original diagnostic remains. The search is incomplete.
 

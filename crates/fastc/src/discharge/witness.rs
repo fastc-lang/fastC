@@ -21,7 +21,7 @@ pub(super) fn explain_loop(lw: &Lowered<'_>, ob: &mut ContractObligation) {
 
 fn replay(lw: &Lowered<'_>, index: usize) -> Option<String> {
     let f = &lw.vir;
-    let [param] = lw.decl.params.as_slice() else {
+    if !(1..=2).contains(&lw.decl.params.len()) {
         return None;
     };
     // Without all callees an earlier contract failure could be missed.
@@ -32,6 +32,38 @@ fn replay(lw: &Lowered<'_>, index: usize) -> Option<String> {
     }
     let mut eval = Evaluator::new(std::slice::from_ref(f)).with_fuel(1024);
     let target = Outcome::Contract(format!("{} @ensures[{index}]", f.name));
+    if let [left, right] = lw.decl.params.as_slice() {
+        let [x, y] = f.params.as_slice() else {
+            return None;
+        };
+        if (x.index, y.index) != (0, 1)
+            || !matches!(left.ty, TypeExpr::Primitive(_))
+            || !matches!(right.ty, TypeExpr::Primitive(_))
+        {
+            return None;
+        }
+        let (crate::vir::Ty::Int(tx), crate::vir::Ty::Int(ty)) = (x.var.ty, y.var.ty) else {
+            return None;
+        };
+        // At most 12 × 12 runs. Check each argument against its own
+        // machine range before passing it to the mathematical evaluator.
+        let candidates = |min: i128, max: i128| {
+            [0, 1, 2, 3, 4, 8, 16, -1, -2, -8, min, max]
+                .into_iter()
+                .filter(move |v| (min..=max).contains(v))
+        };
+        for a in candidates(tx.min(), tx.max()) {
+            for b in candidates(ty.min(), ty.max()) {
+                if eval.run_with_elems(&f.name, &[Value::Int(a), Value::Int(b)], &[]) == target
+                    && !eval.unsure()
+                {
+                    return Some(format!("{}={a}, {}={b}", left.name, right.name));
+                }
+            }
+        }
+        return None;
+    }
+    let param = &lw.decl.params[0];
     let mut fails = |n, elems: &[Option<Vec<i128>>]| {
         eval.run_with_elems(&f.name, &[Value::Int(n)], elems) == target && !eval.unsure()
     };
