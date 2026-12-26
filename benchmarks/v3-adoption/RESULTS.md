@@ -261,3 +261,6 @@ different sets of goals). Raise the baseline when the numbers go up.
 Independently, `--min-percent 90` requires at least 90% after fixes
 in each corpus, using integer counts without the solver tolerance.
 It requires `--check` and rejects partial runs selected with `--only`.
+For a focused comparison without a percentage gate, save `--only PATTERN
+--out subset.json`, then use `--only PATTERN --check subset.json`. Both
+runs must select the same program names.

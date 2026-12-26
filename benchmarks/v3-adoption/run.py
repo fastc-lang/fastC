@@ -227,6 +227,15 @@ def adoption_errors(stats, baseline, tolerance, minimum):
                 yield f"{kind}: {passed}/{count} pass after fix; {minimum}% requires {required}"
 
 
+def baseline_counts(path, only, programs):
+    baseline = json.loads(Path(path).read_text(encoding="utf-8"))
+    if only is not None:
+        rows = baseline.get("programs")
+        if not isinstance(rows, list) or {r["name"] for r in rows} != {p["name"] for p in programs}:
+            raise ValueError("--only needs a baseline from --out with the same selected programs")
+    return baseline["summary"]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fastc", default=str(REPO / "target" / "release" / "fastc"))
@@ -255,6 +264,11 @@ def main() -> int:
         progs = [p for p in progs if re.search(a.only, p["name"])]
     if not progs:
         ap.error("no programs selected")
+    if a.check:
+        try:
+            base = baseline_counts(a.check, a.only, progs)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            ap.error(f"invalid baseline: {error}")
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
         results = list(ex.map(lambda p: run_one(p, a.fastc, a.trials), progs))
     s = summary(results)
@@ -264,7 +278,6 @@ def main() -> int:
         Path(a.out).write_text(json.dumps({"summary": s, "excluded_traps": excluded, "programs": results},
                                           indent=1) + "\n")
     if a.check:
-        base = json.loads(Path(a.check).read_text())["summary"]
         failed = False
         for error in measurement_errors(results):
             print(error, file=sys.stderr)
