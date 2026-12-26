@@ -494,11 +494,12 @@ mod tests {
             IntTy::I32,
         );
         assert_eq!(expr(&add), Ok(()));
+        let i64_ty = IntTy::new(64, true);
         let mul64 = Expr::Arith(
             ArithOp::Mul,
-            Box::new(var("a")),
-            Box::new(var("b")),
-            IntTy::new(64, true),
+            Box::new(Expr::Int(2, i64_ty)),
+            Box::new(Expr::Int(3, i64_ty)),
+            i64_ty,
         );
         assert!(expr(&mul64).unwrap_err().contains("fc_smul64"));
         let div = Expr::Arith(
