@@ -8824,19 +8824,17 @@ mod str {
     /// Parse a base-10 `i64`: optional `+` or `-`, then digits. Accepts
     /// exactly the range `-9223372036854775808` to `9223372036854775807`;
     /// outside it the result is `err(ParseIntError_Overflow)`. Since 1.5.
-    @ensures(((deref(s)).data.len > cast(usize, 0)) || is_err(result))
+    @ensures((s.len > cast(usize, 0)) || is_err(result))
+    @verify(V3)
+    @panics(never)
     pub fn parse_i64(s: ref(Str)) -> res(i64, ParseIntError) {
-        let n: usize = (deref(s)).data.len;
+        let n: usize = byte_count(s);
         if (n == cast(usize, 0)) {
             return err(ParseIntError_Empty);
         }
-        let buf: rawm(u8) = (deref(s)).data.data;
         let i: usize = cast(usize, 0);
         let negative: bool = false;
-        let first: u8 = cast(u8, 0);
-        unsafe {
-            first = at(buf, cast(usize, 0));
-        }
+        let first = byte_at(s, 0);
         if ((first == cast(u8, 45)) || (first == cast(u8, 43))) {
             negative = (first == cast(u8, 45));
             i = cast(usize, 1);
@@ -8850,17 +8848,16 @@ mod str {
         let min: i64 = (cast(i64, -9223372036854775807) - cast(i64, 1));
         let acc: i64 = cast(i64, 0);
         let overflow: bool = false;
+        @invariant(acc <= 0)
         while (i < n) {
-            let b: u8 = cast(u8, 0);
-            unsafe {
-                b = at(buf, i);
-            }
+            let b = byte_at(s, i);
             if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
                 return err(ParseIntError_InvalidDigit);
             }
             let d: i64 = cast(i64, (b - cast(u8, 48)));
             if (!overflow) {
-                if (acc < ((min + d) / cast(i64, 10))) {
+                // Compare with the quotient and last digit of |i64::MIN|.
+                if (acc < -922337203685477580) || ((acc == -922337203685477580) && (d > 8)) {
                     overflow = true;
                 } else {
                     acc = ((acc * cast(i64, 10)) - d);
@@ -8883,38 +8880,33 @@ mod str {
     /// Parse a base-10 `u64`: optional `+`, then digits (a `-` is
     /// `InvalidDigit`, even in `"-0"`). Accepts `0` to
     /// `18446744073709551615`. Since 1.5.
-    @ensures(((deref(s)).data.len > cast(usize, 0)) || is_err(result))
+    @ensures((s.len > cast(usize, 0)) || is_err(result))
+    @verify(V3)
+    @panics(never)
     pub fn parse_u64(s: ref(Str)) -> res(u64, ParseIntError) {
-        let n: usize = (deref(s)).data.len;
+        let n: usize = byte_count(s);
         if (n == cast(usize, 0)) {
             return err(ParseIntError_Empty);
         }
-        let buf: rawm(u8) = (deref(s)).data.data;
         let i: usize = cast(usize, 0);
-        let first: u8 = cast(u8, 0);
-        unsafe {
-            first = at(buf, cast(usize, 0));
-        }
+        let first = byte_at(s, 0);
         if (first == cast(u8, 43)) {
             i = cast(usize, 1);
         }
         if (i == n) {
             return err(ParseIntError_InvalidDigit);
         }
-        let max: u64 = cast(u64, 18446744073709551615);
+        let cutoff: u64 = cast(u64, 1844674407370955161);
         let acc: u64 = cast(u64, 0);
         let overflow: bool = false;
         while (i < n) {
-            let b: u8 = cast(u8, 0);
-            unsafe {
-                b = at(buf, i);
-            }
+            let b = byte_at(s, i);
             if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
                 return err(ParseIntError_InvalidDigit);
             }
             let d: u64 = cast(u64, (b - cast(u8, 48)));
             if (!overflow) {
-                if (acc > ((max - d) / cast(u64, 10))) {
+                if (acc > cutoff) || ((acc == cutoff) && (d > 5)) {
                     overflow = true;
                 } else {
                     acc = ((acc * cast(u64, 10)) + d);
@@ -8929,6 +8921,8 @@ mod str {
     }
 
     /// A short message for `e`, as a C string. Since 1.5.
+    @verify(V3)
+    @panics(never)
     pub fn parse_error_message(e: ParseIntError) -> raw(u8) {
         if (e == ParseIntError_Empty) {
             return cstr("cannot parse integer from empty string");
