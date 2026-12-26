@@ -9,9 +9,56 @@ from unittest.mock import patch
 
 import equiv
 import matrix
+import ab
+import run as scale
 
 
 class Measurements(unittest.TestCase):
+    def test_each_cold_check_starts_clean(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work, "scale_10k")
+            (root / "src").mkdir(parents=True)
+            args = type("Args", (), dict(fastc="fc", generator=None, work=work,
+                                         runs=4, cold_runs=2))
+            bench = scale.Bench(args)
+            caches = [root / ".fastc", root / "build", Path(bench.env["FASTC_USER_CACHE_HOME"])]
+            seen = []
+
+            def check(cmd, cwd, env):
+                if cmd[1] != "check":
+                    raise StopIteration
+                seen.append([d.exists() for d in caches])
+                for d in caches:
+                    d.mkdir(exist_ok=True)
+                return 1, 1, 1, ""
+
+            with patch.object(scale.subprocess, "run"), patch.object(scale, "run", check):
+                with self.assertRaises(StopIteration):
+                    bench.size("10k")
+            self.assertEqual(seen, [[False] * 3] * 2 + [[True] * 3] * 12)
+
+    def test_ab_isolates_both_sides_and_preserves_work(self):
+        with tempfile.TemporaryDirectory() as work:
+            sentinel = Path(work, "before")
+            sentinel.mkdir()
+            homes = {}
+
+            def sample(cmd, root, env):
+                self.assertNotIn("FASTC_CACHE_DIR", env)
+                self.assertNotIn("FASTC_DAEMON", env)
+                homes.setdefault(cmd[0], set()).add(env["FASTC_USER_CACHE_HOME"])
+                return 1, 1, 1, ""
+
+            argv = ["ab", "--before", "old", "--after", "new", "--work", work]
+            with patch.object(sys, "argv", argv), patch.object(ab.subprocess, "run"), \
+                    patch.dict(ab.os.environ, FASTC_CACHE_DIR="shared", FASTC_DAEMON="1"), \
+                    patch.object(ab.os, "getloadavg", create=True, return_value=None), \
+                    patch.object(ab, "run", sample), contextlib.redirect_stdout(io.StringIO()):
+                ab.main()
+            self.assertEqual(len(homes), 2)
+            self.assertEqual(len(set.union(*homes.values())), 2)
+            self.assertEqual(list(Path(work).iterdir()), [sentinel])
+
     def test_clean_v3_build_cannot_reuse_default_build(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work, "fixture")

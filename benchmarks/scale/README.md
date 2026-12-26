@@ -41,7 +41,11 @@ The fixtures come from `fastc bench --write-fixture` (see
 are deterministic and identical to the ones the budget gate uses.
 `run.py` redirects the global build cache (`FASTC_USER_CACHE_HOME` and
 `XDG_CACHE_HOME` for older Linux builds) into
-`--work`; it never touches the user's cache.
+`--work`. Both `run.py` and `ab.py` create temporary subdirectories there;
+each compiler in `ab.py` has its own cache. Each cold check, proof or build
+starts with empty project and user caches and uses `--cold-runs`. Earlier
+`run.py` reports with multiple `--runs` could include warm samples in
+`check_cold`; rerun before comparing cold checks.
 
 For a Windows smoke run of the edit matrix with Z3 on `PATH` (PowerShell):
 

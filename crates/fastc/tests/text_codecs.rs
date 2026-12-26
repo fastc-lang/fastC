@@ -58,6 +58,9 @@ fn ints() -> void {
     vec::release(addrm(bytes_copy));
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
+    discard(vec::get(addr(v), 0));
+    vec::set(addrm(v), 0, 4);
+    discard(vec::replace(addrm(v), 0, 3));
     vec::swap(addrm(v), 0, 0);
     vec::reverse(addrm(v));
     let other: Vec[i32] = vec::new(0);
@@ -77,6 +80,7 @@ fn ints() -> void {
     vec::dedup(addrm(v));
     let x: i32 = 3;
     discard(vec::binary_search(addr(v), addr(x)));
+    discard(vec::pop(addrm(v)));
     vec::release(addrm(v));
     let d: Deque[i32] = deque::new(0);
     deque::push_back(addrm(d), 1);
@@ -99,6 +103,9 @@ fn pairs() -> void {
     }
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+    discard(vec::get(addr(v), 0));
+    vec::set(addrm(v), 0, Pair { a: 3, b: cast(u8, 4) });
+    discard(vec::replace(addrm(v), 0, Pair { a: 1, b: cast(u8, 2) }));
     vec::swap(addrm(v), 0, 0);
     vec::reverse(addrm(v));
     let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
@@ -114,6 +121,7 @@ fn pairs() -> void {
     vec::release(addrm(other));
     vec::reserve(addrm(v), cast(usize, 8));
     discard(vec::try_push(addrm(v), Pair { a: 1, b: cast(u8, 2) }));
+    discard(vec::pop(addrm(v)));
     discard(vec::try_reserve(addrm(v), cast(usize, 8)));
     vec::release(addrm(v));
     let d: Deque[Pair] = deque::new(Pair { a: 0, b: cast(u8, 0) });
@@ -156,6 +164,9 @@ fn text() -> void {
     str::dispose(addrm(left));
     str::dispose(addrm(right));
     let copied = str::clone_str(addr(binary));
+    let repeated = str::repeat(addr(binary), 3);
+    str::write_line(addr(repeated));
+    str::dispose(addrm(repeated));
     let joined = str::concat_str(addr(binary), addr(copied));
     str::dispose(addrm(joined));
     str::dispose(addrm(copied));
