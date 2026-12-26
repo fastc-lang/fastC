@@ -22,6 +22,12 @@ in bounds. The search benchmark independently checks returned values.
 Adding `find` and `contains_str` brought this to 73/565 (12.92%) and
 92 concrete bodies. `find` still has a trusted termination annotation.
 
+With `vec::extend` and 18 saturating arithmetic functions the suite
+covered 92/565 (16.28%), including 113 concrete bodies across 14 generic
+declarations and the non-generic functions. The `a * b` safety checks
+for `mul_sat_u32` and `mul_sat_u64` exhausted the Z3 resource budget
+in the prelude replay. Both functions retain runtime checks.
+
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no
 fastC body. The numerator counts declarations marked for build-time V3
