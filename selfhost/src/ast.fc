@@ -743,7 +743,23 @@ pub fn release_ast(a: mref(Ast)) {
     vec::release(addrm(a.lists));
 }
 
-/// Entry `i` of the list `l`.
+/// Saturate formatting depth at the largest representable indentation.
+pub fn nested(indent: usize, levels: usize) -> usize {
+    let limit = ~cast(usize, 0);
+    if levels > (limit - indent) {
+        return limit;
+    }
+    return indent + levels;
+}
+
+/// Entry `i` of the list `l`. Route malformed offsets through the
+/// vector's bounds trap, even if the next list has an entry there.
 pub fn list_at(a: ref(Ast), l: List, i: usize) -> usize {
-    return vec::get(addr(a.lists), l.off + i);
+    let len = vec::len(addr(a.lists));
+    let off = l.off;
+    let index = len;
+    if (i < l.len) && (off < len) && (i < (len - off)) {
+        index = off + i;
+    }
+    return vec::get(addr(a.lists), index);
 }
