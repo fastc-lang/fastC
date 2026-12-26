@@ -32,6 +32,7 @@ jobs:
           cargo test --locked --release -p fastc --test reservations_2_0 --test quantifiers -- --test-threads=2
       - name: Daemon, modules and refinement checks
         run: |
+          cargo test --locked --release -p fastc --test cache_cli --test cache_isolation --test shared_proof_cache --no-fail-fast -- --test-threads=2
           cargo test --locked --release -p fastc --test generic_structs --test sum_types --test closure_captures --no-fail-fast -- --test-threads=2
           cargo test --locked --release -p fastc --bin fastc --test build_records --test refinements --test module_queries --no-fail-fast -- --test-threads=2
           python3 -B benchmarks/scale/test_matrix.py
@@ -65,6 +66,7 @@ jobs:
           "$RUNNER_TEMP/check-split"
           python3 -B benchmarks/runtime/css.py --fastc target/release/fastc --cc gcc
           python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
+          python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc clang
       - name: Recursive measures, lexer parity and executable examples
         run: |
           cargo test --locked --release -p fastc --test termination --test selfhost_probe --test examples_run --test porting_wc --no-fail-fast -- --test-threads=2
