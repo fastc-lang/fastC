@@ -469,6 +469,19 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         let expected = fastc::fmt::format(&src, "group.fc").unwrap();
         assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
     }
+    for condition in [
+        "x in {0}",
+        "x in {0x09, 10, 32}",
+        "x in 1..=9 ==> y in {1, 3} ==> z",
+        "(x ==> y) ==> z",
+        "!(x) || (y)",
+        "(x == 1) || (x == 2)",
+        "(x >= 0) && (x <= 9)",
+    ] {
+        let src = format!("pred guard(x: i32) = {condition};");
+        let expected = fastc::fmt::format(&src, "guard.fc").unwrap();
+        assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
+    }
     let loop_src = "fn step() { for (i += 1; i < 10; i += 2) { x += (i + 1); } }";
     let printed = run(&exe, Some("--pretty"), loop_src);
     assert!(

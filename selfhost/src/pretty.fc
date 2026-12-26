@@ -2,8 +2,8 @@
 //!
 //! The output is one canonical layout (four-space indentation, one item
 //! or statement per line, every condition in parentheses). It is not
-//! `fastc fmt`: comments other
-//! than `///` and `//!` are gone. Integer and character expressions keep
+//! `fastc fmt`: comments other than `///` and `//!` are gone.
+//! Integer and character expressions keep
 //! their source spelling, including base prefixes, separators and escapes.
 //! What it guarantees is that the Rust parser reads the output back to
 //! the same tree, spans aside, and that printing that tree again gives
@@ -284,10 +284,8 @@ fn param_list(p: ref(Parser), out: mref(Render), l: List) {
     }
 }
 
-/// Only chains and compound assignments can omit their grouping here.
 /// A written pair of parentheses extends beyond the inner expression's
-/// span. Membership and implication also insert groups, but their expanded
-/// comparisons and negations still need those groups when printed.
+/// span. Only unwrap groups inserted by the parser.
 fn ungroup(p: ref(Parser), out: mref(Render), e: usize) -> usize {
     if let some(node) = lookup(addr(p.ast.exprs), e) {
         if let ExprKind_Paren(inner) = node.kind {
@@ -305,17 +303,76 @@ fn ungroup(p: ref(Parser), out: mref(Render), e: usize) -> usize {
     return e;
 }
 
-/// A chain's right operand follows its left operand in the source.
-/// The two sides of a lowered membership test start at the same byte.
-fn chain_left(p: ref(Parser), out: mref(Render), start: usize, l: usize, r: usize) -> usize {
-    if let some(right) = lookup(addr(p.ast.exprs), r) {
-        if right.start > start {
-            return ungroup(p, out, l);
+/// The parser lowers membership into at most 32 comparisons. Only the
+/// first comparison needs to print its subject.
+fn members(p: ref(Parser), out: mref(Render), e: usize, first: bool, indent: usize) {
+    if let some(node) = lookup(addr(p.ast.exprs), e) {
+        if let ExprKind_Binary(op, l, r) = node.kind {
+            if (op == T_OROR) || (op == T_ANDAND) {
+                members(p, out, ungroup(p, out, l), true, indent);
+                if op == T_OROR {
+                    push(out, bytes(", "));
+                } else {
+                    push(out, bytes("..="));
+                }
+                members(p, out, ungroup(p, out, r), false, indent);
+                return;
+            }
+            if first {
+                expr(p, out, l, indent);
+                push(out, bytes(" in "));
+                if op == T_EQEQ {
+                    byte(out, '{');
+                }
+            }
+            expr(p, out, r, indent);
+            return;
+        }
+    }
+    out.failed = true;
+}
+
+/// Lowered membership comparisons share the subject's start offset.
+/// Only implication inserts a synthetic group around the right operand
+/// of an OR whose operands start at distinct offsets.
+fn binary(p: ref(Parser), out: mref(Render), e: usize, x: Expr, indent: usize) {
+    if let ExprKind_Binary(op, l, r) = x.kind {
+        if let some(right) = lookup(addr(p.ast.exprs), r) {
+            let singleton = (op == T_EQEQ) && (x.end > right.end);
+            let joined = ((op == T_OROR) || (op == T_ANDAND)) && (right.start == x.start);
+            if singleton || joined {
+                members(p, out, e, true, indent);
+                if op != T_ANDAND {
+                    byte(out, '}');
+                }
+                return;
+            }
+            if op == T_OROR {
+                let b = ungroup(p, out, r);
+                if b != r {
+                    if let some(left) = lookup(addr(p.ast.exprs), l) {
+                        if let ExprKind_Unary(neg, a) = left.kind {
+                            expr(p, out, ungroup(p, out, a), indent);
+                            push(out, bytes(" ==> "));
+                            expr(p, out, b, indent);
+                            return;
+                        }
+                    }
+                    out.failed = true;
+                    return;
+                }
+            }
+            expr(p, out, ungroup(p, out, l), indent);
+            byte(out, ' ');
+            push_kind(out, op);
+            byte(out, ' ');
+            expr(p, out, r, indent);
+        } else {
+            out.failed = true;
         }
     } else {
         out.failed = true;
     }
-    return l;
 }
 
 /// An expression; `indent` is its statement's level, for the blocks of
@@ -340,11 +397,7 @@ fn expr(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
                 push_name(p, addrm(out.text), n);
             }
             ExprKind_Binary(op, l, r) => {
-                expr(p, out, chain_left(p, out, x.start, l, r), indent);
-                byte(out, ' ');
-                push_kind(out, op);
-                byte(out, ' ');
-                expr(p, out, r, indent);
+                binary(p, out, e, x, indent);
             }
             ExprKind_Unary(op, a) => {
                 push_kind(out, op);
