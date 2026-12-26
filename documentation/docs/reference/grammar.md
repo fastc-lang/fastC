@@ -35,6 +35,12 @@ These are part of the syntax, and keep parsing unambiguous:
   `(a + (b * c))`. Inside a contract clause (`@requires`, `@ensures`,
   `@assert`, `@invariant`, `@example`, `where`) chains are not accepted
   either. Unary operators apply to the operand that follows them.
+- **Contract implication (2.1 preview, #331).** `a ==> b` means `!(a) || (b)`.
+  Each side can contain one ordinary binary operator, so `x > 0 ==> result > 0`
+  needs no extra grouping. Implication groups to the right: `a ==> b ==> c`
+  means `a ==> (b ==> c)`. A chain can contain up to 32 arrows. Write
+  `==>` without spaces inside the arrow. Executable expressions and
+  `pred` definitions retain the ordinary expression grammar.
 - **No C declarators.** Types are written with prefix constructors such as
   `ref(T)`, `slice(T)`, `arr(T, N)`.
 - **Every `let` has an initialiser**, and there is no `mut`: every binding

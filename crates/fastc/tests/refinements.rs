@@ -447,6 +447,20 @@ fn main() -> i32 { return widen(5) - 5; }
 }
 
 #[test]
+fn contract_implication_short_circuits_only_a_false_premise() {
+    let source = r#"
+fn check(x: i32) { @assert(x != 0 ==> (10 / x) == 10); }
+fn main() -> i32 { check(0); check(1); return 0; }
+"#;
+    let (c, _) = compile(source, false);
+    if let Some(code) = run_c("implies_skip", &c) {
+        assert_eq!(code, Some(0));
+        let (bad, _) = compile(&source.replace("check(1)", "check(2)"), false);
+        assert_ne!(run_c("implies_fail", &bad).unwrap(), Some(0));
+    }
+}
+
+#[test]
 fn asserts_are_checked_unless_proven_and_suggest_a_precondition() {
     let src = r#"
 fn f(x: i32) -> i32 {

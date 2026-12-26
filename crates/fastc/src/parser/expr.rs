@@ -15,7 +15,11 @@ impl Parser<'_> {
         // call arguments, a struct literal's braces), where a struct
         // literal is unambiguous again.
         let outer = std::mem::replace(&mut self.no_struct_lit, false);
-        let e = self.parse_binary();
+        let e = if self.spec_expr {
+            self.parse_implication(0)
+        } else {
+            self.parse_binary()
+        };
         self.no_struct_lit = outer;
         e
     }
@@ -84,6 +88,47 @@ impl Parser<'_> {
         Ok(e)
     }
 
+    // Keep the lexer unchanged: only contiguous `==` and `>` inside a
+    // contract are an implication. A spaced pair remains a syntax error.
+    fn at_implication(&self) -> bool {
+        self.spec_expr
+            && self.check(&Token::EqEq)
+            && self.peek_at(1) == &Token::Gt
+            && self.tokens[self.pos + 1].span.start == self.current_span().end
+    }
+
+    /// Lowest precedence, right associative. Lower once to the ordinary
+    /// short-circuit AST, including grouping for printing a standalone
+    /// expression in reports and canonical spec definitions.
+    fn parse_implication(&mut self, depth: usize) -> Result<Expr, CompileError> {
+        let left = self.parse_binary()?;
+        if !self.at_implication() {
+            return Ok(left);
+        }
+        if depth >= 32 {
+            return Err(self.error("at most 32 implications in one chain"));
+        }
+        self.advance();
+        self.advance();
+        let right = self.parse_implication(depth + 1)?;
+        let span = left.span().start..right.span().end;
+        let group = |expr: Expr| Expr::Paren {
+            span: expr.span(),
+            inner: Box::new(expr),
+        };
+        let negated = Expr::Unary {
+            op: UnaryOp::Not,
+            span: left.span(),
+            operand: Box::new(group(left)),
+        };
+        Ok(Expr::Binary {
+            op: BinOp::Or,
+            lhs: Box::new(negated),
+            rhs: Box::new(group(right)),
+            span,
+        })
+    }
+
     /// Parse binary expression with single-operator rule. Since 1.6 (RFC
     /// 0010) a chain of one associative operator (`a + b + c`,
     /// `a && b && c`) groups left to right, outside spec-layer
@@ -95,6 +140,9 @@ impl Parser<'_> {
         let left = self.parse_unary()?;
 
         // Check for binary operator
+        if self.at_implication() {
+            return Ok(left);
+        }
         if let Some(op) = self.try_parse_binop() {
             let mut right_start = self.current_span().start;
             let right = self.parse_unary()?;
@@ -107,7 +155,7 @@ impl Parser<'_> {
             };
 
             // Check for chained binary operator (not allowed without parens)
-            while self.current().is_binary_op() {
+            while self.current().is_binary_op() && !self.at_implication() {
                 let next = binop_of(self.current());
                 if next == Some(op) && chainable(op) && !self.spec_expr {
                     self.advance();

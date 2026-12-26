@@ -740,7 +740,12 @@ fn const_primary_rest(p: mref(Parser), k: u8) -> usize {
 pub fn parse_expr(p: mref(Parser)) -> usize {
     let outer = p.no_struct_lit;
     p.no_struct_lit = false;
-    let e = parse_binary(p);
+    let e: usize = 0;
+    if p.spec_expr {
+        e = parse_implication(p, 0);
+    } else {
+        e = parse_binary(p);
+    }
     p.no_struct_lit = outer;
     return e;
 }
@@ -790,17 +795,49 @@ fn parse_condition(p: mref(Parser)) -> usize {
 /// A binary expression: one operator, or a chain of one associative
 /// operator outside a contract (`a + b + c` is `(a + b) + c`, the inner
 /// pair in a parenthesis whose span is its contents').
+fn at_implication(p: ref(Parser)) -> bool {
+    if !p.spec_expr || !check(p, T_EQEQ) || (peek(p, 1) != T_GT) {
+        return false;
+    }
+    let pos = p.pos;
+    if pos >= vec::len(addr(p.toks)) {
+        return false;
+    }
+    let next = tok(p, pos + 1);
+    return cur_end(p) == next.start;
+}
+
+fn parse_implication(p: mref(Parser), depth: usize) -> usize {
+    let l = parse_binary(p);
+    if !at_implication(p) {
+        return l;
+    }
+    if depth >= 32 {
+        fail(p);
+        return 0;
+    }
+    advance(p);
+    advance(p);
+    let r = parse_implication(p, depth + 1);
+    let a = get_expr(p, l);
+    let b = get_expr(p, r);
+    let left = add_expr(p, ExprKind_Paren(l), a.start, a.end);
+    let neg = add_expr(p, ExprKind_Unary(T_NOT, left), a.start, a.end);
+    let right = add_expr(p, ExprKind_Paren(r), b.start, b.end);
+    return add_expr(p, ExprKind_Binary(T_OROR, neg, right), a.start, b.end);
+}
+
 fn parse_binary(p: mref(Parser)) -> usize {
     let start = cur_start(p);
     let left = parse_unary(p);
     let op = cur(p);
-    if !is_binop(op) {
+    if !is_binop(op) || at_implication(p) {
         return left;
     }
     advance(p);
     let right = parse_unary(p);
     let expr = add_expr(p, ExprKind_Binary(op, left, right), start, prev_end(p));
-    while is_binop(cur(p)) {
+    while is_binop(cur(p)) && !at_implication(p) {
         if (cur(p) == op) && chainable(op) && !p.spec_expr {
             advance(p);
             let r = parse_unary(p);

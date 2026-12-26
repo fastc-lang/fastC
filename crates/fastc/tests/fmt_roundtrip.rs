@@ -561,8 +561,11 @@ fn crlf_sources_format_like_lf_and_keep_crlf() {
         if fastc::parse(&src, &name).is_err() {
             continue;
         }
+        // A Windows checkout can already contain CRLF. Construct both
+        // inputs from LF to avoid expecting doubled carriage returns.
+        let src = src.replace("\r\n", "\n");
         let lf = fastc::format(&src, &name).expect("fmt");
-        let crlf_src = src.replace("\r\n", "\n").replace('\n', "\r\n");
+        let crlf_src = src.replace('\n', "\r\n");
         let crlf = fastc::format(&crlf_src, &name).expect("fmt crlf");
         assert_eq!(
             crlf,

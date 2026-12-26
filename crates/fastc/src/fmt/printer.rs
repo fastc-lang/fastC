@@ -1811,6 +1811,22 @@ impl Formatter {
             Expr::Ident { name, .. } => {
                 self.write(name);
             }
+            Expr::Binary {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } if (self.surface || self.compact)
+                && matches!(&**lhs, Expr::Unary { op: UnaryOp::Not, operand, span }
+                        if *span == operand.span() && self.synthetic_paren(operand))
+                && self.synthetic_paren(rhs) =>
+            {
+                if let Expr::Unary { operand, .. } = &**lhs {
+                    self.format_expr(operand);
+                    self.write(" ==> ");
+                    self.format_expr(rhs);
+                }
+            }
             Expr::Binary { op, lhs, rhs, .. } => {
                 self.format_expr(lhs);
                 self.write(" ");
