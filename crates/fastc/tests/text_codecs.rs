@@ -45,7 +45,12 @@ struct Pair {
     a: i32,
     b: u8,
 }
+fn pair_copy(s: slice(Pair)) -> Vec[Pair] {
+    return vec::from_slice(s);
+}
 fn ints() -> void {
+    let bytes_copy = vec::from_slice(bytes("A\0B"));
+    vec::release(addrm(bytes_copy));
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
     let other: Vec[i32] = vec::new(0);
@@ -253,6 +258,8 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "vec__clone_Pair",
         "vec__copy_range_i32",
         "vec__copy_range_Pair",
+        "vec__from_slice_u8",
+        "vec__from_slice_Pair",
         "vec__concat_i32",
         "vec__concat_Pair",
         "vec__reserve_i32",

@@ -40,6 +40,11 @@ and 17 generic declarations. Changing the range postcondition from
 `end - start` to `end` failed replay for both types. Generated C retains
 the two range preconditions for callers that cannot prove them.
 
+The checked additions and `vec::from_slice` bring coverage to 98/565
+(17.35%), with 123 concrete bodies and 18 generic declarations.
+The slice proof checks the source index, counter and returned length
+for bytes and `Pair`. The runtime comparison checks the copied bytes.
+
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no
 fastC body. The numerator counts declarations marked for build-time V3
