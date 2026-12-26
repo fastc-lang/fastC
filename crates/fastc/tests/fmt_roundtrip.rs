@@ -54,7 +54,14 @@ fn collect_fc(dir: &Path, out: &mut Vec<PathBuf>) {
 fn corpus() -> Vec<(String, String)> {
     let root = repo_root();
     let mut paths = Vec::new();
-    for dir in ["examples", "benchmarks", "assets", "demo", "documentation"] {
+    for dir in [
+        "examples",
+        "benchmarks",
+        "assets",
+        "demo",
+        "documentation",
+        "selfhost",
+    ] {
         collect_fc(&root.join(dir), &mut paths);
     }
     let mut out: Vec<(String, String)> = paths
@@ -224,6 +231,61 @@ fn assert_round_trip(name: &str, src: &str) -> Result<(), String> {
         return Err("check_formatted rejects fmt output".to_string());
     }
     Ok(())
+}
+
+#[test]
+fn compact_conditions_keep_required_struct_and_operand_grouping() {
+    let src = "fn f() { if (((a))) {} while (((x + y) > z)) {} if (((P { x: 1 }.x == 1))) {} }";
+    let compact = fastc::fmt::format_compact(src, "groups.fc").unwrap();
+    for expected in ["if a {", "while (x + y) > z {", "if (P { x: 1 }.x == 1) {"] {
+        assert!(compact.contains(expected), "{compact}");
+    }
+    assert_eq!(
+        fastc::fmt::format_compact(&compact, "groups.fc").unwrap(),
+        compact
+    );
+    assert!(
+        fastc::format(src, "groups.fc")
+            .unwrap()
+            .contains("if (((a)))")
+    );
+}
+
+#[test]
+fn compact_trial_is_a_fixpoint_across_the_source_corpus() {
+    let mut checked = 0;
+    let mut changed = 0;
+    let mut before = 0;
+    let mut after = 0;
+    let mut failures = Vec::new();
+    for (name, src) in corpus() {
+        let lf = src.replace("\r\n", "\n");
+        if fastc::parse(&lf, &name).is_err() {
+            continue;
+        }
+        let ordinary = fastc::format(&lf, &name).unwrap();
+        let compact = fastc::fmt::format_compact(&lf, &name).unwrap();
+        checked += 1;
+        changed += usize::from(ordinary != compact);
+        before += code_tokens(&ordinary).len();
+        after += code_tokens(&compact).len();
+        if comments(&lf) != comments(&compact) {
+            failures.push(format!("{name}: comments changed"));
+        }
+        if fastc::fmt::format_compact(&compact, &name).as_deref().ok() != Some(&compact) {
+            failures.push(format!("{name}: second pass differs or fails"));
+        }
+        let windows = lf.replace('\n', "\r\n");
+        let expected = compact.replace('\n', "\r\n");
+        if fastc::fmt::format_compact(&windows, &name).as_deref().ok() != Some(&expected) {
+            failures.push(format!("{name}: CRLF output differs"));
+        }
+    }
+    eprintln!(
+        "compact trial: {checked} parsed, {changed} changed, code tokens {before} -> {after}"
+    );
+    assert!(checked >= 200 && changed > 0);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
