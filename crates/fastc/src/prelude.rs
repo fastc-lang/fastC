@@ -8397,16 +8397,18 @@ mod str {
     pub fn repeat(s: ref(Str), count: usize) -> Str {
         let out: Str = make();
         let inner_n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+        if ((inner_n == cast(usize, 0)) || (count == cast(usize, 0))) {
+            return out;
+        }
+        let limit: usize = ((~cast(usize, 0)) / cast(usize, 2));
+        if (count > (limit / inner_n)) {
+            mem::capacity_overflow();
+            return out;
+        }
+        vec::reserve(addrm(out.data), count * inner_n);
         let i: usize = cast(usize, 0);
         while (i < count) {
-            let j: usize = cast(usize, 0);
-            while (j < inner_n) {
-                unsafe {
-                    push_byte(addrm(out), at(buf, j));
-                }
-                j = (j + cast(usize, 1));
-            }
+            push_str(addrm(out), s);
             i = (i + cast(usize, 1));
         }
         return out;

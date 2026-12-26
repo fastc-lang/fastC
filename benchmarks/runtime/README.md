@@ -76,10 +76,15 @@ stay in cache; these rates do not measure sustained main-memory bandwidth.
 python3 -B benchmarks/runtime/programs.py --baseline /path/to/previous/fastc --fastc target/release/fastc
 ```
 
-With Z3 available, compile both workloads at V3 and build their C at
+With Z3 available, compile the workloads at V3 and build their C at
 `-O3`. The runner alternates execution order, discards one warm-up per
 binary and reports 21 wall-time samples as median and p95, including
-process startup and pipe I/O. `--lines-only` skips the frontend.
+process startup and pipe I/O. `--lines-only` selects line output.
+`--repeat-only` builds and prints one 4 MiB string from a 16-byte
+seed containing a zero byte. The entire output must match the Python
+reference. On Windows x64 Clang, reserving once and using `push_str`
+reduced the median from 27.792 to 24.239 ms and the measured peak
+working set from 8.42 to 7.39 MiB. This includes writing to the pipe.
 
 Each variant also reports executable bytes and one separate, untimed
 run's peak resident memory in MiB. This run reads the same input from a
