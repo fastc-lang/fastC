@@ -405,15 +405,41 @@ fn add_fn(p: mref(Parser), f: FnDecl) -> usize {
     return i;
 }
 
-fn get_expr(p: ref(Parser), i: usize) -> Expr {
-    return vec::get(addr(p.ast.exprs), i);
+/// Invalid child lists invalidate the whole parse, including its output.
+pub fn entry(p: mref(Parser), l: List, i: usize) -> usize {
+    if let some(index) = list_entry(addr(p.ast.lists), l, i) {
+        return index;
+    }
+    fail(p);
+    return ~cast(usize, 0);
 }
 
-fn get_type(p: ref(Parser), i: usize) -> Type {
-    return vec::get(addr(p.ast.types), i);
+/// Renderers borrow the parser read-only and discard failed output.
+pub fn render_entry(p: ref(Parser), out: mref(Render), l: List, i: usize) -> usize {
+    if let some(index) = list_entry(addr(p.ast.lists), l, i) {
+        return index;
+    }
+    out.failed = true;
+    return ~cast(usize, 0);
 }
 
-fn is_void(p: ref(Parser), t: usize) -> bool {
+fn get_expr(p: mref(Parser), i: usize) -> Expr {
+    if let some(x) = lookup(addr(p.ast.exprs), i) {
+        return x;
+    }
+    fail(p);
+    return Expr { kind: ExprKind_Int(0), start: 0, end: 0 };
+}
+
+fn get_type(p: mref(Parser), i: usize) -> Type {
+    if let some(t) = lookup(addr(p.ast.types), i) {
+        return t;
+    }
+    fail(p);
+    return Type_Void;
+}
+
+fn is_void(p: mref(Parser), t: usize) -> bool {
     return is(get_type(p, t), Type_Void);
 }
 
@@ -897,8 +923,8 @@ fn parse_builtin(p: mref(Parser), k: u8, start: usize) -> usize {
     }
     if (k == T_MUL_HI) || (k == T_UNWRAP_OR) {
         let pair = paren_pair(p);
-        let a = list_at(addr(p.ast), pair, 0);
-        let b = list_at(addr(p.ast), pair, 1);
+        let a = entry(p, pair, 0);
+        let b = entry(p, pair, 1);
         if k == T_MUL_HI {
             return add_expr(p, ExprKind_MulHi(a, b), start, prev_end(p));
         }
@@ -1456,7 +1482,7 @@ fn compound_op(k: u8) -> u8 {
 }
 
 /// Does expression `e` contain a call or a closure?
-fn contains_call(p: ref(Parser), e: usize) -> bool {
+fn contains_call(p: mref(Parser), e: usize) -> bool {
     match get_expr(p, e).kind {
         ExprKind_Call(c, args) => {
             return true;
@@ -1519,21 +1545,10 @@ fn contains_call(p: ref(Parser), e: usize) -> bool {
             return contains_call(p, a) || contains_call(p, b);
         }
         ExprKind_StructLit(n, fields) => {
-            for (let i: usize = 0; i < fields.len; i += 1) {
-                let fi = vec::get(addr(p.ast.inits), list_at(addr(p.ast), fields, i));
-                if contains_call(p, fi.value) {
-                    return true;
-                }
-            }
-            return false;
+            return list_contains_call(p, fields, true);
         }
         ExprKind_ArrayLit(elems, c, has) => {
-            for (let i: usize = 0; i < elems.len; i += 1) {
-                if contains_call(p, list_at(addr(p.ast), elems, i)) {
-                    return true;
-                }
-            }
-            return false;
+            return list_contains_call(p, elems, false);
         }
         ExprKind_Quant(x, v, lo, hi, body) => {
             return contains_call(p, lo) || contains_call(p, hi) || contains_call(p, body);
@@ -1542,6 +1557,24 @@ fn contains_call(p: ref(Parser), e: usize) -> bool {
             return false;
         }
     }
+}
+
+fn list_contains_call(p: mref(Parser), items: List, fields: bool) -> bool {
+    for (let i: usize = 0; i < items.len; i += 1) {
+        let index = entry(p, items, i);
+        if fields {
+            if let some(fi) = lookup(addr(p.ast.inits), index) {
+                index = fi.value;
+            } else {
+                fail(p);
+                return true;
+            }
+        }
+        if contains_call(p, index) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// The right-hand side of `lhs op= e` (at the `op=` token): the tree of
@@ -2199,15 +2232,26 @@ fn push_pair(p: mref(Parser), tag: usize, value: usize) {
 
 /// The values tagged `tag` among the pairs from `a.mark`, as a list.
 fn attr_list(p: mref(Parser), a: Attrs, tag: usize) -> List {
-    let m = vec::len(addr(p.scratch));
+    let m = mark(p);
     let k = a.mark;
-    while (k < m) && ((m - k) >= 2) {
-        if m > vec::len(addr(p.scratch)) {
+    while k < m {
+        if (m - k) < 2 {
             fail(p);
             return empty_list();
         }
-        if vec::get(addr(p.scratch), k) == tag {
-            push_s(p, vec::get(addr(p.scratch), k + 1));
+        let next = k + 1;
+        if let some(key) = lookup(addr(p.scratch), k) {
+            if key == tag {
+                if let some(value) = lookup(addr(p.scratch), next) {
+                    push_s(p, value);
+                } else {
+                    fail(p);
+                    return empty_list();
+                }
+            }
+        } else {
+            fail(p);
+            return empty_list();
         }
         k += 2;
     }
@@ -2225,7 +2269,7 @@ fn merge_dedup(p: mref(Parser), a: List, b: List) -> List {
 
 fn append_unique(p: mref(Parser), m: usize, items: List) {
     for (let i: usize = 0; i < items.len; i += 1) {
-        let v = list_at(addr(p.ast), items, i);
+        let v = entry(p, items, i);
         let dup = false;
         for (let j: usize = m; j < vec::len(addr(p.scratch)); j += 1) {
             if vec::get(addr(p.scratch), j) == v {
@@ -2768,10 +2812,10 @@ fn concat_lists(p: mref(Parser), a: List, b: List) -> List {
     }
     let m = mark(p);
     for (let i: usize = 0; i < a.len; i += 1) {
-        push_s(p, list_at(addr(p.ast), a, i));
+        push_s(p, entry(p, a, i));
     }
     for (let i: usize = 0; i < b.len; i += 1) {
-        push_s(p, list_at(addr(p.ast), b, i));
+        push_s(p, entry(p, b, i));
     }
     return finish(p, m);
 }
@@ -3043,7 +3087,7 @@ fn parse_spec_fn(p: mref(Parser), a: Attrs, docs: List) -> usize {
 
 fn check_spec_annotations(p: mref(Parser), annotations: List) {
     for (let i: usize = 0; i < annotations.len; i += 1) {
-        if list_at(addr(p.ast), annotations, i) != ANN_VALIDATOR {
+        if entry(p, annotations, i) != ANN_VALIDATOR {
             fail(p);
         }
     }

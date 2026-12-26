@@ -6,29 +6,29 @@
 use tokens::*;
 use lexer::Token;
 use ast::*;
-use parser::{Parser, tok, push_name};
+use parser::{Parser, tok, push_name, render_entry};
 
-fn push(out: mref(Str), s: slice(u8)) {
-    str::push_bytes(out, s);
+fn push(out: mref(Render), s: slice(u8)) {
+    str::push_bytes(addrm(out.text), s);
 }
 
-fn push_u64(out: mref(Str), v: u64) {
-    str::push_u64(out, v);
+fn push_u64(out: mref(Render), v: u64) {
+    str::push_u64(addrm(out.text), v);
 }
 
 /// The text of token `i`.
-fn push_tok(p: ref(Parser), out: mref(Str), i: usize) {
+fn push_tok(p: ref(Parser), out: mref(Render), i: usize) {
     let t = tok(p, i);
-    lexer::push_text(out, p.src, t.start, t.end);
+    lexer::push_text(addrm(out.text), p.src, t.start, t.end);
 }
 
 /// The text of a token kind (a keyword, an operator).
-fn push_kind(out: mref(Str), k: u8) {
+fn push_kind(out: mref(Render), k: u8) {
     push(out, lexer::kind_text(k));
 }
 
 /// One byte of text inside a dumped string: `\\ \" \n \r \t \0` escaped.
-fn push_escaped(out: mref(Str), c: u8) {
+fn push_escaped(out: mref(Render), c: u8) {
     if c == '\\' {
         push(out, bytes("\\\\"));
     } else if c == '"' {
@@ -42,68 +42,68 @@ fn push_escaped(out: mref(Str), c: u8) {
     } else if c == 0 {
         push(out, bytes("\\0"));
     } else {
-        str::push_byte(out, c);
+        str::push_byte(addrm(out.text), c);
     }
 }
 
 /// The bytes `start..end` of the source as a dumped string.
-fn quote_text(p: ref(Parser), out: mref(Str), start: usize, end: usize) {
-    str::push_byte(out, '"');
+fn quote_text(p: ref(Parser), out: mref(Render), start: usize, end: usize) {
+    str::push_byte(addrm(out.text), '"');
     for (let i: usize = start; i < end; i += 1) {
         push_escaped(out, lexer::byte(p.src, i));
     }
-    str::push_byte(out, '"');
+    str::push_byte(addrm(out.text), '"');
 }
 
 /// The value of the string literal token `i`, as a dumped string. Its
 /// escapes are the dump's own, so an escape is copied as written and any
 /// other byte goes through `push_escaped`.
-fn quote_string(p: ref(Parser), out: mref(Str), i: usize) {
+fn quote_string(p: ref(Parser), out: mref(Render), i: usize) {
     let t = tok(p, i);
     quote_literal(p.src, out, t.start, t.end);
 }
 
-fn quote_literal(src: slice(u8), out: mref(Str), start: usize, end: usize) {
+fn quote_literal(src: slice(u8), out: mref(Render), start: usize, end: usize) {
     if (start >= end) || (end > src.len) || ((end - start) < 2) {
         push(out, bytes("<invalid-string>"));
         return;
     }
-    str::push_byte(out, '"');
+    str::push_byte(addrm(out.text), '"');
     let j = start + 1;
     while j < (end - 1) {
         let c = at(src, j);
         if c == '\\' {
-            str::push_byte(out, c);
-            str::push_byte(out, at(src, j + 1));
+            str::push_byte(addrm(out.text), c);
+            str::push_byte(addrm(out.text), at(src, j + 1));
             j += 2;
         } else {
             push_escaped(out, c);
             j += 1;
         }
     }
-    str::push_byte(out, '"');
+    str::push_byte(addrm(out.text), '"');
 }
 
 /// `@start:end`, when spans are dumped.
-fn push_span(out: mref(Str), spans: bool, start: usize, end: usize) {
+fn push_span(out: mref(Render), spans: bool, start: usize, end: usize) {
     if spans {
-        str::push_byte(out, '@');
+        str::push_byte(addrm(out.text), '@');
         push_u64(out, cast(u64, start));
-        str::push_byte(out, ':');
+        str::push_byte(addrm(out.text), ':');
         push_u64(out, cast(u64, end));
     }
 }
 
 /// `(head@start:end`
-fn open(out: mref(Str), spans: bool, head: slice(u8), start: usize, end: usize) {
-    str::push_byte(out, '(');
+fn open(out: mref(Render), spans: bool, head: slice(u8), start: usize, end: usize) {
+    str::push_byte(addrm(out.text), '(');
     push(out, head);
     push_span(out, spans, start, end);
 }
 
 /// A new line at `indent` levels.
-fn line(out: mref(Str), indent: usize) {
-    str::push_byte(out, '\n');
+fn line(out: mref(Render), indent: usize) {
+    str::push_byte(addrm(out.text), '\n');
     for (let i: usize = 0; i < indent; i += 1) {
         push(out, bytes("  "));
     }
@@ -111,167 +111,181 @@ fn line(out: mref(Str), indent: usize) {
 
 // ---- types and constant expressions -------------------------------------
 
-fn ty_ctor(p: ref(Parser), out: mref(Str), name: slice(u8), t: usize) {
+fn ty_ctor(p: ref(Parser), out: mref(Render), name: slice(u8), t: usize) {
     push(out, name);
-    str::push_byte(out, '(');
+    str::push_byte(addrm(out.text), '(');
     ty(p, out, t);
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
-fn ty_list(p: ref(Parser), out: mref(Str), ts: List) {
+fn ty_list(p: ref(Parser), out: mref(Render), ts: List) {
     for (let i: usize = 0; i < ts.len; i += 1) {
         if i > 0 {
             push(out, bytes(", "));
         }
-        ty(p, out, list_at(addr(p.ast), ts, i));
+        ty(p, out, render_entry(p, out, ts, i));
     }
 }
 
-fn ty(p: ref(Parser), out: mref(Str), t: usize) {
-    match vec::get(addr(p.ast.types), t) {
-        Type_Prim(k) => {
-            push_kind(out, k);
-        }
-        Type_Named(n) => {
-            push_tok(p, out, n);
-        }
-        Type_Generic(n, args) => {
-            push_tok(p, out, n);
-            str::push_byte(out, '[');
-            ty_list(p, out, args);
-            str::push_byte(out, ']');
-        }
-        Type_Ref(x) => {
-            ty_ctor(p, out, bytes("ref"), x);
-        }
-        Type_Mref(x) => {
-            ty_ctor(p, out, bytes("mref"), x);
-        }
-        Type_Raw(x) => {
-            ty_ctor(p, out, bytes("raw"), x);
-        }
-        Type_Rawm(x) => {
-            ty_ctor(p, out, bytes("rawm"), x);
-        }
-        Type_Own(x) => {
-            ty_ctor(p, out, bytes("own"), x);
-        }
-        Type_Slice(x) => {
-            ty_ctor(p, out, bytes("slice"), x);
-        }
-        Type_Opt(x) => {
-            ty_ctor(p, out, bytes("opt"), x);
-        }
-        Type_Untrusted(x) => {
-            ty_ctor(p, out, bytes("untrusted"), x);
-        }
-        Type_Arr(x, n) => {
-            push(out, bytes("arr("));
-            ty(p, out, x);
-            push(out, bytes(", "));
-            cexpr(p, out, n);
-            str::push_byte(out, ')');
-        }
-        Type_Res(a, b) => {
-            push(out, bytes("res("));
-            ty(p, out, a);
-            push(out, bytes(", "));
-            ty(p, out, b);
-            str::push_byte(out, ')');
-        }
-        Type_FnType(is_unsafe, params, ret) => {
-            if is_unsafe {
-                push(out, bytes("unsafe "));
+fn ty(p: ref(Parser), out: mref(Render), t: usize) {
+    if let some(node) = lookup(addr(p.ast.types), t) {
+        match node {
+            Type_Prim(k) => {
+                push_kind(out, k);
             }
-            push(out, bytes("fn("));
-            ty_list(p, out, params);
-            push(out, bytes(") -> "));
-            ty(p, out, ret);
-        }
-        Type_Void => {
-            push(out, bytes("void"));
-        }
-        Type_Infer => {
-            push(out, bytes("_"));
-        }
-    }
-}
-
-fn cexpr(p: ref(Parser), out: mref(Str), c: usize) {
-    match vec::get(addr(p.ast.cexprs), c) {
-        CExpr_CInt(v) => {
-            parser::push_literal(p, out, v);
-        }
-        CExpr_CFloat(t) => {
-            push(out, bytes("(float)"));
-        }
-        CExpr_CBool(b) => {
-            if b {
-                push(out, bytes("true"));
-            } else {
-                push(out, bytes("false"));
+            Type_Named(n) => {
+                push_tok(p, out, n);
             }
-        }
-        CExpr_CIdent(n) => {
-            push_tok(p, out, n);
-        }
-        CExpr_CBinary(op, a, b) => {
-            str::push_byte(out, '(');
-            push_kind(out, op);
-            str::push_byte(out, ' ');
-            cexpr(p, out, a);
-            str::push_byte(out, ' ');
-            cexpr(p, out, b);
-            str::push_byte(out, ')');
-        }
-        CExpr_CUnary(op, a) => {
-            str::push_byte(out, '(');
-            push_kind(out, op);
-            str::push_byte(out, ' ');
-            cexpr(p, out, a);
-            str::push_byte(out, ')');
-        }
-        CExpr_CParen(a) => {
-            push(out, bytes("(paren "));
-            cexpr(p, out, a);
-            str::push_byte(out, ')');
-        }
-        CExpr_CCast(t, a) => {
-            push(out, bytes("(cast "));
-            ty(p, out, t);
-            str::push_byte(out, ' ');
-            cexpr(p, out, a);
-            str::push_byte(out, ')');
-        }
-        CExpr_CCStr(s) => {
-            push(out, bytes("(cstr "));
-            quote_string(p, out, s);
-            str::push_byte(out, ')');
-        }
-        CExpr_CBytes(s) => {
-            push(out, bytes("(bytes "));
-            quote_string(p, out, s);
-            str::push_byte(out, ')');
-        }
-        CExpr_CArray(elems, count, has_count) => {
-            str::push_byte(out, '[');
-            for (let i: usize = 0; i < elems.len; i += 1) {
-                if i > 0 {
-                    push(out, bytes(", "));
+            Type_Generic(n, args) => {
+                push_tok(p, out, n);
+                str::push_byte(addrm(out.text), '[');
+                ty_list(p, out, args);
+                str::push_byte(addrm(out.text), ']');
+            }
+            Type_Ref(x) => {
+                ty_ctor(p, out, bytes("ref"), x);
+            }
+            Type_Mref(x) => {
+                ty_ctor(p, out, bytes("mref"), x);
+            }
+            Type_Raw(x) => {
+                ty_ctor(p, out, bytes("raw"), x);
+            }
+            Type_Rawm(x) => {
+                ty_ctor(p, out, bytes("rawm"), x);
+            }
+            Type_Own(x) => {
+                ty_ctor(p, out, bytes("own"), x);
+            }
+            Type_Slice(x) => {
+                ty_ctor(p, out, bytes("slice"), x);
+            }
+            Type_Opt(x) => {
+                ty_ctor(p, out, bytes("opt"), x);
+            }
+            Type_Untrusted(x) => {
+                ty_ctor(p, out, bytes("untrusted"), x);
+            }
+            Type_Arr(x, n) => {
+                push(out, bytes("arr("));
+                ty(p, out, x);
+                push(out, bytes(", "));
+                cexpr(p, out, n);
+                str::push_byte(addrm(out.text), ')');
+            }
+            Type_Res(a, b) => {
+                push(out, bytes("res("));
+                ty(p, out, a);
+                push(out, bytes(", "));
+                ty(p, out, b);
+                str::push_byte(addrm(out.text), ')');
+            }
+            Type_FnType(is_unsafe, params, ret) => {
+                if is_unsafe {
+                    push(out, bytes("unsafe "));
                 }
-                cexpr(p, out, list_at(addr(p.ast), elems, i));
+                push(out, bytes("fn("));
+                ty_list(p, out, params);
+                push(out, bytes(") -> "));
+                ty(p, out, ret);
             }
-            if has_count {
-                push(out, bytes("; "));
-                cexpr(p, out, count);
+            Type_Void => {
+                push(out, bytes("void"));
             }
-            str::push_byte(out, ']');
+            Type_Infer => {
+                push(out, bytes("_"));
+            }
         }
-        CExpr_CEmbed(s) => {
-            push(out, bytes("(embed "));
-            quote_string(p, out, s);
-            str::push_byte(out, ')');
+    } else {
+        out.failed = true;
+        return;
+    }
+}
+
+fn constant_elements(p: ref(Parser), out: mref(Render), elems: List) {
+    for (let i: usize = 0; i < elems.len; i += 1) {
+        if i > 0 {
+            push(out, bytes(", "));
         }
+        cexpr(p, out, render_entry(p, out, elems, i));
+    }
+}
+
+fn cexpr(p: ref(Parser), out: mref(Render), c: usize) {
+    if let some(node) = lookup(addr(p.ast.cexprs), c) {
+        match node {
+            CExpr_CInt(v) => {
+                parser::push_literal(p, addrm(out.text), v);
+            }
+            CExpr_CFloat(t) => {
+                push(out, bytes("(float)"));
+            }
+            CExpr_CBool(b) => {
+                if b {
+                    push(out, bytes("true"));
+                } else {
+                    push(out, bytes("false"));
+                }
+            }
+            CExpr_CIdent(n) => {
+                push_tok(p, out, n);
+            }
+            CExpr_CBinary(op, a, b) => {
+                str::push_byte(addrm(out.text), '(');
+                push_kind(out, op);
+                str::push_byte(addrm(out.text), ' ');
+                cexpr(p, out, a);
+                str::push_byte(addrm(out.text), ' ');
+                cexpr(p, out, b);
+                str::push_byte(addrm(out.text), ')');
+            }
+            CExpr_CUnary(op, a) => {
+                str::push_byte(addrm(out.text), '(');
+                push_kind(out, op);
+                str::push_byte(addrm(out.text), ' ');
+                cexpr(p, out, a);
+                str::push_byte(addrm(out.text), ')');
+            }
+            CExpr_CParen(a) => {
+                push(out, bytes("(paren "));
+                cexpr(p, out, a);
+                str::push_byte(addrm(out.text), ')');
+            }
+            CExpr_CCast(t, a) => {
+                push(out, bytes("(cast "));
+                ty(p, out, t);
+                str::push_byte(addrm(out.text), ' ');
+                cexpr(p, out, a);
+                str::push_byte(addrm(out.text), ')');
+            }
+            CExpr_CCStr(s) => {
+                push(out, bytes("(cstr "));
+                quote_string(p, out, s);
+                str::push_byte(addrm(out.text), ')');
+            }
+            CExpr_CBytes(s) => {
+                push(out, bytes("(bytes "));
+                quote_string(p, out, s);
+                str::push_byte(addrm(out.text), ')');
+            }
+            CExpr_CArray(elems, count, has_count) => {
+                str::push_byte(addrm(out.text), '[');
+                constant_elements(p, out, elems);
+                if has_count {
+                    push(out, bytes("; "));
+                    cexpr(p, out, count);
+                }
+                str::push_byte(addrm(out.text), ']');
+            }
+            CExpr_CEmbed(s) => {
+                push(out, bytes("(embed "));
+                quote_string(p, out, s);
+                str::push_byte(addrm(out.text), ')');
+            }
+        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
@@ -283,22 +297,30 @@ struct D {
 }
 
 /// ` e`
-fn operand(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
-    str::push_byte(out, ' ');
+fn operand(p: ref(Parser), out: mref(Render), d: D, e: usize, indent: usize) {
+    str::push_byte(addrm(out.text), ' ');
     expr(p, out, d, e, indent);
 }
 
 /// `(head@s:e a)`
-fn node1(p: ref(Parser), out: mref(Str), d: D, x: Expr, head: slice(u8), a: usize, indent: usize) {
+fn node1(
+    p: ref(Parser),
+    out: mref(Render),
+    d: D,
+    x: Expr,
+    head: slice(u8),
+    a: usize,
+    indent: usize,
+) {
     open(out, d.spans, head, x.start, x.end);
     operand(p, out, d, a, indent);
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
 /// `(head@s:e a b)`
 fn node2(
     p: ref(Parser),
-    out: mref(Str),
+    out: mref(Render),
     d: D,
     x: Expr,
     head: slice(u8),
@@ -309,288 +331,320 @@ fn node2(
     open(out, d.spans, head, x.start, x.end);
     operand(p, out, d, a, indent);
     operand(p, out, d, b, indent);
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
 /// `(head@s:e T)`
-fn typed(p: ref(Parser), out: mref(Str), d: D, x: Expr, head: slice(u8), t: usize) {
+fn typed(p: ref(Parser), out: mref(Render), d: D, x: Expr, head: slice(u8), t: usize) {
     open(out, d.spans, head, x.start, x.end);
-    str::push_byte(out, ' ');
+    str::push_byte(addrm(out.text), ' ');
     ty(p, out, t);
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
 /// The operands of a list, each after a space.
-fn operands(p: ref(Parser), out: mref(Str), d: D, l: List, indent: usize) {
+fn operands(p: ref(Parser), out: mref(Render), d: D, l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
-        operand(p, out, d, list_at(addr(p.ast), l, i), indent);
+        operand(p, out, d, render_entry(p, out, l, i), indent);
     }
 }
 
-fn param(p: ref(Parser), out: mref(Str), d: D, i: usize) {
-    let pr = vec::get(addr(p.ast.params), i);
-    open(out, d.spans, bytes("param"), pr.start, pr.end);
-    str::push_byte(out, ' ');
-    push_tok(p, out, pr.name);
-    str::push_byte(out, ' ');
-    ty(p, out, pr.ty);
-    str::push_byte(out, ')');
+fn param(p: ref(Parser), out: mref(Render), d: D, i: usize) {
+    if let some(pr) = lookup(addr(p.ast.params), i) {
+        open(out, d.spans, bytes("param"), pr.start, pr.end);
+        str::push_byte(addrm(out.text), ' ');
+        push_tok(p, out, pr.name);
+        str::push_byte(addrm(out.text), ' ');
+        ty(p, out, pr.ty);
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
+    }
 }
 
 /// An expression, inline; `indent` is its statement's level, for the
 /// blocks of closures.
-fn expr(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
-    let x = vec::get(addr(p.ast.exprs), e);
-    match x.kind {
-        ExprKind_Int(v) => {
-            open(out, d.spans, bytes("int"), x.start, x.end);
-            str::push_byte(out, ' ');
-            parser::push_literal(p, out, v);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Float(t) => {
-            open(out, d.spans, bytes("float"), x.start, x.end);
-            str::push_byte(out, ' ');
-            push_tok(p, out, t);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Bool(b) => {
-            open(out, d.spans, bytes("bool"), x.start, x.end);
-            if b {
-                push(out, bytes(" true)"));
-            } else {
-                push(out, bytes(" false)"));
+fn expr(p: ref(Parser), out: mref(Render), d: D, e: usize, indent: usize) {
+    if let some(x) = lookup(addr(p.ast.exprs), e) {
+        match x.kind {
+            ExprKind_Int(v) => {
+                open(out, d.spans, bytes("int"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                parser::push_literal(p, addrm(out.text), v);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Float(t) => {
+                open(out, d.spans, bytes("float"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_tok(p, out, t);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Bool(b) => {
+                open(out, d.spans, bytes("bool"), x.start, x.end);
+                if b {
+                    push(out, bytes(" true)"));
+                } else {
+                    push(out, bytes(" false)"));
+                }
+            }
+            ExprKind_Ident(n) => {
+                open(out, d.spans, bytes("ident"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_name(p, addrm(out.text), n);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Binary(op, l, r) => {
+                open(out, d.spans, bytes("bin"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_kind(out, op);
+                operand(p, out, d, l, indent);
+                operand(p, out, d, r, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Unary(op, a) => {
+                open(out, d.spans, bytes("un"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_kind(out, op);
+                operand(p, out, d, a, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Paren(a) => {
+                node1(p, out, d, x, bytes("paren"), a, indent);
+            }
+            ExprKind_Call(callee, args) => {
+                open(out, d.spans, bytes("call"), x.start, x.end);
+                operand(p, out, d, callee, indent);
+                operands(p, out, d, args, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Field(base, f) => {
+                open(out, d.spans, bytes("field"), x.start, x.end);
+                operand(p, out, d, base, indent);
+                str::push_byte(addrm(out.text), ' ');
+                push_tok(p, out, f);
+                str::push_byte(addrm(out.text), ')');
+            }
+            _ => {
+                expr_2(p, out, d, e, indent);
             }
         }
-        ExprKind_Ident(n) => {
-            open(out, d.spans, bytes("ident"), x.start, x.end);
-            str::push_byte(out, ' ');
-            push_name(p, out, n);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Binary(op, l, r) => {
-            open(out, d.spans, bytes("bin"), x.start, x.end);
-            str::push_byte(out, ' ');
-            push_kind(out, op);
-            operand(p, out, d, l, indent);
-            operand(p, out, d, r, indent);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Unary(op, a) => {
-            open(out, d.spans, bytes("un"), x.start, x.end);
-            str::push_byte(out, ' ');
-            push_kind(out, op);
-            operand(p, out, d, a, indent);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Paren(a) => {
-            node1(p, out, d, x, bytes("paren"), a, indent);
-        }
-        ExprKind_Call(callee, args) => {
-            open(out, d.spans, bytes("call"), x.start, x.end);
-            operand(p, out, d, callee, indent);
-            operands(p, out, d, args, indent);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Field(base, f) => {
-            open(out, d.spans, bytes("field"), x.start, x.end);
-            operand(p, out, d, base, indent);
-            str::push_byte(out, ' ');
-            push_tok(p, out, f);
-            str::push_byte(out, ')');
-        }
-        _ => {
-            expr_2(p, out, d, e, indent);
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// The rest of `expr` (part 2).
-fn expr_2(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
-    let x = vec::get(addr(p.ast.exprs), e);
-    match x.kind {
-        ExprKind_Addr(a) => {
-            node1(p, out, d, x, bytes("addr"), a, indent);
+fn expr_2(p: ref(Parser), out: mref(Render), d: D, e: usize, indent: usize) {
+    if let some(x) = lookup(addr(p.ast.exprs), e) {
+        match x.kind {
+            ExprKind_Addr(a) => {
+                node1(p, out, d, x, bytes("addr"), a, indent);
+            }
+            ExprKind_AddrM(a) => {
+                node1(p, out, d, x, bytes("addrm"), a, indent);
+            }
+            ExprKind_Deref(a) => {
+                node1(p, out, d, x, bytes("deref"), a, indent);
+            }
+            ExprKind_At(b, i) => {
+                node2(p, out, d, x, bytes("at"), b, i, indent);
+            }
+            ExprKind_SubSlice(b, lo, hi) => {
+                open(out, d.spans, bytes("subslice"), x.start, x.end);
+                operand(p, out, d, b, indent);
+                operand(p, out, d, lo, indent);
+                operand(p, out, d, hi, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Cast(t, a) => {
+                open(out, d.spans, bytes("cast"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                ty(p, out, t);
+                operand(p, out, d, a, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_SizeOf(t) => {
+                typed(p, out, d, x, bytes("sizeof"), t);
+            }
+            ExprKind_NoneOf(t) => {
+                typed(p, out, d, x, bytes("none"), t);
+            }
+            ExprKind_Null(t) => {
+                typed(p, out, d, x, bytes("null"), t);
+            }
+            ExprKind_CStr(s) => {
+                open(out, d.spans, bytes("cstr"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                quote_string(p, out, s);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Bytes(s) => {
+                open(out, d.spans, bytes("bytes"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                quote_string(p, out, s);
+                str::push_byte(addrm(out.text), ')');
+            }
+            _ => {
+                expr_3(p, out, d, e, indent);
+            }
         }
-        ExprKind_AddrM(a) => {
-            node1(p, out, d, x, bytes("addrm"), a, indent);
-        }
-        ExprKind_Deref(a) => {
-            node1(p, out, d, x, bytes("deref"), a, indent);
-        }
-        ExprKind_At(b, i) => {
-            node2(p, out, d, x, bytes("at"), b, i, indent);
-        }
-        ExprKind_SubSlice(b, lo, hi) => {
-            open(out, d.spans, bytes("subslice"), x.start, x.end);
-            operand(p, out, d, b, indent);
-            operand(p, out, d, lo, indent);
-            operand(p, out, d, hi, indent);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Cast(t, a) => {
-            open(out, d.spans, bytes("cast"), x.start, x.end);
-            str::push_byte(out, ' ');
-            ty(p, out, t);
-            operand(p, out, d, a, indent);
-            str::push_byte(out, ')');
-        }
-        ExprKind_SizeOf(t) => {
-            typed(p, out, d, x, bytes("sizeof"), t);
-        }
-        ExprKind_NoneOf(t) => {
-            typed(p, out, d, x, bytes("none"), t);
-        }
-        ExprKind_Null(t) => {
-            typed(p, out, d, x, bytes("null"), t);
-        }
-        ExprKind_CStr(s) => {
-            open(out, d.spans, bytes("cstr"), x.start, x.end);
-            str::push_byte(out, ' ');
-            quote_string(p, out, s);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Bytes(s) => {
-            open(out, d.spans, bytes("bytes"), x.start, x.end);
-            str::push_byte(out, ' ');
-            quote_string(p, out, s);
-            str::push_byte(out, ')');
-        }
-        _ => {
-            expr_3(p, out, d, e, indent);
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// The rest of `expr` (part 3).
-fn expr_3(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
-    let x = vec::get(addr(p.ast.exprs), e);
-    match x.kind {
-        ExprKind_SomeOf(a) => {
-            node1(p, out, d, x, bytes("some"), a, indent);
-        }
-        ExprKind_OkOf(a) => {
-            node1(p, out, d, x, bytes("ok"), a, indent);
-        }
-        ExprKind_ErrOf(a) => {
-            node1(p, out, d, x, bytes("err"), a, indent);
-        }
-        ExprKind_Is(k, a) => {
-            node1(p, out, d, x, lexer::kind_text(k), a, indent);
-        }
-        ExprKind_UnwrapOr(a, b) => {
-            node2(p, out, d, x, bytes("unwrap_or"), a, b, indent);
-        }
-        ExprKind_FloatFn(k, a) => {
-            node1(p, out, d, x, lexer::kind_text(k), a, indent);
-        }
-        ExprKind_BitCast(t, a) => {
-            open(out, d.spans, bytes("bit_cast"), x.start, x.end);
-            str::push_byte(out, ' ');
-            ty(p, out, t);
-            operand(p, out, d, a, indent);
-            str::push_byte(out, ')');
-        }
-        ExprKind_MulHi(a, b) => {
-            node2(p, out, d, x, bytes("mul_hi"), a, b, indent);
-        }
-        ExprKind_StructLit(n, fields) => {
-            open(out, d.spans, bytes("struct"), x.start, x.end);
-            str::push_byte(out, ' ');
-            push_name(p, out, n);
-            for (let i: usize = 0; i < fields.len; i += 1) {
-                let fi = vec::get(addr(p.ast.inits), list_at(addr(p.ast), fields, i));
-                let ft = tok(p, fi.name);
-                push(out, bytes(" "));
-                str::push_byte(out, '(');
-                lexer::push_text(out, p.src, ft.start, ft.end);
-                push_span(out, d.spans, fi.start, fi.end);
-                operand(p, out, d, fi.value, indent);
-                str::push_byte(out, ')');
+fn expr_3(p: ref(Parser), out: mref(Render), d: D, e: usize, indent: usize) {
+    if let some(x) = lookup(addr(p.ast.exprs), e) {
+        match x.kind {
+            ExprKind_SomeOf(a) => {
+                node1(p, out, d, x, bytes("some"), a, indent);
             }
-            str::push_byte(out, ')');
+            ExprKind_OkOf(a) => {
+                node1(p, out, d, x, bytes("ok"), a, indent);
+            }
+            ExprKind_ErrOf(a) => {
+                node1(p, out, d, x, bytes("err"), a, indent);
+            }
+            ExprKind_Is(k, a) => {
+                node1(p, out, d, x, lexer::kind_text(k), a, indent);
+            }
+            ExprKind_UnwrapOr(a, b) => {
+                node2(p, out, d, x, bytes("unwrap_or"), a, b, indent);
+            }
+            ExprKind_FloatFn(k, a) => {
+                node1(p, out, d, x, lexer::kind_text(k), a, indent);
+            }
+            ExprKind_BitCast(t, a) => {
+                open(out, d.spans, bytes("bit_cast"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                ty(p, out, t);
+                operand(p, out, d, a, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_MulHi(a, b) => {
+                node2(p, out, d, x, bytes("mul_hi"), a, b, indent);
+            }
+            ExprKind_StructLit(n, fields) => {
+                open(out, d.spans, bytes("struct"), x.start, x.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_name(p, addrm(out.text), n);
+                for (let i: usize = 0; i < fields.len; i += 1) {
+                    if let some(fi) = lookup(addr(p.ast.inits), render_entry(p, out, fields, i)) {
+                        let ft = tok(p, fi.name);
+                        push(out, bytes(" "));
+                        str::push_byte(addrm(out.text), '(');
+                        lexer::push_text(addrm(out.text), p.src, ft.start, ft.end);
+                        push_span(out, d.spans, fi.start, fi.end);
+                        operand(p, out, d, fi.value, indent);
+                        str::push_byte(addrm(out.text), ')');
+                    } else {
+                        out.failed = true;
+                        return;
+                    }
+                }
+                str::push_byte(addrm(out.text), ')');
+            }
+            _ => {
+                expr_4(p, out, d, e, indent);
+            }
         }
-        _ => {
-            expr_4(p, out, d, e, indent);
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// The rest of `expr` (part 4).
-fn expr_4(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
-    let x = vec::get(addr(p.ast.exprs), e);
-    match x.kind {
-        ExprKind_ArrayLit(elems, count, has_count) => {
-            open(out, d.spans, bytes("array"), x.start, x.end);
-            operands(p, out, d, elems, indent);
-            if has_count {
-                push(out, bytes(" ; "));
-                cexpr(p, out, count);
-            }
-            str::push_byte(out, ')');
-        }
-        ExprKind_Quant(exists, var, lo, hi, body) => {
-            if exists {
-                open(out, d.spans, bytes("exists"), x.start, x.end);
-            } else {
-                open(out, d.spans, bytes("forall"), x.start, x.end);
-            }
-            str::push_byte(out, ' ');
-            push_tok(p, out, var);
-            let vt = tok(p, var);
-            push_span(out, d.spans, vt.start, vt.end);
-            operand(p, out, d, lo, indent);
-            operand(p, out, d, hi, indent);
-            operand(p, out, d, body, indent);
-            str::push_byte(out, ')');
-        }
-        ExprKind_Closure(params, ret, body) => {
-            open(out, d.spans, bytes("closure"), x.start, x.end);
-            push(out, bytes(" ("));
-            for (let i: usize = 0; i < params.len; i += 1) {
-                if i > 0 {
-                    str::push_byte(out, ' ');
+fn expr_4(p: ref(Parser), out: mref(Render), d: D, e: usize, indent: usize) {
+    if let some(x) = lookup(addr(p.ast.exprs), e) {
+        match x.kind {
+            ExprKind_ArrayLit(elems, count, has_count) => {
+                open(out, d.spans, bytes("array"), x.start, x.end);
+                operands(p, out, d, elems, indent);
+                if has_count {
+                    push(out, bytes(" ; "));
+                    cexpr(p, out, count);
                 }
-                param(p, out, d, list_at(addr(p.ast), params, i));
+                str::push_byte(addrm(out.text), ')');
             }
-            push(out, bytes(") "));
-            ty(p, out, ret);
-            str::push_byte(out, ' ');
-            block(p, out, d, body, indent);
-            str::push_byte(out, ')');
+            ExprKind_Quant(exists, var, lo, hi, body) => {
+                if exists {
+                    open(out, d.spans, bytes("exists"), x.start, x.end);
+                } else {
+                    open(out, d.spans, bytes("forall"), x.start, x.end);
+                }
+                str::push_byte(addrm(out.text), ' ');
+                push_tok(p, out, var);
+                let vt = tok(p, var);
+                push_span(out, d.spans, vt.start, vt.end);
+                operand(p, out, d, lo, indent);
+                operand(p, out, d, hi, indent);
+                operand(p, out, d, body, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            ExprKind_Closure(params, ret, body) => {
+                open(out, d.spans, bytes("closure"), x.start, x.end);
+                push(out, bytes(" ("));
+                for (let i: usize = 0; i < params.len; i += 1) {
+                    if i > 0 {
+                        str::push_byte(addrm(out.text), ' ');
+                    }
+                    param(p, out, d, render_entry(p, out, params, i));
+                }
+                push(out, bytes(") "));
+                ty(p, out, ret);
+                str::push_byte(addrm(out.text), ' ');
+                block(p, out, d, body, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            _ => {}
         }
-        _ => {}
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 // ---- statements ---------------------------------------------------------
 
 /// `(block@s:e` and its statements, one per line at `indent + 1`.
-fn block(p: ref(Parser), out: mref(Str), d: D, b: usize, indent: usize) {
-    let bl = vec::get(addr(p.ast.blocks), b);
-    open(out, d.spans, bytes("block"), bl.start, bl.end);
-    stmt_lines(p, out, d, bl.stmts, nested(indent, 1));
-    str::push_byte(out, ')');
-}
-
-/// Each statement of `l` on its own line at `indent`.
-fn stmt_lines(p: ref(Parser), out: mref(Str), d: D, l: List, indent: usize) {
-    for (let i: usize = 0; i < l.len; i += 1) {
-        line(out, indent);
-        stmt(p, out, d, list_at(addr(p.ast), l, i), indent);
+fn block(p: ref(Parser), out: mref(Render), d: D, b: usize, indent: usize) {
+    if let some(bl) = lookup(addr(p.ast.blocks), b) {
+        open(out, d.spans, bytes("block"), bl.start, bl.end);
+        stmt_lines(p, out, d, bl.stmts, nested(indent, 1));
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
-fn decreases(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let dc = vec::get(addr(p.ast.decs), i);
-    open(out, d.spans, bytes("decreases"), dc.start, dc.end);
-    operands(p, out, d, dc.exprs, indent);
-    str::push_byte(out, ')');
+/// Each statement of `l` on its own line at `indent`.
+fn stmt_lines(p: ref(Parser), out: mref(Render), d: D, l: List, indent: usize) {
+    for (let i: usize = 0; i < l.len; i += 1) {
+        line(out, indent);
+        stmt(p, out, d, render_entry(p, out, l, i), indent);
+    }
+}
+
+fn decreases(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(dc) = lookup(addr(p.ast.decs), i) {
+        open(out, d.spans, bytes("decreases"), dc.start, dc.end);
+        operands(p, out, d, dc.exprs, indent);
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
+    }
 }
 
 fn loop_specs(
     p: ref(Parser),
-    out: mref(Str),
+    out: mref(Render),
     d: D,
     invariants: List,
     dec: opt(usize),
@@ -598,55 +652,59 @@ fn loop_specs(
 ) {
     for (let i: usize = 0; i < invariants.len; i += 1) {
         push(out, bytes(" (invariant "));
-        expr(p, out, d, list_at(addr(p.ast), invariants, i), indent);
-        str::push_byte(out, ')');
+        expr(p, out, d, render_entry(p, out, invariants, i), indent);
+        str::push_byte(addrm(out.text), ')');
     }
     if let some(di) = dec {
-        str::push_byte(out, ' ');
+        str::push_byte(addrm(out.text), ' ');
         decreases(p, out, d, di, indent);
     }
 }
 
-fn pattern(p: ref(Parser), out: mref(Str), d: D, i: usize) {
-    let pt = vec::get(addr(p.ast.pats), i);
-    match pt.kind {
-        PatKind_Wild => {
-            open(out, d.spans, bytes("_"), pt.start, pt.end);
-            str::push_byte(out, ')');
-        }
-        PatKind_Variant(n, has, binders) => {
-            open(out, d.spans, bytes("variant"), pt.start, pt.end);
-            str::push_byte(out, ' ');
-            push_name(p, out, n);
-            if has {
-                push(out, bytes(" ("));
-                for (let j: usize = 0; j < binders.len; j += 1) {
-                    if j > 0 {
-                        str::push_byte(out, ' ');
+fn pattern(p: ref(Parser), out: mref(Render), d: D, i: usize) {
+    if let some(pt) = lookup(addr(p.ast.pats), i) {
+        match pt.kind {
+            PatKind_Wild => {
+                open(out, d.spans, bytes("_"), pt.start, pt.end);
+                str::push_byte(addrm(out.text), ')');
+            }
+            PatKind_Variant(n, has, binders) => {
+                open(out, d.spans, bytes("variant"), pt.start, pt.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_name(p, addrm(out.text), n);
+                if has {
+                    push(out, bytes(" ("));
+                    for (let j: usize = 0; j < binders.len; j += 1) {
+                        if j > 0 {
+                            str::push_byte(addrm(out.text), ' ');
+                        }
+                        push_tok(p, out, render_entry(p, out, binders, j));
                     }
-                    push_tok(p, out, list_at(addr(p.ast), binders, j));
+                    str::push_byte(addrm(out.text), ')');
                 }
-                str::push_byte(out, ')');
+                str::push_byte(addrm(out.text), ')');
             }
-            str::push_byte(out, ')');
-        }
-        PatKind_Tag(k, binder) => {
-            open(out, d.spans, bytes("tag"), pt.start, pt.end);
-            str::push_byte(out, ' ');
-            push_kind(out, k);
-            if let some(b) = binder {
-                str::push_byte(out, ' ');
-                push_tok(p, out, b);
+            PatKind_Tag(k, binder) => {
+                open(out, d.spans, bytes("tag"), pt.start, pt.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_kind(out, k);
+                if let some(b) = binder {
+                    str::push_byte(addrm(out.text), ' ');
+                    push_tok(p, out, b);
+                }
+                str::push_byte(addrm(out.text), ')');
             }
-            str::push_byte(out, ')');
         }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// `(head@s:e name T e)`
 fn let_stmt(
     p: ref(Parser),
-    out: mref(Str),
+    out: mref(Render),
     d: D,
     s: Stmt,
     head: slice(u8),
@@ -656,18 +714,18 @@ fn let_stmt(
     indent: usize,
 ) {
     open(out, d.spans, head, s.start, s.end);
-    str::push_byte(out, ' ');
+    str::push_byte(addrm(out.text), ' ');
     push_tok(p, out, name);
-    str::push_byte(out, ' ');
+    str::push_byte(addrm(out.text), ' ');
     ty(p, out, t);
     operand(p, out, d, init, indent);
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
 /// `(head@s:e BLOCK)`
 fn block_stmt(
     p: ref(Parser),
-    out: mref(Str),
+    out: mref(Render),
     d: D,
     s: Stmt,
     head: slice(u8),
@@ -675,15 +733,15 @@ fn block_stmt(
     indent: usize,
 ) {
     open(out, d.spans, head, s.start, s.end);
-    str::push_byte(out, ' ');
+    str::push_byte(addrm(out.text), ' ');
     block(p, out, d, b, indent);
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
 /// `(head@s:e e)`
 fn expr_stmt(
     p: ref(Parser),
-    out: mref(Str),
+    out: mref(Render),
     d: D,
     s: Stmt,
     head: slice(u8),
@@ -692,12 +750,12 @@ fn expr_stmt(
 ) {
     open(out, d.spans, head, s.start, s.end);
     operand(p, out, d, e, indent);
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
 /// The init or step of a `for`: ` -`, ` (let ...)`, ` (assign ...)` or
 /// ` (call ...)`.
-fn for_part(p: ref(Parser), out: mref(Str), d: D, fp: ForPart, indent: usize) {
+fn for_part(p: ref(Parser), out: mref(Render), d: D, fp: ForPart, indent: usize) {
     match fp {
         ForPart_Nothing => {
             push(out, bytes(" -"));
@@ -705,526 +763,624 @@ fn for_part(p: ref(Parser), out: mref(Str), d: D, fp: ForPart, indent: usize) {
         ForPart_LetPart(name, t, e) => {
             push(out, bytes(" (let "));
             push_tok(p, out, name);
-            str::push_byte(out, ' ');
+            str::push_byte(addrm(out.text), ' ');
             ty(p, out, t);
             operand(p, out, d, e, indent);
-            str::push_byte(out, ')');
+            str::push_byte(addrm(out.text), ')');
         }
         ForPart_AssignPart(l, r) => {
             push(out, bytes(" (assign"));
             operand(p, out, d, l, indent);
             operand(p, out, d, r, indent);
-            str::push_byte(out, ')');
+            str::push_byte(addrm(out.text), ')');
         }
         ForPart_CallPart(e) => {
             push(out, bytes(" (call"));
             operand(p, out, d, e, indent);
-            str::push_byte(out, ')');
+            str::push_byte(addrm(out.text), ')');
         }
     }
 }
 
-fn stmt(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let s = vec::get(addr(p.ast.stmts), i);
-    match s.kind {
-        StmtKind_Let(name, t, init) => {
-            let_stmt(p, out, d, s, bytes("let"), name, t, init, indent);
-        }
-        StmtKind_GhostLet(name, t, init) => {
-            let_stmt(p, out, d, s, bytes("ghost_let"), name, t, init, indent);
-        }
-        StmtKind_Assign(l, r) => {
-            open(out, d.spans, bytes("assign"), s.start, s.end);
-            operand(p, out, d, l, indent);
-            operand(p, out, d, r, indent);
-            str::push_byte(out, ')');
-        }
-        StmtKind_If(cond, then_block, els) => {
-            open(out, d.spans, bytes("if"), s.start, s.end);
-            operand(p, out, d, cond, indent);
-            str::push_byte(out, ' ');
-            block(p, out, d, then_block, indent);
-            match els {
-                Else_NoElse => {}
-                Else_ElseBlock(b) => {
+fn stmt(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(s) = lookup(addr(p.ast.stmts), i) {
+        match s.kind {
+            StmtKind_Let(name, t, init) => {
+                let_stmt(p, out, d, s, bytes("let"), name, t, init, indent);
+            }
+            StmtKind_GhostLet(name, t, init) => {
+                let_stmt(p, out, d, s, bytes("ghost_let"), name, t, init, indent);
+            }
+            StmtKind_Assign(l, r) => {
+                open(out, d.spans, bytes("assign"), s.start, s.end);
+                operand(p, out, d, l, indent);
+                operand(p, out, d, r, indent);
+                str::push_byte(addrm(out.text), ')');
+            }
+            StmtKind_If(cond, then_block, els) => {
+                open(out, d.spans, bytes("if"), s.start, s.end);
+                operand(p, out, d, cond, indent);
+                str::push_byte(addrm(out.text), ' ');
+                block(p, out, d, then_block, indent);
+                match els {
+                    Else_NoElse => {}
+                    Else_ElseBlock(b) => {
+                        push(out, bytes(" else "));
+                        block(p, out, d, b, indent);
+                    }
+                    Else_ElseIf(st) => {
+                        push(out, bytes(" elseif "));
+                        stmt(p, out, d, st, indent);
+                    }
+                }
+                str::push_byte(addrm(out.text), ')');
+            }
+            StmtKind_IfLet(pat, name, e, then_block, else_name, else_block) => {
+                open(out, d.spans, bytes("if_let"), s.start, s.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_kind(out, pat);
+                str::push_byte(addrm(out.text), ' ');
+                push_tok(p, out, name);
+                operand(p, out, d, e, indent);
+                str::push_byte(addrm(out.text), ' ');
+                block(p, out, d, then_block, indent);
+                if let some(n) = else_name {
+                    push(out, bytes(" else_name "));
+                    push_tok(p, out, n);
+                }
+                if let some(b) = else_block {
                     push(out, bytes(" else "));
                     block(p, out, d, b, indent);
                 }
-                Else_ElseIf(st) => {
-                    push(out, bytes(" elseif "));
-                    stmt(p, out, d, st, indent);
-                }
+                str::push_byte(addrm(out.text), ')');
             }
-            str::push_byte(out, ')');
-        }
-        StmtKind_IfLet(pat, name, e, then_block, else_name, else_block) => {
-            open(out, d.spans, bytes("if_let"), s.start, s.end);
-            str::push_byte(out, ' ');
-            push_kind(out, pat);
-            str::push_byte(out, ' ');
-            push_tok(p, out, name);
-            operand(p, out, d, e, indent);
-            str::push_byte(out, ' ');
-            block(p, out, d, then_block, indent);
-            if let some(n) = else_name {
-                push(out, bytes(" else_name "));
-                push_tok(p, out, n);
+            _ => {
+                stmt_2(p, out, d, i, indent);
             }
-            if let some(b) = else_block {
-                push(out, bytes(" else "));
-                block(p, out, d, b, indent);
-            }
-            str::push_byte(out, ')');
         }
-        _ => {
-            stmt_2(p, out, d, i, indent);
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// The rest of `stmt` (part 2).
-fn stmt_2(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let s = vec::get(addr(p.ast.stmts), i);
-    match s.kind {
-        StmtKind_Match(scrutinee, arms, if_let) => {
-            open(out, d.spans, bytes("match"), s.start, s.end);
-            if if_let {
-                push(out, bytes(" if_let"));
+fn stmt_2(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(s) = lookup(addr(p.ast.stmts), i) {
+        match s.kind {
+            StmtKind_Match(scrutinee, arms, if_let) => {
+                open(out, d.spans, bytes("match"), s.start, s.end);
+                if if_let {
+                    push(out, bytes(" if_let"));
+                }
+                operand(p, out, d, scrutinee, indent);
+                for (let j: usize = 0; j < arms.len; j += 1) {
+                    if let some(arm) = lookup(addr(p.ast.arms), render_entry(p, out, arms, j)) {
+                        line(out, nested(indent, 1));
+                        open(out, d.spans, bytes("arm"), arm.start, arm.end);
+                        str::push_byte(addrm(out.text), ' ');
+                        pattern(p, out, d, arm.pattern);
+                        str::push_byte(addrm(out.text), ' ');
+                        block(p, out, d, arm.body, nested(indent, 1));
+                        str::push_byte(addrm(out.text), ')');
+                    } else {
+                        out.failed = true;
+                        return;
+                    }
+                }
+                str::push_byte(addrm(out.text), ')');
             }
-            operand(p, out, d, scrutinee, indent);
-            for (let j: usize = 0; j < arms.len; j += 1) {
-                let arm = vec::get(addr(p.ast.arms), list_at(addr(p.ast), arms, j));
-                line(out, nested(indent, 1));
-                open(out, d.spans, bytes("arm"), arm.start, arm.end);
-                str::push_byte(out, ' ');
-                pattern(p, out, d, arm.pattern);
-                str::push_byte(out, ' ');
-                block(p, out, d, arm.body, nested(indent, 1));
-                str::push_byte(out, ')');
+            StmtKind_While(cond, body, invariants, dec) => {
+                open(out, d.spans, bytes("while"), s.start, s.end);
+                operand(p, out, d, cond, indent);
+                loop_specs(p, out, d, invariants, dec, indent);
+                str::push_byte(addrm(out.text), ' ');
+                block(p, out, d, body, indent);
+                str::push_byte(addrm(out.text), ')');
             }
-            str::push_byte(out, ')');
-        }
-        StmtKind_While(cond, body, invariants, dec) => {
-            open(out, d.spans, bytes("while"), s.start, s.end);
-            operand(p, out, d, cond, indent);
-            loop_specs(p, out, d, invariants, dec, indent);
-            str::push_byte(out, ' ');
-            block(p, out, d, body, indent);
-            str::push_byte(out, ')');
-        }
-        StmtKind_For(init, cond, step, body, invariants, dec) => {
-            open(out, d.spans, bytes("for"), s.start, s.end);
-            for_part(p, out, d, init, indent);
-            if let some(c) = cond {
-                operand(p, out, d, c, indent);
-            } else {
-                push(out, bytes(" -"));
+            StmtKind_For(init, cond, step, body, invariants, dec) => {
+                open(out, d.spans, bytes("for"), s.start, s.end);
+                for_part(p, out, d, init, indent);
+                if let some(c) = cond {
+                    operand(p, out, d, c, indent);
+                } else {
+                    push(out, bytes(" -"));
+                }
+                for_part(p, out, d, step, indent);
+                loop_specs(p, out, d, invariants, dec, indent);
+                str::push_byte(addrm(out.text), ' ');
+                block(p, out, d, body, indent);
+                str::push_byte(addrm(out.text), ')');
             }
-            for_part(p, out, d, step, indent);
-            loop_specs(p, out, d, invariants, dec, indent);
-            str::push_byte(out, ' ');
-            block(p, out, d, body, indent);
-            str::push_byte(out, ')');
+            _ => {
+                stmt_3(p, out, d, i, indent);
+            }
         }
-        _ => {
-            stmt_3(p, out, d, i, indent);
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// The rest of `stmt` (part 3).
-fn stmt_3(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let s = vec::get(addr(p.ast.stmts), i);
-    match s.kind {
-        StmtKind_Switch(e, cases, dflt) => {
-            open(out, d.spans, bytes("switch"), s.start, s.end);
-            operand(p, out, d, e, indent);
-            for (let j: usize = 0; j < cases.len; j += 1) {
-                let c = vec::get(addr(p.ast.cases), list_at(addr(p.ast), cases, j));
-                line(out, nested(indent, 1));
-                open(out, d.spans, bytes("case"), c.start, c.end);
-                str::push_byte(out, ' ');
-                cexpr(p, out, c.value);
-                stmt_lines(p, out, d, c.stmts, nested(indent, 2));
-                str::push_byte(out, ')');
+fn stmt_3(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(s) = lookup(addr(p.ast.stmts), i) {
+        match s.kind {
+            StmtKind_Switch(e, cases, dflt) => {
+                open(out, d.spans, bytes("switch"), s.start, s.end);
+                operand(p, out, d, e, indent);
+                for (let j: usize = 0; j < cases.len; j += 1) {
+                    if let some(c) = lookup(addr(p.ast.cases), render_entry(p, out, cases, j)) {
+                        line(out, nested(indent, 1));
+                        open(out, d.spans, bytes("case"), c.start, c.end);
+                        str::push_byte(addrm(out.text), ' ');
+                        cexpr(p, out, c.value);
+                        stmt_lines(p, out, d, c.stmts, nested(indent, 2));
+                        str::push_byte(addrm(out.text), ')');
+                    } else {
+                        out.failed = true;
+                        return;
+                    }
+                }
+                if let some(stmts) = dflt {
+                    line(out, nested(indent, 1));
+                    push(out, bytes("(default"));
+                    stmt_lines(p, out, d, stmts, nested(indent, 2));
+                    str::push_byte(addrm(out.text), ')');
+                }
+                str::push_byte(addrm(out.text), ')');
             }
-            if let some(stmts) = dflt {
-                line(out, nested(indent, 1));
-                push(out, bytes("(default"));
-                stmt_lines(p, out, d, stmts, nested(indent, 2));
-                str::push_byte(out, ')');
+            StmtKind_Return(value, tail) => {
+                if tail {
+                    open(out, d.spans, bytes("become"), s.start, s.end);
+                } else {
+                    open(out, d.spans, bytes("return"), s.start, s.end);
+                }
+                if let some(v) = value {
+                    operand(p, out, d, v, indent);
+                }
+                str::push_byte(addrm(out.text), ')');
             }
-            str::push_byte(out, ')');
-        }
-        StmtKind_Return(value, tail) => {
-            if tail {
-                open(out, d.spans, bytes("become"), s.start, s.end);
-            } else {
-                open(out, d.spans, bytes("return"), s.start, s.end);
+            StmtKind_Break => {
+                open(out, d.spans, bytes("break"), s.start, s.end);
+                str::push_byte(addrm(out.text), ')');
             }
-            if let some(v) = value {
-                operand(p, out, d, v, indent);
+            StmtKind_Continue => {
+                open(out, d.spans, bytes("continue"), s.start, s.end);
+                str::push_byte(addrm(out.text), ')');
             }
-            str::push_byte(out, ')');
+            StmtKind_Defer(b) => {
+                block_stmt(p, out, d, s, bytes("defer"), b, indent);
+            }
+            StmtKind_Unsafe(b) => {
+                block_stmt(p, out, d, s, bytes("unsafe"), b, indent);
+            }
+            StmtKind_BlockStmt(b) => {
+                block(p, out, d, b, indent);
+            }
+            StmtKind_ExprStmt(e) => {
+                expr_stmt(p, out, d, s, bytes("expr"), e, indent);
+            }
+            StmtKind_Discard(e) => {
+                expr_stmt(p, out, d, s, bytes("discard"), e, indent);
+            }
+            StmtKind_Assert(e) => {
+                expr_stmt(p, out, d, s, bytes("assert"), e, indent);
+            }
+            _ => {}
         }
-        StmtKind_Break => {
-            open(out, d.spans, bytes("break"), s.start, s.end);
-            str::push_byte(out, ')');
-        }
-        StmtKind_Continue => {
-            open(out, d.spans, bytes("continue"), s.start, s.end);
-            str::push_byte(out, ')');
-        }
-        StmtKind_Defer(b) => {
-            block_stmt(p, out, d, s, bytes("defer"), b, indent);
-        }
-        StmtKind_Unsafe(b) => {
-            block_stmt(p, out, d, s, bytes("unsafe"), b, indent);
-        }
-        StmtKind_BlockStmt(b) => {
-            block(p, out, d, b, indent);
-        }
-        StmtKind_ExprStmt(e) => {
-            expr_stmt(p, out, d, s, bytes("expr"), e, indent);
-        }
-        StmtKind_Discard(e) => {
-            expr_stmt(p, out, d, s, bytes("discard"), e, indent);
-        }
-        StmtKind_Assert(e) => {
-            expr_stmt(p, out, d, s, bytes("assert"), e, indent);
-        }
-        _ => {}
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 // ---- items --------------------------------------------------------------
 
 /// The text of a `///` line: after `///` and one optional space.
-fn doc_text(p: ref(Parser), out: mref(Str), i: usize) {
+fn doc_text(p: ref(Parser), out: mref(Render), i: usize) {
     let body = parser::inner_doc_text(p.src, tok(p, i));
     quote_text(p, out, body.start, body.end);
 }
 
-fn docs(p: ref(Parser), out: mref(Str), l: List, indent: usize) {
+fn docs(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
         line(out, indent);
         push(out, bytes("(doc "));
-        doc_text(p, out, list_at(addr(p.ast), l, i));
-        str::push_byte(out, ')');
+        doc_text(p, out, render_entry(p, out, l, i));
+        str::push_byte(addrm(out.text), ')');
     }
 }
 
-fn generics(p: ref(Parser), out: mref(Str), d: D, l: List, indent: usize) {
+fn generics(p: ref(Parser), out: mref(Render), d: D, l: List, indent: usize) {
     if l.len == 0 {
         return;
     }
     line(out, indent);
     push(out, bytes("(generics"));
     for (let i: usize = 0; i < l.len; i += 1) {
-        let g = vec::get(addr(p.ast.tparams), list_at(addr(p.ast), l, i));
-        let nt = tok(p, g.name);
-        str::push_byte(out, ' ');
-        str::push_byte(out, '(');
-        lexer::push_text(out, p.src, nt.start, nt.end);
-        push_span(out, d.spans, g.start, g.end);
-        for (let j: usize = 0; j < g.bounds.len; j += 1) {
-            str::push_byte(out, ' ');
-            push_tok(p, out, list_at(addr(p.ast), g.bounds, j));
+        if let some(g) = lookup(addr(p.ast.tparams), render_entry(p, out, l, i)) {
+            let nt = tok(p, g.name);
+            str::push_byte(addrm(out.text), ' ');
+            str::push_byte(addrm(out.text), '(');
+            lexer::push_text(addrm(out.text), p.src, nt.start, nt.end);
+            push_span(out, d.spans, g.start, g.end);
+            for (let j: usize = 0; j < g.bounds.len; j += 1) {
+                str::push_byte(addrm(out.text), ' ');
+                push_tok(p, out, render_entry(p, out, g.bounds, j));
+            }
+            str::push_byte(addrm(out.text), ')');
+        } else {
+            out.failed = true;
+            return;
         }
-        str::push_byte(out, ')');
     }
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
-fn params(p: ref(Parser), out: mref(Str), d: D, l: List, indent: usize) {
+fn params(p: ref(Parser), out: mref(Render), d: D, l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
         line(out, indent);
-        param(p, out, d, list_at(addr(p.ast), l, i));
+        param(p, out, d, render_entry(p, out, l, i));
     }
 }
 
 /// `@repr` as the Rust dump names it.
-fn repr(out: mref(Str), r: u8) {
+fn repr(out: mref(Render), r: u8) {
     if r == 0 {
         return;
     }
     push(out, bytes(" (repr "));
     if r == REPR_C {
-        str::push_byte(out, 'C');
+        str::push_byte(addrm(out.text), 'C');
     } else {
         push_kind(out, r);
     }
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
 /// Every item of `l`, each on a new line at `indent`.
-fn item_lines(p: ref(Parser), out: mref(Str), d: D, l: List, indent: usize) {
+fn item_lines(p: ref(Parser), out: mref(Render), d: D, l: List, indent: usize) {
     for (let i: usize = 0; i < l.len; i += 1) {
         line(out, indent);
-        item(p, out, d, list_at(addr(p.ast), l, i), indent);
+        item(p, out, d, render_entry(p, out, l, i), indent);
     }
 }
 
-fn item(p: ref(Parser), out: mref(Str), d: D, it: usize, indent: usize) {
-    match vec::get(addr(p.ast.items), it) {
-        Item_FnItem(i) => {
-            fn_decl(p, out, d, i, indent);
+fn item(p: ref(Parser), out: mref(Render), d: D, it: usize, indent: usize) {
+    if let some(node) = lookup(addr(p.ast.items), it) {
+        match node {
+            Item_FnItem(i) => {
+                fn_decl(p, out, d, i, indent);
+            }
+            Item_ProtoItem(i) => {
+                proto(p, out, d, i, indent);
+            }
+            Item_StructItem(i) => {
+                struct_decl(p, out, d, i, indent);
+            }
+            Item_EnumItem(i) => {
+                enum_decl(p, out, d, i, indent);
+            }
+            Item_ConstItem(i) => {
+                if let some(c) = lookup(addr(p.ast.consts), i) {
+                    open(out, d.spans, bytes("const"), c.start, c.end);
+                    str::push_byte(addrm(out.text), ' ');
+                    push_tok(p, out, c.name);
+                    str::push_byte(addrm(out.text), ' ');
+                    ty(p, out, c.ty);
+                    str::push_byte(addrm(out.text), ' ');
+                    cexpr(p, out, c.value);
+                    docs(p, out, c.docs, nested(indent, 1));
+                    str::push_byte(addrm(out.text), ')');
+                } else {
+                    out.failed = true;
+                    return;
+                }
+            }
+            Item_OpaqueItem(i) => {
+                if let some(o) = lookup(addr(p.ast.opaques), i) {
+                    open(out, d.spans, bytes("opaque"), o.start, o.end);
+                    str::push_byte(addrm(out.text), ' ');
+                    push_tok(p, out, o.name);
+                    docs(p, out, o.docs, nested(indent, 1));
+                    str::push_byte(addrm(out.text), ')');
+                } else {
+                    out.failed = true;
+                    return;
+                }
+            }
+            _ => {
+                item_2(p, out, d, it, indent);
+            }
         }
-        Item_ProtoItem(i) => {
-            proto(p, out, d, i, indent);
-        }
-        Item_StructItem(i) => {
-            struct_decl(p, out, d, i, indent);
-        }
-        Item_EnumItem(i) => {
-            enum_decl(p, out, d, i, indent);
-        }
-        Item_ConstItem(i) => {
-            let c = vec::get(addr(p.ast.consts), i);
-            open(out, d.spans, bytes("const"), c.start, c.end);
-            str::push_byte(out, ' ');
-            push_tok(p, out, c.name);
-            str::push_byte(out, ' ');
-            ty(p, out, c.ty);
-            str::push_byte(out, ' ');
-            cexpr(p, out, c.value);
-            docs(p, out, c.docs, nested(indent, 1));
-            str::push_byte(out, ')');
-        }
-        Item_OpaqueItem(i) => {
-            let o = vec::get(addr(p.ast.opaques), i);
-            open(out, d.spans, bytes("opaque"), o.start, o.end);
-            str::push_byte(out, ' ');
-            push_tok(p, out, o.name);
-            docs(p, out, o.docs, nested(indent, 1));
-            str::push_byte(out, ')');
-        }
-        _ => {
-            item_2(p, out, d, it, indent);
-        }
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
 /// The rest of `item` (part 2).
-fn item_2(p: ref(Parser), out: mref(Str), d: D, it: usize, indent: usize) {
-    match vec::get(addr(p.ast.items), it) {
-        Item_ExternItem(i) => {
-            let x = vec::get(addr(p.ast.externs), i);
-            open(out, d.spans, bytes("extern"), x.start, x.end);
-            str::push_byte(out, ' ');
-            quote_string(p, out, x.abi);
-            item_lines(p, out, d, x.items, nested(indent, 1));
-            str::push_byte(out, ')');
-        }
-        Item_UseItem(i) => {
-            use_decl(p, out, d, i);
-        }
-        Item_ModItem(i) => {
-            mod_decl(p, out, d, i, indent);
-        }
-        Item_ImplItem(i) => {
-            let b = vec::get(addr(p.ast.impls), i);
-            open(out, d.spans, bytes("impl"), b.start, b.end);
-            str::push_byte(out, ' ');
-            push_tok(p, out, b.target);
-            if let some(t) = b.trait_name {
-                push(out, bytes(" for "));
-                push_tok(p, out, t);
+fn item_2(p: ref(Parser), out: mref(Render), d: D, it: usize, indent: usize) {
+    if let some(node) = lookup(addr(p.ast.items), it) {
+        match node {
+            Item_ExternItem(i) => {
+                if let some(x) = lookup(addr(p.ast.externs), i) {
+                    open(out, d.spans, bytes("extern"), x.start, x.end);
+                    str::push_byte(addrm(out.text), ' ');
+                    quote_string(p, out, x.abi);
+                    item_lines(p, out, d, x.items, nested(indent, 1));
+                    str::push_byte(addrm(out.text), ')');
+                } else {
+                    out.failed = true;
+                    return;
+                }
             }
-            docs(p, out, b.docs, nested(indent, 1));
-            item_lines(p, out, d, b.methods, nested(indent, 1));
-            str::push_byte(out, ')');
-        }
-        Item_TraitItem(i) => {
-            let t = vec::get(addr(p.ast.traits), i);
-            open(out, d.spans, bytes("trait"), t.start, t.end);
-            str::push_byte(out, ' ');
-            push_tok(p, out, t.name);
-            docs(p, out, t.docs, nested(indent, 1));
-            item_lines(p, out, d, t.methods, nested(indent, 1));
-            str::push_byte(out, ')');
-        }
-        Item_AliasItem(i) => {
-            let a = vec::get(addr(p.ast.aliases), i);
-            open(out, d.spans, bytes("type"), a.start, a.end);
-            str::push_byte(out, ' ');
-            push_tok(p, out, a.name);
-            str::push_byte(out, ' ');
-            ty(p, out, a.ty);
-            if let some(r) = a.refinement {
-                push(out, bytes(" where"));
-                operand(p, out, d, r, indent);
+            Item_UseItem(i) => {
+                use_decl(p, out, d, i);
             }
-            docs(p, out, a.docs, nested(indent, 1));
-            str::push_byte(out, ')');
+            Item_ModItem(i) => {
+                mod_decl(p, out, d, i, indent);
+            }
+            Item_ImplItem(i) => {
+                if let some(b) = lookup(addr(p.ast.impls), i) {
+                    open(out, d.spans, bytes("impl"), b.start, b.end);
+                    str::push_byte(addrm(out.text), ' ');
+                    push_tok(p, out, b.target);
+                    if let some(t) = b.trait_name {
+                        push(out, bytes(" for "));
+                        push_tok(p, out, t);
+                    }
+                    docs(p, out, b.docs, nested(indent, 1));
+                    item_lines(p, out, d, b.methods, nested(indent, 1));
+                    str::push_byte(addrm(out.text), ')');
+                } else {
+                    out.failed = true;
+                    return;
+                }
+            }
+            Item_TraitItem(i) => {
+                if let some(t) = lookup(addr(p.ast.traits), i) {
+                    open(out, d.spans, bytes("trait"), t.start, t.end);
+                    str::push_byte(addrm(out.text), ' ');
+                    push_tok(p, out, t.name);
+                    docs(p, out, t.docs, nested(indent, 1));
+                    item_lines(p, out, d, t.methods, nested(indent, 1));
+                    str::push_byte(addrm(out.text), ')');
+                } else {
+                    out.failed = true;
+                    return;
+                }
+            }
+            Item_AliasItem(i) => {
+                if let some(a) = lookup(addr(p.ast.aliases), i) {
+                    open(out, d.spans, bytes("type"), a.start, a.end);
+                    str::push_byte(addrm(out.text), ' ');
+                    push_tok(p, out, a.name);
+                    str::push_byte(addrm(out.text), ' ');
+                    ty(p, out, a.ty);
+                    if let some(r) = a.refinement {
+                        push(out, bytes(" where"));
+                        operand(p, out, d, r, indent);
+                    }
+                    docs(p, out, a.docs, nested(indent, 1));
+                    str::push_byte(addrm(out.text), ')');
+                } else {
+                    out.failed = true;
+                    return;
+                }
+            }
+            _ => {}
         }
-        _ => {}
+    } else {
+        out.failed = true;
+        return;
     }
 }
 
-fn use_decl(p: ref(Parser), out: mref(Str), d: D, i: usize) {
-    let u = vec::get(addr(p.ast.uses), i);
-    open(out, d.spans, bytes("use"), u.start, u.end);
-    str::push_byte(out, ' ');
-    push_name(p, out, u.path);
-    match u.kind {
-        UseKind_Single(n) => {
-            push(out, bytes(" single "));
-            push_tok(p, out, n);
-        }
-        UseKind_Multiple(names) => {
-            push(out, bytes(" multiple ("));
-            for (let j: usize = 0; j < names.len; j += 1) {
-                if j > 0 {
-                    str::push_byte(out, ' ');
-                }
-                push_tok(p, out, list_at(addr(p.ast), names, j));
+fn use_decl(p: ref(Parser), out: mref(Render), d: D, i: usize) {
+    if let some(u) = lookup(addr(p.ast.uses), i) {
+        open(out, d.spans, bytes("use"), u.start, u.end);
+        str::push_byte(addrm(out.text), ' ');
+        push_name(p, addrm(out.text), u.path);
+        match u.kind {
+            UseKind_Single(n) => {
+                push(out, bytes(" single "));
+                push_tok(p, out, n);
             }
-            str::push_byte(out, ')');
+            UseKind_Multiple(names) => {
+                push(out, bytes(" multiple ("));
+                for (let j: usize = 0; j < names.len; j += 1) {
+                    if j > 0 {
+                        str::push_byte(addrm(out.text), ' ');
+                    }
+                    push_tok(p, out, render_entry(p, out, names, j));
+                }
+                str::push_byte(addrm(out.text), ')');
+            }
+            UseKind_Glob => {
+                push(out, bytes(" glob"));
+            }
+            UseKind_Module => {
+                push(out, bytes(" module"));
+            }
         }
-        UseKind_Glob => {
-            push(out, bytes(" glob"));
-        }
-        UseKind_Module => {
-            push(out, bytes(" module"));
-        }
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
     }
-    str::push_byte(out, ')');
 }
 
 /// ` (key "value")` for a header value.
-fn header_value(p: ref(Parser), out: mref(Str), key: slice(u8), si: usize) {
-    let s = vec::get(addr(p.ast.spans), si);
-    push(out, bytes(" ("));
-    push(out, key);
-    str::push_byte(out, ' ');
-    quote_text(p, out, s.start, s.end);
-    str::push_byte(out, ')');
+fn header_value(p: ref(Parser), out: mref(Render), key: slice(u8), si: usize) {
+    if let some(s) = lookup(addr(p.ast.spans), si) {
+        push(out, bytes(" ("));
+        push(out, key);
+        str::push_byte(addrm(out.text), ' ');
+        quote_text(p, out, s.start, s.end);
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
+    }
 }
 
-fn header_values(p: ref(Parser), out: mref(Str), key: slice(u8), l: List) {
+fn header_values(p: ref(Parser), out: mref(Render), key: slice(u8), l: List) {
     for (let j: usize = 0; j < l.len; j += 1) {
-        header_value(p, out, key, list_at(addr(p.ast), l, j));
+        header_value(p, out, key, render_entry(p, out, l, j));
     }
 }
 
-fn mod_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let m = vec::get(addr(p.ast.mods), i);
-    open(out, d.spans, bytes("mod"), m.start, m.end);
-    str::push_byte(out, ' ');
-    push_tok(p, out, m.name);
-    if m.is_pub {
-        push(out, bytes(" pub"));
+fn header_lines(p: ref(Parser), out: mref(Render), lines: List) {
+    for (let j: usize = 0; j < lines.len; j += 1) {
+        let body = parser::inner_doc_text(p.src, tok(p, render_entry(p, out, lines, j)));
+        str::push_byte(addrm(out.text), ' ');
+        quote_text(p, out, body.start, body.end);
     }
-    if m.inline {
-        push(out, bytes(" inline"));
-    }
-    if let some(hi) = m.header {
-        let h = vec::get(addr(p.ast.headers), hi);
-        line(out, nested(indent, 1));
-        push(out, bytes("(header"));
-        for (let j: usize = 0; j < h.lines.len; j += 1) {
-            let body = parser::inner_doc_text(p.src, tok(p, list_at(addr(p.ast), h.lines, j)));
-            str::push_byte(out, ' ');
-            quote_text(p, out, body.start, body.end);
-        }
-        if let some(v) = h.module_name {
-            header_value(p, out, bytes("module"), v);
-        }
-        header_values(p, out, bytes("owns"), h.owns);
-        if let some(v) = h.arch {
-            header_value(p, out, bytes("arch"), v);
-        }
-        header_values(p, out, bytes("depends"), h.depends);
-        if let some(v) = h.threading {
-            header_value(p, out, bytes("threading"), v);
-        }
-        header_values(p, out, bytes("invariants"), h.invariants);
-        str::push_byte(out, ')');
-    }
-    item_lines(p, out, d, m.items, nested(indent, 1));
-    str::push_byte(out, ')');
 }
 
-fn struct_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let s = vec::get(addr(p.ast.structs), i);
-    open(out, d.spans, bytes("struct"), s.start, s.end);
-    str::push_byte(out, ' ');
-    push_tok(p, out, s.name);
-    repr(out, s.repr);
-    docs(p, out, s.docs, nested(indent, 1));
-    generics(p, out, d, s.generics, nested(indent, 1));
-    for (let j: usize = 0; j < s.fields.len; j += 1) {
-        let f = vec::get(addr(p.ast.fields), list_at(addr(p.ast), s.fields, j));
-        line(out, nested(indent, 1));
-        open(out, d.spans, bytes("field"), f.start, f.end);
-        str::push_byte(out, ' ');
-        push_tok(p, out, f.name);
-        str::push_byte(out, ' ');
-        ty(p, out, f.ty);
-        docs(p, out, f.docs, nested(indent, 2));
-        str::push_byte(out, ')');
+fn mod_decl(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(m) = lookup(addr(p.ast.mods), i) {
+        open(out, d.spans, bytes("mod"), m.start, m.end);
+        str::push_byte(addrm(out.text), ' ');
+        push_tok(p, out, m.name);
+        if m.is_pub {
+            push(out, bytes(" pub"));
+        }
+        if m.inline {
+            push(out, bytes(" inline"));
+        }
+        if let some(hi) = m.header {
+            if let some(h) = lookup(addr(p.ast.headers), hi) {
+                line(out, nested(indent, 1));
+                push(out, bytes("(header"));
+                header_lines(p, out, h.lines);
+                if let some(v) = h.module_name {
+                    header_value(p, out, bytes("module"), v);
+                }
+                header_values(p, out, bytes("owns"), h.owns);
+                if let some(v) = h.arch {
+                    header_value(p, out, bytes("arch"), v);
+                }
+                header_values(p, out, bytes("depends"), h.depends);
+                if let some(v) = h.threading {
+                    header_value(p, out, bytes("threading"), v);
+                }
+                header_values(p, out, bytes("invariants"), h.invariants);
+                str::push_byte(addrm(out.text), ')');
+            } else {
+                out.failed = true;
+                return;
+            }
+        }
+        item_lines(p, out, d, m.items, nested(indent, 1));
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
     }
-    str::push_byte(out, ')');
 }
 
-fn enum_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let e = vec::get(addr(p.ast.enums), i);
-    open(out, d.spans, bytes("enum"), e.start, e.end);
-    str::push_byte(out, ' ');
-    push_tok(p, out, e.name);
-    repr(out, e.repr);
-    docs(p, out, e.docs, nested(indent, 1));
-    generics(p, out, d, e.generics, nested(indent, 1));
-    for (let j: usize = 0; j < e.variants.len; j += 1) {
-        let v = vec::get(addr(p.ast.variants), list_at(addr(p.ast), e.variants, j));
-        line(out, nested(indent, 1));
-        open(out, d.spans, bytes("variant"), v.start, v.end);
-        str::push_byte(out, ' ');
-        push_tok(p, out, v.name);
-        if v.has_fields {
-            push(out, bytes(" ("));
-            ty_list(p, out, v.fields);
-            str::push_byte(out, ')');
+fn struct_decl(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(s) = lookup(addr(p.ast.structs), i) {
+        open(out, d.spans, bytes("struct"), s.start, s.end);
+        str::push_byte(addrm(out.text), ' ');
+        push_tok(p, out, s.name);
+        repr(out, s.repr);
+        docs(p, out, s.docs, nested(indent, 1));
+        generics(p, out, d, s.generics, nested(indent, 1));
+        for (let j: usize = 0; j < s.fields.len; j += 1) {
+            if let some(f) = lookup(addr(p.ast.fields), render_entry(p, out, s.fields, j)) {
+                line(out, nested(indent, 1));
+                open(out, d.spans, bytes("field"), f.start, f.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_tok(p, out, f.name);
+                str::push_byte(addrm(out.text), ' ');
+                ty(p, out, f.ty);
+                docs(p, out, f.docs, nested(indent, 2));
+                str::push_byte(addrm(out.text), ')');
+            } else {
+                out.failed = true;
+                return;
+            }
         }
-        docs(p, out, v.docs, nested(indent, 2));
-        str::push_byte(out, ')');
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
     }
-    str::push_byte(out, ')');
+}
+
+fn enum_decl(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(e) = lookup(addr(p.ast.enums), i) {
+        open(out, d.spans, bytes("enum"), e.start, e.end);
+        str::push_byte(addrm(out.text), ' ');
+        push_tok(p, out, e.name);
+        repr(out, e.repr);
+        docs(p, out, e.docs, nested(indent, 1));
+        generics(p, out, d, e.generics, nested(indent, 1));
+        for (let j: usize = 0; j < e.variants.len; j += 1) {
+            if let some(v) = lookup(addr(p.ast.variants), render_entry(p, out, e.variants, j)) {
+                line(out, nested(indent, 1));
+                open(out, d.spans, bytes("variant"), v.start, v.end);
+                str::push_byte(addrm(out.text), ' ');
+                push_tok(p, out, v.name);
+                if v.has_fields {
+                    push(out, bytes(" ("));
+                    ty_list(p, out, v.fields);
+                    str::push_byte(addrm(out.text), ')');
+                }
+                docs(p, out, v.docs, nested(indent, 2));
+                str::push_byte(addrm(out.text), ')');
+            } else {
+                out.failed = true;
+                return;
+            }
+        }
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
+    }
 }
 
 /// `\n(ret T)` at `indent`.
-fn ret_line(p: ref(Parser), out: mref(Str), t: usize, indent: usize) {
+fn ret_line(p: ref(Parser), out: mref(Render), t: usize, indent: usize) {
     line(out, indent);
     push(out, bytes("(ret "));
     ty(p, out, t);
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
-fn proto(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let f = vec::get(addr(p.ast.protos), i);
-    open(out, d.spans, bytes("proto"), f.start, f.end);
-    str::push_byte(out, ' ');
-    push_tok(p, out, f.name);
-    if f.is_unsafe {
-        push(out, bytes(" unsafe"));
+fn proto(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(f) = lookup(addr(p.ast.protos), i) {
+        open(out, d.spans, bytes("proto"), f.start, f.end);
+        str::push_byte(addrm(out.text), ' ');
+        push_tok(p, out, f.name);
+        if f.is_unsafe {
+            push(out, bytes(" unsafe"));
+        }
+        if f.variadic {
+            push(out, bytes(" variadic"));
+        }
+        docs(p, out, f.docs, nested(indent, 1));
+        generics(p, out, d, f.generics, nested(indent, 1));
+        params(p, out, d, f.params, nested(indent, 1));
+        ret_line(p, out, f.ret, nested(indent, 1));
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
     }
-    if f.variadic {
-        push(out, bytes(" variadic"));
-    }
-    docs(p, out, f.docs, nested(indent, 1));
-    generics(p, out, d, f.generics, nested(indent, 1));
-    params(p, out, d, f.params, nested(indent, 1));
-    ret_line(p, out, f.ret, nested(indent, 1));
-    str::push_byte(out, ')');
 }
 
 /// An annotation as the Rust parser spells it.
-fn annotation(p: ref(Parser), out: mref(Str), code: usize) {
+fn annotation(p: ref(Parser), out: mref(Render), code: usize) {
     if code >= ANN_STACK {
         push(out, bytes("stack(<= "));
         push_u64(out, parser::int_value(p.src, tok(p, code - ANN_STACK)));
-        str::push_byte(out, ')');
+        str::push_byte(addrm(out.text), ')');
     } else if code == ANN_NOALLOC {
         push(out, bytes("noalloc"));
     } else if code == ANN_NODIVERG {
@@ -1251,17 +1407,17 @@ fn annotation(p: ref(Parser), out: mref(Str), code: usize) {
 }
 
 /// `\n(head e)` for each expression of `l`.
-fn clause_lines(p: ref(Parser), out: mref(Str), d: D, head: slice(u8), l: List, indent: usize) {
+fn clause_lines(p: ref(Parser), out: mref(Render), d: D, head: slice(u8), l: List, indent: usize) {
     for (let j: usize = 0; j < l.len; j += 1) {
         line(out, indent);
-        str::push_byte(out, '(');
+        str::push_byte(addrm(out.text), '(');
         push(out, head);
-        operand(p, out, d, list_at(addr(p.ast), l, j), indent);
-        str::push_byte(out, ')');
+        operand(p, out, d, render_entry(p, out, l, j), indent);
+        str::push_byte(addrm(out.text), ')');
     }
 }
 
-fn panics(p: ref(Parser), out: mref(Str), d: D, pa: Panics, indent: usize) {
+fn panics(p: ref(Parser), out: mref(Render), d: D, pa: Panics, indent: usize) {
     match pa {
         Panics_NoPanics => {}
         Panics_Never => {
@@ -1280,12 +1436,12 @@ fn panics(p: ref(Parser), out: mref(Str), d: D, pa: Panics, indent: usize) {
             line(out, indent);
             push(out, bytes("(panics on"));
             operand(p, out, d, e, indent);
-            str::push_byte(out, ')');
+            str::push_byte(addrm(out.text), ')');
         }
     }
 }
 
-fn complexity(p: ref(Parser), out: mref(Str), c: BigO, indent: usize) {
+fn complexity(p: ref(Parser), out: mref(Render), c: BigO, indent: usize) {
     if is(c, BigO_NoBigO) {
         return;
     }
@@ -1320,99 +1476,119 @@ fn complexity(p: ref(Parser), out: mref(Str), c: BigO, indent: usize) {
             push_tok(p, out, t);
         }
     }
-    str::push_byte(out, ')');
+    str::push_byte(addrm(out.text), ')');
 }
 
 /// A signed number.
-fn push_i64(out: mref(Str), v: i64) {
-    str::push_i64(out, v);
+fn push_i64(out: mref(Render), v: i64) {
+    str::push_i64(addrm(out.text), v);
 }
 
-fn fn_decl(p: ref(Parser), out: mref(Str), d: D, i: usize, indent: usize) {
-    let f = vec::get(addr(p.ast.fns), i);
-    let n = nested(indent, 1);
-    open(out, d.spans, bytes("fn"), f.start, f.end);
-    str::push_byte(out, ' ');
-    if f.name == NO_TOK {
-        push(out, bytes("__fc_test_"));
-        push_u64(out, cast(u64, f.test_no));
-    } else {
-        push_tok(p, out, f.name);
-    }
-    if f.is_pub {
-        push(out, bytes(" pub"));
-    }
-    if f.is_unsafe {
-        push(out, bytes(" unsafe"));
-    }
-    if f.is_test {
-        push(out, bytes(" test"));
-    }
-    docs(p, out, f.docs, n);
-    generics(p, out, d, f.generics, n);
-    params(p, out, d, f.params, n);
-    ret_line(p, out, f.ret, n);
-    for (let j: usize = 0; j < f.annotations.len; j += 1) {
+fn annotations(p: ref(Parser), out: mref(Render), items: List, n: usize) {
+    for (let j: usize = 0; j < items.len; j += 1) {
         line(out, n);
         push(out, bytes("(annotation "));
-        annotation(p, out, list_at(addr(p.ast), f.annotations, j));
-        str::push_byte(out, ')');
+        annotation(p, out, render_entry(p, out, items, j));
+        str::push_byte(addrm(out.text), ')');
     }
-    clause_lines(p, out, d, bytes("requires"), f.requires, n);
-    clause_lines(p, out, d, bytes("ensures"), f.ensures, n);
-    if let some(m) = f.mem {
-        line(out, n);
-        push(out, bytes("(mem "));
-        push_tok(p, out, m);
-        str::push_byte(out, ')');
-    }
-    panics(p, out, d, f.panics, n);
-    if f.purity != PURITY_NONE {
-        line(out, n);
-        if f.purity == PURITY_PURE {
-            push(out, bytes("(purity pure)"));
-        } else if f.purity == PURITY_EFFECT {
-            push(out, bytes("(purity effect)"));
+}
+
+fn fn_decl(p: ref(Parser), out: mref(Render), d: D, i: usize, indent: usize) {
+    if let some(f) = lookup(addr(p.ast.fns), i) {
+        let n = nested(indent, 1);
+        open(out, d.spans, bytes("fn"), f.start, f.end);
+        str::push_byte(addrm(out.text), ' ');
+        if f.name == NO_TOK {
+            push(out, bytes("__fc_test_"));
+            push_u64(out, cast(u64, f.test_no));
         } else {
-            push(out, bytes("(purity io)"));
+            push_tok(p, out, f.name);
+        }
+        if f.is_pub {
+            push(out, bytes(" pub"));
+        }
+        if f.is_unsafe {
+            push(out, bytes(" unsafe"));
+        }
+        if f.is_test {
+            push(out, bytes(" test"));
+        }
+        docs(p, out, f.docs, n);
+        generics(p, out, d, f.generics, n);
+        params(p, out, d, f.params, n);
+        ret_line(p, out, f.ret, n);
+        annotations(p, out, f.annotations, n);
+        clause_lines(p, out, d, bytes("requires"), f.requires, n);
+        clause_lines(p, out, d, bytes("ensures"), f.ensures, n);
+        if let some(m) = f.mem {
+            line(out, n);
+            push(out, bytes("(mem "));
+            push_tok(p, out, m);
+            str::push_byte(addrm(out.text), ')');
+        }
+        panics(p, out, d, f.panics, n);
+        if f.purity != PURITY_NONE {
+            line(out, n);
+            if f.purity == PURITY_PURE {
+                push(out, bytes("(purity pure)"));
+            } else if f.purity == PURITY_EFFECT {
+                push(out, bytes("(purity effect)"));
+            } else {
+                push(out, bytes("(purity io)"));
+            }
+        }
+        complexity(p, out, f.complexity, n);
+        fn_decl_rest(p, out, d, f, n);
+        line(out, n);
+        block(p, out, d, f.body, n);
+        str::push_byte(addrm(out.text), ')');
+    } else {
+        out.failed = true;
+        return;
+    }
+}
+
+fn test_domains(p: ref(Parser), out: mref(Render), domains: List, n: usize) {
+    for (let j: usize = 0; j < domains.len; j += 1) {
+        if let some(dm) = lookup(addr(p.ast.doms), render_entry(p, out, domains, j)) {
+            line(out, n);
+            push(out, bytes("(test_domain "));
+            push_i64(out, dm.lo);
+            str::push_byte(addrm(out.text), ' ');
+            push_i64(out, dm.hi);
+            str::push_byte(addrm(out.text), ')');
+        } else {
+            out.failed = true;
+            return;
         }
     }
-    complexity(p, out, f.complexity, n);
-    fn_decl_rest(p, out, d, f, n);
-    line(out, n);
-    block(p, out, d, f.body, n);
-    str::push_byte(out, ')');
+}
+
+fn verification(out: mref(Render), level: u8, n: usize) {
+    if level != 0 {
+        line(out, n);
+        push(out, bytes("(verify V"));
+        push_u64(out, cast(u64, level - 1));
+        str::push_byte(addrm(out.text), ')');
+    }
 }
 
 /// The rest of `fn_decl`: from the test name to the `@decreases`.
-fn fn_decl_rest(p: ref(Parser), out: mref(Str), d: D, f: FnDecl, n: usize) {
+fn fn_decl_rest(p: ref(Parser), out: mref(Render), d: D, f: FnDecl, n: usize) {
     if let some(t) = f.test_name {
         line(out, n);
         push(out, bytes("(test_name "));
         quote_string(p, out, t);
-        str::push_byte(out, ')');
+        str::push_byte(addrm(out.text), ')');
     }
-    for (let j: usize = 0; j < f.test_domains.len; j += 1) {
-        let dm = vec::get(addr(p.ast.doms), list_at(addr(p.ast), f.test_domains, j));
-        line(out, n);
-        push(out, bytes("(test_domain "));
-        push_i64(out, dm.lo);
-        str::push_byte(out, ' ');
-        push_i64(out, dm.hi);
-        str::push_byte(out, ')');
-    }
-    if f.verify != 0 {
-        line(out, n);
-        push(out, bytes("(verify V"));
-        push_u64(out, cast(u64, f.verify - 1));
-        str::push_byte(out, ')');
-    }
+    test_domains(p, out, f.test_domains, n);
+    verification(out, f.verify, n);
     if let some(imp) = f.implements {
         line(out, n);
         open(out, d.spans, bytes("implements"), imp.start, imp.end);
-        str::push_byte(out, ' ');
-        push_name(p, out, imp.path);
-        str::push_byte(out, ')');
+        str::push_byte(addrm(out.text), ' ');
+        push_name(p, addrm(out.text), imp.path);
+        str::push_byte(addrm(out.text), ')');
     }
     clause_lines(p, out, d, bytes("example"), f.examples, n);
     if let some(dc) = f.decreases {
@@ -1423,7 +1599,7 @@ fn fn_decl_rest(p: ref(Parser), out: mref(Str), d: D, f: FnDecl, n: usize) {
 
 /// The dump of a parsed file: each item followed by a newline, or
 /// `error` when it did not parse.
-pub fn dump_file(p: ref(Parser), out: mref(Str), spans: bool) {
+pub fn dump_file(p: ref(Parser), out: mref(Render), spans: bool) {
     if p.failed {
         push(out, bytes("error\n"));
         return;
@@ -1431,7 +1607,7 @@ pub fn dump_file(p: ref(Parser), out: mref(Str), spans: bool) {
     let d = D { spans: spans };
     let root = p.ast.root;
     for (let i: usize = 0; i < root.len; i += 1) {
-        item(p, out, d, list_at(addr(p.ast), root, i), 0);
-        str::push_byte(out, '\n');
+        item(p, out, d, render_entry(p, out, root, i), 0);
+        str::push_byte(addrm(out.text), '\n');
     }
 }
