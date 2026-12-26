@@ -156,6 +156,9 @@ fn text() -> void {
     str::dispose(addrm(left));
     str::dispose(addrm(right));
     let copied = str::clone_str(addr(binary));
+    let repeated = str::repeat(addr(binary), 3);
+    str::write_line(addr(repeated));
+    str::dispose(addrm(repeated));
     let joined = str::concat_str(addr(binary), addr(copied));
     str::dispose(addrm(joined));
     str::dispose(addrm(copied));

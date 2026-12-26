@@ -8464,9 +8464,11 @@ mod str {
     /// Build a fresh `Str` that contains `s` repeated `count` times.
     /// Count zero yields an empty Str. Useful for building separators,
     /// padding, banners, etc.
+    @verify(V3)
+    @panics(never)
     pub fn repeat(s: ref(Str), count: usize) -> Str {
         let out: Str = make();
-        let inner_n: usize = len(addr((deref(s)).data));
+        let inner_n: usize = byte_count(s);
         if ((inner_n == cast(usize, 0)) || (count == cast(usize, 0))) {
             return out;
         }
@@ -8577,6 +8579,8 @@ mod str {
 
     /// Write every byte of `s` to stdout, including embedded NUL bytes,
     /// followed by one newline.
+    @verify(V3)
+    @panics(never)
     pub fn write_line(s: ref(Str)) -> void {
         io::print_str(s);
         put_char(cast(i32, 10));
