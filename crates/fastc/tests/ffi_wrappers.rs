@@ -119,12 +119,11 @@ fn format_int_stops_an_oversized_cap_before_c_runs() {
         return;
     };
     let src = example("format_int");
-    let call = "tinyfmt::format_i32(addrm(buf), cast(usize, 16), -2147483647)";
-    assert!(
-        src.contains(call),
-        "format_int.fc changed; update this test"
-    );
-    let bad = src.replace(call, &call.replace("16", "32"));
+    // Mutate the call *after* format_and_show's guard. Changing the
+    // public example's input would exercise only its early return.
+    let call = "tinyfmt::format_i32(buf, cap, value)";
+    assert_eq!(src.matches(call).count(), 1, "format_int.fc changed");
+    let bad = src.replace(call, "tinyfmt::format_i32(buf, cast(usize, 32), value)");
     let work = tempfile::tempdir().unwrap();
     let run = build_and_run(cc, work.path(), "format_int", &bad, &["c/tinyfmt.c"]);
     assert!(!run.status.success(), "an oversized cap must abort");
@@ -135,6 +134,24 @@ fn format_int_stops_an_oversized_cap_before_c_runs() {
         ),
         "stderr: {stderr}"
     );
+}
+
+#[test]
+fn format_and_show_rejects_invalid_cap_without_calling_the_wrapper() {
+    let Some(cc) = find_cc() else {
+        eprintln!("skipping: no C compiler on PATH");
+        return;
+    };
+    let src = example("format_int");
+    let call = "format_and_show(addrm(buf), cast(usize, 16), -2147483647)";
+    assert_eq!(src.matches(call).count(), 1, "format_int.fc changed");
+    for cap in ["0", "32"] {
+        let bad = src.replace(call, &call.replace("16", cap));
+        let work = tempfile::tempdir().unwrap();
+        let run = build_and_run(cc, work.path(), "format_int", &bad, &["c/tinyfmt.c"]);
+        assert_eq!(run.status.code(), Some(1), "cap={cap}: {run:?}");
+        assert!(run.stdout.is_empty() && run.stderr.is_empty(), "{run:?}");
+    }
 }
 
 #[test]
