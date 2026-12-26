@@ -642,6 +642,8 @@ pub struct Lowerer<'a> {
     ctx: Option<&'a Ctx<'a>>,
     /// Mangled name of the function (the key of its flows).
     fn_name: String,
+    /// Source key for recording effects while lowering a function body.
+    fn_start: Option<usize>,
     /// Variables of a refined type -> the alias.
     refined_vars: HashMap<String, String>,
     /// Modelled loops around the statement being lowered.
@@ -1217,6 +1219,7 @@ fn lower_function_with(
     }
 
     let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
+    lw.fn_start = Some(f.span.start);
     lw.wrap = f.wraps_unsigned();
     lw.inline_mode = inline_mode;
     let prelude = ctx.map(|c| &c.prelude);
@@ -2294,6 +2297,7 @@ impl<'a> Lowerer<'a> {
             result: None,
             ctx,
             fn_name: fn_name.to_string(),
+            fn_start: None,
             refined_vars: HashMap::new(),
             loop_depth: 0,
             abstracted: None,
@@ -4040,6 +4044,16 @@ impl<'a> Lowerer<'a> {
         // elements of its own.
         let mut after = Vec::new();
         let pure = direct && self.ctx.is_some_and(|c| c.pure_fns.contains(&key));
+        // A change in transitive writes matters here only if this call
+        // can invalidate a live slice. Record both outcomes for replay.
+        if direct
+            && let Some(start) = self.fn_start
+            && let Some(elision) = crate::db::units::elision()
+            && elision.collects(start)
+            && !self.elems_in_scope().is_empty()
+        {
+            elision.note_memory_dep(start, &key, pure);
+        }
         if pure {
             self.pure_callees.insert(key.clone());
         } else if !crate::fault::active("lower-call-keeps-elems") {
