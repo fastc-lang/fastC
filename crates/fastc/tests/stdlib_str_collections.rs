@@ -842,6 +842,58 @@ fn main() -> i32 {
     );
 }
 
+#[test]
+fn vec_reverse_preserves_empty_odd_and_even_lengths() {
+    let src = r#"
+fn main() -> i32 {
+    let v: Vec[i32] = vec::new(0);
+    let n: i32 = 0;
+    while (n <= 6) {
+        vec::reverse(addrm(v));
+        let i: usize = 0;
+        while (i < vec::len(addr(v))) {
+            io::print_int(vec::get(addr(v), i));
+            i += 1;
+        }
+        io::put_char(10);
+        vec::reverse(addrm(v));
+        n += 1;
+        vec::push(addrm(v), n);
+    }
+    vec::release(addrm(v));
+    return 0;
+}
+"#;
+    if let Some(out) = stdout_of("vec_reverse", src) {
+        assert_lines(
+            "vec_reverse",
+            &out,
+            &["", "1", "21", "321", "4321", "54321", "654321"],
+        );
+    }
+    let owned = r#"
+fn main() -> i32 {
+    let v: Vec[Str] = vec::new(str::make());
+    vec::push(addrm(v), str::from_bytes(bytes("left")));
+    vec::push(addrm(v), str::from_bytes(bytes("middle")));
+    vec::push(addrm(v), str::from_bytes(bytes("right")));
+    vec::reverse(addrm(v));
+    vec::swap(addrm(v), 0, 1);
+    vec::swap(addrm(v), 2, 2);
+    while (vec::len(addr(v)) > 0) {
+        let s = vec::remove_at(addrm(v), 0);
+        str::write_line(addr(s));
+        str::dispose(addrm(s));
+    }
+    vec::release(addrm(v));
+    return 0;
+}
+"#;
+    if let Some(out) = stdout_of("vec_permute_owned", owned) {
+        assert_lines("vec_permute_owned", &out, &["middle", "right", "left"]);
+    }
+}
+
 /// #250: `vec::set` overwrites an element in place; `vec::replace` moves
 /// a new one in and the old one out, so it works for `Str` elements too;
 /// an index past the end fails the `@requires`.

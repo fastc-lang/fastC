@@ -53,6 +53,8 @@ fn ints() -> void {
     vec::release(addrm(bytes_copy));
     let v: Vec[i32] = vec::new(0);
     vec::push(addrm(v), 3);
+    vec::swap(addrm(v), 0, 0);
+    vec::reverse(addrm(v));
     let other: Vec[i32] = vec::new(0);
     vec::clear(addrm(other));
     discard(vec::is_empty(addr(other)));
@@ -82,6 +84,8 @@ fn ints() -> void {
 fn pairs() -> void {
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
+    vec::swap(addrm(v), 0, 0);
+    vec::reverse(addrm(v));
     let other: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::clear(addrm(other));
     discard(vec::is_empty(addr(other)));
@@ -181,6 +185,15 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
         }),
         "missing nested string length postcondition"
     );
+    for name in ["vec__reverse_i32", "vec__reverse_Pair"] {
+        assert!(
+            report
+                .obligations
+                .iter()
+                .any(|o| { fastc::verify::owner(o) == name && o.kind == ObligationKind::Assert }),
+            "missing reverse index bounds for {name}"
+        );
+    }
     for op in ["copy_range", "clone", "concat"] {
         for ty in ["i32", "Pair"] {
             let name = format!("vec__{op}_{ty}");
@@ -305,6 +318,10 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "vec__release_i32",
         "vec__release_Pair",
         "vec__dispose_i32",
+        "vec__swap_i32",
+        "vec__swap_Pair",
+        "vec__reverse_i32",
+        "vec__reverse_Pair",
         "deque__release_i32",
         "deque__release_Pair",
         "vec__copy_range_u8",
