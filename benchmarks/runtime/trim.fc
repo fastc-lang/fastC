@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    let s = str::from_bytes(bytes(" A\0B\t"));
+    let trimmed = str::trim(addr(s));
+    str::dispose(addrm(trimmed));
+    str::dispose(addrm(s));
+    return 0;
+}

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-COPY_MODES = ("from_slice", "from_bytes", "concat")
+COPY_MODES = ("from_slice", "from_bytes", "concat", "trim")
 
 
 def measure(work, cc, label, mode, reference=False):
@@ -16,6 +16,10 @@ def measure(work, cc, label, mode, reference=False):
     exe = work / ("append.exe" if os.name == "nt" else "append")
     flags = ["-DREFERENCE"] if reference else []
     old_concat = mode == "concat" and label == "baseline"
+    if mode == "trim":
+        flags.append("-DTRIM")
+        if label == "baseline":
+            flags.append("-DOLD_TRIM")
     if mode == "concat":
         flags.append("-DCONCAT")
     if old_concat:
@@ -38,6 +42,12 @@ def measure(work, cc, label, mode, reference=False):
         actual = (allocs, resizes, peak)
         if old_concat:
             expected = (total // n, resizes, n)
+        if mode == "trim" and label == "baseline":
+            if allocs == 2 * (total // n):
+                # Both buffers grow from four bytes by doubling. The first
+                # holds the trailing CR and needs one extra resize.
+                growths = (n.bit_length() - 3) * 2 + 1
+                expected = (2 * (total // n), growths * (total // n), 2 * n)
         if actual != expected or ns <= 0 or counters.setdefault(n, actual) != actual:
             raise ValueError(f"unexpected runtime counters: {line}")
         samples[n].append(ns)
@@ -65,6 +75,8 @@ def main():
                        help="measure str::from_bytes")
     modes.add_argument("--concat", dest="mode", action="store_const", const="concat",
                        help="measure str::concat_str on two binary strings")
+    modes.add_argument("--trim", dest="mode", action="store_const", const="trim",
+                       help="measure str::trim with whitespace on both ends")
     args = parser.parse_args()
     print("variant    bytes  median_ms     p95_ms      MiB/s  exe_bytes   allocs  resizes peak_bytes")
     with tempfile.TemporaryDirectory() as tmp:
@@ -74,6 +86,8 @@ def main():
                 continue
             path = Path(shutil.which(compiler) or compiler).resolve()
             source = HERE / ("slice.fc" if args.mode in COPY_MODES else "append.fc")
+            if args.mode == "trim":
+                source = HERE / "trim.fc"
             subprocess.run([path, "compile", source, "-o", work / "generated.c"],
                            cwd=work, check=True)
             measure(work, args.cc, name, args.mode)
