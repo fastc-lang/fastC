@@ -612,6 +612,31 @@ fn run_sanitized(name: &str, source: &str) -> Option<i32> {
 }
 
 #[test]
+fn example_handles_extreme_payloads() {
+    let src =
+        std::fs::read_to_string(common::workspace_root().join("examples/sum_types.fc")).unwrap();
+    let (defs, _) = src.split_once("fn main()").unwrap();
+    let program = format!(
+        "{defs}{}",
+        r#"
+fn main() -> i32 {
+    let min: i32 = -2147483647 - 1;
+    if is_some(geo::area(Shape_Circle(min))) { return 1; }
+    if unwrap_or(geo::area(geo::Shape_Square(min)), 0) != 4611686018427387904 { return 2; }
+    let p = Value_Pt(Point { x: min, y: min });
+    if kind(addr(p)) != -4294967296 { return 3; }
+    let overflow = add(some(cast(i64, 9223372036854775807)), 1);
+    if is_some(add(overflow, -1)) { return 4; }
+    return 0;
+}
+"#
+    );
+    if let Some(code) = run_sanitized("extreme_payloads", &program) {
+        assert_eq!(code, 0);
+    }
+}
+
+#[test]
 fn programs_run_clean_under_sanitizers() {
     let cases: &[(&str, &str, i32)] = &[
         (

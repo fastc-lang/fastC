@@ -807,8 +807,65 @@ fn at_implication(p: ref(Parser)) -> bool {
     return cur_end(p) == tok(p, pos + 1).start;
 }
 
+fn parse_membership(p: mref(Parser)) -> usize {
+    let start = cur_start(p);
+    let subject = parse_primary(p);
+    advance(p);
+    let set = accept(p, T_LBRACE);
+    let prev: usize = 0;
+    let i: usize = 0;
+    while i < 32 {
+        if !is_int_tok(cur(p)) {
+            fail(p);
+            return 0;
+        }
+        let v = parse_primary(p);
+        let end = prev_end(p);
+        let op = T_EQEQ;
+        let join = T_OROR;
+        if !set {
+            join = T_ANDAND;
+            op = T_GTEQ;
+            if i > 0 {
+                op = T_LTEQ;
+            }
+        }
+        let test = add_expr(p, ExprKind_Binary(op, subject, v), start, end);
+        let combined = test;
+        if i > 0 {
+            let a = get_expr(p, prev);
+            let l = add_expr(p, ExprKind_Paren(prev), start, a.end);
+            let r = add_expr(p, ExprKind_Paren(test), start, end);
+            combined = add_expr(p, ExprKind_Binary(join, l, r), start, end);
+        }
+        if !set && (i == 0) {
+            consume(p, T_DOTDOT);
+            if prev_end(p) != cur_start(p) {
+                fail(p);
+                return 0;
+            }
+            consume(p, T_EQ);
+        } else if !set {
+            return combined;
+        } else if !accept(p, T_COMMA) {
+            consume(p, T_RBRACE);
+            let node = get_expr(p, combined);
+            return add_expr(p, node.kind, start, prev_end(p));
+        }
+        prev = combined;
+        i += 1;
+    }
+    fail(p);
+    return 0;
+}
+
 fn parse_implication(p: mref(Parser), depth: usize) -> usize {
-    let l = parse_binary(p);
+    let l: usize = 0;
+    if check(p, T_IDENT) && peek_is(p, 1, bytes("in")) {
+        l = parse_membership(p);
+    } else {
+        l = parse_binary(p);
+    }
     if !at_implication(p) {
         return l;
     }

@@ -461,6 +461,51 @@ fn main() -> i32 {
 }
 
 #[test]
+fn repeat_keeps_binary_data_and_short_circuits_empty_strings() {
+    let src = r#"
+fn main() -> i32 {
+    let s = str::make();
+    let empty = str::repeat(addr(s), ~cast(usize, 0));
+    str::dispose(addrm(s));
+    if str::byte_count(addr(empty)) != 0 { return 1; }
+    str::dispose(addrm(empty));
+    let seed = str::from_bytes(bytes("x\0z"));
+    let zero = str::repeat(addr(seed), 0);
+    let many = str::repeat(addr(seed), 4097);
+    str::dispose(addrm(seed));
+    if str::byte_count(addr(zero)) != 0 { return 2; }
+    str::dispose(addrm(zero));
+    if str::byte_count(addr(many)) != 12291 { return 3; }
+    let i: usize = 0;
+    while i < 12291 {
+        if str::byte_at(addr(many), i) != at(bytes("x\0z"), i % 3) { return 4; }
+        i += 1;
+    }
+    str::dispose(addrm(many));
+    return 0;
+}
+"#;
+    stdout_of("repeat_binary", src);
+    let dir = tempfile::tempdir().unwrap();
+    for bin in build(
+        dir.path(),
+        "repeat_too_large",
+        r#"
+fn main() -> i32 {
+    let seed = str::from_bytes(bytes("ab"));
+    let huge = str::repeat(addr(seed), ~cast(usize, 0));
+    str::dispose(addrm(huge));
+    str::dispose(addrm(seed));
+    return 0;
+}
+"#,
+    ) {
+        let out = run(&bin);
+        assert!(common::is_trap(&out.status), "{out:?}");
+    }
+}
+
+#[test]
 fn write_line_preserves_binary_bytes_and_empty_lines() {
     let src = r#"
 fn main() -> i32 {

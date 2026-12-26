@@ -101,7 +101,13 @@ impl Parser<'_> {
     /// short-circuit AST, including grouping for printing a standalone
     /// expression in reports and canonical spec definitions.
     fn parse_implication(&mut self, depth: usize) -> Result<Expr, CompileError> {
-        let left = self.parse_binary()?;
+        let left = if matches!(self.current(), Token::Ident(_))
+            && matches!(self.peek_at(1), Token::Ident(w) if w == "in")
+        {
+            self.parse_membership()?
+        } else {
+            self.parse_binary()?
+        };
         if !self.at_implication() {
             return Ok(left);
         }
@@ -127,6 +133,76 @@ impl Parser<'_> {
             rhs: Box::new(group(right)),
             span,
         })
+    }
+
+    // Repeating an identifier is safe. Never duplicate a call or projection.
+    // The explicit groups also make the lowered form legal in contracts.
+    fn parse_membership(&mut self) -> Result<Expr, CompileError> {
+        let subject = self.parse_primary()?;
+        if !matches!(subject, Expr::Ident { .. }) {
+            return Err(self.error("membership requires an identifier"));
+        }
+        self.consume(&Token::Ident("in".into()), "expected 'in'")?;
+        let set = self.check(&Token::LBrace);
+        if set {
+            self.advance();
+        }
+        let start = subject.span().start;
+        let mut result = None;
+        for index in 0..32 {
+            if !matches!(
+                self.current(),
+                Token::IntLit(_) | Token::HexLit(_) | Token::BinLit(_) | Token::OctLit(_)
+            ) {
+                return Err(self.error("expected an integer literal in membership"));
+            }
+            let value = self.parse_primary()?;
+            let end = value.span().end;
+            let test = Expr::Binary {
+                op: if set {
+                    BinOp::Eq
+                } else if index == 0 {
+                    BinOp::Ge
+                } else {
+                    BinOp::Le
+                },
+                lhs: Box::new(subject.clone()),
+                rhs: Box::new(value),
+                span: start..end,
+            };
+            let group = |e: Expr| Expr::Paren {
+                span: start..e.span().end,
+                inner: Box::new(e),
+            };
+            let mut combined = match result.take() {
+                None => test,
+                Some(prev) => Expr::Binary {
+                    op: if set { BinOp::Or } else { BinOp::And },
+                    lhs: Box::new(group(prev)),
+                    rhs: Box::new(group(test)),
+                    span: start..end,
+                },
+            };
+            if !set && index == 0 {
+                self.consume(&Token::DotDot, "expected '..=' in inclusive range")?;
+                if self.previous_span().end != self.current_span().start {
+                    return Err(self.error("write '..=' without spaces"));
+                }
+                self.consume(&Token::Eq, "expected '..=' in inclusive range")?;
+            } else if set && self.check(&Token::Comma) {
+                self.advance();
+            } else {
+                if set {
+                    self.consume(&Token::RBrace, "expected '}' after membership set")?;
+                    if let Expr::Binary { span, .. } = &mut combined {
+                        span.end = self.previous_span().end;
+                    }
+                }
+                return Ok(combined);
+            }
+            result = Some(combined);
+        }
+        Err(self.error("at most 32 membership literals"))
     }
 
     /// Parse binary expression with single-operator rule. Since 1.6 (RFC

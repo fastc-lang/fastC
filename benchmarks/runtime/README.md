@@ -76,10 +76,15 @@ stay in cache; these rates do not measure sustained main-memory bandwidth.
 python3 -B benchmarks/runtime/programs.py --baseline /path/to/previous/fastc --fastc target/release/fastc
 ```
 
-With Z3 available, compile both workloads at V3 and build their C at
+With Z3 available, compile the workloads at V3 and build their C at
 `-O3`. The runner alternates execution order, discards one warm-up per
 binary and reports 21 wall-time samples as median and p95, including
-process startup and pipe I/O. `--lines-only` skips the frontend.
+process startup and pipe I/O. `--lines-only` selects line output.
+`--repeat-only` builds and prints one 4 MiB string from a 16-byte
+seed containing a zero byte. The entire output must match the Python
+reference. On Windows x64 Clang, reserving once and using `push_str`
+reduced the median from 27.792 to 24.239 ms and the measured peak
+working set from 8.42 to 7.39 MiB. This includes writing to the pipe.
 
 Each variant also reports executable bytes and one separate, untimed
 run's peak resident memory in MiB. This run reads the same input from a
@@ -118,10 +123,19 @@ and `memcpy`. The driver checks lengths 0 through 4096 before timing,
 including embedded zeros. Empty inputs allocate nothing; each nonempty
 copy requires one exact allocation, no resizes and one release.
 
+Use `--from-bytes` instead of `--from-slice` to measure `str::from_bytes`
+under the same checks. The driver transfers ownership of the returned
+string's backing vector and releases it after the comparison.
+
 On Windows with Clang `-O3`, 4096-byte chunks took 0.617 ms median
 with the seed-and-push implementation, 0.461 ms with a single copy
 and 0.448 ms in the C reference. At 64 bytes the corresponding medians
 were 7.468, 6.866 and 6.698 ms. Timing remains informational.
+
+On [Ubuntu through #550](https://github.com/fastc-lang/fastC/actions/runs/51966813852),
+the same 4096-byte workload took 0.998, 0.167 and 0.169 ms with GCC.
+Clang already optimized the previous version: 0.166, 0.165 and
+0.167 ms respectively. Both passed the byte and allocation checks.
 
 ## Substring search
 

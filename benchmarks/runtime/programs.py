@@ -66,12 +66,18 @@ def main():
     parser.add_argument("--fastc", required=True)
     parser.add_argument("--baseline", required=True)
     parser.add_argument("--cc", default="clang")
-    parser.add_argument("--lines-only", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--lines-only", action="store_true")
+    modes.add_argument("--repeat-only", action="store_true")
     args = parser.parse_args()
     print("workload   variant    out_bytes  median_ms     p95_ms   peak_MiB  exe_bytes")
     with tempfile.TemporaryDirectory() as tmp:
-        for name, source in [("lines", "benchmarks/runtime/lines.fc"),
-                             ("frontend", "selfhost/src/main.fc")]:
+        workloads = [("lines", "benchmarks/runtime/lines.fc"),
+                     ("repeat", "benchmarks/runtime/repeat.fc"),
+                     ("frontend", "selfhost/src/main.fc")]
+        for name, source in workloads:
+            if (args.lines_only and name != "lines") or (args.repeat_only and name != "repeat"):
+                continue
             exes = []
             for i, fc in enumerate([args.baseline, args.fastc]):
                 compiler = Path(shutil.which(fc) or fc).resolve()
@@ -85,8 +91,8 @@ def main():
             if name == "lines":
                 expected = (b"0123456789abcde\0" * 256 + b"\n") * 1024
                 compare(exes, name, [], b"", expected)
-                if args.lines_only:
-                    return
+            elif name == "repeat":
+                compare(exes, name, [], b"", b"0123456789abcde\0" * 262144 + b"\n")
             else:
                 data = (ROOT / "selfhost/src/parser.fc").read_bytes()
                 for mode in ["tokens", "syntax", "pretty"]:

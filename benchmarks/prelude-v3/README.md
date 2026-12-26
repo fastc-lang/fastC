@@ -45,6 +45,13 @@ The checked additions and `vec::from_slice` bring coverage to 98/565
 The slice proof checks the source index, counter and returned length
 for bytes and `Pair`. The runtime comparison checks the copied bytes.
 
+Replaying vector construction, length, emptiness and clearing plus
+`str::make`, `with_cap` and `push_byte` raises coverage to 106/565
+(18.76%), with 149 concrete bodies and 23 generic declarations.
+`vec::with_capacity` proves an initial length of zero. Its raw writes
+and allocation remain trusted. `str::from_bytes` retains the runtime
+check for `result.data.len == b.len`.
+
 The denominator counts all parsed fastC function bodies, including private
 helpers and implementation methods. Externs and trait signatures have no
 fastC body. The numerator counts declarations marked for build-time V3

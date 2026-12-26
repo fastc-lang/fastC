@@ -12,6 +12,20 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
+## Linux integration through #554
+
+[Ubuntu release run 51968188545](https://github.com/fastc-lang/fastC/actions/runs/51968188545)
+at `826c23d5` used two workers and 64 trials with the same gates as below.
+
+| Corpus | Before | After | Programs edited | Clauses added | Intentional traps excluded |
+|---|---:|---:|---:|---:|---:|
+| Examples | 110/125 (88.0%) | 119/125 (95.2%) | 10 | 17 | 5 |
+| Documentation | 157/188 (83.5%) | 179/188 (95.2%) | 22 | 28 | 17 |
+| Total | 267/313 (85.3%) | 298/313 (95.2%) | 32 | 45 | 22 |
+
+Six examples and nine documentation programs still failed after fixes.
+The later sum-type example passed separately on Windows with exit code 154.
+
 ## Linux integration through #519 (Z3 4.13.3)
 
 [Ubuntu release run](https://github.com/fastc-lang/fastC/actions/runs/51953471011)
@@ -27,6 +41,11 @@ after fixes without rounding or tolerance.
 
 Both corpora cleared the gate. Nine examples and ten documentation
 programs still failed V3 after fixes.
+
+The [Linux repeat through #541](https://github.com/fastc-lang/fastC/actions/runs/51962608037)
+at `db73f6bb` reproduced every count in this table. The later #547 run
+on Windows checked only `tcp_echo_server.fc`, `compact_bodies.fc` and
+the compact sum guide block. All three passed before fixes.
 
 ## Integration through #483 (Windows x64, Z3 4.13.3)
 
