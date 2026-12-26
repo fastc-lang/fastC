@@ -1,5 +1,21 @@
 # Incremental builds at scale: results
 
+## Linux repeat through #541 (`db73f6bb`)
+
+The [combined release run](https://github.com/fastc-lang/fastC/actions/runs/51962608037)
+used the same two-run warm protocol below. Wall times are in seconds.
+
+| Lines | Process | Cold | No change | Body edit |
+|---|---|---:|---:|---:|
+| 10K | Fresh | 0.36 | 0.07 | 0.09 |
+| 10K | Daemon | 0.35 | 0.07 | 0.09 |
+| 100K | Fresh | 2.40 | 0.43 | 0.47 |
+| 100K | Daemon | 2.42 | 0.36 | 0.40 |
+
+The resident 100K body check saved 70 ms on this host. It still takes
+four times the #231 target. At 10K neither configuration reached 10 ms.
+These are `check` times; compilation and linking cost extra.
+
 ## Linux resident checks (`94f3a768`)
 
 [Ubuntu release run](https://github.com/fastc-lang/fastC/actions/runs/51953471011),
