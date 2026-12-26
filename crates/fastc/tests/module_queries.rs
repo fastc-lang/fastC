@@ -890,6 +890,41 @@ fn claims_that_hold_keep_holding_from_records() {
 }
 
 #[test]
+fn blank_callee_keeps_its_contract_when_the_caller_changes() {
+    if !z3_available() {
+        return;
+    }
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\n@ensures(result == 4)\nfn main() -> i32 {\n    return a::id(4);\n}\n",
+        ),
+        (
+            "src/a.fc",
+            "@requires(x >= 0)\n@ensures(result == x)\npub fn id(x: i32) -> i32 {\n    return x;\n}\n",
+        ),
+    ]);
+    let (_, first) = p.prove_agree();
+    assert!(first.contains("\"meets_v3\": true"), "{first}");
+    p.edit("src/main.fc", "id(4)", "id(5)");
+    let (elided, wrong) = p.prove_agree();
+    assert_eq!(elided, 1);
+    // Call results cannot be replayed here. Preserve the solver evidence
+    // and the caller's runtime check rather than claiming a concrete run.
+    assert!(wrong.contains("\"meets_v3\": false"), "{wrong}");
+    assert!(
+        wrong.lines().any(|line| {
+            line.contains("\"function\": \"main\"")
+                && line.contains("\"runtime_check\": true")
+                && line.contains("\"solver_model\": {\"result\":5}")
+        }),
+        "{wrong}"
+    );
+    p.edit("src/main.fc", "id(5)", "id(4)");
+    assert_eq!(p.prove_agree().1, first);
+}
+
+#[test]
 fn generic_instances_of_records_are_proven() {
     // `pick` is generic: its specialisation is asked for by `use_pick`'s
     // body only. With `a` proven from its record (its body blank), the
