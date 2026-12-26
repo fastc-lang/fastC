@@ -1234,6 +1234,60 @@ fn ensures_status(src: &str) -> Status {
 }
 
 #[test]
+fn literal_membership_in_contracts_and_predicates() {
+    let src = "pred ws(b: u8) = b in {0x09, 10, 32};\n\
+        @ensures(x in 0..=3 ==> result in {0, 1, 2, 3})\n\
+        @ensures(x in {4} ==> result == 4)\nfn id(x: i32) -> i32 { return x; }";
+    for format in [fastc::fmt::format, fastc::fmt::format_compact] {
+        let printed = format(src, "set.fc").unwrap();
+        assert!(
+            printed.contains("in {0x09, 10, 32}")
+                && printed.contains("in 0..=3")
+                && printed.contains("in {4}"),
+            "{printed}"
+        );
+        assert_eq!(format(&printed, "set.fc").unwrap(), printed);
+    }
+    for bad in [
+        "x in {}",
+        "x in {1,}",
+        "x in {y}",
+        "x in 1..2",
+        "x in 1.. =2",
+        "f() in {1}",
+        "x in {1} && true",
+    ] {
+        assert!(
+            fastc::parse(&format!("@requires({bad}) fn f() {{}}"), "bad.fc").is_err(),
+            "{bad}"
+        );
+    }
+    assert!(fastc::parse("fn f() { return x in {1}; }", "bad.fc").is_err());
+    for n in [32, 33] {
+        let items = vec!["0"; n].join(", ");
+        let input = format!("@requires(x in {{{items}}}) fn f(x: i32) {{}}");
+        assert_eq!(fastc::parse(&input, "limit.fc").is_ok(), n == 32);
+    }
+    if z3_available() {
+        let ws = "pred space(b: u8) = b in {0x09, 0x0A, 0x0C, 0x0D, 0x20};\n\
+            @ensures(result == space(b)) fn classify(b: u8) -> bool {\n\
+                return (((b >= 9) && (b <= 13)) && (b != 11)) || (b == 32);\n}";
+        assert!(matches!(ensures_status(ws), Status::Proven { .. }));
+        assert!(matches!(
+            ensures_status(&ws.replace(" && (b != 11)", "")),
+            Status::Disproved { .. }
+        ));
+        let id =
+            "@ensures(x in 0..=3 ==> result in {0, 1, 2, 3}) fn id(x: i32) -> i32 { return x; }";
+        assert!(matches!(ensures_status(id), Status::Proven { .. }));
+        assert!(matches!(
+            ensures_status(&id.replace(", 3}", "}")),
+            Status::Disproved { .. }
+        ));
+    }
+}
+
+#[test]
 fn predicate_implication_preserves_chains_and_stays_local() {
     let src = "pred guard(a: bool, b: bool) = a && b && a ==> (b ==> a);\n\
                @ensures(guard(x, result)) fn id(x: bool) -> bool { return x; }";

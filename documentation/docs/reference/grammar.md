@@ -35,6 +35,13 @@ These are part of the syntax, and keep parsing unambiguous:
   `(a + (b * c))`. Inside a contract clause (`@requires`, `@ensures`,
   `@assert`, `@invariant`, `@example`, `where`) chains are not accepted
   either. Unary operators apply to the operand that follows them.
+- **Membership (2.1 preview, #331).** In a contract or a named predicate,
+  `x in {1, 9, 11}` tests equality with any listed integer and
+  `x in 0..=3` includes both endpoints. Use a single identifier on the
+  left and unsigned literal spellings on the right. The literals must
+  fit the subject's type. Sets have 1–32 entries and no trailing comma.
+  Write `..=` without internal spaces. A reversed range is empty.
+  Group the test before combining it with another operator except `==>`.
 - **Contract implication (2.1 preview, #331).** `a ==> b` means `!(a) || (b)`.
   Each side can contain one ordinary binary operator, so `x > 0 ==> result > 0`
   needs no extra grouping. Implication groups to the right: `a ==> b ==> c`
@@ -111,7 +118,8 @@ item_body       ::= fn_decl
                   | pred_decl                        (* since 1.6 *)
 
 pred_decl       ::= "pred" IDENT "(" [ param_list ] ")" "=" pred_expr ";"
-pred_expr       ::= expr [ "==>" pred_expr ]
+pred_expr       ::= (expr | membership) [ "==>" pred_expr ]
+membership      ::= IDENT "in" ("{" integer { "," integer } "}" | integer "..=" integer)
 ```
 
 `pred` is contextual: a predicate only where an item starts with `pred`
@@ -695,6 +703,7 @@ forms is accepted today. A reservation accepts no program by itself.
 | `spec pred`, `spec const`, `spec type`, `use spec path::{...}`, `use spec(pkg) path::{...}` | contextual, declaration and import position only | reusable specs |
 | `old(e)`, infix `in`, `..=` | contextual, contract clauses only (`old` in postconditions) | reusable specs |
 | `==>` | contract clauses and named predicates | implication |
+| `in` | contract clauses and named predicates | integer set or inclusive range membership |
 | `in` after the binder in `for x in e` | contextual | iteration |
 | postfix `?` and `?[path]` | tokens | error propagation |
 | `extern "C" isolated(policy = name)` | contextual | isolated C libraries |
