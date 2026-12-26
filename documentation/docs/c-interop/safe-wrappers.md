@@ -411,6 +411,12 @@ mod cfile {
 cfile__read_into requires[0] runtime
 ```
 
+This excerpt has no callers. In the complete `file_io.fc` example,
+`read_back` takes `max` from the buffer's current length before each
+call. V3 proves both calls satisfy `max <= out.len`. Before indexing,
+`print_buffer` rejects any count larger than the buffer. The proof
+still assumes `fread` respects the supplied write limit.
+
 Things to notice:
 
 - **NULL.** `fopen` returns NULL on failure, so each wrapper compares
