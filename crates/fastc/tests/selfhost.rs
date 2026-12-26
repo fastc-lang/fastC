@@ -462,6 +462,13 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         let expected = fastc::fmt::format(&src, "assign.fc").unwrap();
         assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
     }
+    for op in ["+", "*", "&", "|", "^", "&&", "||"] {
+        let src = format!(
+            "fn group() -> void {{ x = a {op} b {op} c; y = (a {op} b) {op} c; x += a {op} b; }}"
+        );
+        let expected = fastc::fmt::format(&src, "group.fc").unwrap();
+        assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
+    }
     let loop_src = "fn step() { for (i += 1; i < 10; i += 2) { x += (i + 1); } }";
     let printed = run(&exe, Some("--pretty"), loop_src);
     assert!(

@@ -1,8 +1,8 @@
 //! The pretty-printer: the syntax tree back to fastC source.
 //!
 //! The output is one canonical layout (four-space indentation, one item
-//! or statement per line, every condition in parentheses, and explicit
-//! grouping of binary expressions). It is not `fastc fmt`: comments other
+//! or statement per line, every condition in parentheses). It is not
+//! `fastc fmt`: comments other
 //! than `///` and `//!` are gone. Integer and character expressions keep
 //! their source spelling, including base prefixes, separators and escapes.
 //! What it guarantees is that the Rust parser reads the output back to
@@ -284,6 +284,40 @@ fn param_list(p: ref(Parser), out: mref(Render), l: List) {
     }
 }
 
+/// Only chains and compound assignments can omit their grouping here.
+/// A written pair of parentheses extends beyond the inner expression's
+/// span. Membership and implication also insert groups, but their expanded
+/// comparisons and negations still need those groups when printed.
+fn ungroup(p: ref(Parser), out: mref(Render), e: usize) -> usize {
+    if let some(node) = lookup(addr(p.ast.exprs), e) {
+        if let ExprKind_Paren(inner) = node.kind {
+            if let some(child) = lookup(addr(p.ast.exprs), inner) {
+                if (node.start == child.start) && (node.end == child.end) {
+                    return inner;
+                }
+            } else {
+                out.failed = true;
+            }
+        }
+    } else {
+        out.failed = true;
+    }
+    return e;
+}
+
+/// A chain's right operand follows its left operand in the source.
+/// The two sides of a lowered membership test start at the same byte.
+fn chain_left(p: ref(Parser), out: mref(Render), start: usize, l: usize, r: usize) -> usize {
+    if let some(right) = lookup(addr(p.ast.exprs), r) {
+        if right.start > start {
+            return ungroup(p, out, l);
+        }
+    } else {
+        out.failed = true;
+    }
+    return l;
+}
+
 /// An expression; `indent` is its statement's level, for the blocks of
 /// closures.
 fn expr(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
@@ -306,7 +340,7 @@ fn expr(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
                 push_name(p, addrm(out.text), n);
             }
             ExprKind_Binary(op, l, r) => {
-                expr(p, out, l, indent);
+                expr(p, out, chain_left(p, out, x.start, l, r), indent);
                 byte(out, ' ');
                 push_kind(out, op);
                 byte(out, ' ');
@@ -596,7 +630,7 @@ fn compound(p: ref(Parser), out: mref(Render), lhs: usize, inner: usize, indent:
                 byte(out, ' ');
                 push_kind(out, op);
                 push(out, bytes("= "));
-                expr(p, out, value, indent);
+                expr(p, out, ungroup(p, out, value), indent);
                 return true;
             }
         }
