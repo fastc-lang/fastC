@@ -1,5 +1,26 @@
 # Incremental builds at scale: results
 
+## Linux release through #632
+
+[Hosted run](https://github.com/fastc-lang/fastC/actions/runs/52004335696),
+one cold sample and the faster of two warm samples, in seconds:
+
+| Lines | Process | Cold | No change | Body edit | Body edit RSS (MiB) |
+|---|---|---:|---:|---:|---:|
+| 10K | fresh | 0.53 | 0.09 | 0.11 | 47 |
+| 10K | daemon | 0.54 | 0.07 | 0.09 | 29 |
+| 100K | fresh | 3.30 | 0.52 | 0.58 | 182 |
+| 100K | daemon | 3.33 | 0.40 | 0.44 | 161 |
+
+Fresh rows show peak RSS. Daemon rows show the largest post-request
+resident sample, which can miss temporary allocations. New matrix runs
+also record `daemon_hwm_mb` from Linux `VmHWM`. This peak spans all
+requests since daemon startup, including the cold request. It cannot
+isolate memory used by one edit. Earlier reports labelled both kinds of
+measurement “peak RSS”. The 10K and 100K edit targets remain unmet.
+
+## Linux release through #554
+
 The [Ubuntu release run through #554](https://github.com/fastc-lang/fastC/actions/runs/51968188545)
 measured 90 ms fresh and 80 ms resident for a 10K body edit, and 560 ms
 fresh and 470 ms resident at 100K. Neither resident time meets its target.

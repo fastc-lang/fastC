@@ -14,6 +14,28 @@ import run as scale
 
 
 class Measurements(unittest.TestCase):
+    def test_daemon_peak_is_distinct_from_current_residency(self):
+        self.assertEqual(matrix.daemon_memory(["VmHWM: 6144 kB", "VmRSS: 1536 kB"]),
+                         (1.5, 6.0))
+        self.assertEqual(matrix.daemon_memory(["VmSize: 2048 kB"]), (None, None))
+        with self.assertRaises(ValueError):
+            matrix.daemon_memory(["VmRSS: 500 bytes"])
+
+    def test_report_separates_daemon_snapshots_and_lifetime_peaks(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work, "measurements.json")
+            row = {"min_s": 1.0, "min_cpu_s": 0.8, "max_rss_mb": 29}
+            for peak, expected in [(None, "29 / 29 |"), (94, "29 / 29 (94) |")]:
+                daemon = dict(row)
+                if peak is not None:
+                    daemon["max_daemon_hwm_mb"] = peak
+                sizes = {"10k": {"fresh": {"check/body": row},
+                                 "dev+daemon": {"check/body": daemon}}}
+                path.write_text(json.dumps({"sizes": sizes}))
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    matrix.report(path)
+                self.assertIn(expected, out.getvalue())
+
     def test_each_cold_check_starts_clean(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work, "scale_10k")
