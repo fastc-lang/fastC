@@ -1,10 +1,10 @@
 {
- "note": "Integration corpus through #474, runner 1057b7bf, compiler 26057be3, Windows x64, Z3 4.13.3, 64 trials",
+ "note": "Corpus and runner bcb2c331, integrated compiler f5e30629, Windows x64, Z3 4.13.3, 64 trials",
  "summary": {
   "example": {
-   "programs": 124,
-   "pass_before": 105,
-   "pass_after": 114,
+   "programs": 125,
+   "pass_before": 106,
+   "pass_after": 115,
    "fixed_with_clauses": 10,
    "clauses_added": 17,
    "excluded_traps": 5
@@ -18,9 +18,9 @@
    "excluded_traps": 17
   },
   "total": {
-   "programs": 312,
-   "pass_before": 259,
-   "pass_after": 290,
+   "programs": 313,
+   "pass_before": 260,
+   "pass_after": 291,
    "fixed_with_clauses": 32,
    "clauses_added": 45,
    "excluded_traps": 22
@@ -242,6 +242,7 @@
   "examples/shortcircuit.fc",
   "examples/showcase/agent-bug/after.fc",
   "examples/showcase/agent-bug/spec.fc",
+  "examples/slot_map/src/main.fc",
   "examples/spec_calls_demo.fc",
   "examples/specs/frame/src/main.fc",
   "examples/str_clone_demo.fc",
@@ -533,6 +534,7 @@
   "examples/showcase/agent-bug/after.fc",
   "examples/showcase/agent-bug/spec.fc",
   "examples/slice_example.fc",
+  "examples/slot_map/src/main.fc",
   "examples/spec_calls_demo.fc",
   "examples/specs/frame/src/main.fc",
   "examples/str_clone_demo.fc",

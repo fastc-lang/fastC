@@ -1,5 +1,22 @@
 # Incremental builds at scale: results
 
+## Windows release compiler (`f5e30629`)
+
+`cargo build --locked --release -p fastc --bin fastc`, Windows x64,
+12 logical CPUs, Z3 4.13.3. Wall seconds from `matrix.py --report`,
+one cold check and the minimum of three runs for each warm edit:
+
+| Lines | Cold | No change | Body | Signature | Contract | New function |
+|---|---:|---:|---:|---:|---:|---:|
+| 10K | 1.59 | 0.23 | 0.36 | 0.39 | 0.41 | 0.32 |
+| 50K | 5.25 | 0.70 | 0.76 | 0.90 | 0.85 | 0.84 |
+| 100K | 10.31 | 1.42 | 1.57 | 1.53 | 1.43 | 1.55 |
+| 250K | 24.89 | 3.18 | 3.60 | 3.40 | 2.81 | 3.21 |
+
+These are local `check` measurements. Warm checks still grow with
+project size. The run excludes proof time, C compilation, daemon reuse
+and peak memory. Release CI budgets require separate measurements.
+
 ## Windows runner smoke test (2026-12-26)
 
 One run per edit, debug compiler `26057be3`, Windows x64, Z3 4.13.3,

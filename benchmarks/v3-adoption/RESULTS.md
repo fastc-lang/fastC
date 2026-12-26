@@ -12,6 +12,23 @@ then runs `fastc fix --v3 --write` on a copy and proves it again. V3 is
 the RFC 0014 meaning: no runtime trap left (#258), with the verifier
 coverage of #273 and #288.
 
+## Integration through #483 (Windows x64, Z3 4.13.3)
+
+Compiler `f5e30629`, corpus and runner `bcb2c331`, two workers, 64 trials,
+`--check benchmarks/v3-adoption/baseline.json --min-percent 90`. Both
+corpora passed independently. The slot map passed unchanged, the only
+addition to either pass list. All 22 intentional traps had blockers.
+Two `@stack` documentation programs failed to compile on Windows and
+remain in the denominator. The baseline uses the measured line numbers;
+the integration's later prose shifts nine refinement examples by eight
+lines without changing their source.
+
+| corpus | programs | before | after `fix --v3` | changed | clauses added | intentional traps |
+|---|---:|---:|---:|---:|---:|---:|
+| examples | 125 | 106 | 115 (92.0%) | 10 | 17 | 5 |
+| documentation | 188 | 154 | 176 (93.6%) | 22 | 28 | 17 |
+| total | 313 | 260 | 291 (93.0%) | 32 | 45 | 22 |
+
 ## Integration through #474 (runner `1057b7bf`, Windows x64, Z3 4.13.3)
 
 Both corpora passed the exact 90% gate. All 22 marked traps had V3
