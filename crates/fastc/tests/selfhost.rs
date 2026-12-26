@@ -538,6 +538,19 @@ fn fastc_front_end_in_fastc_matches_the_rust_front_end() {
         let expected = fastc::fmt::format(&src, "guard.fc").unwrap();
         assert_eq!(run(&exe, Some("--pretty"), &src), expected, "{src}");
     }
+    for src in [
+        "fn a() {} // end\n// next\nfn b() {}\n// footer\n",
+        "fn a() {}\n// next\n@requires(x > 0)\nfn b(x: i32) {}",
+        "const A: i32 = 1; // trailing\n// next\nconst B: i32 = 2;",
+        "mod foo { fn a() {}\n// next\nfn b() {} }",
+        "fn a() {}\n// section\n\n/// documentation\npub fn b() {}",
+        "fn a() {}\n// next\nfn b() { discard(bytes(\"//\")); }",
+    ] {
+        let expected = fastc::fmt::format(src, "comments.fc").unwrap();
+        let printed = run(&exe, Some("--pretty"), src);
+        assert_eq!(printed, expected, "{src}");
+        assert_eq!(run(&exe, Some("--pretty"), &printed), printed);
+    }
     for len in 74..=92 {
         let value = "x".repeat(len);
         for expr in [
