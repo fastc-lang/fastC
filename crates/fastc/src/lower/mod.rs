@@ -2718,8 +2718,9 @@ impl Lower {
                 }
                 // `at(buf, i) = g(f(...))`: the call hoisted out of the
                 // right-hand side must not run before the index is read.
-                // Re-lower the target with its index captured first.
-                if stmts_call_user_fn(&rhs_pre)
+                // A call left inside the target can also mutate a value
+                // the RHS reads. Sequence that call before any RHS checks.
+                if (stmts_call_user_fn(&rhs_pre) || expr_calls_user_fn(&c_lhs))
                     && let ast::Expr::At { base, index, span } = lhs
                     && !self.is_stable(index)
                 {

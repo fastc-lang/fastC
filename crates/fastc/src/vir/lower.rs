@@ -3248,6 +3248,9 @@ impl<'a> Lowerer<'a> {
 
     fn stmt(&mut self, s: &AStmt, out: &mut Vec<Stmt>) -> Result<(), String> {
         match s {
+            // A target index is evaluated before the value. A call in
+            // that index can change the value of a refined field.
+            AStmt::Assign { lhs, .. } if contains_call(lhs) => {}
             AStmt::Let { init: e, .. }
             | AStmt::Assign { rhs: e, .. }
             | AStmt::Return { value: Some(e), .. }
