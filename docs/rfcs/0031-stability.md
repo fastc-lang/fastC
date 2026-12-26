@@ -47,6 +47,8 @@ bounded quantifiers of RFC 0012. Some other 1.6 work is on separate branches.
   reserved. Keep them out of the accepted grammar until their minor ships.
 
 CI must run one corpus through the compiler parser and tree-sitter.
+The [parser agreement probes](../../scripts/README.md#parser-agreement)
+cover the first set of `.fc` cases, including grouping and binding spans.
 Include positive and negative fixtures for every production and ambiguous
 prefix. Require complete consumption without recovery, missing nodes or
 error nodes for positives. Compare normalized trees, including grouping
