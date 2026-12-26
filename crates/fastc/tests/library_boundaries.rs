@@ -626,9 +626,6 @@ fn main() -> i32 {
 
 /// Does `cc` know `__attribute__((musttail))`?
 fn has_musttail(cc: &common::Cc, dir: &Path) -> bool {
-    if cc.is_msvc_like() {
-        return false;
-    }
     let probe = dir.join("probe.c");
     std::fs::write(
         &probe,
@@ -636,13 +633,10 @@ fn has_musttail(cc: &common::Cc, dir: &Path) -> bool {
          #endif\nint main(void) { return 0; }\n",
     )
     .unwrap();
-    Command::new(&cc.name)
-        .arg("-c")
-        .arg(&probe)
-        .arg("-o")
-        .arg(dir.join("probe.o"))
-        .status()
-        .is_ok_and(|s| s.success())
+    // clang-cl accepts MSVC-style flags and can still provide musttail.
+    cc.compile_object(&probe, &[], &dir.join("probe.o"))
+        .status
+        .success()
 }
 
 #[test]
