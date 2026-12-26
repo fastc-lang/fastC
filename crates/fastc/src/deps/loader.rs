@@ -196,6 +196,13 @@ impl ModuleLoader {
     /// in (#42).
     fn parse_module(&mut self, source: String, path: &Path) -> Result<File, LoaderError> {
         let base = self.files.next_module_base();
+        if !crate::diag::files::module_fits(base, source.len()) {
+            return Err(LoaderError::Parse {
+                path: path.to_path_buf(),
+                error: "module does not fit in the source span range before the prelude".into(),
+                source_error: None,
+            });
+        }
         let filename = path.to_string_lossy().to_string();
         // A module file a per-module check knows unchanged is parsed with
         // its function bodies blanked (RFC 0015).
@@ -417,6 +424,16 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn exhausted_module_layout_rejects_even_an_empty_file() {
+        let mut loader = ModuleLoader::new(Path::new("."));
+        let last = crate::diag::files::PRELUDE_BASE - 4096;
+        loader.files.add(last, "last.fc", "");
+        let result = loader.parse_module(String::new(), Path::new("extra.fc"));
+        assert!(matches!(result, Err(LoaderError::Parse { .. })));
+        assert_eq!(loader.files.iter().count(), 1);
+    }
 
     fn setup_test_project() -> TempDir {
         let dir = TempDir::new().unwrap();

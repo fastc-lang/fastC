@@ -221,8 +221,20 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn check_entry_size(&self) -> Result<(), CompileError> {
+        if self.base == 0 && self.source.len() >= crate::diag::files::MODULE_BASE {
+            return Err(CompileError::parse(
+                "entry source must be smaller than 256 MiB to keep module spans separate",
+                0..0,
+                "",
+            ));
+        }
+        Ok(())
+    }
+
     /// Parse a complete file
     pub fn parse_file(&mut self) -> Result<File, CompileError> {
+        self.check_entry_size()?;
         // A string literal with an unsupported escape (#246).
         if let Some(t) = self
             .tokens
