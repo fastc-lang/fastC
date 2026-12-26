@@ -956,6 +956,120 @@ fn claims_that_hold_keep_holding_from_records() {
 }
 
 #[test]
+fn resident_proof_replaces_decoded_caller_after_effect_change() {
+    if !z3_available() {
+        return;
+    }
+    // Memoization is process-wide. Isolate it from the CLI-mode tests.
+    const CHILD: &str = "FASTC_TEST_RESIDENT_EFFECTS";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "resident_proof_replaces_decoded_caller_after_effect_change",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    fastc::db::memo::enable();
+    // Keep the caller's source offsets unchanged across replacements.
+    let write = "if s.len > 0 { at(s, 0) = 1; }";
+    let read = format!("{:<width$}", "discard(s);", width = write.len());
+    let helper = format!("pub fn touch(s: slice(u8)) {{ {read} }}\n");
+    let p = Project::new(&[
+        (
+            "src/main.fc",
+            "mod a;\nmod b;\nfn main() -> i32 { return 0; }\n",
+        ),
+        ("src/a.fc", &helper),
+        (
+            "src/b.fc",
+            "use a::touch;
+@requires(s.len > 0)
+@requires(at(s, 0) == 7)
+@ensures(result == 7)
+pub fn caller(s: slice(u8)) -> i32 {
+    touch(s);
+    return cast(i32, at(s, 0));
+}
+",
+        ),
+    ]);
+    let before = p.prove(true);
+    assert_eq!(p.prove_agree(), (3, before.clone()));
+    for (from, to) in [(read.as_str(), write), (write, read.as_str())] {
+        p.edit("src/a.fc", from, to);
+        let (_, after) = p.prove_agree();
+        assert_eq!(after == before, to == read);
+        let (hits, warm) = p.prove_agree();
+        assert_eq!(warm, after);
+        assert_eq!(hits, 3, "the refreshed caller must be reusable");
+    }
+}
+
+#[test]
+fn cached_slice_proofs_follow_direct_and_transitive_writes() {
+    if !z3_available() {
+        return;
+    }
+    for indirect in [false, true] {
+        let (import, callee) = if indirect {
+            ("b::relay", "relay")
+        } else {
+            ("a::peek", "peek")
+        };
+        let caller = format!(
+            "use {import};
+@requires(s.len > 0)
+@requires(at(s, 0) == 7)
+@ensures(result == 7)
+pub fn caller(s: slice(u8)) -> i32 {{
+    discard({callee}(s));
+    return cast(i32, at(s, 0));
+}}
+"
+        );
+        let p = Project::new(&[
+            (
+                "src/main.fc",
+                "mod a;\nmod b;\nmod c;\nfn main() -> i32 { return 0; }\n",
+            ),
+            (
+                "src/a.fc",
+                "pub fn peek(s: slice(u8)) -> i32 {\n    return 0;\n}\n",
+            ),
+            (
+                "src/b.fc",
+                "use a::peek;\npub fn relay(s: slice(u8)) -> i32 { return peek(s); }\n",
+            ),
+            ("src/c.fc", &caller),
+        ]);
+        let (_, first) = p.prove_agree();
+        assert!(first.contains("\"meets_v3\": true"), "{first}");
+        let write = "if s.len > 0 { at(s, 0) = 1; }\n    return 0;";
+        p.edit("src/a.fc", "return 0;", write);
+        let (_, changed) = p.prove_agree();
+        assert!(
+            changed.lines().any(|line| {
+                line.contains("\"function\": \"c__caller\"")
+                    && line.contains("\"runtime_check\": true")
+            }),
+            "{changed}"
+        );
+        assert_eq!(p.prove_agree().1, changed);
+        p.edit("src/c.fc", "result == 7", "result == 8");
+        assert!(p.prove_agree().1.contains("\"meets_v3\": false"));
+        p.edit("src/c.fc", "result == 8", "result == 7");
+        assert_eq!(p.prove_agree().1, changed);
+        p.edit("src/a.fc", write, "return 0;");
+        assert_eq!(p.prove_agree().1, first);
+    }
+}
+
+#[test]
 fn blank_callee_retains_parameter_mutation_after_spec_inlining() {
     if !z3_available() {
         return;

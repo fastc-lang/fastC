@@ -7,14 +7,14 @@
 //! function of, so a hit returns what a fresh decode would:
 //!
 //! - **records** (`fastc check`/`prove`/`build` per-module records and
-//!   file infos, [`super::units`]): by query and key. A record's key is
-//!   the hash of every input it depends on and its file never changes
-//!   once written, so the decoded value is the file's content.
+//!   file infos, [`super::units`]): by query and key. Module proofs also
+//!   validate body-dependent facts. Replaying a proof refreshes the
+//!   record under the same key when a callee's effects change.
 //! - **blanked module files**: a module file parsed with its bodies
 //!   blanked, by the hash of the blanked text, the file name and the base
 //!   offset it is parsed at (spans depend on all three).
 //! - **decoded records**: a module record turned into the obligations and
-//!   facts of its functions, by the record's key and the layout of the
+//!   facts of its functions, by the record's identity and the layout of the
 //!   program's files (each file's path and base offset), which is all the
 //!   decoding reads besides the record.
 //!

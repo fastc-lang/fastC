@@ -66,7 +66,7 @@ use crate::discharge::record::{Files, ObRec, SpanRec};
 use crate::lexer::{Span, Spanned, Token};
 
 /// Bumped whenever the key inputs or a record format change.
-pub(crate) const FORMAT: &str = "fastc-query-v7";
+pub(crate) const FORMAT: &str = "fastc-query-v8";
 
 /// A body (the span of its block, braces included) that may be elided,
 /// relative to the start of its file.
@@ -149,6 +149,11 @@ pub struct ProveSummary {
     /// [`crate::vir::lower::params_stable`] of the function: whether its
     /// callers may assume its `@ensures` (#87).
     params_stable: bool,
+    /// None if a write or indirect call is possible locally. Otherwise
+    /// these are the direct callees whose effects must be recomputed.
+    memory_calls: Option<Vec<String>>,
+    /// Memory effects observed at direct calls with live slice elements.
+    memory_deps: std::collections::BTreeMap<String, bool>,
     /// The direct calls in its body, for entry-check removal (#87):
     /// span, callee as written after qualification, its last segment.
     calls: Vec<(SpanRec, String, String)>,
@@ -353,11 +358,8 @@ pub struct TermRec {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CheckRecord {
     pub fns: Vec<FnSummary>,
-    /// For a proof: whether each function of each unit it may call keeps
-    /// its parameters (a fingerprint per unit), as when the record was
-    /// made. Whether a caller may assume a callee's `@ensures` depends on
-    /// the callee's body; the proof re-runs without the record when one
-    /// differs ([`Session::validate`]).
+    /// Parameter stability of dependencies at proof time. Memory effects
+    /// are validated per call against the current call graph instead.
     pub deps: Vec<(String, String)>,
 }
 
@@ -767,6 +769,8 @@ pub struct ElidedProof {
     pub sites: Vec<crate::discharge::ContractObligation>,
     pub safety: Vec<crate::discharge::ContractObligation>,
     pub params_stable: bool,
+    pub memory_calls: Option<Vec<String>>,
+    pub memory_deps: std::collections::BTreeMap<String, bool>,
     /// `(span, callee, last segment)` of each direct call in its body.
     pub calls: Calls,
     pub values: Vec<String>,
@@ -852,6 +856,8 @@ struct Collected {
     )>,
     unmodelled: Option<String>,
     params_stable: Option<bool>,
+    memory: Option<Option<Vec<String>>>,
+    memory_deps: std::collections::BTreeMap<String, bool>,
     calls: Option<(Calls, Vec<String>)>,
     trust: Option<(usize, Vec<String>)>,
     alloc: Option<Vec<BodyCall>>,
@@ -1019,6 +1025,23 @@ impl Elision {
                 .entry(start)
                 .or_default()
                 .params_stable = Some(stable);
+        }
+    }
+
+    /// Persist local edges, never the transitive result as a local fact.
+    pub fn note_memory(&self, start: usize, calls: Option<Vec<String>>) {
+        self.collected.borrow_mut().entry(start).or_default().memory = Some(calls);
+    }
+
+    /// Both gaining and losing a write can change the caller's verdict.
+    pub fn note_memory_dep(&self, start: usize, name: &str, pure: bool) {
+        if self.prove {
+            self.collected
+                .borrow_mut()
+                .entry(start)
+                .or_default()
+                .memory_deps
+                .insert(name.to_owned(), pure);
         }
     }
 
@@ -1285,7 +1308,8 @@ impl Session {
     }
 
     /// [`Self::load`], kept decoded in memory by a compiler service
-    /// ([`super::memo`]): a record's file is a function of its key.
+    /// ([`super::memo`]). A module's dependency facts are validated
+    /// separately and a replay can replace its record under the same key.
     fn load_shared<T: for<'de> Deserialize<'de> + Send + Sync + 'static>(
         &self,
         query: &str,
@@ -1572,7 +1596,11 @@ impl Session {
         let mut prelude = None;
         // Each unit's record decoded, on several threads (a build waits on
         // this before any pass runs).
-        type Decoded = (Vec<(usize, Arc<ElidedFn>)>, Vec<(String, usize, usize)>);
+        type Decoded = (
+            Vec<(usize, Arc<ElidedFn>)>,
+            Vec<(String, usize, usize)>,
+            std::sync::Weak<CheckRecord>,
+        );
         let jobs: Vec<(&Unit, &Arc<CheckRecord>, &String)> = self
             .units
             .iter()
@@ -1581,13 +1609,14 @@ impl Session {
             .filter_map(|((u, rec), key)| Some((u, rec.as_ref()?, key)))
             .collect();
         let decoded = super::par_map(&jobs, |(u, rec, key)| -> Option<Arc<Decoded>> {
-            // A compiler service keeps a decoded record while the files
-            // its spans are in stay where they are.
+            // A replay may replace the record without moving the spans or
+            // changing the key. Pair each decode with its exact source.
             let memo_key = format!(
                 "decoded/{}/{}/{}/{}/{}",
                 key, u.base, self.prove, self.lower, FORMAT
             );
             if let Some(d) = super::memo::get::<Decoded>(&memo_key)
+                && d.2.ptr_eq(&Arc::downgrade(rec))
                 && files.has_all(&d.1)
             {
                 return Some(d);
@@ -1603,7 +1632,7 @@ impl Session {
                 Some(e)
             };
             let (out, touched) = Files::touched(|| self.decode_unit(u, rec, &files, &mut parse));
-            let d = Arc::new((out?, touched));
+            let d = Arc::new((out?, touched, Arc::downgrade(rec)));
             super::memo::put(memo_key, d.clone());
             Some(d)
         });
@@ -1662,6 +1691,8 @@ impl Session {
                         sites: obs(&p.sites, &mut *parse)?,
                         safety: obs(&p.safety, &mut *parse)?,
                         params_stable: p.params_stable,
+                        memory_calls: p.memory_calls.clone(),
+                        memory_deps: p.memory_deps.clone(),
                         calls: p
                             .calls
                             .iter()
@@ -1722,9 +1753,7 @@ impl Session {
         Some(out)
     }
 
-    /// Whether each elidable function of `u` keeps its parameters, as a
-    /// fingerprint: from the record of an elided function, or as the
-    /// proof found it.
+    /// Whether each elidable function keeps its parameters.
     fn stability(&self, u: &Unit, elision: &Elision) -> String {
         let collected = elision.collected.borrow();
         u.info
@@ -1748,7 +1777,8 @@ impl Session {
     /// After a proof with `elision`: did every elided unit's record hold?
     /// A caller may assume a callee's `@ensures` only when the callee keeps
     /// its parameters, which depends on the callee's body; a unit's record
-    /// holds when every unit it may call keeps them as when it was made.
+    /// holds when the parameter and memory effects of its dependencies
+    /// agree with those used to prove it.
     /// When it does not, the proof is run again without eliding
     /// ([`Self::without_hits`]).
     pub fn validate(&self, elision: &Elision) -> bool {
@@ -1814,6 +1844,8 @@ impl Session {
                         sites: recs(&sites)?,
                         safety: recs(&safety)?,
                         params_stable: c.params_stable?,
+                        memory_calls: c.memory?,
+                        memory_deps: c.memory_deps,
                         calls: calls
                             .iter()
                             .map(|(sp, callee, bare)| {
@@ -1891,7 +1923,11 @@ impl Session {
             } else {
                 Vec::new()
             };
-            self.store("modules", key, &CheckRecord { fns, deps });
+            let record = CheckRecord { fns, deps };
+            self.store("modules", key, &record);
+            if super::memo::enabled() {
+                super::memo::put(format!("{FORMAT}/modules/{key}"), Arc::new(record));
+            }
         }
     }
 
