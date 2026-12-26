@@ -1,9 +1,8 @@
 //! The pretty-printer: the syntax tree back to fastC source.
 //!
 //! The output is one canonical layout (four-space indentation, one item
-//! or statement per line, every condition in parentheses, the long form
-//! of each shorthand the tree keeps it as: `x = (x + 1)` for `x += 1`,
-//! `((a + b) + c)` for `a + b + c`). It is not `fastc fmt`: comments other
+//! or statement per line, every condition in parentheses, and explicit
+//! grouping of binary expressions). It is not `fastc fmt`: comments other
 //! than `///` and `//!` are gone. Integer and character expressions keep
 //! their source spelling, including base prefixes, separators and escapes.
 //! What it guarantees is that the Rust parser reads the output back to
@@ -588,6 +587,40 @@ fn is_infer(p: ref(Parser), out: mref(Render), t: usize) -> bool {
     return false;
 }
 
+/// parse_compound_rhs shares the target's arena handle. An explicit
+/// `x = (x + y)` has two distinct handles even when the names agree.
+fn compound(p: ref(Parser), out: mref(Render), lhs: usize, inner: usize, indent: usize) -> bool {
+    if let some(bin) = lookup(addr(p.ast.exprs), inner) {
+        if let ExprKind_Binary(op, target, value) = bin.kind {
+            if target == lhs {
+                byte(out, ' ');
+                push_kind(out, op);
+                push(out, bytes("= "));
+                expr(p, out, value, indent);
+                return true;
+            }
+        }
+    } else {
+        out.failed = true;
+    }
+    return false;
+}
+
+fn assign(p: ref(Parser), out: mref(Render), lhs: usize, rhs: usize, indent: usize) {
+    expr(p, out, lhs, indent);
+    if let some(node) = lookup(addr(p.ast.exprs), rhs) {
+        if let ExprKind_Paren(inner) = node.kind {
+            if compound(p, out, lhs, inner, indent) {
+                return;
+            }
+        }
+        push(out, bytes(" = "));
+        expr(p, out, rhs, indent);
+    } else {
+        out.failed = true;
+    }
+}
+
 fn for_part(p: ref(Parser), out: mref(Render), fp: ForPart, indent: usize) {
     match fp {
         ForPart_Nothing => {}
@@ -602,9 +635,7 @@ fn for_part(p: ref(Parser), out: mref(Render), fp: ForPart, indent: usize) {
             expr(p, out, e, indent);
         }
         ForPart_AssignPart(l, r) => {
-            expr(p, out, l, indent);
-            push(out, bytes(" = "));
-            expr(p, out, r, indent);
+            assign(p, out, l, r, indent);
         }
         ForPart_CallPart(e) => {
             expr(p, out, e, indent);
@@ -763,9 +794,7 @@ fn stmt(p: ref(Parser), out: mref(Render), i: usize, indent: usize) {
                 let_stmt(p, out, true, name, t, init, indent);
             }
             StmtKind_Assign(l, r) => {
-                expr(p, out, l, indent);
-                push(out, bytes(" = "));
-                expr(p, out, r, indent);
+                assign(p, out, l, r, indent);
                 byte(out, ';');
             }
             StmtKind_If(c, then_block, els) => {
