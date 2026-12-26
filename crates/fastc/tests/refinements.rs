@@ -843,12 +843,57 @@ fn main() -> i32 {
         .expect("field flow for x");
     assert!(!proven(&field.status));
     let body = fn_body(&c, "fc_user_main");
+    assert!(!body.contains("fc_user___tmp"), "{body}");
+    assert_eq!(body.matches("reset(").count(), 1, "{body}");
     assert!(
         body.find("reset(").unwrap() < body.rfind("refinement Pos").unwrap(),
         "{body}"
     );
     if let Some(exit) = run_c("store_field", &c) {
         assert_eq!(exit, if cfg!(windows) { Some(3) } else { None });
+    }
+}
+
+#[test]
+fn void_postconditions_cover_implicit_and_explicit_returns() {
+    let src = r#"
+@ensures(x > 0)
+fn positive(x: i32) -> void { if x > 0 { return; } }
+fn main() -> i32 { positive(1); positive(0); return 0; }
+"#;
+    for (level, expected) in [
+        (VerifyLevel::V0, 0),
+        (VerifyLevel::V1, 2),
+        (VerifyLevel::V2, 2),
+    ] {
+        let (c, _) = compile_at(src, level, z3_available());
+        assert_eq!(
+            fn_body(&c, "positive").matches("fc_contract_fail(").count(),
+            expected
+        );
+        if let Some(exit) = run_c("void_return", &c) {
+            let trap = if cfg!(windows) { Some(3) } else { None };
+            assert_eq!(exit, if expected == 0 { Some(0) } else { trap });
+        }
+    }
+}
+
+#[test]
+fn implicit_void_return_checks_the_state_after_defers() {
+    let src = r#"
+@ensures(deref(p) == 1)
+fn finish(p: mref(i32)) -> void {
+    defer { deref(p) = 1; }
+    deref(p) = 0;
+}
+fn main() -> i32 { let x: i32 = 0; finish(addrm(x)); return x - 1; }
+"#;
+    let (c, _) = compile_at(src, VerifyLevel::V1, false);
+    let body = fn_body(&c, "finish");
+    assert_eq!(body.matches("fc_contract_fail(").count(), 1, "{body}");
+    assert!(body.find("= 1;").unwrap() < body.find("fc_contract_fail(").unwrap());
+    if let Some(exit) = run_c("defer_void", &c) {
+        assert_eq!(exit, Some(0));
     }
 }
 
