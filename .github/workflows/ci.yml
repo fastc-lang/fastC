@@ -324,6 +324,12 @@ jobs:
         if: env.QUEUE_SKIP != 'true'
         run: cargo build --locked -p fastc --tests
 
+      - name: Check x64 stack bounds against Clang assembly
+        if: env.QUEUE_SKIP != 'true' && matrix.cc == 'clang-cl'
+        run: |
+          cargo test --locked -p fastc --lib stack::tests
+          cargo test --locked -p fastc --test stack
+
       # fastc prove must report the solver it found on PATH.
       - name: Z3 is detected as z3.exe
         if: env.QUEUE_SKIP != 'true'

@@ -1344,7 +1344,7 @@ enum Commands {
         per_function: bool,
     },
 
-    /// Report static stack bounds in bytes for a source file (Linux x86-64 cc)
+    /// Report static stack bounds in bytes (x86-64 Linux cc or Windows clang)
     Stack {
         input: PathBuf,
         #[arg(long, value_enum, default_value = "text")]
