@@ -37,10 +37,11 @@ Windows x64 Clang `-O3`, median milliseconds over 21 samples:
 
 `--hex` measures `str::push_hex_u64` with an eight-digit number and
 minimum widths of 8, 64, 512 and 4096. Before timing, `snprintf` checks
-1,300 number/width combinations including zero, powers of two, the
-maximum `u64` and widths shorter than the digits. The generated code
+1,950 number/width combinations including zero, powers of two, mixed
+digits, the maximum `u64` and widths shorter than the digits. The generated code
 starts with a one-byte buffer holding a NUL, so each case forces growth.
 The timed runs use a preallocated 8 MiB output and check every field.
+Both checks require exactly one release for each output buffer.
 
 Windows x64, Clang `-O3`, median milliseconds for 8 MiB:
 

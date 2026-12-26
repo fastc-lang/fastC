@@ -8692,8 +8692,7 @@ mod str {
     /// `0` to at least `min_width` digits (`push_hex_u64(s, 255, 4)`
     /// appends `00ff`; a `min_width` of 0 or 1 gives the shortest form).
     /// Since 1.5.
-    // Trusted @terminates (#294): the scan has at most 15 iterations;
-    // both output loops count down.
+    // Trusted @terminates (#294): both output loops count down.
     // Proven when fastC is built (RFC 0033).
     @terminates
     @verify(V3)
@@ -8702,11 +8701,24 @@ mod str {
         // A field of at least 16 bytes fits every u64 without a scan.
         let count: usize = min_width;
         if count < 16 {
-            let scan: u64 = n / cast(u64, 16);
+            // Count significant nibbles in groups of eight, four, two
+            // and one, including one digit for zero.
+            let scan: u64 = n;
             let digits: usize = 1;
-            while (scan > 0) && (digits < 16) {
+            if scan >= cast(u64, 4294967296) {
+                digits += 8;
+                scan = scan / cast(u64, 4294967296);
+            }
+            if scan >= cast(u64, 65536) {
+                digits += 4;
+                scan = scan / cast(u64, 65536);
+            }
+            if scan >= cast(u64, 256) {
+                digits += 2;
+                scan = scan / cast(u64, 256);
+            }
+            if scan >= cast(u64, 16) {
                 digits += 1;
-                scan = scan / cast(u64, 16);
             }
             if digits > count {
                 count = digits;
@@ -8724,12 +8736,8 @@ mod str {
         let rest: u64 = n;
         while (pos > base) && (rest > 0) {
             pos -= 1;
-            let nib: u8 = cast(u8, (rest % cast(u64, 16)));
-            if (nib < cast(u8, 10)) {
-                mem::write_at(buf, pos, cast(u8, 48) + nib);
-            } else {
-                mem::write_at(buf, pos, cast(u8, 87) + nib);
-            }
+            let nib: usize = cast(usize, (rest % cast(u64, 16)));
+            mem::write_at(buf, pos, at(bytes("0123456789abcdef"), nib));
             rest = (rest / cast(u64, 16));
         }
         // Includes the single zero digit when both arguments are zero.
