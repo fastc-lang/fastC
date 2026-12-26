@@ -112,7 +112,7 @@ int main(int argc, char **argv)
 
 | C | fastC | Notes |
 |---|---|---|
-| `long` counters | `i64` | Signed, so an overflow traps instead of wrapping |
+| `long` counters | `i64` | Saturating addition and an explicit size check for stdin |
 | `struct counts *c` mutated in place | `Counts` passed and returned by value | `step` is a pure function of its inputs |
 | `int ch` with `EOF` | `i32`, loop `while (ch >= 0)` | `step` has `@requires(ch >= 0)`: EOF must never reach it |
 | `argc`, `argv[i]` | `cli::count()`, `cli::arg_at(i)` | `raw(u8)` C strings |
@@ -162,27 +162,30 @@ fn zero() -> Counts {
 @requires(ch <= 255)
 fn step(c: Counts, ch: i32) -> Counts {
     let n: Counts = c;
-    n.nbytes = (n.nbytes + cast(i64, 1));
+    n.nbytes = math::add_sat_i64(n.nbytes, 1);
     if (ch == 10) {
-        n.lines = (n.lines + cast(i64, 1));
+        n.lines = math::add_sat_i64(n.lines, 1);
     }
     if (((ch == 32) || (ch == 10)) || (ch == 9)) {
         n.in_word = false;
     } else if (!n.in_word) {
         n.in_word = true;
-        n.words = (n.words + cast(i64, 1));
+        n.words = math::add_sat_i64(n.words, 1);
     }
     return n;
 }
 
-fn count_stdin() -> Counts {
+fn count_stdin() -> opt(Counts) {
     let c: Counts = zero();
     let ch: i32 = io::read_byte();
     while (ch >= 0) {
+        if (c.nbytes == 9223372036854775807) {
+            return none(Counts);
+        }
         c = step(c, ch);
         ch = io::read_byte();
     }
-    return c;
+    return some(c);
 }
 
 fn count_bytes(data: ref(Vec[u8])) -> Counts {
@@ -203,7 +206,7 @@ fn count_file(rd: ref(CapFsRead), path: raw(u8)) -> opt(Counts) {
     // Up to 1 GiB; the C original streams, the port reads whole files.
     let read: opt(Vec[u8]) = fs::read_bytes_max(rd, addr(name), cast(usize, 1073741824));
     str::dispose(addrm(name));
-    if let data = unwrap_checked(read) {
+    if let some(data) = read {
         let c: Counts = count_bytes(addr(data));
         vec::release(addrm(data));
         return some(c);
@@ -221,7 +224,8 @@ fn count_file(rd: ref(CapFsRead), path: raw(u8)) -> opt(Counts) {
 fn digits(n: i64) -> i32 {
     let d: i32 = 1;
     let rest: i64 = (n / cast(i64, 10));
-    while (rest > cast(i64, 0)) {
+    @invariant((d >= 1) && (d <= 19))
+    while ((rest > 0) && (d < 19)) {
         d = (d + 1);
         rest = (rest / cast(i64, 10));
     }
@@ -239,19 +243,26 @@ fn print_col(n: i64) -> void {
     print_i64(n);
 }
 
-fn print_counts(c: Counts) -> void {
-    print_col(c.lines);
+fn print_counts(c: Counts) -> bool {
+    let lines = c.lines;
+    let words = c.words;
+    let size = c.nbytes;
+    if ((lines < 0) || (words < 0) || (size < 0)) {
+        return false;
+    }
+    print_col(lines);
     put_char(32);
-    print_col(c.words);
+    print_col(words);
     put_char(32);
-    print_col(c.nbytes);
+    print_col(size);
+    return true;
 }
 
 fn add(a: Counts, b: Counts) -> Counts {
     return Counts {
-        lines: (a.lines + b.lines),
-        words: (a.words + b.words),
-        nbytes: (a.nbytes + b.nbytes),
+        lines: math::add_sat_i64(a.lines, b.lines),
+        words: math::add_sat_i64(a.words, b.words),
+        nbytes: math::add_sat_i64(a.nbytes, b.nbytes),
         in_word: false,
     };
 }
@@ -260,17 +271,25 @@ fn main() -> i32 {
     let caps: Caps = init();
     let argc: i32 = cli::count();
     if (argc < 2) {
-        print_counts(count_stdin());
-        put_char(10);
-        return 0;
+        if let some(input) = count_stdin() {
+            if (print_counts(input)) {
+                put_char(10);
+                return 0;
+            }
+        }
+        io::eprintln(cstr("wc: count out of range"));
+        return 1;
     }
     let total: Counts = zero();
     let status: i32 = 0;
     let i: i32 = 1;
     while (i < argc) {
         let path: raw(u8) = cli::arg_at(i);
-        if let c = unwrap_checked(count_file(addr(caps.fs_read), path)) {
-            print_counts(c);
+        if let some(c) = count_file(addr(caps.fs_read), path) {
+            if (!print_counts(c)) {
+                io::eprintln(cstr("wc: count out of range"));
+                return 1;
+            }
             put_char(32);
             println(path);
             total = add(total, c);
@@ -280,7 +299,10 @@ fn main() -> i32 {
         i = (i + 1);
     }
     if (argc > 2) {
-        print_counts(total);
+        if (!print_counts(total)) {
+            io::eprintln(cstr("wc: count out of range"));
+            return 1;
+        }
         put_char(32);
         println(cstr("total"));
     }
@@ -407,37 +429,22 @@ compiles without a warning under `-Wall -Wextra` and prints a wrong
 answer: for the input `hello\n` it reports `1 2 7` instead of
 `1 1 6`, counting EOF as a byte and as the start of a word.
 
-What `--prove` makes of the port's contracts:
+Check the port at V3 with Z3 installed:
 
 ```bash
-fastc compile src/main.fc -o /tmp/wc.c --prove --discharge-output=discharge.json
-jq -r '.obligations[] | [.function, "\(.clause)[\(.index)]", .status, .tier // empty] | join(" ")' discharge.json
+fastc prove --level V3 src/main.fc
 ```
 
-```text
-step requires[0] runtime
-step requires[1] runtime
-digits requires[0] runtime
-digits ensures[0] runtime
-digits ensures[1] runtime
-print_col requires[0] runtime
-count_stdin::call0->step call_site[0] runtime
-count_stdin::call1->step call_site[1] runtime
-print_col::call0->digits call_site[0] proven interval
-```
+The loop invariant in `digits` keeps the width between 1 and 19.
+`print_counts` checks all three values before writing the first column.
+The stdin proof relies on the runtime check of `io::read_byte`'s result.
+It also assumes the stream eventually ends and allocation succeeds.
 
-One obligation is proven: the call `digits(n)` inside `print_col` always
-meets `digits`'s `@requires`, because `print_col` itself requires `n >= 0`. (Since 1.1,
-the interval tier proves it without Z3; 1.0 reported
-`proven smt`.) Everything else stays a runtime check, for reasons the
-[contracts cookbook](../language/contracts-cookbook.md) covers: `digits`
-has a loop, so its body is not modelled (recipe 14), and the `ch` passed
-to `step` in `count_stdin` is assigned inside a loop, which the verifier
-does not model either. The `step` call in `count_bytes` passes the
-result of a call (`vec::get`), which has no call-site obligation in the
-report; `step`'s own `@requires` checks still run on every call.
-The checks cost little: `step` runs once per byte and the port is as
-fast as the C version (see [Measurements](#measurements)).
+Each byte can add at most one word and one line. The port rejects a byte
+beyond the largest `i64` count on stdin. For named files, even the largest
+`i32` argument count times the 1 GiB file limit fits in `i64`. These size
+arguments explain why saturating addition preserves ordinary counts;
+the contracts do not prove the counts equal the C implementation's.
 
 ### Errors
 

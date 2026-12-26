@@ -382,6 +382,36 @@ fn main() -> i32 {
     }
 }
 
+#[test]
+fn recursive_measure_capture_respects_entry_bounds() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@requires(low <= high)
+@decreases(high - low)
+fn walk(low: usize, high: usize) -> usize {
+    if (low >= high) {
+        return low;
+    }
+    return walk(low + cast(usize, 1), high);
+}
+fn main() -> i32 { return 0; }
+"#;
+    for (case, expected) in [
+        (src.to_owned(), true),
+        (src.replace("@requires(low <= high)", ""), false),
+        (src.replace("low + cast(usize, 1)", "low"), false),
+    ] {
+        let r = report(&case);
+        let call = obs(&r, "walk")
+            .into_iter()
+            .find(|o| o.kind == ObligationKind::DecreasesCall)
+            .expect("recursive call");
+        assert_eq!(proven(call), expected, "{case}: {:?}", call.status);
+    }
+}
+
 /// A correct measure the verifier can't prove without an invariant is
 /// not proven, and never reported disproved: Z3's loop state is not a
 /// run, and no run breaks it.

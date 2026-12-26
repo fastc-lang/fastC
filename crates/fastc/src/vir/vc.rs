@@ -1885,6 +1885,10 @@ pub fn call_measure_query(
         install(&mut g, &mut decls, Some(caller), &[], exact);
         let vc = g.block(body, "true".to_string())?;
         let vc = g.block(&capture, vc)?;
+        // The ghost capture precedes the body's entry assumptions. Its
+        // arithmetic must be defined on legal inputs (e.g. high - low
+        // under low <= high), before any parameter is reassigned.
+        let vc = g.under_requires(caller, vc)?;
         decls.extend(std::mem::take(&mut g.fresh));
         let instantiated = finish(&g, &mut decls);
         let result_free = unconstrained(caller, &g, &vc);
