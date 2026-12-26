@@ -1,0 +1,29 @@
+# Prelude V3 proof coverage (#297)
+
+Run with Z3 available:
+
+```sh
+FASTC_PRELUDE_REPORT="$PWD/prelude-coverage.md" cargo test --locked -p fastc \
+  --test text_codecs prelude_proven_by_build_functions_are_proven_at_v3
+```
+
+Linux and macOS CI require a fresh report and publish it in the job
+summary. Requesting a report makes a missing solver a test failure.
+
+At `30f1f9a1` on Windows with Z3 4.13.3, the proof suite covered 67
+of 565 source bodies (11.86%). The denominator included 522 functions
+and 43 implementation methods. The suite checked 86 concrete bodies,
+including specializations of 13 generic declarations.
+
+The denominator counts all parsed fastC function bodies, including private
+helpers and implementation methods. Externs and trait signatures have no
+fastC body. The numerator counts declarations marked for build-time V3
+verification only after the test reaches each one and checks the proof
+results and `@panics(never)` claims. Generic definitions count once;
+the report separately lists the number of concrete bodies exercised.
+An implementation method outside this proof suite remains in the denominator.
+
+This measures which declarations the build verifies. It cannot establish
+functional correctness beyond the stated contracts, prove every possible
+generic specialization, or validate the C runtime. See the
+[trusted base](../../THREAT_MODEL.md).
