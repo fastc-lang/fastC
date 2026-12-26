@@ -58,6 +58,36 @@ mod native {
     }
 
     #[test]
+    fn proven_unsigned_recursion_has_a_finite_depth() {
+        if !Command::new("z3")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let src = "@decreases(n)
+fn down(n: u8) -> i32 {
+    if (n == 0) { return 0; }
+    return down(n - 1);
+}
+fn entry() -> i32 { return down(255); }
+fn main() -> i32 { return entry(); }";
+        let report = stack_report(src, "test.fc").unwrap();
+        let peak = report["down"].bytes.unwrap_or_else(|| panic!("{report:?}"));
+        assert!(peak >= 256 * 8 && peak % 256 == 0);
+        assert!(report["entry"].bytes.unwrap() > peak);
+        let claim = |n| format!("@stack(<= {n}) {src}");
+        stack_report(&claim(peak), "test.fc").unwrap();
+        assert!(stack_report(&claim(peak - 1), "test.fc").is_err());
+        for bad in [src.replace("@decreases(n)", ""), src.replace("n - 1", "n")] {
+            let report = stack_report(&bad, "test.fc").unwrap();
+            assert!(report["down"].bytes.is_none());
+            assert!(report["entry"].bytes.is_none());
+        }
+    }
+
+    #[test]
     fn recursion_propagates_to_callers() {
         let src = "fn again() -> i32 { return again(); } fn main() -> i32 { return again(); }";
         let report = stack_report(src, "test.fc").unwrap();

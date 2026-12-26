@@ -12,17 +12,86 @@ pub struct Bound {
 }
 pub type Report = BTreeMap<String, Bound>;
 type Bounds = BTreeMap<String, Result<u64, String>>;
+type Graph = BTreeMap<String, Frame>;
+
+// A strictly decreasing unsigned parameter can take at most 2^width
+// distinct values, including zero. Only use unconditional termination
+// proofs: an unchecked entry must not invalidate the activation bound.
+fn bound_self_calls(
+    graph: &mut Graph,
+    facts: &BTreeMap<String, CFacts>,
+    items: &[crate::ast::Item],
+    prefix: &str,
+    verdicts: &[crate::termination::FnTermination],
+) {
+    use crate::ast::{Expr, Item, PrimitiveType, TypeExpr};
+    for item in items {
+        if let Item::Mod(m) = item
+            && let Some(body) = &m.body
+        {
+            bound_self_calls(
+                graph,
+                facts,
+                body,
+                &format!("{prefix}{}__", m.name),
+                verdicts,
+            );
+        }
+        let Item::Fn(f) = item else { continue };
+        let Some(measure) = &f.decreases else {
+            continue;
+        };
+        let [Expr::Ident { name, .. }] = measure.exprs.as_slice() else {
+            continue;
+        };
+        let Some(param) = f.params.iter().find(|p| p.name == *name) else {
+            continue;
+        };
+        let depth = match param.ty {
+            TypeExpr::Primitive(PrimitiveType::U8) => 1u64 << 8,
+            TypeExpr::Primitive(PrimitiveType::U16) => 1u64 << 16,
+            TypeExpr::Primitive(PrimitiveType::U32) => 1u64 << 32,
+            _ => continue,
+        };
+        let key = format!("{prefix}{}", f.name);
+        if !f.requires.is_empty()
+            || f.implements.is_some()
+            || !crate::termination::verdict(verdicts, &key).is_some_and(|v| {
+                v.user && v.recursive && v.proven && !v.trusted && v.assumes.is_empty()
+            })
+        {
+            continue;
+        }
+        let Some(fact) = facts.get(&key) else {
+            continue;
+        };
+        let Some(frame) = graph.get_mut(&fact.c_name) else {
+            continue;
+        };
+        // At peak, every active invocation holds its own frame, but
+        // only the deepest can be inside another callee. Keep all other
+        // edges, including mutual cycles, for the ordinary solver.
+        if frame.calls.contains(&fact.c_name) {
+            frame.calls.retain(|target| target != &fact.c_name);
+            frame.size = frame.size.and_then(|n| n.checked_mul(depth));
+        }
+    }
+}
 
 pub(crate) fn analyze(
     c: &str,
     facts: &BTreeMap<String, CFacts>,
+    file: &crate::ast::File,
+    verdicts: &[crate::termination::FnTermination],
     source: &str,
 ) -> Result<Report, CompileError> {
-    let bounds = tempfile::tempdir()
+    let mut graph = tempfile::tempdir()
         .and_then(|tmp| compile(c, tmp.path()))
         .map_err(|e| {
             CompileError::type_error(format!("cannot measure stack frames: {e}"), 0..0, source)
         })?;
+    bound_self_calls(&mut graph, facts, &file.items, "", verdicts);
+    let bounds = solve(graph);
     let mut report = Report::new();
     for (name, f) in facts {
         if !f.user && f.stack_limit.is_none() {
@@ -68,7 +137,7 @@ fn compiler() -> Command {
     }
 }
 
-fn compile(c: &str, dir: &std::path::Path) -> io::Result<Bounds> {
+fn compile(c: &str, dir: &std::path::Path) -> io::Result<Graph> {
     if !cfg!(all(
         any(target_os = "linux", windows),
         target_arch = "x86_64"
@@ -108,7 +177,7 @@ fn compile(c: &str, dir: &std::path::Path) -> io::Result<Bounds> {
     } else {
         asm
     };
-    bounds(&fs::read_to_string(dir.join("unit.su"))?, &asm)
+    frames(&fs::read_to_string(dir.join("unit.su"))?, &asm)
 }
 
 // Normalize Clang's COFF function boundaries for the shared AT&T call
@@ -165,7 +234,7 @@ struct Frame {
     calls: Vec<String>,
 }
 
-fn bounds(usage: &str, asm: &str) -> io::Result<Bounds> {
+fn frames(usage: &str, asm: &str) -> io::Result<Graph> {
     let mut sizes = BTreeMap::new();
     for line in usage.lines() {
         let fields: Vec<_> = line.split('\t').collect();
@@ -229,7 +298,7 @@ fn bounds(usage: &str, asm: &str) -> io::Result<Bounds> {
     if graph.is_empty() || current.is_some() {
         return Err(io::Error::other("unsupported assembly format"));
     }
-    Ok(solve(graph))
+    Ok(graph)
 }
 
 // Resolve leaves first. Each call site contributes one pending edge,
@@ -299,7 +368,7 @@ mod tests {
         let asm = ".globl root # -- Begin function root\nroot: # @root\n.seh_proc root\n\
                    callq leaf\nretq\n.seh_endproc\n# -- End function\n\
                    .p2align 4 # -- Begin function leaf\nleaf: # @leaf\nretq\n# -- End function\n";
-        let analyze = |text: &str| bounds(usage, &coff_functions(text)?);
+        let analyze = |text: &str| frames(usage, &coff_functions(text)?).map(solve);
         let map = analyze(asm).unwrap();
         assert_eq!(map["leaf"], Ok(8));
         assert_eq!(map["root"], Ok(56));
@@ -337,7 +406,7 @@ mod tests {
                 ".type {name}, @function\n{name}:\n{calls}\n.size {name}, .-{name}\n"
             ));
         }
-        let map = bounds(&usage, &asm).unwrap();
+        let map = solve(frames(&usage, &asm).unwrap());
         assert_eq!(map["root"], Ok(32 + 16 + 48));
         for name in [
             "cycle", "other", "indirect", "foreign", "dynamic", "caller", "huge",
@@ -374,7 +443,9 @@ int main(void) {
 "#;
         let tmp = tempfile::tempdir().unwrap();
         let exe = tmp.path().join("measure.exe");
-        let bound = compile(c, tmp.path()).unwrap()["entry"].clone().unwrap();
+        let bound = solve(compile(c, tmp.path()).unwrap())["entry"]
+            .clone()
+            .unwrap();
         // Link exactly the assembly whose call edges were counted.
         assert!(
             compiler()

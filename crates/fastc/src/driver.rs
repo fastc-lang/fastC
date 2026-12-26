@@ -972,8 +972,14 @@ fn finish_pipeline(
     });
 
     if emission == Emission::Stack || trap_facts.values().any(|f| f.stack_limit.is_some()) {
-        discharge_report.stack = crate::stack::analyze(&c_code, &trap_facts, source)
-            .map_err(|e| e.relocate(&error_files))?;
+        discharge_report.stack = crate::stack::analyze(
+            &c_code,
+            &trap_facts,
+            &mono_ast,
+            &discharge_report.terminates,
+            source,
+        )
+        .map_err(|e| e.relocate(&error_files))?;
     }
     Ok((c_code, header, discharge_report))
 }

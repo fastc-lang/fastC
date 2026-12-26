@@ -26,7 +26,16 @@ limit on that wrapper fails.
 
 Each row gives an inclusive upper bound in bytes or explains why the bound is unknown. JSON keys are function names. Each value contains `bytes` (null if unknown), `limit` (null without a claim) and `reason` (null on success). A bound above the requested limit or an unknown bound for an annotated function fails compilation. Use `fastc stack` or compile the file to check the limit. A syntax and type check alone cannot measure frames.
 
-The analysis adds each frame to the largest callee bound. It counts calls in the emitted assembly, including the C wrapper of `main`. A dynamic frame, unresolved helper, indirect call or recursive cycle makes that path and its callers unknown. A standalone report without limits can succeed with unknown rows. A missing compiler or unreadable report is an error.
+The analysis adds each frame to the largest callee bound. It counts calls in the emitted assembly, including the C wrapper of `main`. A dynamic frame, unresolved helper, indirect call or cycle without a depth bound makes that path and its callers unknown. A standalone report without limits can succeed with unknown rows. A missing compiler or unreadable report is an error.
+
+## Direct recursion
+
+When termination is proven with `@decreases(n)` on a `u8` parameter,
+the deepest chain has at most 256 active calls, including the call at zero.
+The analysis reserves all 256 frames even if a caller passes a smaller value.
+It also supports `u16` and `u32` with limits of 65,536 and 4,294,967,296
+frames. This rule requires a proof without trusted assumptions and a function
+without `@requires` or `@implements`. Mutual recursion stays unknown.
 
 ## Which build does this cover?
 
