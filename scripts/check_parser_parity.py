@@ -4,6 +4,7 @@ Run with --fastc PATH --grammar PATH after installing the grammar's CLI.
 The default runs all cases. --core selects the common 1.4 syntax subset.
 """
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -31,6 +32,11 @@ NEGATIVE = {
     "empty-array": "fn f() -> void { let a: arr(i32, 0) = []; }",
 }
 NEXT = {
+    "ieee-cast": "fn bits(x: f32ieee) -> u32 { return bit_cast(u32, x); }",
+    "float-predicate": "fn finite(x: f64ieee) -> bool { return is_finite(x); }",
+    "wide-product": "fn high(x: u64, y: u64) -> u64 { return mul_hi(x, y); }",
+    "function-flags": "@terminates @export_checked fn done() -> void {}",
+    "wrapping": "@overflow(wrap) fn sum(a: u8, b: u8) -> u8 { return a + b; }",
     "inferred-local": "fn compact(x: i32) -> i32 { let y = x; return y; }",
     "implicit-void": "fn empty() {}",
     "generic-enum": "enum Maybe[T] { Nothing, Just(T), }",
@@ -53,6 +59,11 @@ BAD_SPECS = {
     "spec-return": "spec fn f(x: i32);",
     "spec-semicolon": "spec fn f(x: i32) -> void",
     "spec-chain": "@requires(a && b && c) spec fn f(a: bool, b: bool, c: bool) -> void;",
+}
+BAD_NEXT = {
+    "missing-multiplier": "fn f(x: u64) -> u64 { return mul_hi(x); }",
+    "extra-float-argument": "fn f(x: f32ieee) -> bool { return is_nan(x, x); }",
+    "missing-bit-cast-value": "fn f() -> u32 { return bit_cast(u32); }",
 }
 CHAINS = ("+", "*", "&&", "||", "&", "|", "^")
 OPERATORS = CHAINS + ("-", "/", "%", "==", "!=", "<", "<=", ">", ">=", "<<", ">>")
@@ -128,6 +139,72 @@ def operator_cases():
             yield f"group-{side}-{i}.fcs", f"@requires({grouped}) spec fn f(x: i32) -> void;", True
 
 
+def literals(node):
+    if isinstance(node, dict):
+        if node.get("type") == "STRING":
+            yield node["value"]
+        for child in node.values():
+            yield from literals(child)
+    elif isinstance(node, list):
+        for child in node:
+            yield from literals(child)
+
+
+def inventory(fc, grammar, work):
+    root = Path(__file__).resolve().parents[1]
+    reference = (root / "docs/rfcs/0031-stability.md").read_text(encoding="utf-8")
+    section = reference.split("### Reserved inventory\n", 1)[1].split("\n## ", 1)[0]
+    groups = re.findall(r"```text\n(.*?)\n```", section, re.S)
+    words = " ".join(groups).split()
+    expected = set(words)
+    if len(groups) != 3 or len(expected) != len(words):
+        raise ValueError("expected three disjoint RFC 0031 token lists without duplicates")
+
+    def check(label, actual, wanted):
+        if actual != wanted:
+            raise ValueError(f"{label}: missing {sorted(wanted - actual)}, "
+                             f"unexpected {sorted(actual - wanted)}")
+
+    rust = (root / "crates/fastc/src/lexer/token.rs").read_text(encoding="utf-8")
+    fixed = set(re.findall(r'#\[token\("([^"]+)"', rust))
+    reserved = set(re.search(r'"@\(([\w|]+)\)"', rust).group(1).split("|"))
+    reasons = rust.split("pub const RESERVED_ANNOTATIONS:", 1)[1].split("];", 1)[0]
+    check("reserved annotations", set(re.findall(r'\("(\w+)",', reasons)), reserved)
+    annotations = {"@" + word for word in reserved}
+    check("Rust lexer", fixed | annotations, expected)
+    table = (root / "selfhost/src/tokens.fc").read_text(encoding="utf-8")
+    tokens = re.findall(r'bytes\("([^"]+)"\)', table)
+    for category, group in zip(("KW", "ANN", "PUNCT"), groups):
+        start, end = (int(re.search(fr"{category}_{bound}: u8 = (\d+);", table).group(1))
+                      for bound in ("FIRST", "LAST"))
+        entries = tokens[start:end + 1]
+        check(f"self-hosted {category}", set(entries), set(group.split()))
+        if len(entries) != len(set(entries)):
+            raise ValueError(f"duplicate self-hosted {category} token")
+
+    # Compare actual token identities and byte offsets, including shared prefixes.
+    path = Path(work, "inventory.fc")
+    path.write_bytes(" ".join(words).encode("ascii"))
+    dump = subprocess.check_output([fc, "dump-syntax", "--tokens", path], text=True, timeout=30)
+    offset = 0
+    lines = []
+    for word in words:
+        lines.append(f"{word} {offset} {offset + len(word)}")
+        offset += len(word) + 1
+    lines.append(f"eof {offset - 1} {offset - 1}")
+    if dump.splitlines() != lines:
+        raise ValueError("compiler token identities or spans differ from RFC 0031")
+
+    # No productions yet: the editor accepts these via identifier / attribute.
+    generic = annotations | set("capture dyn frozen view unwrap unwrap_err to_raw to_rawm "
+                                "from_raw from_rawm from_raw_unchecked from_rawm_unchecked".split())
+    contextual = set("O always arena bounded effect embed exists forall ghost in io match never "
+                     "no_explicit null on pred pure spec test type where wrap".split())
+    strings = set(literals(json.loads((grammar / "src/grammar.json").read_text(encoding="utf-8"))))
+    check("editor grammar", strings, (expected - generic) | contextual | {'"', '/*', '//', '//!', '///', '////'})
+    print(f"{len(expected)} fixed tokens checked ({len(generic)} generic editor spellings)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fastc", required=True, type=Path)
@@ -140,16 +217,20 @@ def main():
     cases = CORE | NEGATIVE
     if not args.core:
         cases.update(NEXT)
+        cases.update(BAD_NEXT)
         cases.update(SPECS)
         cases.update(BAD_SPECS)
     probes = []
     for name, source in cases.items():
         suffix = ".fcs" if name in SPECS or name in BAD_SPECS else ".fc"
-        probes.append((name + suffix, source, name not in NEGATIVE and name not in BAD_SPECS))
+        probes.append((name + suffix, source, name not in NEGATIVE and name not in BAD_SPECS
+                       and name not in BAD_NEXT))
     if not args.core:
         probes.extend(operator_cases())
     failures = 0
     with tempfile.TemporaryDirectory() as work:
+        if not args.core:
+            inventory(args.fastc.resolve(), grammar, work)
         for name, source, valid in probes:
             path = Path(work, name)
             path.write_bytes(source.encode("ascii") + b"\n")

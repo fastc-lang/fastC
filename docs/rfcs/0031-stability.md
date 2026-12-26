@@ -94,24 +94,37 @@ canonical files passing `fmt --check`.
 
 These are all hard words in this checkout's
 [lexer](../../crates/fastc/src/lexer/token.rs), including reserved spellings
-without a production. The additions below complete the 2.0 list.
+without a production. `scripts/check_parser_parity.py` compares these
+three lists with the Rust lexer, self-hosted token table and generated
+editor grammar. The editor permits reserved names as identifiers or
+generic attributes during editing.
 
 ```text
 fn let const return if else while for switch case default break continue
 defer unsafe struct enum opaque extern use mod pub impl trait
-void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize
-ref mref raw rawm own slice arr opt res
+void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 f32ieee f64ieee usize isize
+ref mref raw rawm own untrusted slice arr opt res
 addr addrm deref at cast sizeof cstr bytes discard
 none some ok err is_some is_none is_ok is_err unwrap unwrap_or unwrap_err
 unwrap_checked to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked
-true false
+true false is_nan is_finite signbit bit_cast mul_hi become capture dyn frozen view
 ```
 
-The [parser](../../crates/fastc/src/parser/) recognizes these annotations.
+Annotation tokens, including the reserved final two lines:
 
 ```text
 @repr @noalloc @nodiverg @pure @stub @requires @ensures @mem @panics
 @purity @complexity @test @verify @implements @example @assert @invariant
+@stack @validator @export_checked @alloc @decreases @terminates @overflow
+@private @packed @align @bits @depends @globals @declassify
+@always @eventually @realtime @draft @step @steps
+```
+
+Fixed punctuation and operators:
+
+```text
++ - * / % == != < <= > >= && || ! & | ^ ~ << >> =
++= -= *= /= %= &= |= ^= <<= >>= ( ) { } [ ] , : ; . ... .. -> => ::
 ```
 
 The [prelude](../../crates/fastc/src/prelude.rs) defines `Caps` and
