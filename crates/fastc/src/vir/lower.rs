@@ -5097,6 +5097,17 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// A by-value struct result, never a pointer, reference or slice.
+    /// It can be read once but is not an addressable place.
+    fn struct_call(&self, base: &ast::Expr) -> bool {
+        let call = strip_parens(base);
+        !self.inline_mode
+            && self.lifted.is_some()
+            && matches!(call, ast::Expr::Call { .. })
+            && matches!(self.types.get(call), Some(TypeExpr::Named(n))
+                if self.ctx.is_some_and(|c| c.structs.contains_key(n)))
+    }
+
     /// The value a call to one of the prelude's vector and string readers
     /// returns, on a view VIR models (RFC 0017): `vec::len(v)` and
     /// `str::byte_count(s)` its length, `vec::get(v, i)` and
@@ -5485,7 +5496,9 @@ impl<'a> Lowerer<'a> {
             // A struct field of a place (`deref(w).next`, `p.x`): lowering
             // looks the field up in the struct's declaration, which has
             // the type the checker gave it.
-            E::Field { base, .. } if self.is_place(base) => self.types.get(e).and_then(Ty::of),
+            E::Field { base, .. } if self.is_place(base) || self.struct_call(base) => {
+                self.types.get(e).and_then(Ty::of)
+            }
             // Lowering types `deref(p)` by `p`'s pointee (#271).
             E::Deref { .. } if self.place_of(e).is_some() => self.place_of(e).map(|v| v.ty),
             // `bit_cast(T, x)`: lowering types it as `T`; `mul_hi(a, b)` as
@@ -5785,13 +5798,20 @@ impl<'a> Lowerer<'a> {
             // through a field changes no modelled variable), so nothing is
             // known about the value, but the body around it is modelled:
             // `let d = seq - deref(w).next;` no longer leaves it unmodelled.
-            E::Field { base, .. } if self.lifted.is_some() && self.is_place(base) => {
+            E::Field { base, .. }
+                if self.lifted.is_some() && (self.is_place(base) || self.struct_call(base)) =>
+            {
                 let ty = self
                     .types
                     .get(e)
                     .and_then(Ty::of)
                     .ok_or("a struct field of a type VIR does not model")?;
                 let mut stmts = Vec::new();
+                // A temporary's field is unknown, but the call still
+                // checks its arguments and can mutate borrowed state.
+                if self.struct_call(base) {
+                    self.call(strip_parens(base), None)?;
+                }
                 let v = self.havoc(ty, e.span().start, &mut stmts);
                 // The `.len` of a vector or deque is still a length.
                 let container = |t: &TypeExpr| match t {
