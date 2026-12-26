@@ -83,6 +83,14 @@ pub fn monomorphize_with_instances(
                         continue;
                     }
                     let noting = elision.filter(|e| e.collects(start));
+                    // A warm check blanks unchanged bodies. There are no
+                    // calls to discover and no need to copy the constants.
+                    if f.body.stmts.is_empty() {
+                        if let Some(e) = noting {
+                            e.note_instances(start, Vec::new());
+                        }
+                        continue;
+                    }
                     if noting.is_some() {
                         ctx.requests = Some(Vec::new());
                     }
@@ -90,7 +98,7 @@ pub fn monomorphize_with_instances(
                     for p in &f.params {
                         env.insert(p.name.clone(), p.ty.clone());
                     }
-                    ctx.collect_in_block(&f.body, &HashMap::new(), &mut env);
+                    ctx.collect_body(&f.body, &HashMap::new(), &mut env);
                     if let Some(e) = noting {
                         e.note_instances(start, ctx.requests.take().unwrap_or_default());
                     }
@@ -116,7 +124,7 @@ pub fn monomorphize_with_instances(
             for p in &generic_fn.params {
                 env.insert(p.name.clone(), substitute(&p.ty, &subst));
             }
-            ctx.collect_in_block(&generic_fn.body, &subst, &mut env);
+            ctx.collect_body(&generic_fn.body, &subst, &mut env);
         }
     }
 
@@ -144,57 +152,36 @@ pub fn monomorphize_with_instances(
     }
 
     // Deterministic emission order: by mangled name.
-    let mut entries: Vec<(String, (String, Vec<TypeExpr>))> = ctx
-        .instantiations
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let pseudo_ctx = MonoCtx {
-        generic_fns: ctx.generic_fns.clone(),
-        generic_structs: ctx.generic_structs.clone(),
-        all_structs: ctx.all_structs.clone(),
-        all_fns: ctx.all_fns.clone(),
-        consts: ctx.consts.clone(),
-        symbols,
-        source: ctx.source,
-        trait_impls: ctx.trait_impls.clone(),
-        instantiations: ctx.instantiations.clone(),
-        struct_instantiations: ctx.struct_instantiations.clone(),
-        worklist: Vec::new(),
-        errors: Vec::new(),
-        rewrite_errors: Default::default(),
-        requests: None,
-    };
-    let mut instances: Vec<Instance> = Vec::new();
+    // Collection has finished. Specialization reads the same tables and
+    // appends diagnostics after those from rewriting non-generic bodies.
+    let mut entries: Vec<_> = ctx.instantiations.iter().collect();
+    entries.sort_unstable_by_key(|(name, _)| *name);
+    let mut instances: Vec<Instance> = Vec::with_capacity(entries.len());
     for (mangled, (fn_name, type_args)) in entries {
-        if let Some(generic_fn) = pick_first_candidate(&pseudo_ctx.generic_fns, &fn_name) {
-            let subst = build_subst(&generic_fn.generics, &type_args);
-            instances.push((mangled.clone(), fn_name.replace("::", "__"), subst.clone()));
+        if let Some(generic_fn) = ctx.generic_fns.get(fn_name).and_then(|v| v.first()) {
+            let subst = build_subst(&generic_fn.generics, type_args);
             // `all_fns` holds signatures only (#290), so the chosen
             // hasher's body comes from the file itself.
             let implementation = if fn_name == "hashmap::hm_hash"
                 && generic_fn.span.start >= crate::diag::files::PRELUDE_BASE
             {
-                pseudo_ctx
-                    .hashmap_hasher(&type_args)
+                ctx.hashmap_hasher(type_args)
                     .map(|path| find_fn(&file.items, path).expect("prelude hasher has a body"))
             } else {
                 None
             };
             new_items.push(Item::Fn(specialize_fn(
-                implementation.unwrap_or(&generic_fn),
-                &mangled,
+                implementation.unwrap_or(generic_fn),
+                mangled,
                 &subst,
-                &pseudo_ctx,
+                &ctx,
             )));
+            instances.push((mangled.clone(), fn_name.replace("::", "__"), subst));
         }
     }
 
     let mut errors = ctx.errors;
     errors.extend(ctx.rewrite_errors.into_inner());
-    errors.extend(pseudo_ctx.rewrite_errors.into_inner());
     if !errors.is_empty() {
         return Err(CompileError::multiple(errors));
     }
@@ -1764,9 +1751,6 @@ struct MonoCtx<'a> {
     /// original (fn_name, type_args) tuple so pass 2 can specialize the body.
     /// Mangled-name keying side-steps `Vec<TypeExpr>: !Hash`.
     instantiations: HashMap<String, (String, Vec<TypeExpr>)>,
-    /// Known struct instantiations keyed by mangled name (`Pair_i32_bool`).
-    /// Values map back to (struct_name, type_args).
-    struct_instantiations: HashMap<String, (String, Vec<TypeExpr>)>,
     /// Worklist for transitive fn instantiation discovery.
     worklist: Vec<(String, Vec<TypeExpr>)>,
     /// Bound-satisfaction errors accumulated during the collect pass.
@@ -2130,7 +2114,6 @@ impl<'a> MonoCtx<'a> {
             source,
             trait_impls,
             instantiations: HashMap::new(),
-            struct_instantiations: HashMap::new(),
             worklist: Vec::new(),
             errors: Vec::new(),
             rewrite_errors: Default::default(),
@@ -2211,13 +2194,24 @@ impl<'a> MonoCtx<'a> {
         env: &mut HashMap<String, TypeExpr>,
     ) {
         let saved = env.clone();
-        for s in &block.stmts {
-            self.collect_in_stmt(s, subst, env);
-        }
+        self.collect_body(block, subst, env);
         // Restore lexical scope — any `let`s declared inside the block leave
         // when the block ends. Cheap snapshot/restore beats threading a
         // separate scope stack.
         *env = saved;
+    }
+
+    // The top-level function environment is discarded after collection.
+    // Only nested blocks need collect_in_block's scope restoration.
+    fn collect_body(
+        &mut self,
+        block: &Block,
+        subst: &HashMap<String, TypeExpr>,
+        env: &mut HashMap<String, TypeExpr>,
+    ) {
+        for s in &block.stmts {
+            self.collect_in_stmt(s, subst, env);
+        }
     }
 
     fn collect_in_stmt(
@@ -3167,7 +3161,12 @@ fn rewrite_block(
     env: &mut HashMap<String, TypeExpr>,
     drop_stack: &mut Vec<Vec<DropEntry>>,
 ) -> Block {
-    let saved = env.clone();
+    if block.stmts.is_empty() {
+        return block.clone();
+    }
+    // A function owns its environment and discards it on return. Nested
+    // blocks must restore their parent's bindings, including shadowed ones.
+    let saved = (!drop_stack.is_empty()).then(|| env.clone());
     drop_stack.push(Vec::new());
 
     let mut stmts: Vec<Stmt> = block
@@ -3184,7 +3183,9 @@ fn rewrite_block(
     }
 
     drop_stack.pop();
-    *env = saved;
+    if let Some(saved) = saved {
+        *env = saved;
+    }
     Block {
         stmts,
         span: block.span.clone(),
