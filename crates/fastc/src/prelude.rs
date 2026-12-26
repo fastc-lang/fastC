@@ -8010,11 +8010,26 @@ mod str {
         return len(addr((deref(s)).data));
     }
 
-    /// Read the byte at index `i`. The underlying vector access traps
-    /// if `i >= str::byte_count(s)`. Check the index before calling.
+    /// Read byte `i`. The index must be below the string's byte count.
+    /// A call proves this bound or checks it on entry.
+    @requires(i < s.len)
+    @verify(V3)
+    @panics(never)
     @alloc(none)
     pub fn byte_at(s: ref(Str), i: usize) -> u8 {
         return get(addr((deref(s)).data), i);
+    }
+
+    /// Read byte `i`, or `none` if the index is outside the string.
+    @verify(V3)
+    @panics(never)
+    @alloc(none)
+    pub fn get_byte(s: ref(Str), i: usize) -> opt(u8) {
+        if (i >= byte_count(s)) {
+            return none(u8);
+        }
+        let b: u8 = byte_at(s, i);
+        return some(b);
     }
 
     /// True when the Str has zero bytes.

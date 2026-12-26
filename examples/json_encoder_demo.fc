@@ -17,7 +17,7 @@ use json::int_value;
 use json::bool_value;
 use json::release_builder;
 use str::byte_count;
-use str::byte_at;
+use str::get_byte;
 use str::write_line;
 
 fn main() -> i32 {
@@ -43,8 +43,8 @@ fn main() -> i32 {
         release_builder(addrm(b));
         return 0;
     }
-    let first: i32 = cast(i32, byte_at(addr(b.out), cast(usize, 0)));
-    let last: i32 = cast(i32, byte_at(addr(b.out), (n - cast(usize, 1))));
+    let first: i32 = cast(i32, unwrap_or(get_byte(addr(b.out), 0), cast(u8, 0)));
+    let last: i32 = cast(i32, unwrap_or(get_byte(addr(b.out), n - 1), cast(u8, 0)));
     release_builder(addrm(b));
     let total: i32 = 0;
     if (first == 123) {
