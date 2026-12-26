@@ -30,7 +30,7 @@ fastc compile [OPTIONS] <INPUT>
 | `--discharge-output <PATH>` | Write the per-obligation discharge report (`discharge.json`) to this path; `-` writes it to stderr |
 | `--caps-output <PATH>` | Write the capability surface (`caps.json`: every function's capability parameters) to this path; `-` writes it to stderr |
 | `--timing` / `--timing-output <PATH>` | Emit per-pass timing JSON when compilation finishes (to stderr, or to `PATH`) |
-| `--reproducible` | Embed only the input's basename in `#line` directives, so the same source compiled in different directories gives byte-identical C |
+| `--reproducible` | Embed basenames in C `#line` directives for the entry file and each module. Resolution and diagnostics still use the real input paths. |
 | `--output-format <FORMAT>` | `text` (default) writes the C. `json` prints `{"status": "ok", "c_path": ..., "diagnostics": [...]}` or `{"status": "error", "diagnostics": [...]}` on stdout |
 | `-h, --help` | Print help |
 
