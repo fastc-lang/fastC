@@ -34,12 +34,14 @@ load are null. Daemon measurements require Linux /proc.
 `scale_<size>_nospec` (the spec gate refuses specs no person approved).
 """
 import argparse
+import contextlib
 import json
 import os
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -84,10 +86,10 @@ EDITS = ["cold", "noop", "body", "signature", "contract", "newfn"]
 
 
 class Side:
-    def __init__(self, label, exe, work, gen, env):
+    def __init__(self, label, exe, work, gen, env, index=0):
         self.label = label
         self.exe = os.path.abspath(exe)
-        self.work = os.path.join(work, label)
+        self.work = os.path.join(work, f"compiler-{index}")
         self.gen = gen
         self.env = dict(env, XDG_CACHE_HOME=os.path.join(self.work, "xdg-cache"))
         # Never pick up a shared proof cache or daemon from the caller.
@@ -100,6 +102,7 @@ class Side:
     def start(self, root):
         """Start the daemon on `root` (a `+daemon` side)."""
         self.stop(root)
+        self.daemon_root = root
         self.proc = subprocess.Popen([self.exe, "daemon"], cwd=root, env=self.env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         sock = os.path.join(root, ".fastc", "daemon.sock")
@@ -107,7 +110,12 @@ class Side:
             if os.path.exists(sock):
                 return
             time.sleep(0.025)
+        self.stop(root)
         sys.exit(f"{self.label}: the daemon did not start")
+
+    def close(self):
+        if self.proc:
+            self.stop(self.daemon_root)
 
     def stop(self, root):
         if self.proc:
@@ -149,7 +157,8 @@ class Side:
     def clear(self, root):
         for d in [os.path.join(root, ".fastc"), os.path.join(root, "build"),
                   self.env["XDG_CACHE_HOME"]]:
-            shutil.rmtree(d, ignore_errors=True)
+            if os.path.exists(d):
+                shutil.rmtree(d)
 
 
 def report(path):
@@ -197,11 +206,28 @@ def main():
     ap.add_argument("--edits", default=",".join(EDITS))
     args = ap.parse_args()
     work = os.path.abspath(args.work)
-    os.makedirs(work, exist_ok=True)
     pairs = [f.split("=", 1) if "=" in f else (f"c{i}", f)
              for i, f in enumerate(args.fastc)]
-    gen = os.path.abspath(args.generator or pairs[-1][1])
-    sides = [Side(label, exe, work, gen, os.environ) for label, exe in pairs]
+    if any(not label or not exe for label, exe in pairs):
+        ap.error("expected a nonempty compiler label and path")
+    if len({label for label, _ in pairs}) != len(pairs):
+        ap.error("compiler labels must be unique")
+    sizes = args.sizes.split(",")
+    if not all(size in ("10k", "50k", "100k", "250k", "1000k") for size in sizes):
+        ap.error("expected fixture sizes 10k,50k,100k,250k,1000k")
+    if len(set(sizes)) != len(sizes):
+        ap.error("fixture sizes must be unique")
+    os.makedirs(work, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work, prefix="m-") as scratch, contextlib.ExitStack() as stack:
+        gen = os.path.abspath(args.generator or pairs[-1][1])
+        sides = [Side(label, exe, scratch, gen, os.environ, i)
+                 for i, (label, exe) in enumerate(pairs)]
+        for side in sides:
+            stack.callback(side.close)
+        measure(ap, args, sides)
+
+
+def measure(ap, args, sides):
     if any(s.daemon for s in sides) and not sys.platform.startswith("linux"):
         ap.error("+daemon requires Linux /proc")
     if min(args.runs, args.cold_runs) < 1:
