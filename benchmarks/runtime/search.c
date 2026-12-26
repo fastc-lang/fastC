@@ -51,15 +51,29 @@ int main(void) {
     check(view(haystack, 4096), view(n, sizeof n));
     memcpy(haystack + 4096 - sizeof n, n, sizeof n);
     check(view(haystack, 4096), view(n, sizeof n));
+    /* Each near-match fails at a different interior byte. The probe
+       from the previous window must never skip the first real match. */
+    for (size_t len = 3; len <= sizeof n; ++len) {
+        for (size_t i = 0; i < len; ++i) n[i] = (uint8_t)(i * 17);
+        size_t pos = 0;
+        for (size_t j = 1; j + 1 < len; ++j) {
+            memcpy(haystack + pos, n, len);
+            haystack[pos + j] ^= 255;
+            pos += len;
+        }
+        check(view(haystack, pos), view(n, len));
+        memcpy(haystack + pos, n, len);
+        check(view(haystack, pos + len), view(n, len));
+    }
     for (size_t len = 1; len <= 64; len *= 8) {
-        for (int shared = 0; shared < 2; ++shared) {
+        for (int shared = 0; shared < 3; ++shared) {
             memset(haystack, 'a', sizeof haystack);
             memset(n, shared ? 'a' : 'b', len);
-            n[len - 1] = 'z';
+            n[shared == 2 && len > 2 ? len - 2 : len - 1] = 'z';
             Str text = view(haystack, sizeof haystack);
             Str needle = view(n, len);
             for (size_t run = 0; run < 12; ++run) {
-                /* Move the only match each run. */
+                /* Move the first match each run. */
                 size_t pos = sizeof haystack - (run + 1) * len;
                 memcpy(haystack + pos, n, len);
                 uint64_t start = fc_time_monotonic_ns();
