@@ -49,11 +49,26 @@ fn identical_projects_in_different_dirs_get_their_own_line_paths() {
     let c_a = build(&a, &cache);
     let c_b = build(&b, &cache); // same sources, same shared cache
 
-    let a_main = a.canonicalize().unwrap().join("src").join("main.fc");
-    let b_main = b.canonicalize().unwrap().join("src").join("main.fc");
-    assert!(c_a.contains(&*a_main.to_string_lossy()));
+    // The CLI sees the process working directory. On Windows canonicalize()
+    // adds a verbatim prefix, and C string literals double the separators.
+    let directive = |dir: &Path| {
+        let main = dir.canonicalize().unwrap().join("src").join("main.fc");
+        let path = main.to_string_lossy();
+        let path = if cfg!(windows) {
+            path.strip_prefix(r"\\?\").unwrap_or(&path)
+        } else {
+            &path
+        };
+        format!(
+            "#line 1 \"{}\"",
+            path.replace('\\', "\\\\").replace('"', "\\\"")
+        )
+    };
+    let a_main = directive(&a);
+    let b_main = directive(&b);
+    assert!(c_a.contains(&a_main));
     assert!(
-        c_b.contains(&*b_main.to_string_lossy()) && !c_b.contains(&*a_main.to_string_lossy()),
+        c_b.contains(&b_main) && !c_b.contains(&a_main),
         "project b was served project a's cached C"
     );
 }

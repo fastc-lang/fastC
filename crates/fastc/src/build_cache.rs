@@ -290,6 +290,23 @@ pub fn store_project(project_key: &str, c_code: &str, header: Option<&str>) {
     let _ = write_atomic(&c_path, c_code);
 }
 
+/// A standalone entry or a project's example can load sibling modules
+/// outside the `src/` tree covered by `project_inputs_hash`. In that case
+/// skip the whole-file shortcut; the ordinary proof caches still apply.
+pub fn modules_covered(source_path: &std::path::Path, source: &str) -> bool {
+    if !source.contains("mod") {
+        return true;
+    }
+    if let Ok(entry) = source_path.canonicalize()
+        && let Some(manifest) = entry.parent().and_then(crate::deps::Manifest::find)
+        && let Some(root) = manifest.parent()
+        && entry.starts_with(root.join("src"))
+    {
+        return true;
+    }
+    !crate::lexer::Lexer::new(source).any(|t| matches!(t.node, crate::lexer::Token::Mod))
+}
+
 /// A hash of the project inputs a compile of `source_path` can read
 /// besides the file itself: every `.fc` under `src/`, every spec file
 /// under `specs/`, and `fastc.toml`, `fastc.lock` and `specs.lock`.

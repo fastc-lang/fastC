@@ -1008,17 +1008,14 @@ impl BuildContext {
             ..Default::default()
         };
         budget.apply(&mut discharge_cfg);
-        // In reproducible mode, normalize the filename to just the source
-        // basename so the C output's #line directives don't bake the
-        // absolute path.
-        let filename = if self.reproducible {
+        let filename = source_file.display().to_string();
+        let cache_label = if self.reproducible {
             source_file
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("source.fc")
-                .to_string()
         } else {
-            source_file.display().to_string()
+            &filename
         };
 
         // The level, the solver and its resource limit decide verdicts, so
@@ -1035,7 +1032,7 @@ impl BuildContext {
         let project_key = self.project_cache_key().map(|k| {
             let salted = format!(
                 "{}\0{}\0keep={keep_checks}\0file={}",
-                k, verification, filename
+                k, verification, cache_label
             );
             hex(&crate::db::sha256(salted.as_bytes()))
         });
@@ -1112,19 +1109,7 @@ impl BuildContext {
             .map(|_| crate::bundle::Recording::start());
         // Compile with dependency awareness.
         let compiled = crate::timing::time_pass("front_end_and_c", || {
-            if split {
-                crate::compile_project_split(
-                    &source,
-                    &filename,
-                    true,
-                    dep_dirs,
-                    &discharge_cfg,
-                    &policy,
-                    keep_checks,
-                    &base_name,
-                )
-                .map(|(c, h, r, u)| (c, h, r, Some(u)))
-            } else {
+            let compile = || {
                 crate::driver::compile_project_for_build(
                     &source,
                     &filename,
@@ -1133,8 +1118,14 @@ impl BuildContext {
                     &discharge_cfg,
                     &policy,
                     keep_checks,
+                    self.reproducible,
                 )
-                .map(|(c, h, r)| (c, h, r, None))
+            };
+            if split {
+                crate::driver::with_split(&base_name, compile)
+                    .map(|(c, h, r, u)| (c, h, r, Some(u)))
+            } else {
+                compile().map(|(c, h, r)| (c, h, r, None))
             }
         });
         // #50: a release build at the manifest's level (V3 by default
@@ -1348,11 +1339,7 @@ impl BuildContext {
         let source_file = self.project_root.join("src").join(format!("{}.fc", stem));
         let source =
             std::fs::read_to_string(&source_file).map_err(|e| BuildError::Io(e.to_string()))?;
-        let filename = if self.reproducible {
-            format!("{}.fc", stem)
-        } else {
-            source_file.display().to_string()
-        };
+        let filename = source_file.display().to_string();
         let level = self.verify_policy(release).level;
         let out = crate::compile_pancake(&source, &filename, level).map_err(|error| {
             BuildError::CompileErrorIn {

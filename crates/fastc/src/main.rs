@@ -332,8 +332,7 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         caps_output: Option<String>,
 
-        /// Produce path-independent output. Equivalent to passing
-        /// the input as a basename only — `#line` directives embed
+        /// Produce path-independent output. C `#line` directives embed
         /// `"foo.fc"` instead of the absolute path, so compiling
         /// the same source in different working directories
         /// produces byte-identical C output. Use this for
@@ -1719,23 +1718,8 @@ fn real_main_with(cli: Cli) -> Result<()> {
         } => {
             let json_mode = matches!(output_format, CliCheckFormat::Json);
             let source = std::fs::read_to_string(&input).into_diagnostic()?;
-            // L2: in --reproducible mode, label the source with just
-            // its basename so `#line` directives don't bake the
-            // absolute path into the C output. The full path is only
-            // used for `read_to_string` above (to actually find the
-            // file); everything downstream — diagnostics, source
-            // maps, build-cache keys — sees the normalized name and
-            // therefore produces byte-identical bytes regardless of
-            // the user's working directory.
-            let filename = if reproducible {
-                input
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("source.fc")
-                    .to_string()
-            } else {
-                input.display().to_string()
-            };
+            // Module and spec lookup always start at the actual input file.
+            let filename = input.display().to_string();
 
             // P10 rules are always enabled (use --safety-level=relaxed to disable)
             let mut config = fastc::P10Config::from_level(safety_level.into());
@@ -1801,6 +1785,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
             // The level, the solver (or its absence) and its budget decide
             // verdicts and which checks the C keeps (#226).
             let verification = fastc::build_cache::verification_key(&discharge_cfg, &policy);
+            let verification = format!("{verification}\0repro={reproducible}");
             let build_key = fastc::build_cache::CacheKey {
                 source: &source,
                 filename: &filename,
@@ -1820,14 +1805,20 @@ fn real_main_with(cli: Cli) -> Result<()> {
                 && level.is_none()
                 && !emit_header
                 && !timing
-                && discharge_output.is_none();
+                && discharge_output.is_none()
+                && fastc::build_cache::modules_covered(&input, &source);
 
             let (c_code, header, discharge_report) = if cache_eligible
                 && let Some(cached) = fastc::build_cache::lookup(&build_key)
             {
                 (cached, None, fastc::discharge::DischargeReport::default())
             } else {
-                let result = match fastc::compile_verified(
+                let compile = if reproducible {
+                    fastc::compile_reproducible
+                } else {
+                    fastc::compile_verified
+                };
+                let result = match compile(
                     &source,
                     &filename,
                     emit_header,

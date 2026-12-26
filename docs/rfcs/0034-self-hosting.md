@@ -69,6 +69,12 @@ The probe of #241 (`examples/selfhost-probe/`, `tests/selfhost_probe.rs`) stays 
 
 ### The staged bootstrap
 
+`cargo test -p fastc --test reproducibility selfhost_seed_c_is_reproducible`
+checks the seed step now. It copies the frontend package to two fresh
+directories and compares the C emitted by `fastc compile --reproducible`.
+The stage-1 frontend cannot yet emit C, so the two later comparisons
+below remain open.
+
 ```text
 stage0 = the Rust fastc (a tagged release, or the commit's own build in CI)
 C1     = stage0 compile selfhost/        stage1 = cc(C1)   -- built by Rust

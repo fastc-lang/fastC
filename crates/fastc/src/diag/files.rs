@@ -55,6 +55,16 @@ pub struct SourceFiles {
 }
 
 impl SourceFiles {
+    /// Only on the lowerer's copy, after resolving files and retaining
+    /// the original paths for diagnostics.
+    pub(crate) fn use_basenames(&mut self) {
+        for file in &mut self.files {
+            if let Some(name) = std::path::Path::new(&file.path).file_name() {
+                file.path = name.to_string_lossy().into_owned();
+            }
+        }
+    }
+
     /// The base offset the next module file gets. Each file gets a slot
     /// of a power of two, at least 4 KiB and at least 1.25 times its
     /// length, so an edit that changes a file's length rarely moves the

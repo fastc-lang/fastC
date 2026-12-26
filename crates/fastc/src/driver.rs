@@ -748,6 +748,30 @@ pub fn compile_verified(
     Ok(out)
 }
 
+/// Like [`compile_verified`], with basename-only C source maps. Module,
+/// manifest and specification lookup still use the actual entry path.
+pub fn compile_reproducible(
+    source: &str,
+    filename: &str,
+    emit_header: bool,
+    p10_config: P10Config,
+    discharge_config: &crate::discharge::DischargeConfig,
+    policy: &VerifyPolicy,
+) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
+    run_pipeline_for(
+        source,
+        filename,
+        emit_header,
+        p10_config,
+        discharge_config,
+        policy,
+        Vec::new(),
+        true,
+        None,
+        Emission::Reproducible { keep_checks: false },
+    )
+}
+
 /// Apply the V3 gate to a finished report.
 fn enforce(
     report: &crate::discharge::DischargeReport,
@@ -831,13 +855,16 @@ pub fn stack_report(source: &str, filename: &str) -> Result<crate::stack::Report
     .map(|(_, _, report)| report.stack)
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Emission {
     /// Test runner only: report unproven panic claims and execute with guards.
     DiagnosticTests,
     ReportOnly,
     Normal,
     KeepChecks,
+    Reproducible {
+        keep_checks: bool,
+    },
     /// Normal C, and the stack report is always computed (`fastc stack`).
     Stack,
 }
@@ -864,8 +891,11 @@ fn run_pipeline_for(
     // module's obligations, and its C, come from its record. Not a build
     // that keeps proven checks (it lowers twice), records a proof bundle
     // (#184), or computes the stack report (it reads the whole C).
-    if emission == Emission::Normal
-        && tests.is_none()
+    let reproducible = matches!(emission, Emission::Reproducible { .. });
+    if matches!(
+        emission,
+        Emission::Normal | Emission::Reproducible { keep_checks: false }
+    ) && tests.is_none()
         && discharge_config.cache_root.is_some()
         && !crate::discharge::recording()
     {
@@ -873,7 +903,10 @@ fn run_pipeline_for(
         let smt = crate::discharge::SmtBackend::detect_for(discharge_config.solver).identity();
         // The file name is in the C (`#line`), and fixes how every other
         // file's path is written there.
-        let mode = format!("build {} z3={} file={}", config, smt, filename);
+        let mode = format!(
+            "build {} z3={} repro={reproducible} file={}",
+            config, smt, filename
+        );
         for no_hits in [false, true] {
             let analyzed = analyze_once(
                 source,
@@ -903,7 +936,7 @@ fn run_pipeline_for(
                 policy,
                 enforce_v3,
                 None,
-                Emission::Normal,
+                emission,
                 elision,
             );
             if let Some(p) = pending {
@@ -1005,13 +1038,26 @@ fn finish_pipeline(
     let error_files = files.clone();
     // V3 and @panics(never) inspect the ordinary lowered body. Retain
     // guards only in a second pass so they cannot change either verdict.
-    let retained = (emission == Emission::KeepChecks).then(|| refinements.clone());
-    let prepare_lowerer = |report, refinements, files| {
+    let retained = matches!(
+        emission,
+        Emission::KeepChecks | Emission::Reproducible { keep_checks: true }
+    )
+    .then(|| refinements.clone());
+    let prepare_lowerer = |report, refinements, mut files: SourceFiles| {
         let mut lowerer = Lower::new();
         lowerer.set_discharge(report);
         lowerer.set_refinements(refinements, emit_header);
         lowerer.set_verify_level(policy.level);
-        lowerer.set_source(source, filename);
+        let label = if matches!(emission, Emission::Reproducible { .. }) {
+            files.use_basenames();
+            Path::new(filename)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(filename)
+        } else {
+            filename
+        };
+        lowerer.set_source(source, label);
         lowerer.set_files(files);
         lowerer
     };
@@ -1828,16 +1874,38 @@ pub fn compile_project_split(
     ),
     CompileError,
 > {
+    with_split(stem, || {
+        compile_project_for_build(
+            source,
+            filename,
+            emit_header,
+            dep_dirs,
+            discharge_config,
+            policy,
+            keep_checks,
+            false,
+        )
+    })
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn with_split(
+    stem: &str,
+    compile: impl FnOnce() -> Result<
+        (String, Option<String>, crate::discharge::DischargeReport),
+        CompileError,
+    >,
+) -> Result<
+    (
+        String,
+        Option<String>,
+        crate::discharge::DischargeReport,
+        crate::emit::Units,
+    ),
+    CompileError,
+> {
     SPLIT.with(|s| *s.borrow_mut() = Some(stem.to_string()));
-    let out = compile_project_for_build(
-        source,
-        filename,
-        emit_header,
-        dep_dirs,
-        discharge_config,
-        policy,
-        keep_checks,
-    );
+    let out = compile();
     SPLIT.with(|s| *s.borrow_mut() = None);
     let units = SPLIT_OUT
         .with(|o| o.borrow_mut().take())
@@ -1863,9 +1931,11 @@ pub fn compile_project_verified(
         discharge_config,
         policy,
         false,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_project_for_build(
     source: &str,
     filename: &str,
@@ -1874,6 +1944,7 @@ pub(crate) fn compile_project_for_build(
     discharge_config: &crate::discharge::DischargeConfig,
     policy: &VerifyPolicy,
     keep_checks: bool,
+    reproducible: bool,
 ) -> Result<(String, Option<String>, crate::discharge::DischargeReport), CompileError> {
     run_pipeline_for(
         source,
@@ -1885,7 +1956,9 @@ pub(crate) fn compile_project_for_build(
         dep_dirs,
         true,
         None,
-        if keep_checks {
+        if reproducible {
+            Emission::Reproducible { keep_checks }
+        } else if keep_checks {
             Emission::KeepChecks
         } else {
             Emission::Normal
