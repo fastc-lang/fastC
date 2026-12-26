@@ -209,6 +209,7 @@ FASTC_SOUNDNESS_PROGRAMS=500 FASTC_SOUNDNESS_SEED=7 \
 | `FASTC_SOUNDNESS_PROGRAMS` | number of programs (default 6) |
 | `FASTC_SOUNDNESS_SEED` | base seed (decimal or `0x` hex); program `i` derives its own seed from it |
 | `FASTC_SOUNDNESS_ONLY` | run only program `i` of that seed |
+| `FASTC_SOUNDNESS_SHARD` | zero-based `index/count` for both modes. `2/8` runs indices 2, 10, 18, …; `FASTC_SOUNDNESS_ONLY` takes precedence. |
 | `FASTC_SOUNDNESS_INPUTS` | inputs per function (default 32) |
 | `FASTC_SOUNDNESS_JOBS` | worker threads (default: every core) |
 | `FASTC_SOUNDNESS_RLIMIT` | Z3's deterministic resource limit per query (default 500,000; `scripts/soundness.sh` uses 2,000,000) |
@@ -225,6 +226,9 @@ the program under `target/soundness-failures/`. Rerun it alone with
 and add it to `crates/fastc/tests/soundness_regressions.rs` with the fix.
 A nightly workflow (`.github/workflows/soundness.yml`) runs 3000 programs
 with a fresh seed, under gcc, clang and zig cc at `-O0` and `-O2`.
+Eight jobs share the seed and split the indices. To reproduce one job,
+set `FASTC_SOUNDNESS_SHARD` and pass the original **total** program count
+and seed to `scripts/soundness.sh`. Manual runs below 64 programs use one job.
 
 **When to run the long mode.** Before merging any change to
 `src/vir/`, `src/discharge/`, `src/refine.rs` or to how lowering emits

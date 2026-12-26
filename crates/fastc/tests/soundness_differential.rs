@@ -56,6 +56,7 @@
 //! The default run is small and deterministic, for CI. Environment:
 //!
 //! - `FASTC_SOUNDNESS_PROGRAMS`: number of programs (default 6);
+//! - `FASTC_SOUNDNESS_SHARD`: zero-based `index/count` of the run;
 //! - `FASTC_SOUNDNESS_SEED`: base seed (default fixed); program `i`
 //!   uses a seed derived from it and `i`, so it is reproducible alone;
 //! - `FASTC_SOUNDNESS_ONLY`: run only this program index;
@@ -3254,6 +3255,47 @@ fn program_seed(base: u64, index: usize) -> u64 {
     r.next()
 }
 
+// Partition global indices, not seeds: both modes must generate the same
+// source and use the same mode choices as an unsharded reproduction.
+fn program_indices(programs: usize, only: Option<usize>, shard: Option<&str>) -> Vec<usize> {
+    if let Some(i) = only {
+        return vec![i];
+    }
+    let Some(spec) = shard else {
+        return (0..programs).collect();
+    };
+    let (index, count) = spec
+        .split_once('/')
+        .and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)))
+        .expect("FASTC_SOUNDNESS_SHARD must be index/count");
+    assert!(
+        index < count && count <= programs,
+        "expected 0 <= shard index < shard count <= programs, got {spec} for {programs} programs"
+    );
+    (index..programs).step_by(count).collect()
+}
+
+#[test]
+fn shards_partition_the_original_indices() {
+    for n in [8, 67, 3000] {
+        let mut all = Vec::new();
+        for i in 0..8 {
+            let indices = program_indices(n, None, Some(&format!("{i}/8")));
+            assert_eq!(indices[0], i);
+            all.extend(indices);
+        }
+        all.sort_unstable();
+        assert_eq!(all, program_indices(n, None, None));
+    }
+    assert_eq!(program_indices(6, Some(73), Some("0/2")), [73]);
+}
+
+#[test]
+#[should_panic(expected = "shard index")]
+fn invalid_shard_cannot_silently_pass() {
+    program_indices(100, None, Some("8/8"));
+}
+
 #[test]
 fn proven_obligations_never_fail_at_runtime() {
     if !fastc::discharge::SmtBackend::detect().is_available() {
@@ -3299,10 +3341,8 @@ fn proven_obligations_never_fail_at_runtime() {
             );
         }
     }
-    let indices: Vec<usize> = match only {
-        Some(i) => vec![i],
-        None => (0..programs).collect(),
-    };
+    let shard = std::env::var("FASTC_SOUNDNESS_SHARD").ok();
+    let indices = program_indices(programs, only, shard.as_deref());
     let next = AtomicUsize::new(0);
     let stats = Stats::default();
     let problems: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -3359,7 +3399,7 @@ fn proven_obligations_never_fail_at_runtime() {
     );
     if only.is_none() {
         assert!(
-            g(&stats.proven) >= programs,
+            g(&stats.proven) >= indices.len(),
             "the generator proves too little to test anything"
         );
     }
@@ -3406,10 +3446,8 @@ fn proven_never_panics_functions_never_trap() {
         vir_eval: false,
         dir: tmp.path().to_path_buf(),
     };
-    let indices: Vec<usize> = match only {
-        Some(i) => vec![i],
-        None => (0..programs).collect(),
-    };
+    let shard = std::env::var("FASTC_SOUNDNESS_SHARD").ok();
+    let indices = program_indices(programs, only, shard.as_deref());
     let next = AtomicUsize::new(0);
     let stats = PanicsStats::default();
     let problems: Mutex<Vec<String>> = Mutex::new(Vec::new());
