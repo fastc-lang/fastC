@@ -1023,6 +1023,8 @@ pub struct Ctx<'a> {
     /// (`vec::len` and its instances), by mangled name: a call is that
     /// length (since 1.6, #245).
     pub len_accessors: std::collections::HashSet<String>,
+    /// Mangled names of prelude declarations, including monomorphized instances.
+    pub prelude_fns: std::collections::HashSet<String>,
     /// The prelude's types ([`PreludeTypes`]).
     pub prelude: PreludeTypes,
     /// The struct, enum and opaque types (by name, after
@@ -1090,6 +1092,7 @@ impl<'a> Ctx<'a> {
             returns: Default::default(),
             pure_fns: Default::default(),
             len_accessors: Default::default(),
+            prelude_fns: Default::default(),
             prelude: Default::default(),
             alias_covered: Default::default(),
             enums: Default::default(),
@@ -1127,6 +1130,7 @@ impl<'a> Ctx<'a> {
         );
         collect_enums(&file.items, &mut Vec::new(), &mut ctx.enums);
         collect_returns(&file.items, &mut Vec::new(), &ctx.enums, &mut ctx.returns);
+        collect_prelude_fns(&file.items, &mut Vec::new(), &mut ctx.prelude_fns);
         ctx.pure_fns = pure_functions(&file.items, &ctx.enums);
         let mut accessors = Default::default();
         collect_len_accessors(&file.items, &mut Vec::new(), &ctx, &mut accessors);
@@ -1545,6 +1549,30 @@ fn collect_enums(
                 if let Some(body) = &m.body {
                     path.push(m.name.clone());
                     collect_enums(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_prelude_fns(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashSet<String>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Fn(f) if f.span.start >= crate::diag::files::PRELUDE_BASE => {
+                let mut p = path.clone();
+                p.push(f.name.clone());
+                out.insert(p.join("__"));
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_prelude_fns(body, path, out);
                     path.pop();
                 }
             }
