@@ -960,6 +960,9 @@ enum Commands {
         /// Add proven clauses that unblock V3 (dry run unless --write)
         #[arg(long)]
         v3: bool,
+        /// Migrate legacy if-let unwrap_checked to typed some/ok patterns in one file
+        #[arg(long, conflicts_with = "v3", requires = "input")]
+        unwrap_checked: bool,
         /// With --v3: write the clauses into the file
         #[arg(long, requires = "v3", conflicts_with = "dry_run")]
         write: bool,
@@ -969,7 +972,7 @@ enum Commands {
         trials: usize,
         #[command(flatten)]
         budget: ProveBudgetArgs,
-        /// Output format (with --v3)
+        /// Output format (with --v3 or --unwrap-checked)
         #[arg(long, value_enum, default_value = "text")]
         output_format: CliCheckFormat,
     },
@@ -3318,6 +3321,57 @@ fn real_main_with(cli: Cli) -> Result<()> {
             }
         }
 
+        Commands::Fix {
+            input: Some(input),
+            dry_run,
+            unwrap_checked: true,
+            output_format,
+            ..
+        } => {
+            let source = std::fs::read_to_string(&input).into_diagnostic()?;
+            let filename = input.display().to_string();
+            let json = matches!(output_format, CliCheckFormat::Json);
+            let (migrated, edits) = match fastc::fixit::migrate_unwrap_checked(&source, &filename) {
+                Ok(result) => result,
+                Err(e) if json => json_error_exit(&e, &filename),
+                Err(e) => return Err(e.with_file_name(&filename).into()),
+            };
+            let written = !dry_run && migrated != source;
+            if written {
+                std::fs::write(&input, &migrated).into_diagnostic()?;
+            }
+            if json {
+                let edits: Vec<_> = edits
+                    .iter()
+                    .map(|e| {
+                        serde_json::json!({
+                            "start": e.span.start, "end": e.span.end, "replacement": e.replacement,
+                            "reason": e.label,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "ok", "file": filename, "rule_id": "M_UNWRAP_CHECKED",
+                        "written": written, "edits": edits,
+                    })
+                );
+            } else if migrated == source {
+                eprintln!("{filename}: already up-to-date.");
+            } else if dry_run {
+                println!("--- {filename}");
+                println!("+++ {filename} (after fastc fix --unwrap-checked)");
+                for (i, (before, after)) in source.lines().zip(migrated.lines()).enumerate() {
+                    if before != after {
+                        println!("- {}: {before}", i + 1);
+                        println!("+ {}: {after}", i + 1);
+                    }
+                }
+            } else {
+                eprintln!("{filename}: migrated unwrap_checked bindings.");
+            }
+        }
         Commands::Fix { input, dry_run, .. } => {
             for input in source_inputs(input.into_iter().collect())? {
                 fix_file(input, dry_run)?;

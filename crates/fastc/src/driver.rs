@@ -90,6 +90,24 @@ pub fn type_table(
     typed().map_err(|e: CompileError| e.relocate(&files))
 }
 
+/// Type the entry file, including its tests. Only entry-file spans can
+/// become edits; the prelude and loaded modules have shifted offsets.
+pub(crate) fn unwrap_patterns(
+    source: &str,
+    filename: &str,
+) -> Result<std::collections::HashMap<usize, &'static str>, CompileError> {
+    let mut ast = parse(source, filename)?;
+    let (files, _) = load_modules(&mut ast, filename, source, Vec::new())?;
+    crate::diag::files::with_files(&files, || {
+        let ast = desugar(&prepend_prelude(ast));
+        let (ast, refinements) = crate::refine::prepare(ast, source)?;
+        let (ast, symbols) = Resolver::resolve_and_qualify(source, ast)?;
+        let (_, checker) = typecheck_unit(ast, source, &symbols, &refinements)?;
+        Ok(checker.unwrap_patterns)
+    })
+    .map_err(|e: CompileError| e.relocate(&files))
+}
+
 /// The type of each `let x = e;` (and `for (let x = e; ...)`) in
 /// `source` that leaves its type out (RFC 0010): `(name, span of the
 /// initializer, type)`, in source order. Empty when the file uses no such
