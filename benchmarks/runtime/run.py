@@ -30,6 +30,8 @@ def measure(work, cc, label, mode, reference=False):
         flags.append("-DOLD_CONCAT")
     if mode == "extend" and not reference:
         flags.append("-DEXTEND")
+    if mode == "padded":
+        flags.append("-DPADDED")
     if mode == "from_bytes" and not reference:
         flags.append("-DFROM_BYTES")
     subprocess.run([cc, "-std=gnu11", "-O3", *flags, "-I", work,
@@ -75,6 +77,8 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--extend", dest="mode", action="store_const", const="extend",
                        help="measure vec::extend on bytes")
+    modes.add_argument("--padded", dest="mode", action="store_const", const="padded",
+                       help="measure str::push_padded with 25 percent trailing padding")
     modes.add_argument("--from-slice", dest="mode", action="store_const", const="from_slice",
                        help="measure vec::from_slice on bytes")
     modes.add_argument("--from-bytes", dest="mode", action="store_const", const="from_bytes",
@@ -94,12 +98,13 @@ def main():
                 continue
             path = Path(shutil.which(compiler) or compiler).resolve()
             source = HERE / ("slice.fc" if args.mode in COPY_MODES else "append.fc")
-            if args.mode in ("trim", "upper"):
+            if args.mode in ("trim", "upper", "padded"):
                 source = HERE / f"{args.mode}.fc"
             subprocess.run([path, "compile", source, "-o", work / "generated.c"],
                            cwd=work, check=True)
             measure(work, args.cc, name, args.mode)
-        measure(work, args.cc, "C-upper" if args.mode == "upper" else "memcpy",
+        reference = {"upper": "C-upper", "padded": "C-padded"}.get(args.mode, "memcpy")
+        measure(work, args.cc, reference,
                 args.mode, reference=True)
 
 
