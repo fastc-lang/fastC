@@ -90,6 +90,94 @@ fn passes_v3(dir: &Path, file: &str) -> bool {
 }
 
 #[test]
+fn migration_checks_the_file_on_disk_and_reports_the_preview() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::create_dir(dir.join("src")).unwrap();
+    write(
+        dir,
+        "fastc.toml",
+        "[package]\nname = \"migration\"\nversion = \"0.1.0\"\n",
+    );
+    let source = "fn add(a: i32, b: i32) -> i32 {\n    return a + b;\n}\nfn main() -> i32 {\n    return add(1, 2);\n}\n";
+    let source = source.replace('\n', "\r\n");
+    let path = write(dir, "src/main.fc", &source);
+    let run = |args: &[&str]| {
+        fastc(dir)
+            .args(["migrate", "--output-format", "json"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let dry = run(&[]);
+    assert_eq!(dry.status.code(), Some(1), "{dry:?}");
+    let report = json(&dry);
+    assert_eq!(report["passes"], false);
+    assert_eq!(report["before"]["passes"], false);
+    assert_eq!(report["after"]["passes"], true, "{report}");
+    assert_eq!(report["written"], false);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    let applied = run(&["--write"]);
+    assert!(applied.status.success(), "{applied:?}");
+    assert_eq!(json(&applied)["written"], true);
+    let edited = std::fs::read_to_string(&path).unwrap();
+    assert!(edited.contains("@requires"));
+    assert!(!edited.replace("\r\n", "").contains('\n'));
+    assert!(passes_v3(dir, "src/main.fc"));
+    let again = run(&["--write"]);
+    assert!(again.status.success());
+    assert_eq!(json(&again)["written"], false);
+}
+
+#[test]
+fn migration_rejects_a_broken_manifest_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(dir, "fastc.toml", "[verification\n");
+    let file = write(dir, "demo.fc", DEMO);
+    let out = fastc(dir)
+        .args(["migrate", "demo.fc", "--write"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("fastc.toml"));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), DEMO);
+}
+
+#[test]
+fn migration_and_fix_count_stubs_even_without_clause_blockers() {
+    if !z3_available() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let src = "@stub\nfn unfinished() -> i32 {\n    return 0;\n}\nfn main() -> i32 {\n    return unfinished();\n}\n";
+    write(dir, "demo.fc", src);
+    let out = fastc(dir)
+        .args([
+            "migrate",
+            "demo.fc",
+            "--trials",
+            "0",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let report = json(&out);
+    assert_eq!(
+        report["after"]["stubs_blocking"][0], "unfinished",
+        "{report}"
+    );
+    assert_eq!(report["passes"], false);
+    assert_eq!(fix(dir, "demo.fc", &[])["passes"], false);
+}
+
+#[test]
 fn switch_return_coverage_requires_a_default_and_no_escape() {
     if !z3_available() {
         return;

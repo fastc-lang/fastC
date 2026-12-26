@@ -972,6 +972,26 @@ enum Commands {
         output_format: CliCheckFormat,
     },
 
+    /// Preview migration to V3. Exit 1 if the source on disk still fails.
+    ///
+    /// Prove the project entry point or one file. Report the original
+    /// verdict, proposed annotations and remaining blockers. Only --write
+    /// edits the file. Project verification allowances remain visible.
+    Migrate {
+        /// Source file (defaults to the project entry point)
+        input: Option<PathBuf>,
+        /// Apply proven annotations to the entry file
+        #[arg(long)]
+        write: bool,
+        /// Maximum candidate proofs (zero for a report without suggestions)
+        #[arg(long, default_value_t = 64)]
+        trials: usize,
+        #[command(flatten)]
+        budget: ProveBudgetArgs,
+        #[arg(long, value_enum, default_value = "text")]
+        output_format: CliCheckFormat,
+    },
+
     /// Print the signatures in a source file for AI context windows
     ///
     /// Emits a markdown (default) or JSON summary of functions,
@@ -1658,6 +1678,7 @@ fn real_main_with(cli: Cli) -> Result<()> {
             | Commands::Test { .. }
             | Commands::Bench { .. }
             | Commands::Prove { .. }
+            | Commands::Migrate { .. }
             | Commands::Obligations { .. }
             | Commands::Mutate { .. }
             | Commands::Review { .. }
@@ -3205,6 +3226,70 @@ fn real_main_with(cli: Cli) -> Result<()> {
             print_explain_json(&file);
         }
 
+        Commands::Migrate {
+            input,
+            write,
+            trials,
+            budget,
+            output_format,
+        } => {
+            let path = fastc::prove::resolve_input(input.as_deref()).ok_or_else(|| {
+                miette::miette!("supply a source file or run inside a fastC project")
+            })?;
+            // Refuse a broken project policy before proposing any edits.
+            let absolute = std::path::absolute(&path).into_diagnostic()?;
+            if let Some(manifest) = absolute.parent().and_then(fastc::deps::Manifest::find) {
+                fastc::deps::Manifest::load(&manifest)
+                    .map_err(|e| miette::miette!("{}: {e}", manifest.display()))?;
+            }
+            let outcome = edit_v3_file(&path, write, trials, budget.into(), output_format)?;
+            let current = if write {
+                &outcome.after
+            } else {
+                &outcome.before
+            };
+            if matches!(output_format, CliCheckFormat::Json) {
+                let mut report = fix_v3_report(&path.display().to_string(), &outcome, write);
+                report["passes"] = current["passes"].clone();
+                report["before"] = outcome.before.clone();
+                report["after"] = outcome.after.clone();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).into_diagnostic()?
+                );
+            } else {
+                println!(
+                    "{}: V3 on disk: {}; with proposed clauses: {}",
+                    path.display(),
+                    current["passes"],
+                    outcome.after["passes"]
+                );
+                for item in &outcome.applied {
+                    println!(
+                        "{} line {}: {}",
+                        if write { "Added at" } else { "Proposed at" },
+                        item.line,
+                        item.text().trim_end()
+                    );
+                }
+                for (key, value) in current.as_object().into_iter().flatten() {
+                    if key == "blocking" || key.ends_with("_blocking") {
+                        for row in value.as_array().into_iter().flatten() {
+                            println!("{key}: {row}");
+                        }
+                    }
+                }
+                if current["allow_unknown"] == true || current["allow_runtime_checks"] == true {
+                    println!(
+                        "Project allowances: allow_unknown={}, allow_runtime_checks={}",
+                        current["allow_unknown"], current["allow_runtime_checks"]
+                    );
+                }
+            }
+            if current["passes"] != true {
+                std::process::exit(1);
+            }
+        }
         Commands::Fix {
             input,
             v3: true,
@@ -5983,18 +6068,18 @@ enum ProveMode {
     Stats,
 }
 
-/// `fastc fix --v3` (#285): add proven clauses until none unblocks more.
-fn run_fix_v3(
+/// Shared file handling for `migrate` and `fix --v3`.
+fn edit_v3_file(
     input: &std::path::Path,
     write: bool,
     trials: usize,
     budget: fastc::verify::ProveBudget,
     format: CliCheckFormat,
-) -> miette::Result<Option<serde_json::Value>> {
+) -> miette::Result<fastc::adopt::FixOutcome> {
     let json = matches!(format, CliCheckFormat::Json);
     if !fastc::discharge::SmtBackend::detect().is_available() {
         return Err(miette::miette!(
-            "fastc fix --v3 proves each clause before adding it, and needs Z3: install z3 \
+            "V3 migration proves each clause before adding it, and needs Z3: install z3 \
              or set FASTC_Z3"
         ));
     }
@@ -6006,10 +6091,28 @@ fn run_fix_v3(
         Err(e) => return Err(e.into()),
     };
     if write && !out.applied.is_empty() {
+        if std::fs::read_to_string(input).into_diagnostic()? != source {
+            return Err(miette::miette!(
+                "{} changed during verification; retry",
+                input.display()
+            ));
+        }
         std::fs::write(input, &out.source).into_diagnostic()?;
     }
-    if json {
-        let v = fix_v3_report(&filename, &out, write);
+    Ok(out)
+}
+
+/// `fastc fix --v3` (#285): add proven clauses until none unblocks more.
+fn run_fix_v3(
+    input: &std::path::Path,
+    write: bool,
+    trials: usize,
+    budget: fastc::verify::ProveBudget,
+    format: CliCheckFormat,
+) -> miette::Result<Option<serde_json::Value>> {
+    let out = edit_v3_file(input, write, trials, budget, format)?;
+    if matches!(format, CliCheckFormat::Json) {
+        let v = fix_v3_report(&input.display().to_string(), &out, write);
         return Ok(Some(v));
     }
     for s in &out.applied {
@@ -6075,7 +6178,7 @@ fn fix_v3_report(filename: &str, out: &fastc::adopt::FixOutcome, write: bool) ->
         "added": out.applied.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
         "blocking_before": out.blocking_before,
         "blocking_after": out.blocking_after,
-        "passes": out.blocking_after == 0,
+        "passes": out.after["passes"],
         "trials": out.trials,
     })
 }

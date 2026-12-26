@@ -122,8 +122,18 @@ pub fn apply(source: &str, suggestions: &[Suggestion]) -> String {
     sorted.sort_by_key(|s| std::cmp::Reverse(s.offset));
     let mut out = source.to_string();
     for s in sorted {
-        if s.offset <= out.len() {
-            out.insert_str(s.offset, &s.text());
+        if let Some(rest) = source.get(s.offset..) {
+            let text = s.text();
+            // Follow the line being annotated, or its predecessor at EOF.
+            let crlf = rest.split_once('\n').map_or_else(
+                || source[..s.offset].ends_with("\r\n"),
+                |(line, _)| line.ends_with('\r'),
+            );
+            if crlf {
+                out.insert_str(s.offset, &text.replace('\n', "\r\n"));
+            } else {
+                out.insert_str(s.offset, &text);
+            }
         }
     }
     out
@@ -240,6 +250,10 @@ pub fn suggest(
 /// What `fastc fix --v3` did.
 #[derive(Debug, Clone)]
 pub struct FixOutcome {
+    /// Full V3 verdicts, including failures outside the clause search.
+    pub before: serde_json::Value,
+    /// Verdict of the proposed source, even for a dry run.
+    pub after: serde_json::Value,
     /// The source with every accepted suggestion added.
     pub source: String,
     /// The suggestions added, in order; offsets refer to the source as it
@@ -271,6 +285,10 @@ pub fn fix_v3(
         .map(|f| contracted(&f))
         .unwrap_or_default();
     let mut base = blocking(&report, &policy);
+    let verdict = |report: &DischargeReport| {
+        crate::verify::verdict_json(report, VerifyLevel::V3, "argument", &policy)
+    };
+    let before = verdict(&report);
     let mut report = report;
     let blocking_before = base.len();
     let mut src = source.to_string();
@@ -315,6 +333,8 @@ pub fn fix_v3(
         break;
     }
     Ok(FixOutcome {
+        before,
+        after: verdict(&report),
         source: src,
         applied,
         blocking_before,

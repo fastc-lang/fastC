@@ -22,6 +22,31 @@ release = "V2"                 # unproven checks stay in as runtime checks
 
 `fastc build --release --level V2` does the same for one build.
 
+## Preview a migration
+
+From the project root, run the following commands with Z3 on `PATH`:
+
+```bash
+fastc migrate --trials 0              # report current blockers only
+fastc migrate --output-format json    # preview proven edits
+fastc migrate --write                 # apply them to the entry file
+fastc build --release                 # check the actual release configuration
+```
+
+`fastc migrate` checks `src/main.fc`, falling back to `src/lib.fc`.
+Pass an explicit filename to select another entry point. The command
+checks V3 even when the project defaults to V2. It keeps the project's
+`allow_unknown`, `allow_runtime_checks` and termination settings. Review
+those settings before relying on the result.
+
+The JSON `before` and `after` objects contain the two verification
+verdicts. `added` lists proposed annotations; `written` says whether
+the file changed. Exit status follows the **file on disk**: a dry run
+can exit 1 even when the proposed source passes. `--write` may make
+partial progress and still exit 1. Inspect the diff and rerun the
+project's tests, especially when a new precondition narrows an API.
+The command never edits the manifest or imported modules.
+
 ## 1. See what blocks it
 
 ```bash
