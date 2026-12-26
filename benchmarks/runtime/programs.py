@@ -1,0 +1,67 @@
+"""Compare whole-program latency and exact output of two generated binaries."""
+import argparse
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def compare(exes, label, flags, data, expected):
+    samples = [[], []]
+    for cycle in range(22):
+        for j in (cycle % 2, 1 - cycle % 2):
+            start = time.perf_counter_ns()
+            out = subprocess.check_output([exes[j], *flags], input=data)
+            elapsed = (time.perf_counter_ns() - start) / 1e6
+            if expected is None:
+                if len(out) < 10000:
+                    raise ValueError(f"{label}: unexpectedly short baseline")
+                expected = out
+            if out != expected:
+                raise ValueError(f"{label}: output mismatch in {exes[j]}")
+            if cycle:
+                samples[j].append(elapsed)
+    for name, times in zip(("baseline", "candidate"), samples):
+        print(f"{label:10} {name:10} {len(expected):9} "
+              f"{statistics.median(times):10.3f} {sorted(times)[19]:10.3f}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fastc", required=True)
+    parser.add_argument("--baseline", required=True)
+    parser.add_argument("--cc", default="clang")
+    parser.add_argument("--lines-only", action="store_true")
+    args = parser.parse_args()
+    print("workload   variant    out_bytes  median_ms     p95_ms")
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in [("lines", "benchmarks/runtime/lines.fc"),
+                             ("frontend", "selfhost/src/main.fc")]:
+            exes = []
+            for i, fc in enumerate([args.baseline, args.fastc]):
+                compiler = Path(shutil.which(fc) or fc).resolve()
+                c = Path(tmp, f"{name}{i}.c")
+                exe = c.with_suffix(".exe")
+                subprocess.run([compiler, "compile", "--level", "V3", ROOT / source,
+                                "-o", c], cwd=tmp, check=True)
+                subprocess.run([args.cc, "-O3", "-I", ROOT / "runtime", c,
+                                "-o", exe], cwd=tmp, check=True)
+                exes.append(exe)
+            if name == "lines":
+                expected = (b"0123456789abcde\0" * 256 + b"\n") * 1024
+                compare(exes, name, [], b"", expected)
+                if args.lines_only:
+                    return
+            else:
+                data = (ROOT / "selfhost/src/parser.fc").read_bytes()
+                for mode in ["tokens", "syntax", "pretty"]:
+                    flags = [] if mode == "syntax" else ["--" + mode]
+                    compare(exes, mode, flags, data, None)
+
+
+if __name__ == "__main__":
+    main()
