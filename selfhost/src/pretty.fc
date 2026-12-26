@@ -1220,14 +1220,90 @@ fn repr(out: mref(Render), r: u8, indent: usize) {
     nl(out, indent);
 }
 
-/// The items of `l`, separated by blank lines.
+struct ItemLayout {
+    group: u8,
+    start: usize,
+    end: usize,
+}
+
+fn separate() -> ItemLayout {
+    return ItemLayout { group: 0, start: 0, end: 0 };
+}
+
+/// Group only declarations that the Rust formatter treats as simple.
+fn layout(p: ref(Parser), out: mref(Render), id: usize) -> ItemLayout {
+    if let some(node) = lookup(addr(p.ast.items), id) {
+        match node {
+            Item_UseItem(i) => {
+                if let some(d) = lookup(addr(p.ast.uses), i) {
+                    return ItemLayout { group: 1, start: d.start, end: d.end };
+                }
+            }
+            Item_ConstItem(i) => {
+                if let some(d) = lookup(addr(p.ast.consts), i) {
+                    return ItemLayout { group: 2, start: d.start, end: d.end };
+                }
+            }
+            Item_OpaqueItem(i) => {
+                if let some(d) = lookup(addr(p.ast.opaques), i) {
+                    return ItemLayout { group: 3, start: d.start, end: d.end };
+                }
+            }
+            Item_AliasItem(i) => {
+                if let some(d) = lookup(addr(p.ast.aliases), i) {
+                    return ItemLayout { group: 4, start: d.start, end: d.end };
+                }
+            }
+            Item_FnItem(i) => {
+                if let some(d) = lookup(addr(p.ast.fns), i) {
+                    if is_pred(p, out, d.annotations) {
+                        return ItemLayout { group: 5, start: d.start, end: d.end };
+                    }
+                    return separate();
+                }
+            }
+            _ => {
+                return separate();
+            }
+        }
+    }
+    out.failed = true;
+    return separate();
+}
+
+fn blank_between(prev: ItemLayout, next: ItemLayout, src: slice(u8)) -> bool {
+    if (prev.group == 0) || (prev.group != next.group) {
+        return true;
+    }
+    let i = prev.end;
+    let empty = false;
+    while (i < next.start) && (i < src.len) {
+        let b = lexer::byte(src, i);
+        if b == '\n' {
+            if empty {
+                return true;
+            }
+            empty = true;
+        } else if (b != ' ') && (b != '\t') && (b != '\r') {
+            empty = false;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// The items of `l`, separated by blank lines except within a group.
 fn item_lines(p: ref(Parser), out: mref(Render), l: List, indent: usize) {
+    let prev = separate();
     for (let i: usize = 0; i < l.len; i += 1) {
-        if i > 0 {
+        let id = render_entry(p, out, l, i);
+        let current = layout(p, out, id);
+        if (i > 0) && blank_between(prev, current, p.src) {
             byte(out, '\n');
         }
         nl(out, indent);
-        item(p, out, render_entry(p, out, l, i), indent, false);
+        item(p, out, id, indent, false);
+        prev = current;
     }
 }
 
@@ -1823,6 +1899,34 @@ fn fn_decl(p: ref(Parser), out: mref(Render), i: usize, indent: usize, spec: boo
     }
 }
 
+/// The Rust formatter follows the first newline in the input.
+fn uses_crlf(src: slice(u8)) -> bool {
+    let cr = false;
+    for (let i: usize = 0; i < src.len; i += 1) {
+        let b = at(src, i);
+        if b == '\n' {
+            return cr;
+        }
+        cr = b == '\r';
+    }
+    return false;
+}
+
+fn crlf_text(src: ref(Str)) -> Str {
+    let n = str::byte_count(src);
+    let text = str::with_cap(n);
+    let cr = false;
+    for (let i: usize = 0; i < n; i += 1) {
+        let b = str::byte_at(src, i);
+        if (b == '\n') && !cr {
+            str::push_byte(addrm(text), '\r');
+        }
+        str::push_byte(addrm(text), b);
+        cr = b == '\r';
+    }
+    return text;
+}
+
 /// The source of a parsed file, or `error` when it did not parse.
 pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     if p.failed {
@@ -1831,11 +1935,20 @@ pub fn print_file(p: ref(Parser), out: mref(Render), spec: bool) {
     }
     let root = p.ast.root;
     header_comments(out, p.src);
+    let prev = separate();
     for (let i: usize = 0; i < root.len; i += 1) {
-        if i > 0 {
+        let id = render_entry(p, out, root, i);
+        let current = layout(p, out, id);
+        if (i > 0) && blank_between(prev, current, p.src) {
             byte(out, '\n');
         }
-        item(p, out, render_entry(p, out, root, i), 0, spec);
+        item(p, out, id, 0, spec);
         byte(out, '\n');
+        prev = current;
+    }
+    if !out.failed && uses_crlf(p.src) {
+        let converted = crlf_text(addr(out.text));
+        str::dispose(addrm(out.text));
+        out.text = converted;
     }
 }

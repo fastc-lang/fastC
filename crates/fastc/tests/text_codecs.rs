@@ -49,6 +49,9 @@ fn pair_copy(s: slice(Pair)) -> Vec[Pair] {
     return vec::from_slice(s);
 }
 fn ints() -> void {
+    if let ok(v) = vec::try_with_capacity(0, 8) {
+        vec::release(addrm(v));
+    }
     let bytes_copy = vec::from_slice(bytes("A\0B"));
     vec::release(addrm(bytes_copy));
     let v: Vec[i32] = vec::new(0);
@@ -82,6 +85,9 @@ fn ints() -> void {
     deque::release(addrm(d));
 }
 fn pairs() -> void {
+    if let ok(v) = vec::try_with_capacity(Pair { a: 1, b: cast(u8, 2) }, 8) {
+        vec::release(addrm(v));
+    }
     let v: Vec[Pair] = vec::new(Pair { a: 0, b: cast(u8, 0) });
     vec::push(addrm(v), Pair { a: 1, b: cast(u8, 2) });
     vec::swap(addrm(v), 0, 0);
@@ -111,6 +117,12 @@ fn pairs() -> void {
 }
 fn text() -> void {
     let binary = str::from_bytes(bytes("a\0b"));
+    if let ok(buf) = str::try_with_cap(1) {
+        discard(str::try_push_byte(addrm(buf), 0));
+        discard(str::try_push_str(addrm(buf), addr(binary)));
+        discard(str::try_push_bytes(addrm(buf), bytes("ab")));
+        str::dispose(addrm(buf));
+    }
     let rows = str::lines(addr(binary));
     vec::release_with(addrm(rows), str::dispose);
     let empty = vec::new(cast(i32, 0));
@@ -312,6 +324,15 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__trim_end",
         "str__split",
         "str__lines",
+        "str__try_with_cap",
+        "str__try_push_byte",
+        "str__try_push_str",
+        "str__try_push_bytes",
+        "vec__try_with_capacity_i32",
+        "vec__try_with_capacity_Pair",
+        "vec__try_with_capacity_u8",
+        "vec__try_push_u8",
+        "vec__try_reserve_u8",
         "str__from_i64",
         "str__dispose",
         "vec__release_u8",

@@ -446,12 +446,17 @@ only as `addr(v)` or `addrm(v)` directly in a call's arguments, or as
 was not empty for `vec::pop` / `vec::remove_at`, 0 for `vec::clear` /
 `vec::release`, `min(n, len)` for `vec::truncate(addrm(v), n)`, the sum
 of the two tracked lengths for a direct prelude `vec::extend`, the same
-for `vec::swap`, `vec::set`, `vec::sort`, `vec::reverse` and
+for `vec::swap`, `vec::set`, `vec::replace`, `vec::sort`, `vec::reverse` and
 `vec::reserve`, and an unknown length (at most `isize::MAX`) for any
 other callee. No reference to `v` can outlive a call (it is never stored),
 so these calls are the only way its length changes. A `main` that pushes
 and then reads what it pushed is proven; a loop that pushes needs an
 `@invariant` relating `v.len` to its counter.
+
+For tracked integer elements, `vec::replace` writes one slot like
+`vec::set`. Its returned old value remains unknown. `vec::swap` exchanges
+the two original elements, leaving the vector unchanged for equal indices.
+Both operations retain the call-site bounds obligations.
 
 The same restrictions apply to vectors initialized by `vec::from_slice`,
 `vec::clone`, `vec::concat` or `vec::copy_range`. For these calls the

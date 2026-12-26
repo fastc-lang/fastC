@@ -5094,6 +5094,7 @@ impl<'a> Lowerer<'a> {
         } else if first
             && (is("vec__swap")
                 || is("vec__set")
+                || is("vec__replace")
                 || is("vec__sort")
                 || is("vec__reverse")
                 || is("vec__reserve"))
@@ -5113,8 +5114,9 @@ impl<'a> Lowerer<'a> {
     /// `Vec` (#285, length `len` before the call) their value after a call
     /// to `key` that received `addrm(v)` (as its first argument when
     /// `first`). `vec::push` and `vec::push_within` store the pushed value
-    /// at the old length and `vec::set` at its index (each `@requires` its
-    /// index in range, a call-site goal); `clear`, `release`, `reserve`,
+    /// at the old length, `set` and `replace` update one slot and `swap`
+    /// exchanges two (their index bounds are call-site goals).
+    /// `clear`, `release`, `reserve`,
     /// `truncate` and `pop` leave every element below the new length as it
     /// was; the prelude's other `vec::` functions that take `mref(Vec[T])`
     /// and return a value give them a new unknown value. Any other call
@@ -5166,17 +5168,38 @@ impl<'a> Lowerer<'a> {
                 self.set_elems(elems, stored, at, out);
                 true
             }
-            Some("set") => {
+            Some("set" | "replace") => {
                 let stored = value_at(1, Ty::Int(usize_ty))
                     .zip(value_at(2, Ty::Int(t)))
                     .map(|(i, x)| store(i, Expr::Var(len.clone()), x));
                 self.set_elems(elems, stored, at, out);
                 true
             }
+            Some("swap") => {
+                let read = |index: Expr| Expr::Select {
+                    arr: Box::new(Expr::Var(elems.clone())),
+                    index: Box::new(index),
+                    len: Box::new(Expr::Var(len.clone())),
+                    elem: t,
+                };
+                // Both reads refer to the pre-call array, including when
+                // the indices coincide. Publish both writes in one assignment.
+                let swapped = value_at(1, Ty::Int(usize_ty))
+                    .zip(value_at(2, Ty::Int(usize_ty)))
+                    .map(|(i, j)| Expr::Store {
+                        arr: Box::new(store(i.clone(), Expr::Var(len.clone()), read(j.clone()))),
+                        index: Box::new(j),
+                        len: Box::new(Expr::Var(len.clone())),
+                        value: Box::new(read(i)),
+                        elem: t,
+                    });
+                self.set_elems(elems, swapped, at, out);
+                true
+            }
             Some("clear" | "release" | "reserve" | "truncate" | "pop") => true,
             Some(
-                "swap" | "sort" | "reverse" | "insert_at" | "remove_at" | "dedup" | "replace"
-                | "try_push" | "try_reserve",
+                "sort" | "reverse" | "insert_at" | "remove_at" | "dedup" | "try_push"
+                | "try_reserve",
             ) => {
                 if !crate::fault::active("lower-local-vec-elems-kept") {
                     self.set_elems(elems, None, at, out);
