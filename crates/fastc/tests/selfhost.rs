@@ -49,7 +49,9 @@ fn build_selfhost(cc: &common::Cc, root: &Path, dir: &Path, level: &str) -> Path
         "selfhost/ does not compile:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let exe = common::exe_path(dir, "selfhost");
+    // The malformed-input fixture puts selfhost/src under dir. On Unix
+    // there is no .exe suffix to distinguish the binary from that directory.
+    let exe = common::exe_path(dir, "selfhost-test");
     let runtime = common::workspace_root().join("runtime");
     cc.must_build("selfhost", &c_file, &[runtime.as_path()], &exe, &["-O2"]);
     exe
