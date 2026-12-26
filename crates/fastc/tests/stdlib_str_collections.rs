@@ -140,6 +140,32 @@ fn assert_traps(label: &str, src: &str, clause: &str) {
     }
 }
 
+#[test]
+fn string_read_distinguishes_zero_missing_and_trapping_access() {
+    let src = r#"
+fn main() -> i32 {
+    let s: Str = str::make();
+    defer { str::dispose(addrm(s)); }
+    if (is_some(str::get_byte(addr(s), 0))) { return 1; }
+    str::push_byte(addrm(s), cast(u8, 0));
+    str::push_byte(addrm(s), cast(u8, 255));
+    if (unwrap_or(str::get_byte(addr(s), 0), cast(u8, 1)) != 0) { return 2; }
+    if (unwrap_or(str::get_byte(addr(s), 1), cast(u8, 0)) != 255) { return 3; }
+    if (is_some(str::get_byte(addr(s), 2))) { return 4; }
+    if (is_some(str::get_byte(addr(s), ~cast(usize, 0)))) { return 5; }
+    return 0;
+}
+"#;
+    if let Some(text) = stdout_of("get_byte", src) {
+        assert!(text.is_empty());
+    }
+    assert_traps(
+        "byte_at_end",
+        "fn main() -> i32 {\n    let s: Str = str::make();\n    return cast(i32, str::byte_at(addr(s), 0));\n}\n",
+        "i < s.len",
+    );
+}
+
 const HELPERS: &str = r#"
 fn flag(b: bool) -> i32 {
     if (b) {

@@ -18,7 +18,7 @@ use vec::len;
 use vec::release;
 use str::from_cstr;
 use str::byte_count;
-use str::byte_at;
+use str::get_byte;
 use str::dispose;
 
 fn or_zero(o: opt(i32)) -> i32 {
@@ -56,9 +56,9 @@ fn main() -> i32 {
     // includes a trailing nul that from_cstr stops at.
     let s: Str = from_cstr(cstr("hi!"));
     let sn: i32 = cast(i32, byte_count(addr(s)));   // 3
-    let s0: i32 = cast(i32, byte_at(addr(s), cast(usize, 0)));  // 'h' = 104
-    let s1: i32 = cast(i32, byte_at(addr(s), cast(usize, 1)));  // 'i' = 105
-    let s2: i32 = cast(i32, byte_at(addr(s), cast(usize, 2)));  // '!' = 33
+    let s0: i32 = cast(i32, unwrap_or(get_byte(addr(s), 0), cast(u8, 0)));  // 'h' = 104
+    let s1: i32 = cast(i32, unwrap_or(get_byte(addr(s), 1), cast(u8, 0)));  // 'i' = 105
+    let s2: i32 = cast(i32, unwrap_or(get_byte(addr(s), 2), cast(u8, 0)));  // '!' = 33
 
     release(addrm(v));
     release(addrm(cv));

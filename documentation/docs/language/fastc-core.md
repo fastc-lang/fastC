@@ -852,6 +852,17 @@ use csv::error_message;  // (k: CsvErrorKind) -> raw(u8)
 
 <!-- doc-test: run-stdout -->
 ```fastc
+fn print_csv(out: ref(Str)) {
+    let i: usize = 0;
+    while (i < str::byte_count(out)) {
+        let b: u8 = str::byte_at(out, i);
+        if (b != cast(u8, 13)) {
+            io::put_char(cast(i32, b));
+        }
+        i += 1;
+    }
+}
+
 fn write_row(out: mref(Str), rec: ref(Vec[Str])) -> void {
     if (deref(rec).len == cast(usize, 0)) {
         return;
@@ -882,14 +893,7 @@ fn main() -> i32 {
         }
     }
     // Print what was written, without the CR of each CRLF.
-    let i: usize = cast(usize, 0);
-    while (i < out.data.len) {
-        let b: u8 = str::byte_at(addr(out), i);
-        if (b != cast(u8, 13)) {
-            io::put_char(cast(i32, b));
-        }
-        i = (i + cast(usize, 1));
-    }
+    print_csv(addr(out));
     str::dispose(addrm(out));
     csv::release_reader(addrm(r));
     str::dispose(addrm(text));
