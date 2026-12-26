@@ -17,6 +17,12 @@ and 0.389 ms with a single length update. At eight bytes per call the
 medians were 11.116 and 6.585 ms. The executable grew by 512 bytes.
 Timings vary with host load; the byte and allocation checks are required.
 
+[Linux run 51959926842](https://github.com/fastc-lang/fastC/actions/runs/51959926842)
+compared extension at `e3d4472e` and through `173508cc`. With 4096-byte
+chunks GCC went from 6.708 to 0.336 ms (C reference 0.338 ms) and Clang
+from 6.661 to 0.347 ms (C reference 0.343 ms). In the same run, Clang
+frontend medians changed by less than 2% in each mode.
+
 Each sample appends 8 MiB in equal chunks. One warm-up precedes 21 timed
 samples per size. Report median, nearest-rank p95 and median throughput.
 The clock excludes compilation, setup and byte-for-byte validation.
@@ -74,6 +80,20 @@ With Z3 available, compile both workloads at V3 and build their C at
 `-O3`. The runner alternates execution order, discards one warm-up per
 binary and reports 21 wall-time samples as median and p95, including
 process startup and pipe I/O. `--lines-only` skips the frontend.
+
+Each variant also reports executable bytes and one separate, untimed
+run's peak resident memory in MiB. This run reads the same input from a
+temporary file and must reproduce every output byte. Windows measures
+peak working set using the original child handle. Unix uses `wait4` and
+can include memory inherited at process startup, especially significant
+for small programs. Unavailable counters appear as `n/a`. Compare these
+values only within one platform and launcher configuration.
+
+Windows x64 Clang `-O3`, `e3d4472e` to `0b889e0f`: the line workload
+peaked at 3.86 and 3.85 MiB respectively. The frontend executable shrank
+from 358,912 to 354,816 bytes. Peak MiB for tokens, syntax and pretty
+were 5.30/6.53/6.15 before and 5.29/6.52/6.11 after. These single samples
+do not establish a memory improvement.
 
 The line workload checks all 4,195,328 output bytes against a separately
 constructed buffer, including embedded zeros. On Windows x64 with Clang
