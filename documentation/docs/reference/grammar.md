@@ -64,12 +64,13 @@ test_block      ::= "test" "{" { test_fn } "}"
                   | "test" STRING_LIT "(" test_domain { "," test_domain } ")" block
                                                             (* since 1.6 *)
 
-test_domain     ::= IDENT "in" INT_LIT ".." INT_LIT         (* signed decimal bounds *)
+test_domain     ::= IDENT "in" domain_bound ".." domain_bound
+domain_bound    ::= [ "-" ] DECIMAL_LIT                     (* must fit i32 *)
 
 test_fn         ::= { DOC_COMMENT } { fn_annotation } [ "pub" ] [ "unsafe" ] fn_decl
 ```
 
-`test` is a contextual keyword: only `test {` and `test "..." {` at the
+`test` is a contextual keyword: only `test {` and `test "..."` at the
 top level start a test block, so `test` is still usable as a name. Each
 function in a `test { }` block is a test, as if it carried `@test`. A
 `test "name" { }` block is a test named by the string, whose body is the
@@ -226,8 +227,9 @@ their type arguments from the expected type or from their values. See
 
 Since 1.6 a constant of slice type can be initialized from a data file:
 `const WIDTHS: slice(u8) = embed("widths");`, where `fastc.toml` declares
-`[embed] widths = "data/widths.bin"`. `embed("name")` is accepted only as
-the whole initializer of such a constant. The element type is a
+`[embed] widths = "data/widths.bin"`. The parser recognizes `embed("name")`
+in a constant expression. It is valid only as the whole initializer of
+such a constant. The element type is a
 fixed-width integer or a struct of them; the file is decoded at compile
 time, its length is known to the verifier, and its SHA-256 is recorded in
 `fastc.lock` ([RFC
@@ -327,8 +329,8 @@ assign_op       ::= "=" | "+=" | "-=" | "*=" | "/=" | "%="
 expr_stmt       ::= expr ";"
 discard_stmt    ::= "discard" "(" expr ")" ";"
 return_stmt     ::= "return" [ expr ] ";"
-become_stmt     ::= "become" path "(" [ expr { "," expr } ] ")" ";"
-                    (* a guaranteed tail call to a fastC function *)
+become_stmt     ::= "become" expr ";"
+                    (* static rule: a direct call to a fastC function *)
 
 if_stmt         ::= "if" condition block [ "else" ( block | if_stmt | if_let_stmt ) ]
 condition       ::= "(" expr ")"
@@ -448,6 +450,7 @@ builtin         ::= "addr" "(" expr ")"            (* ref(T) to a place *)
                   | "is_err" "(" expr ")"          (* since 1.3 *)
                   | "unwrap_or" "(" expr "," expr ")"   (* since 1.3 *)
                   | "is" "(" expr "," path ")"        (* since 1.6: does e hold variant path? *)
+                  | ( "is_nan" | "is_finite" | "signbit" ) "(" expr ")"   (* since 1.6, RFC 0020 *)
                   | "bit_cast" "(" type "," expr ")"    (* since 1.6, RFC 0024 *)
                   | "mul_hi" "(" expr "," expr ")"      (* since 1.6, RFC 0024 *)
                   | quantifier                                          (* since 1.6 *)
@@ -463,6 +466,7 @@ const_primary   ::= INT_LIT | FLOAT_LIT | CHAR_LIT | "true" | "false" | IDENT
                   | "cast" "(" type "," const_expr ")"
                   | "cstr" "(" STRING_LIT ")"
                   | "bytes" "(" STRING_LIT ")"
+                  | "embed" "(" STRING_LIT ")"                         (* since 1.6, RFC 0026 *)
 ```
 
 A quantifier `forall(i in lo..hi, p)` / `exists(i in lo..hi, p)` (since
@@ -487,7 +491,10 @@ literal, and none in a contract clause. `at(s, lo..hi)` (since 1.6) is the
 index, unless the verifier proves it. See
 [Arrays and Slices](../language/arrays-slices.md).
 
-`bit_cast(T, x)` reads the bits of the integer `x` as the integer type
+`is_nan`, `is_finite` and `signbit` test a float. `bit_cast` converts
+between a float and an unsigned integer of the same width (see
+[Types](../language/types.md), RFC 0020).
+`bit_cast(T, x)` also reads the bits of the integer `x` as the integer type
 `T` of the same width; `mul_hi(a, b)` is the high half of the exact
 double-width product of two unsigned integers of one type (since 1.6,
 [RFC 0024](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0024-library-boundaries.md);
@@ -519,6 +526,7 @@ type            ::= primitive_type
 primitive_type  ::= "i8" | "i16" | "i32" | "i64" | "isize"
                   | "u8" | "u16" | "u32" | "u64" | "usize"
                   | "f32" | "f64" | "bool" | "void"
+                  | "f32ieee" | "f64ieee"                        (* since 1.6, RFC 0020 *)
 ```
 
 `untrusted(void)`, `slice(void)`, `arr(void, N)`, `opt(void)`, `res(void, E)` and
@@ -559,7 +567,8 @@ vectors and strings. See [Spec files](../language/spec-files.md).
 ```text
 IDENT           ::= [a-zA-Z_][a-zA-Z0-9_]*          (* not a keyword *)
 
-INT_LIT         ::= [0-9][0-9_]*
+DECIMAL_LIT     ::= [0-9][0-9_]*
+INT_LIT         ::= DECIMAL_LIT
                   | "0x" [0-9a-fA-F][0-9a-fA-F_]*
                   | "0b" [01][01_]*
                   | "0o" [0-7][0-7_]*
@@ -567,11 +576,12 @@ INT_LIT         ::= [0-9][0-9_]*
 FLOAT_LIT       ::= [0-9][0-9_]* "." [0-9][0-9_]* [ ( "e" | "E" ) [ "+" | "-" ] [0-9]+ ]
                   | [0-9][0-9_]* ( "e" | "E" ) [ "+" | "-" ] [0-9]+
 
-STRING_LIT      ::= '"' { any character except '"' and '\' | '\' any character } '"'
+STRING_LIT      ::= '"' { any character except '"' and '\' | string_escape } '"'
+string_escape   ::= "\n" | "\r" | "\t" | "\0" | "\\" | '\"'
 
 CHAR_LIT        ::= "'" ( any character except "'", "\" and a line break | char_escape ) "'"
                                                    (* since 1.6 *)
-char_escape     ::= "\n" | "\r" | "\t" | "\0" | "\\" | "\'" | '\"'
+char_escape     ::= string_escape | "\'"
                   | "\u{" hex_digit [ hex_digit ... up to 6 ] "}"
 
 COMMENT         ::= "//" { any } NEWLINE
@@ -596,19 +606,20 @@ is an integer literal spelled as a character: `'a'` is 97, `'\n'` is 10,
 context's integer type, an error when the value does not fit it, `i32`
 with nothing to fix it). `'\u{...}'` must be a Unicode scalar value (not a
 surrogate, at most `10FFFF`); `''`, two characters and any other escape
-are errors. A trailing `,` is accepted in every comma-separated list except
-the fixed-arity builtins (`at`, `cast`, ...) and after a variadic `...`.
+are errors. A trailing `,` is accepted in argument and parameter lists,
+but not in test domains, fixed-arity builtins (`at`, `cast`, ...) or
+after a variadic `...`.
 
 ### Keywords
 
 ```text
 fn let const return if else while for switch case default break continue
 defer unsafe struct enum opaque extern use mod pub impl trait
-void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize
+void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 f32ieee f64ieee usize isize
 ref mref raw rawm own untrusted slice arr opt res
 addr addrm deref at cast sizeof cstr bytes discard
 none some ok err is_some is_none is_ok is_err unwrap_or unwrap_checked
-become bit_cast mul_hi
+become bit_cast mul_hi is_nan is_finite signbit
 unwrap unwrap_err to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked
 true false
 ```
@@ -618,9 +629,10 @@ The words on the second-to-last line (`unwrap`, `unwrap_err`, `to_raw`,
 ([#174](https://github.com/fastc-lang/fastC/issues/174)). Since 1.4 using
 one where an expression is expected is a parse error that says what to
 write instead (`if let some(x) = e`, `unwrap_or(e, d)`,
-`cast(raw(T), addr(x))`, ...). `untrusted` (RFC 0025) is a keyword since
-1.6; `fastc fix` renames an old identifier to `untrusted_2`, one file at
-a time. `type`, `where`,
+`cast(raw(T), addr(x))`, ...). `become` (RFC 0024) and `untrusted`
+(RFC 0025) are keywords since 1.6; [`fastc fix`](../cli/fix.md) renames
+old identifiers to `become_2` and `untrusted_2`, one file at a time.
+`type`, `where`,
 `ghost`, `test`, `spec`, `match`, `is`, `pred` (since 1.6), `self` and `Self`
 are contextual and remain usable as names where the grammar does not expect them, and so is `null` (since
 1.4). The parser treats `null(` as a null pointer expression only if the
@@ -629,9 +641,9 @@ next token is a primitive type or one of `raw`, `rawm`, `ref`, `mref`, `own`,
 and `null(rawm(T))`. With an identifier, `null(x)` is an ordinary call.
 
 `...` is a token only at the end of an extern prototype's
-parameters. `..` (since 1.6) is a token only in a quantifier's range
-and in a sub-slice `at(s, lo..hi)`, and `forall`, `exists` and `in` are
-contextual there too. `is(e, V)` is the variant test unless the program
+parameters. `..` (since 1.6) separates the bounds of a quantifier,
+a test domain or a sub-slice `at(s, lo..hi)`. `forall`, `exists` and
+`in` are contextual. `is(e, V)` is the variant test unless the program
 defines a function named `is` (since 1.6). `=>` (since 1.6) separates a
 match arm's pattern from its block.
 

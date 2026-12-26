@@ -29,22 +29,19 @@ It defines token boundaries, contextual lookahead, grouping and the two
 file entry points. The language reference defines static rules. A parsed
 program can still fail type checking.
 
-Close these gaps before tagging. This checkout includes RFC 0010 and the
-bounded quantifiers of RFC 0012. Some other 1.6 work is on separate branches.
+The 1.6 reference already covers compact bodies, payload and generic
+enums, contextual statement `match`, variant imports and bounded
+quantifiers (RFCs 0010–0012). It distinguishes body chains from contract
+expressions and block braces from struct literals. It also covers
+predicates, guaranteed tail calls, untrusted types, `@validator`,
+`embed("name")` and test domains (RFCs 0023–0027).
 
-- Complete the payload enum production. Specify construction, contextual
-  statement `match`, `=>`, arm blocks, binders, wildcard and trailing commas
-  (RFC 0011). Record exhaustiveness as a static rule. Include type
-  parameters on `enum` (RFC 0011's 1.6 amendment) and record its static
-  rules: parameters used and unbounded, regular recursion, and variants
-  imported with their enum.
-- Add predicate items, tail calls, untrusted types, `@validator` and the
-  constant initializer `embed("name")` (RFCs 0023 through 0026).
-- Reconcile the broad binary expression production with the actual chain
-  restrictions in bodies and specs. Test literal escapes against the lexer.
-  Spell out when a brace starts a block instead of a struct literal.
-- Apply the removals and name rules below. Mark future productions as
-  reserved. Keep them out of the accepted grammar until their minor ships.
+For 1.6, document the proposed 2.0 reservations below. Keep `capture`,
+`dyn`, `frozen` and `view` available as identifiers and allow user types
+such as `Handle`. Enforce the new reservations only after the 1.6 tag
+([#429](https://github.com/fastc-lang/fastC/pull/429)). Keep unimplemented
+productions out of the accepted grammar. The proposed removals and
+formatter default still need owner approval.
 
 CI must run one corpus through the compiler parser and tree-sitter.
 Include positive and negative fixtures for every production and ambiguous
@@ -90,19 +87,19 @@ canonical files passing `fmt --check`.
 
 ### Reserved inventory
 
-These are all hard words in this checkout's
+These are the hard words in the 1.6
 [lexer](../../crates/fastc/src/lexer/token.rs), including reserved spellings
 without a production. The additions below complete the 2.0 list.
 
 ```text
 fn let const return if else while for switch case default break continue
 defer unsafe struct enum opaque extern use mod pub impl trait
-void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 usize isize
-ref mref raw rawm own slice arr opt res
+void bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 f32ieee f64ieee usize isize
+ref mref raw rawm own untrusted slice arr opt res
 addr addrm deref at cast sizeof cstr bytes discard
 none some ok err is_some is_none is_ok is_err unwrap unwrap_or unwrap_err
 unwrap_checked to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked
-true false
+true false is_nan is_finite signbit bit_cast mul_hi become
 ```
 
 The [parser](../../crates/fastc/src/parser/) recognizes these annotations.
@@ -110,6 +107,7 @@ The [parser](../../crates/fastc/src/parser/) recognizes these annotations.
 ```text
 @repr @noalloc @nodiverg @pure @stub @requires @ensures @mem @panics
 @purity @complexity @test @verify @implements @example @assert @invariant
+@stack @validator @export_checked @alloc @decreases @terminates @overflow
 ```
 
 The [prelude](../../crates/fastc/src/prelude.rs) defines `Caps` and
@@ -172,16 +170,17 @@ comments by substitution. Recheck the result. A second run must do nothing.
 
 | Change | Migration |
 |---|---|
-| #362 makes `become f(args);` a guaranteed tail call | Ship the identifier rename with 1.6 and call out the early break in its release notes. Lower self calls to loops. Require guaranteed tail calls for other targets or diagnose lack of support. |
+| 1.6 introduces `become f(args);` and `untrusted(T)` | `fastc fix FILE` renames old identifiers one file at a time. Review cross-file references and compound enum names separately. |
 | Hard words and reserved type bindings | Rename each conflict, including `become`, to a fresh spelling such as `view_2` or `Handle_2`. Increment the suffix until it is free in every affected scope. Report public API changes and stop for external symbol names or unavailable clients. |
 | Contextual overlaps | Qualify a user call such as `old(x)` in a postcondition when possible. Otherwise use the same fresh rename. Leave unrelated identifiers alone. Annotation names need no rename. |
 | Remove `if let x = unwrap_checked(e)` | Use `if let some(x) = e` for `opt` and `if let ok(x) = e` for `res`. Preserve both blocks and evaluate once. Request a type if resolution fails. |
 | Deprecate `@panics(no_explicit)` but keep it valid through 2.x | Offer `@panics(never)` only after proving the stronger claim including all callees. Otherwise keep the explicit trap ban and report the remaining obligations. Never delete the annotation. |
 | Canonical formatting | Run the compact pass after semantic edits. Keep long declarations, parentheses, explicit casts, assignments and `-> void` legal. No other long form is removed. |
 | Release builds default to V3 | Run discharge and list failures by obligation ID. Offer reviewed project or function level changes such as `@verify(V2)` where permitted. Never silently add an exception or approve a spec diff. |
-| Manifest collisions and missing pins | Rename conflicting import keys and their uses together. Show the exact graph and hashes for review via `fastc lock --migrate`. Never choose a new revision or trust local bytes automatically. |
+| Manifest collisions and lock v1 conversion | Rename conflicting import keys and their uses together. Show the exact graph and hashes for review via the proposed `fastc lock --migrate`. Never choose a new revision or trust local bytes automatically. |
 
-`untrusted` is a hard keyword (owner decision). Keep the current return types of `net::recv`,
+`untrusted` is a hard keyword (owner decision). This draft recommends
+keeping the current return types of `net::recv`,
 `fs::read_bytes`, `io::read_line` and `proc::output` throughout 2.x.
 Offer the corresponding `*_untrusted` readers for callers that require
 validation. A default flip would force every caller to choose a validation
@@ -214,8 +213,9 @@ collisions. Record SHA-256 for each declared `[embed]` file too.
 Reject mismatches. Report dirty local paths in development. Require
 matching snapshots for release and locked builds.
 
-Builds read locks without writing. An absent Git pin is an error at 2.0
-(owner decision). Read complete verifiable v0 pins throughout 2.x. Verify under v0
+Builds read locks without writing. The missing Git pin error is already
+implemented in 1.6 (#385); run `fastc lock` to record the pin. Read
+complete verifiable v0 pins throughout 2.x. Verify under v0
 rules before conversion. Show digest and graph changes before writing v1.
 The root controls evidence, verification exceptions and baseline updates.
 Dependencies cannot relax them. Keep valid `specs.lock` approvals intact.
@@ -290,8 +290,8 @@ break existing constructors. Explicit privacy leaves those intact.
 
 ## Staging and acceptance tests
 
-1. Before the freeze, land the missing 1.6 productions and publish the
-   inventory diff. Test quantifier versus function calls, `match(x)`,
+1. Before the 2.0 freeze, publish the inventory diff against 1.6.
+   Test quantifier versus function calls, `match(x)`,
    nested payloads, spec files and malformed arms in both parsers.
 2. Ship the migration preview. Test name shadowing, suffix collisions,
    exported types, contextual calls and both `unwrap_checked` variants
