@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 16
+          fetch-depth: 32
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
@@ -32,7 +32,9 @@ jobs:
       - name: Prove prelude and check runtime
         run: |
           export FASTC_PRELUDE_REPORT="$RUNNER_TEMP/coverage.md"
-          cargo test --locked -p fastc --test text_codecs --test runtime_regressions --test stdlib_str_collections -- --test-threads=2
+          python3 -B benchmarks/runtime/test_programs.py
+          python3 -B benchmarks/scale/test_matrix.py
+          cargo test --locked -p fastc --test text_codecs --test runtime_regressions --test stdlib_str_collections --test v3_counters --test v3_stateful -- --test-threads=2
           cat "$FASTC_PRELUDE_REPORT"
       - name: Compare generated appends
         run: |
