@@ -4,7 +4,8 @@
 //! or statement per line, every condition in parentheses, the long form
 //! of each shorthand the tree keeps it as: `x = (x + 1)` for `x += 1`,
 //! `((a + b) + c)` for `a + b + c`). It is not `fastc fmt`: comments other
-//! than `///` and `//!` are gone, and integer literals print in decimal.
+//! than `///` and `//!` are gone. Integer and character expressions keep
+//! their source spelling, including base prefixes, separators and escapes.
 //! What it guarantees is that the Rust parser reads the output back to
 //! the same tree, spans aside, and that printing that tree again gives
 //! the same text (`crates/fastc/tests/selfhost.rs` checks both).
@@ -136,7 +137,7 @@ fn cexpr(p: ref(Parser), out: mref(Render), c: usize) {
     if let some(node) = lookup(addr(p.ast.cexprs), c) {
         match node {
             CExpr_CInt(v) => {
-                parser::push_literal(p, addrm(out.text), v);
+                push_tok(p, out, v);
             }
             CExpr_CFloat(t) => {
                 push_tok(p, out, t);
@@ -290,7 +291,7 @@ fn expr(p: ref(Parser), out: mref(Render), e: usize, indent: usize) {
     if let some(x) = lookup(addr(p.ast.exprs), e) {
         match x.kind {
             ExprKind_Int(v) => {
-                parser::push_literal(p, addrm(out.text), v);
+                push_tok(p, out, v);
             }
             ExprKind_Float(t) => {
                 push_tok(p, out, t);
