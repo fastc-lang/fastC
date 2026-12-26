@@ -90,7 +90,9 @@ The driver compares `str::find` against the first matching `memcmp`
 window for 129,921 pairs of binary strings (haystacks through nine bytes
 and needles through six), plus longer cases where both endpoints match
 and the interior differs. It checks the empty needle, overlaps, embedded
-zeros, longer needles and the last possible start.
+zeros, longer needles and the last possible start. Each pair also checks
+prefix, suffix and equality against the corresponding `memcmp` windows.
+Single-byte needles additionally exercise `str::byte_search` directly.
 
 Add `--baseline /path/to/previous/fastc` for a comparison. The timed
 workload searches a 1 MiB buffer filled with `a` for a match near the

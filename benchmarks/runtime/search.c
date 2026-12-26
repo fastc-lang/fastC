@@ -17,6 +17,15 @@ static void check(Str h, Str n) {
     fc_opt_size_t got = str__find(&h, &n);
     if (got.has_value != (i + n.data.len <= h.data.len) ||
         (got.has_value && got.value != i)) abort();
+    bool fits = h.data.len >= n.data.len;
+    bool prefix = fits && !memcmp(h.data.data, n.data.data, n.data.len);
+    bool suffix = fits && !memcmp(h.data.data + (h.data.len - n.data.len), n.data.data, n.data.len);
+    if (str__starts_with(&h, &n) != prefix || str__ends_with(&h, &n) != suffix ||
+        str__eq(&h, &n) != (prefix && h.data.len == n.data.len)) abort();
+    if (n.data.len == 1) {
+        fc_opt_size_t byte = str__byte_search(&h, n.data.data[0]);
+        if (byte.has_value != got.has_value || (byte.has_value && byte.value != i)) abort();
+    }
 }
 
 static Str binary(uint8_t *p, unsigned code) {

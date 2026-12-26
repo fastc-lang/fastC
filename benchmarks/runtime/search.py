@@ -23,7 +23,7 @@ def main():
             if not fc:
                 continue
             compiler = Path(shutil.which(fc) or fc).resolve()
-            subprocess.run([compiler, "compile", ROOT / "examples/str_find_demo.fc",
+            subprocess.run([compiler, "compile", HERE / "search.fc",
                             "-o", work / "generated.c"], cwd=work, check=True)
             exe = work / "search.exe"
             subprocess.run([args.cc, "-O3", "-std=gnu11", "-I", work, "-I", ROOT / "runtime",

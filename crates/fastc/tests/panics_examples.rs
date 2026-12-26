@@ -252,6 +252,40 @@ fn main() -> i32 {
 }
 
 #[test]
+fn string_scan_proves_both_bounds_and_rejects_one_past_the_end() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@panics(never)
+fn scan(h: ref(Str), n: ref(Str)) -> bool {
+    let hn = str::byte_count(h);
+    let nn = str::byte_count(n);
+    if nn > hn { return false; }
+    let offset = hn - nn;
+    let j: usize = 0;
+    while j < nn {
+        if str::byte_at(h, offset + j) != str::byte_at(n, j) { return false; }
+        j += 1;
+    }
+    return true;
+}
+fn main() -> i32 { return 0; }
+"#;
+    build(src, VerifyLevel::V3).unwrap();
+    for bad in [
+        src.replace("j < nn", "j <= nn"),
+        src.replace("offset + j", "offset + (j + 1)"),
+    ] {
+        let error = build(&bad, VerifyLevel::V3).unwrap_err();
+        assert!(
+            error.contains("scan::call0->str::byte_at") && error.contains("< h.len"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn string_byte_at_needs_a_proven_bound_for_never() {
     if !z3() {
         return;
