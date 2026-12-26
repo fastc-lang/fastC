@@ -71,6 +71,17 @@ pub fn put<T: Any + Send + Sync>(key: String, value: Arc<T>) {
     }
 }
 
+/// Replace a record that a previous request loaded. On a cold compile
+/// leave the table empty for this key: retaining fresh summaries can
+/// pin allocations from the full compilation until the daemon exits.
+pub fn refresh<T: Any + Send + Sync>(key: &str, value: T) {
+    if let Ok(mut t) = table().lock()
+        && let Some(entry) = t.get_mut(key)
+    {
+        *entry = Arc::new(value);
+    }
+}
+
 /// [`get`], else compute `f`, cache what it returns (when `Some`) and
 /// return it.
 pub fn get_or<T: Any + Send + Sync>(key: String, f: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
@@ -102,6 +113,19 @@ mod tests {
             assert_eq!(*v.unwrap(), 7);
         }
         assert_eq!(calls, 2, "computed every time while off");
+    }
+
+    #[test]
+    fn refresh_only_replaces_loaded_records() {
+        let key = "memo-refresh";
+        refresh(key, 1u32);
+        assert!(!table().lock().unwrap().contains_key(key));
+        let old = Arc::new(2u32);
+        table().lock().unwrap().insert(key.into(), old.clone());
+        refresh(key, 3u32);
+        let new = table().lock().unwrap().remove(key).unwrap();
+        assert_eq!(*new.downcast::<u32>().unwrap(), 3);
+        assert_eq!(*old, 2);
     }
 
     #[test]
