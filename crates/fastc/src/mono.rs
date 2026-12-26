@@ -1751,9 +1751,6 @@ struct MonoCtx<'a> {
     /// original (fn_name, type_args) tuple so pass 2 can specialize the body.
     /// Mangled-name keying side-steps `Vec<TypeExpr>: !Hash`.
     instantiations: HashMap<String, (String, Vec<TypeExpr>)>,
-    /// Known struct instantiations keyed by mangled name (`Pair_i32_bool`).
-    /// Values map back to (struct_name, type_args).
-    struct_instantiations: HashMap<String, (String, Vec<TypeExpr>)>,
     /// Worklist for transitive fn instantiation discovery.
     worklist: Vec<(String, Vec<TypeExpr>)>,
     /// Bound-satisfaction errors accumulated during the collect pass.
@@ -2117,7 +2114,6 @@ impl<'a> MonoCtx<'a> {
             source,
             trait_impls,
             instantiations: HashMap::new(),
-            struct_instantiations: HashMap::new(),
             worklist: Vec::new(),
             errors: Vec::new(),
             rewrite_errors: Default::default(),
