@@ -157,5 +157,8 @@ What is left needs a fact the compiler can't guess:
 
 `benchmarks/v3-adoption/run.py` proves every program of `examples/` and
 every documentation block with a `main` at V3, before and after
-`fastc fix --v3`; CI runs it and fails if fewer pass than the recorded
-baseline. See its `RESULTS.md` for the current numbers.
+`fastc fix --v3`. CI checks the baseline counts with a solver tolerance
+and requires at least 90% after fixes in **each** corpus. The percentage
+uses exact counts: 111 of 124 fails even though it rounds to 90%.
+Intentional traps must have a V3 blocker and are listed separately.
+See `benchmarks/v3-adoption/RESULTS.md` for the measurements.

@@ -20,10 +20,12 @@ at least one blocker for each. A compiler error is not a trap witness.
 Failed tool invocations and malformed verdicts also fail the gate.
 
     python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc \
-        [--jobs 8] [--trials 64] [--out results.json] [--check baseline.json]
+        [--jobs 8] [--trials 64] [--out results.json] [--check baseline.json] [--min-percent 90]
 
 `--check` fails (exit 1) when fewer programs pass after the fix than the
 baseline records, minus `--tolerance` (Z3 releases differ a little).
+`--min-percent` also requires each full corpus to reach the specified
+percentage after fix, with no rounding or tolerance.
 Needs z3 on PATH. Writes nothing in the repository.
 """
 
@@ -186,7 +188,7 @@ def table(s: dict) -> str:
             "|---|---|---|---|---|---|---|"]
     for k, label in (("example", "examples/"), ("docs", "documentation blocks"), ("total", "total")):
         r = s[k]
-        pct = lambda n: f"{n} ({100.0 * n / r['programs']:.0f}%)" if r["programs"] else "0"
+        pct = lambda n: f"{n} ({100.0 * n / r['programs']:.1f}%)" if r["programs"] else "0"
         rows.append(f"| {label} | {r['programs']} | {pct(r['pass_before'])} | {pct(r['pass_after'])} | "
                     f"{r['fixed_with_clauses']} | {r['clauses_added']} | {r['excluded_traps']} |")
     return "\n".join(rows)
@@ -209,6 +211,22 @@ def measurement_errors(results):
             yield f"{name}: prove after fix failed: {result['after']['error']}"
 
 
+def adoption_errors(stats, baseline, tolerance, minimum):
+    for kind in ("example", "docs"):
+        passed = stats[kind]["pass_after"]
+        count = stats[kind]["programs"]
+        previous = baseline[kind]["pass_after"]
+        if passed + tolerance < previous:
+            yield (f"{kind}: {passed} pass V3 after the fix, the baseline has "
+                   f"{previous} (tolerance {tolerance})")
+        if minimum is not None:
+            required = (count * minimum + 99) // 100
+            if not count:
+                yield f"{kind}: empty adoption corpus"
+            elif passed < required:
+                yield f"{kind}: {passed}/{count} pass after fix; {minimum}% requires {required}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--fastc", default=str(REPO / "target" / "release" / "fastc"))
@@ -218,7 +236,13 @@ def main() -> int:
     ap.add_argument("--out", help="write every program's result here (JSON)")
     ap.add_argument("--check", help="baseline JSON (a previous --out): fail if fewer pass after the fix")
     ap.add_argument("--tolerance", type=int, default=3)
+    ap.add_argument("--min-percent", type=int, help="minimum post-fix percentage in each corpus")
     a = ap.parse_args()
+    if a.min_percent is not None:
+        if not 1 <= a.min_percent <= 100:
+            ap.error("--min-percent must be between 1 and 100")
+        if not a.check or a.only is not None:
+            ap.error("--min-percent requires --check on the full corpus (no --only)")
     # Programs run in temporary directories: a relative --fastc would not
     # resolve there.
     if os.sep in a.fastc or (os.altsep and os.altsep in a.fastc):
@@ -245,11 +269,9 @@ def main() -> int:
         for error in measurement_errors(results):
             print(error, file=sys.stderr)
             failed = True
-        for k in ("example", "docs"):
-            if s[k]["pass_after"] + a.tolerance < base[k]["pass_after"]:
-                print(f"{k}: {s[k]['pass_after']} pass V3 after the fix, the baseline has "
-                      f"{base[k]['pass_after']} (tolerance {a.tolerance})", file=sys.stderr)
-                failed = True
+        for error in adoption_errors(s, base, a.tolerance, a.min_percent):
+            print(error, file=sys.stderr)
+            failed = True
         if failed:
             return 1
     return 0
