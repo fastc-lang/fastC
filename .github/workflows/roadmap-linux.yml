@@ -46,6 +46,11 @@ jobs:
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --concat
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --trim
           python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc clang --trim
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc gcc --upper
+          python3 -B benchmarks/runtime/run.py --fastc target/release/fastc --cc clang --upper
+          target/release/fastc compile --level V3 examples/str_split_demo.fc -o "$RUNNER_TEMP/generated.c"
+          gcc -O3 -I runtime -I "$RUNNER_TEMP" benchmarks/runtime/split.c -o "$RUNNER_TEMP/check-split"
+          "$RUNNER_TEMP/check-split"
           python3 -B benchmarks/runtime/css.py --fastc target/release/fastc --cc gcc
           python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
       - name: Recursive measures, lexer parity and executable examples
