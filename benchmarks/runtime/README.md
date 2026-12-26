@@ -18,6 +18,23 @@ and widths below and above the source length. On Windows x64 with Clang,
 with direct writes and 0.625 ms in C. For 8-byte fields the corresponding
 times were 24.513, 11.990 and 6.053 ms. These are single-host measurements.
 
+`--decimal` measures `str::push_u64`. Before timing, it checks 10,061
+inputs against `snprintf`, including both sides of each power of ten
+and `UINT64_MAX`. A one-byte NUL prefix forces growth. Each candidate
+append must resize once and release the buffer on disposal. Timed runs
+check every field in a preallocated 8 MiB buffer (whole fields only).
+The C reference extracts digits with division by ten into a local array,
+then copies them to the output.
+
+Windows x64 Clang `-O3`, median milliseconds over 21 samples:
+
+| Digits | `2974c75e` | Direct writes | C reference |
+|---:|---:|---:|---:|
+| 4 | 28.804 | 19.753 | 24.155 |
+| 8 | 23.271 | 14.997 | 16.913 |
+| 16 | 16.699 | 13.466 | 14.730 |
+| 20 | 20.025 | 12.142 | 14.853 |
+
 `--hex` measures `str::push_hex_u64` with an eight-digit number and
 minimum widths of 8, 64, 512 and 4096. Before timing, `snprintf` checks
 1,300 number/width combinations including zero, powers of two, the

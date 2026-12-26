@@ -1469,7 +1469,6 @@ fn main() -> i32 {
         "str__push_i64",
         "str__push_u64",
         "str__push_hex_u64",
-        "str__reverse_from",
         "str__push_str",
         "str__push_bytes",
         "str__push_padded",
