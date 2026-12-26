@@ -202,7 +202,7 @@ fn ty(p: ref(Parser), out: mref(Str), t: usize) {
 fn cexpr(p: ref(Parser), out: mref(Str), c: usize) {
     match vec::get(addr(p.ast.cexprs), c) {
         CExpr_CInt(v) => {
-            push_u64(out, v);
+            parser::push_literal(p, out, v);
         }
         CExpr_CFloat(t) => {
             push(out, bytes("(float)"));
@@ -347,7 +347,7 @@ fn expr(p: ref(Parser), out: mref(Str), d: D, e: usize, indent: usize) {
         ExprKind_Int(v) => {
             open(out, d.spans, bytes("int"), x.start, x.end);
             str::push_byte(out, ' ');
-            push_u64(out, v);
+            parser::push_literal(p, out, v);
             str::push_byte(out, ')');
         }
         ExprKind_Float(t) => {
