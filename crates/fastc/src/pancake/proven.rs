@@ -19,8 +19,8 @@
 //!   as the HOL4 definitions (`compile_fun` returns `SOME` for these
 //!   functions), and for calls by the HOL4 `code_rel`: a covered function
 //!   calls only covered functions (itself included), with a modelled
-//!   argument per parameter, and stores a call's result only when the
-//!   callee returns a value;
+//!   argument of the matching type per parameter, and stores a call's
+//!   result only in a destination of the corresponding type;
 //! - the proof is about the HOL4 transcription, not this Rust code: that
 //!   the two emit the same Pancake (up to the parser's source annotations
 //!   and the order of the declarations) is by review, and the
@@ -35,14 +35,14 @@
 
 use std::collections::HashMap;
 
-use crate::vir::{ArithOp, CheckGoal, Expr, Function, IntTy, Stmt};
+use crate::vir::{ArithOp, CheckGoal, Expr, Function, IntTy, Stmt, Ty};
 
 /// For each function of `fns` (mangled name), `Ok` when it is inside the
 /// proven translation, otherwise the first construct that is not, as a
 /// phrase. The covered set is the largest in which every function's own
 /// body is covered (`covered`) and every call goes to a function of the
-/// set, with as many modelled arguments as the callee has parameters and
-/// a destination only when the callee returns a value (a function may
+/// set, with argument types matching the callee's parameters and each
+/// destination matching its result type (a function may
 /// call itself, or functions that call it back): the HOL4 `code_rel`.
 pub fn covered_all(fns: &HashMap<String, &Function>) -> HashMap<String, Result<(), String>> {
     let mut out: HashMap<String, Result<(), String>> = HashMap::new();
@@ -73,14 +73,24 @@ pub fn covered_all(fns: &HashMap<String, &Function>) -> HashMap<String, Result<(
             for c in &calls[name] {
                 let why = match (fns.get(&c.callee), out.get(&c.callee)) {
                     (Some(g), Some(Ok(()))) => {
-                        if c.args != g.params.len() {
+                        if c.args.len() != g.params.len() {
                             Some(format!(
                                 "a call to `{}` without one modelled argument per parameter",
                                 c.callee.replace("__", "::")
                             ))
-                        } else if c.dest && !g.returns_value {
+                        } else if c.args.iter().copied().ne(g.params.iter().map(|p| p.var.ty)) {
+                            Some(format!(
+                                "a call to `{}` with mismatched argument types",
+                                c.callee.replace("__", "::")
+                            ))
+                        } else if c.dest.is_some() && !g.returns_value {
                             Some(format!(
                                 "a call that stores the result of `{}`, which returns no value",
+                                c.callee.replace("__", "::")
+                            ))
+                        } else if c.dest.is_some() && c.dest != g.result.as_ref().map(|v| v.ty) {
+                            Some(format!(
+                                "a call to `{}` with a mismatched destination type",
                                 c.callee.replace("__", "::")
                             ))
                         } else {
@@ -108,12 +118,11 @@ pub fn covered_all(fns: &HashMap<String, &Function>) -> HashMap<String, Result<(
     }
 }
 
-/// A call in a body: the callee (mangled), the number of arguments, and
-/// whether the result is stored.
+/// The types required by `stmt_ok`'s LIST_REL and dest_ok premises.
 struct Call {
     callee: String,
-    args: usize,
-    dest: bool,
+    args: Vec<Ty>,
+    dest: Option<Ty>,
 }
 
 /// `Ok` when `f`'s own body is inside the proven translation
@@ -133,20 +142,27 @@ fn covered(f: &Function, calls: &mut Vec<Call>) -> Result<(), String> {
             return Err("a parameter the verification IR does not model".into());
         }
     }
+    if f.params.iter().any(|p| !wf_ty(p.var.ty)) || f.result.as_ref().is_some_and(|v| !wf_ty(v.ty))
+    {
+        return Err("a signature outside the HOL4 integer and boolean types".into());
+    }
+    if f.returns_value != f.result.is_some() {
+        return Err("a result the verification IR does not model".into());
+    }
     let body = f
         .body
         .as_ref()
         .map_err(|_| "a body the verification IR does not model".to_string())?;
     let mut cx = Cx {
-        returns_value: f.returns_value,
+        result: f.result.as_ref().map(|v| v.ty),
         calls,
     };
     cx.block(body)
 }
 
 struct Cx<'c> {
-    /// Does the function return a value (`stmt_ok`'s result type `rt`)?
-    returns_value: bool,
+    /// `stmt_ok`'s result type `rt`.
+    result: Option<Ty>,
     calls: &'c mut Vec<Call>,
 }
 
@@ -158,17 +174,24 @@ impl Cx<'_> {
     /// `compile_stmt` (and `stmt_ok` for returns and calls).
     fn stmt(&mut self, s: &Stmt) -> Result<(), String> {
         match s {
+            Stmt::Assign { var, value } if var.ty != value.ty() => {
+                Err("an assignment with a mismatched type".into())
+            }
             Stmt::Assign { value, .. } | Stmt::Eval(value) => expr(value),
+            Stmt::If { cond, .. } if cond.ty() != Ty::Bool => Err("a non-boolean condition".into()),
             Stmt::If { cond, then_, else_ } => {
                 expr(cond)?;
                 self.block(then_)?;
                 self.block(else_)
             }
-            Stmt::Return(None) if self.returns_value => {
+            Stmt::Return(None) if self.result.is_some() => {
                 Err("a return without a value in a function that returns one".into())
             }
-            Stmt::Return(Some(_)) if !self.returns_value => {
+            Stmt::Return(Some(_)) if self.result.is_none() => {
                 Err("a return with a value in a function that returns none".into())
+            }
+            Stmt::Return(Some(e)) if Some(e.ty()) != self.result => {
+                Err("a return with a mismatched result type".into())
             }
             Stmt::Return(v) => v.as_ref().map_or(Ok(()), expr),
             // Facts: nothing is emitted.
@@ -180,6 +203,9 @@ impl Cx<'_> {
             Stmt::Check { .. } => Err("a bounds check".into()),
             Stmt::Break | Stmt::Continue => Ok(()),
             Stmt::Loop(l) => {
+                if l.cond.ty() != Ty::Bool {
+                    return Err("a non-boolean loop condition".into());
+                }
                 if !l.invariants.is_empty() {
                     return Err("an @invariant (contract checks are not proven yet)".into());
                 }
@@ -210,16 +236,18 @@ impl Cx<'_> {
                 if elems.iter().any(Option::is_some) {
                     return Err("a call that passes slice elements".into());
                 }
+                let mut types = Vec::with_capacity(args.len());
                 for a in args {
                     let a = a
                         .as_ref()
                         .ok_or("a call argument the verification IR does not model")?;
                     expr(a)?;
+                    types.push(a.ty());
                 }
                 self.calls.push(Call {
                     callee: k,
-                    args: args.len(),
-                    dest: dest.is_some(),
+                    args: types,
+                    dest: dest.as_ref().map(|v| v.ty),
                 });
                 Ok(())
             }
@@ -275,27 +303,65 @@ fn pure_atom(e: &Expr) -> bool {
     }
 }
 
-/// `compile_exp`.
+/// `virIntsTheory.wf_ity` and `vir_to_panTheory.wf_ty`.
+fn wf_ty(ty: Ty) -> bool {
+    match ty {
+        Ty::Bool => true,
+        Ty::Int(t) if t.size => t == IntTy::USIZE,
+        Ty::Int(t) => matches!(t.bits, 8 | 16 | 32 | 64),
+        Ty::Elems(_) | Ty::Float(_) => false,
+    }
+}
+
+/// Check operand annotations even on the `compile_pure` fast path.
+fn typed(e: &Expr) -> bool {
+    if !wf_ty(e.ty()) {
+        return false;
+    }
+    match e {
+        Expr::Bool(_) | Expr::Var(_) => true,
+        Expr::Int(value, t) => (t.min()..=t.max()).contains(value),
+        Expr::Not(a) => a.ty() == Ty::Bool && typed(a),
+        Expr::Neg(a, t) | Expr::Cast(a, t, _) => a.ty() == Ty::Int(*t) && typed(a),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            a.ty() == Ty::Bool && b.ty() == Ty::Bool && typed(a) && typed(b)
+        }
+        Expr::Cmp(_, a, b) => a.ty() == b.ty() && typed(a) && typed(b),
+        Expr::Arith(_, a, b, t) | Expr::Wrap(_, a, b, t) => {
+            a.ty() == Ty::Int(*t) && a.ty() == b.ty() && typed(a) && typed(b)
+        }
+        _ => true, // Rejected with a specific reason by compile_exp below.
+    }
+}
+
 fn expr(e: &Expr) -> Result<(), String> {
+    if !typed(e) {
+        return Err("an expression with types outside the HOL4 typing rules".into());
+    }
+    compile_exp(e)
+}
+
+/// `compile_exp`.
+fn compile_exp(e: &Expr) -> Result<(), String> {
     if pure(e) {
         return Ok(());
     }
     match e {
-        Expr::Not(a) => expr(a),
+        Expr::Not(a) => compile_exp(a),
         Expr::Cmp(_, a, b) | Expr::And(a, b) | Expr::Or(a, b) => {
-            expr(a)?;
-            expr(b)
+            compile_exp(a)?;
+            compile_exp(b)
         }
         Expr::Cast(a, from, to) => {
             if cast_ok(*from, *to) {
-                expr(a)
+                compile_exp(a)
             } else {
                 Err("a narrowing cast to a signed type".into())
             }
         }
         Expr::Neg(a, t) => {
             if t.signed {
-                expr(a)
+                compile_exp(a)
             } else {
                 Err("unsigned negation".into())
             }
@@ -314,8 +380,8 @@ fn expr(e: &Expr) -> Result<(), String> {
                 ArithOp::Mul => return Err("64-bit signed * (fc_smul64)".into()),
                 ArithOp::Div | ArithOp::Rem => return Err("signed / or %".into()),
             }
-            expr(a)?;
-            expr(b)
+            compile_exp(a)?;
+            compile_exp(b)
         }
         Expr::Wrap(..) => Err("wrapping arithmetic outside the pure fragment".into()),
         Expr::Bit(..) | Expr::BitNot(..) => Err("a bitwise operator or a shift".into()),
@@ -341,6 +407,85 @@ mod tests {
     }
 
     #[test]
+    fn coverage_requires_typed_calls_and_returns() {
+        let i32_var = |name: &str| Var {
+            name: name.into(),
+            ty: Ty::Int(IntTy::I32),
+        };
+        let id = Function {
+            name: "id".into(),
+            params: vec![crate::vir::Param {
+                source: "x".into(),
+                index: 0,
+                var: i32_var("x"),
+            }],
+            result: Some(i32_var("result")),
+            requires: vec![],
+            ensures: vec![],
+            body: Ok(vec![Stmt::Return(Some(var("x")))]),
+            returns_value: true,
+            params_stable: true,
+            param_facts: vec![],
+            abstracted: None,
+            assumed: vec![],
+            tags: false,
+            result_elems: None,
+            result_payload: None,
+            pure_callees: vec![],
+            len_note: None,
+            decreases: None,
+            inlined: vec![],
+        };
+        let caller = |name: &str, callee: &str, arg: Expr, dest: Option<Ty>| Function {
+            name: name.into(),
+            body: Ok(vec![
+                Stmt::Call {
+                    site: 0..1,
+                    callee: callee.into(),
+                    args: vec![Some(arg)],
+                    elems: vec![None],
+                    dest: dest.map(|ty| Var {
+                        name: "tmp".into(),
+                        ty,
+                    }),
+                },
+                Stmt::Return(Some(var("x"))),
+            ]),
+            ..id.clone()
+        };
+        let mut wrong_return = id.clone();
+        wrong_return.name = "wrong_return".into();
+        wrong_return.body = Ok(vec![Stmt::Return(Some(Expr::Bool(true)))]);
+        let functions = [
+            id.clone(),
+            caller("good", "id", int(1), Some(Ty::Int(IntTy::I32))),
+            caller("discarded", "id", int(1), None),
+            caller("bad_arg", "id", Expr::Bool(false), None),
+            caller("bad_dest", "id", int(1), Some(Ty::Bool)),
+            caller("indirect", "bad_arg", int(1), None),
+            wrong_return,
+        ];
+        let coverage = covered_all(&functions.iter().map(|f| (f.name.clone(), f)).collect());
+        for name in ["id", "good", "discarded"] {
+            assert_eq!(coverage[name], Ok(()), "{name}");
+        }
+        for name in ["bad_arg", "bad_dest", "indirect", "wrong_return"] {
+            assert!(coverage[name].is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn malformed_types_are_outside_the_proof_even_for_pure_expressions() {
+        assert!(expr(&Expr::Not(Box::new(int(1)))).is_err());
+        assert!(expr(&Expr::Int(1, IntTy::new(24, false))).is_err());
+        assert!(expr(&Expr::Int(256, IntTy::new(8, false))).is_err());
+        assert!(expr(&Expr::Int(-129, IntTy::new(8, true))).is_err());
+        assert!(expr(&Expr::Int(-128, IntTy::new(8, true))).is_ok());
+        assert!(expr(&Expr::Int(1, IntTy::USIZE)).is_ok());
+        assert!(expr(&Expr::Cast(Box::new(int(1)), IntTy::USIZE, IntTy::USIZE)).is_err());
+    }
+
+    #[test]
     fn checked_signed_arithmetic_is_covered() {
         let add = Expr::Arith(
             ArithOp::Add,
@@ -349,11 +494,12 @@ mod tests {
             IntTy::I32,
         );
         assert_eq!(expr(&add), Ok(()));
+        let i64_ty = IntTy::new(64, true);
         let mul64 = Expr::Arith(
             ArithOp::Mul,
-            Box::new(var("a")),
-            Box::new(var("b")),
-            IntTy::new(64, true),
+            Box::new(Expr::Int(2, i64_ty)),
+            Box::new(Expr::Int(3, i64_ty)),
+            i64_ty,
         );
         assert!(expr(&mul64).unwrap_err().contains("fc_smul64"));
         let div = Expr::Arith(
