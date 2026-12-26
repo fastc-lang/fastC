@@ -12,7 +12,7 @@
 use tokens::*;
 use lexer::Token;
 use ast::*;
-use parser::{Parser, tok};
+use parser::{Parser, tok, push_name};
 
 fn push(out: mref(Str), s: slice(u8)) {
     str::push_bytes(out, s);
@@ -24,20 +24,11 @@ fn byte(out: mref(Str), c: u8) {
 
 fn push_tok(p: ref(Parser), out: mref(Str), i: usize) {
     let t = tok(p, i);
-    push(out, at(p.src, t.start..t.end));
+    lexer::push_text(out, p.src, t.start, t.end);
 }
 
 fn push_kind(out: mref(Str), k: u8) {
-    push(out, at(TOKEN_TEXT, cast(usize, k)));
-}
-
-fn push_name(p: ref(Parser), out: mref(Str), n: Name) {
-    for (let i: usize = 0; i < n.n; i += 1) {
-        if i > 0 {
-            push(out, bytes("::"));
-        }
-        push_tok(p, out, n.tok + (2 * i));
-    }
+    push(out, lexer::kind_text(k));
 }
 
 /// A new line indented `indent` levels.
@@ -397,13 +388,13 @@ fn expr_3(p: ref(Parser), out: mref(Str), e: usize, indent: usize) {
             call1(p, out, bytes("err"), a, indent);
         }
         ExprKind_Is(k, a) => {
-            call1(p, out, at(TOKEN_TEXT, cast(usize, k)), a, indent);
+            call1(p, out, lexer::kind_text(k), a, indent);
         }
         ExprKind_UnwrapOr(a, b) => {
             call2(p, out, bytes("unwrap_or"), a, b, indent);
         }
         ExprKind_FloatFn(k, a) => {
-            call1(p, out, at(TOKEN_TEXT, cast(usize, k)), a, indent);
+            call1(p, out, lexer::kind_text(k), a, indent);
         }
         ExprKind_BitCast(t, a) => {
             call_ty_expr(p, out, bytes("bit_cast"), t, a, indent);
