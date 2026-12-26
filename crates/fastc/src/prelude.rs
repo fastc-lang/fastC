@@ -8426,38 +8426,27 @@ mod str {
     /// preserved — `"a,,b"` split on `,` yields three strings.
     /// Always returns at least one element (possibly the empty Str
     /// when input is empty or starts with delim).
+    @verify(V3)
+    @panics(never)
     pub fn split(s: ref(Str), delim: u8) -> Vec[Str] {
         // `make()` allocates nothing, so the seed leaks nothing (#269).
         let result: Vec[Str] = new(make());
-        let n: usize = len(addr((deref(s)).data));
-        let buf: rawm(u8) = (deref(s)).data.data;
+        let n: usize = byte_count(s);
         let start: usize = cast(usize, 0);
         let i: usize = cast(usize, 0);
+        @invariant(start <= i)
+        @invariant(i <= n)
         while (i < n) {
-            unsafe {
-                if (at(buf, i) == delim) {
-                    let seg: Str = make();
-                    let j: usize = start;
-                    while (j < i) {
-                        push_byte(addrm(seg), at(buf, j));
-                        j = (j + cast(usize, 1));
-                    }
-                    push(addrm(result), seg);
-                    start = (i + cast(usize, 1));
-                }
+            if (byte_at(s, i) == delim) {
+                let seg: Str = Str { data: vec::copy_range(addr((deref(s)).data), start, i) };
+                push(addrm(result), seg);
+                start = (i + cast(usize, 1));
             }
             i = (i + cast(usize, 1));
         }
         // Trailing segment after the last delimiter (or the whole
         // input if no delimiter was found).
-        let tail: Str = make();
-        let k: usize = start;
-        while (k < n) {
-            unsafe {
-                push_byte(addrm(tail), at(buf, k));
-            }
-            k = (k + cast(usize, 1));
-        }
+        let tail: Str = Str { data: vec::copy_range(addr((deref(s)).data), start, n) };
         push(addrm(result), tail);
         return result;
     }

@@ -107,6 +107,8 @@ fn pairs() -> void {
 }
 fn text() -> void {
     let binary = str::from_bytes(bytes("a\0b"));
+    let parts = str::split(addr(binary), 0);
+    vec::release_with(addrm(parts), str::dispose);
     let both = str::trim(addr(binary));
     let left = str::trim_start(addr(binary));
     let right = str::trim_end(addr(binary));
@@ -287,6 +289,7 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         "str__trim",
         "str__trim_start",
         "str__trim_end",
+        "str__split",
         "vec__copy_range_u8",
         "str__concat_str",
         "vec__clone_u8",
