@@ -1,7 +1,7 @@
 //! End-to-end test for `mod cli` — the stage 1.8 launch-set preview.
 //!
-//! Compiles `examples/cli_demo.fc` via the release binary, links it
-//! with cc, and runs the resulting executable with a representative
+//! Compiles `examples/cli_demo.fc` via Cargo's test binary, links it
+//! with the selected C compiler, and runs it with a representative
 //! argv. Validates that:
 //!
 //! - argv access via `cli::count` / `cli::arg_at` / `cli::program_name`
@@ -11,47 +11,19 @@
 //! - `cli::flag_int` parses base-10 integers and falls back when absent.
 //! - The auto-generated `int main(int argc, char** argv)` wrapper
 //!   correctly stashes argv via `fc_args_init`.
-//!
-//! Skipped when the release `fastc` binary isn't present (CI builds it
-//! once before this test; locally `cargo build --release -p fastc`).
+
+mod common;
 
 use std::path::PathBuf;
 use std::process::Command;
 
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn fastc_release() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_fastc"))
-}
-
-fn runtime_dir() -> PathBuf {
-    workspace_root().join("runtime")
-}
-
-#[test]
-fn cli_demo_round_trips_argv_and_flags() {
-    let fastc = fastc_release();
-    if !fastc.exists() {
-        eprintln!("skipping: release fastc binary missing");
-        return;
-    }
-
-    let tmp_guard = tempfile::Builder::new()
-        .prefix("fastc_cli_module_test_")
-        .tempdir()
-        .unwrap();
-    let tmp = tmp_guard.path().to_path_buf();
+fn build_demo(tmp: &std::path::Path) -> PathBuf {
+    let cc = common::compilers().into_iter().next().expect("C compiler");
     let c_out = tmp.join("cli.c");
-    let exe = tmp.join("cli");
+    let exe = common::exe_path(tmp, "cli");
 
-    let demo = workspace_root().join("examples").join("cli_demo.fc");
-    let out = Command::new(&fastc)
+    let demo = common::workspace_root().join("examples/cli_demo.fc");
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
         .args(["compile"])
         .arg(&demo)
         .arg("-o")
@@ -64,20 +36,20 @@ fn cli_demo_round_trips_argv_and_flags() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let cc_out = Command::new("cc")
-        .arg(&c_out)
-        .arg("-I")
-        .arg(runtime_dir())
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .expect("spawn cc");
-    assert!(
-        cc_out.status.success(),
-        "cc failed:\n{}",
-        String::from_utf8_lossy(&cc_out.stderr)
+    cc.must_build(
+        "cli_demo",
+        &c_out,
+        &[&common::workspace_root().join("runtime")],
+        &exe,
+        &[],
     );
+    exe
+}
 
+#[test]
+fn cli_demo_round_trips_argv_and_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = build_demo(tmp.path());
     let run = Command::new(&exe)
         .args(["--name=Dipankar", "--count", "42", "--verbose", "trailing"])
         .output()
@@ -118,24 +90,12 @@ fn cli_demo_round_trips_argv_and_flags() {
 
 #[test]
 fn cli_demo_uses_fallback_when_flag_absent() {
-    let fastc = fastc_release();
-    if !fastc.exists() {
-        return;
-    }
-    let tmp_guard = tempfile::Builder::new()
-        .prefix("fastc_cli_module_test_")
-        .tempdir()
-        .unwrap();
-    let tmp = tmp_guard.path().to_path_buf();
-    let exe = tmp.join("cli");
-    if !exe.exists() {
-        // Previous test builds the binary; if it didn't run, skip.
-        return;
-    }
-
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = build_demo(tmp.path());
     let run = Command::new(&exe)
         .output()
         .expect("spawn cli demo with no flags");
+    assert!(run.status.success(), "{run:?}");
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
         stdout.contains("--verbose? no"),
