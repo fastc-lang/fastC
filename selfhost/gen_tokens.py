@@ -21,12 +21,15 @@ KEYWORDS = (
     "f32 f64 f32ieee f64ieee usize isize ref mref raw rawm own untrusted slice arr opt res addr "
     "addrm deref at cast sizeof cstr bytes discard none some ok err is_some is_none is_ok is_err "
     "unwrap unwrap_or unwrap_err unwrap_checked is_nan is_finite signbit bit_cast mul_hi become "
-    "to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked true false"
+    "to_raw to_rawm from_raw from_rawm from_raw_unchecked from_rawm_unchecked true false "
+    "capture dyn frozen view"
 ).split()
 ANNOTATIONS = (
     "@repr @stack @noalloc @nodiverg @validator @pure @stub @requires @ensures @mem @panics "
     "@purity @complexity @test @verify @implements @example @export_checked @assert @invariant "
-    "@alloc @decreases @terminates @overflow"
+    "@alloc @decreases @terminates @overflow "
+    "@private @packed @align @bits @depends @globals @declassify @always @eventually "
+    "@realtime @draft @step @steps"
 ).split()
 PUNCT = [
     ("PLUS", "+"), ("MINUS", "-"), ("STAR", "*"), ("SLASH", "/"), ("PERCENT", "%"),

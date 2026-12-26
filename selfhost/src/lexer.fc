@@ -96,6 +96,7 @@ fn keyword(src: slice(u8), start: usize, end: usize) -> u8 {
 /// at `pos`, or a token of length 0.
 @requires(pos < src.len)
 @requires(last < 255)
+@requires(cast(usize, last) < TOKEN_KINDS)
 fn longest(src: slice(u8), pos: usize, first: u8, last: u8) -> Token {
     let best = Token { kind: T_EOF, start: pos, end: pos };
     let width: usize = 0;

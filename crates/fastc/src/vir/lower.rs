@@ -6218,6 +6218,13 @@ impl<'a> Lowerer<'a> {
             return Err("this slice expression is not modelled".into());
         }
         let mut stmts = Vec::new();
+        // The length of a slice read from a table is unknown, but the
+        // lookup itself still has to be in bounds before we get a slice.
+        // SubSlice already places its own check before falling back here.
+        // Visiting it again would recursively lower the same expression.
+        if matches!(strip_parens(e), ast::Expr::At { .. }) {
+            self.index_checks(e, &mut stmts);
+        }
         let v = self.havoc(Ty::Int(IntTy::USIZE), e.span().start, &mut stmts);
         self.lifted.as_mut().expect("lifting").extend(stmts);
         Ok(Expr::Var(v))

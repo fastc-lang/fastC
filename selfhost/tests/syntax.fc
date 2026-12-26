@@ -37,11 +37,11 @@ enum Tree[T] {
     Nil,
 }
 
-opaque Handle;
+opaque FileHandle;
 
 type Port = u16 where self > 0;
 type Raw = untrusted(slice(u8));
-type Callback = unsafe fn(ref(Handle), mref(i32)) -> void;
+type Callback = unsafe fn(ref(FileHandle), mref(i32)) -> void;
 type untrusted_alias = i32;
 
 extern "C" {

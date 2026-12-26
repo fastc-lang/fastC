@@ -104,91 +104,108 @@ pub const T_FROM_RAW_UNCHECKED: u8 = 94;
 pub const T_FROM_RAWM_UNCHECKED: u8 = 95;
 pub const T_TRUE: u8 = 96;
 pub const T_FALSE: u8 = 97;
-pub const T_AT_REPR: u8 = 98;
-pub const T_AT_STACK: u8 = 99;
-pub const T_AT_NOALLOC: u8 = 100;
-pub const T_AT_NODIVERG: u8 = 101;
-pub const T_AT_VALIDATOR: u8 = 102;
-pub const T_AT_PURE: u8 = 103;
-pub const T_AT_STUB: u8 = 104;
-pub const T_AT_REQUIRES: u8 = 105;
-pub const T_AT_ENSURES: u8 = 106;
-pub const T_AT_MEM: u8 = 107;
-pub const T_AT_PANICS: u8 = 108;
-pub const T_AT_PURITY: u8 = 109;
-pub const T_AT_COMPLEXITY: u8 = 110;
-pub const T_AT_TEST: u8 = 111;
-pub const T_AT_VERIFY: u8 = 112;
-pub const T_AT_IMPLEMENTS: u8 = 113;
-pub const T_AT_EXAMPLE: u8 = 114;
-pub const T_AT_EXPORT_CHECKED: u8 = 115;
-pub const T_AT_ASSERT: u8 = 116;
-pub const T_AT_INVARIANT: u8 = 117;
-pub const T_AT_ALLOC: u8 = 118;
-pub const T_AT_DECREASES: u8 = 119;
-pub const T_AT_TERMINATES: u8 = 120;
-pub const T_AT_OVERFLOW: u8 = 121;
-pub const T_PLUS: u8 = 122;
-pub const T_MINUS: u8 = 123;
-pub const T_STAR: u8 = 124;
-pub const T_SLASH: u8 = 125;
-pub const T_PERCENT: u8 = 126;
-pub const T_EQEQ: u8 = 127;
-pub const T_NOTEQ: u8 = 128;
-pub const T_LT: u8 = 129;
-pub const T_LTEQ: u8 = 130;
-pub const T_GT: u8 = 131;
-pub const T_GTEQ: u8 = 132;
-pub const T_ANDAND: u8 = 133;
-pub const T_OROR: u8 = 134;
-pub const T_NOT: u8 = 135;
-pub const T_AND: u8 = 136;
-pub const T_OR: u8 = 137;
-pub const T_CARET: u8 = 138;
-pub const T_TILDE: u8 = 139;
-pub const T_SHL: u8 = 140;
-pub const T_SHR: u8 = 141;
-pub const T_EQ: u8 = 142;
-pub const T_PLUSEQ: u8 = 143;
-pub const T_MINUSEQ: u8 = 144;
-pub const T_STAREQ: u8 = 145;
-pub const T_SLASHEQ: u8 = 146;
-pub const T_PERCENTEQ: u8 = 147;
-pub const T_ANDEQ: u8 = 148;
-pub const T_OREQ: u8 = 149;
-pub const T_CARETEQ: u8 = 150;
-pub const T_SHLEQ: u8 = 151;
-pub const T_SHREQ: u8 = 152;
-pub const T_LPAREN: u8 = 153;
-pub const T_RPAREN: u8 = 154;
-pub const T_LBRACE: u8 = 155;
-pub const T_RBRACE: u8 = 156;
-pub const T_LBRACKET: u8 = 157;
-pub const T_RBRACKET: u8 = 158;
-pub const T_COMMA: u8 = 159;
-pub const T_COLON: u8 = 160;
-pub const T_SEMI: u8 = 161;
-pub const T_DOT: u8 = 162;
-pub const T_ELLIPSIS: u8 = 163;
-pub const T_DOTDOT: u8 = 164;
-pub const T_ARROW: u8 = 165;
-pub const T_FATARROW: u8 = 166;
-pub const T_COLONCOLON: u8 = 167;
+pub const T_CAPTURE: u8 = 98;
+pub const T_DYN: u8 = 99;
+pub const T_FROZEN: u8 = 100;
+pub const T_VIEW: u8 = 101;
+pub const T_AT_REPR: u8 = 102;
+pub const T_AT_STACK: u8 = 103;
+pub const T_AT_NOALLOC: u8 = 104;
+pub const T_AT_NODIVERG: u8 = 105;
+pub const T_AT_VALIDATOR: u8 = 106;
+pub const T_AT_PURE: u8 = 107;
+pub const T_AT_STUB: u8 = 108;
+pub const T_AT_REQUIRES: u8 = 109;
+pub const T_AT_ENSURES: u8 = 110;
+pub const T_AT_MEM: u8 = 111;
+pub const T_AT_PANICS: u8 = 112;
+pub const T_AT_PURITY: u8 = 113;
+pub const T_AT_COMPLEXITY: u8 = 114;
+pub const T_AT_TEST: u8 = 115;
+pub const T_AT_VERIFY: u8 = 116;
+pub const T_AT_IMPLEMENTS: u8 = 117;
+pub const T_AT_EXAMPLE: u8 = 118;
+pub const T_AT_EXPORT_CHECKED: u8 = 119;
+pub const T_AT_ASSERT: u8 = 120;
+pub const T_AT_INVARIANT: u8 = 121;
+pub const T_AT_ALLOC: u8 = 122;
+pub const T_AT_DECREASES: u8 = 123;
+pub const T_AT_TERMINATES: u8 = 124;
+pub const T_AT_OVERFLOW: u8 = 125;
+pub const T_AT_PRIVATE: u8 = 126;
+pub const T_AT_PACKED: u8 = 127;
+pub const T_AT_ALIGN: u8 = 128;
+pub const T_AT_BITS: u8 = 129;
+pub const T_AT_DEPENDS: u8 = 130;
+pub const T_AT_GLOBALS: u8 = 131;
+pub const T_AT_DECLASSIFY: u8 = 132;
+pub const T_AT_ALWAYS: u8 = 133;
+pub const T_AT_EVENTUALLY: u8 = 134;
+pub const T_AT_REALTIME: u8 = 135;
+pub const T_AT_DRAFT: u8 = 136;
+pub const T_AT_STEP: u8 = 137;
+pub const T_AT_STEPS: u8 = 138;
+pub const T_PLUS: u8 = 139;
+pub const T_MINUS: u8 = 140;
+pub const T_STAR: u8 = 141;
+pub const T_SLASH: u8 = 142;
+pub const T_PERCENT: u8 = 143;
+pub const T_EQEQ: u8 = 144;
+pub const T_NOTEQ: u8 = 145;
+pub const T_LT: u8 = 146;
+pub const T_LTEQ: u8 = 147;
+pub const T_GT: u8 = 148;
+pub const T_GTEQ: u8 = 149;
+pub const T_ANDAND: u8 = 150;
+pub const T_OROR: u8 = 151;
+pub const T_NOT: u8 = 152;
+pub const T_AND: u8 = 153;
+pub const T_OR: u8 = 154;
+pub const T_CARET: u8 = 155;
+pub const T_TILDE: u8 = 156;
+pub const T_SHL: u8 = 157;
+pub const T_SHR: u8 = 158;
+pub const T_EQ: u8 = 159;
+pub const T_PLUSEQ: u8 = 160;
+pub const T_MINUSEQ: u8 = 161;
+pub const T_STAREQ: u8 = 162;
+pub const T_SLASHEQ: u8 = 163;
+pub const T_PERCENTEQ: u8 = 164;
+pub const T_ANDEQ: u8 = 165;
+pub const T_OREQ: u8 = 166;
+pub const T_CARETEQ: u8 = 167;
+pub const T_SHLEQ: u8 = 168;
+pub const T_SHREQ: u8 = 169;
+pub const T_LPAREN: u8 = 170;
+pub const T_RPAREN: u8 = 171;
+pub const T_LBRACE: u8 = 172;
+pub const T_RBRACE: u8 = 173;
+pub const T_LBRACKET: u8 = 174;
+pub const T_RBRACKET: u8 = 175;
+pub const T_COMMA: u8 = 176;
+pub const T_COLON: u8 = 177;
+pub const T_SEMI: u8 = 178;
+pub const T_DOT: u8 = 179;
+pub const T_ELLIPSIS: u8 = 180;
+pub const T_DOTDOT: u8 = 181;
+pub const T_ARROW: u8 = 182;
+pub const T_FATARROW: u8 = 183;
+pub const T_COLONCOLON: u8 = 184;
 
 /// The number of token kinds.
-pub const TOKEN_KINDS: usize = 168;
+pub const TOKEN_KINDS: usize = 185;
 /// The first and last keyword kinds.
 pub const KW_FIRST: u8 = 13;
-pub const KW_LAST: u8 = 97;
+pub const KW_LAST: u8 = 101;
 /// The first and last annotation kinds.
-pub const ANN_FIRST: u8 = 98;
-pub const ANN_LAST: u8 = 121;
+pub const ANN_FIRST: u8 = 102;
+pub const ANN_LAST: u8 = 138;
 /// The first and last punctuation kinds.
-pub const PUNCT_FIRST: u8 = 122;
-pub const PUNCT_LAST: u8 = 167;
+pub const PUNCT_FIRST: u8 = 139;
+pub const PUNCT_LAST: u8 = 184;
 
 /// The text of each kind (its dump name for the kinds with no fixed text).
-pub const TOKEN_TEXT: arr(slice(u8), 168) = [
+pub const TOKEN_TEXT: arr(slice(u8), 185) = [
     bytes("eof"), bytes("ident"), bytes("int"), bytes("hex"), bytes("bin"), bytes("oct"),
     bytes("float"), bytes("string"), bytes("char"), bytes("line_comment"), bytes("block_comment"),
     bytes("invalid_string"), bytes("invalid_char"), bytes("fn"), bytes("let"), bytes("const"),
@@ -207,16 +224,19 @@ pub const TOKEN_TEXT: arr(slice(u8), 168) = [
     bytes("is_finite"), bytes("signbit"), bytes("bit_cast"), bytes("mul_hi"), bytes("become"),
     bytes("to_raw"), bytes("to_rawm"), bytes("from_raw"), bytes("from_rawm"),
     bytes("from_raw_unchecked"), bytes("from_rawm_unchecked"), bytes("true"), bytes("false"),
-    bytes("@repr"), bytes("@stack"), bytes("@noalloc"), bytes("@nodiverg"), bytes("@validator"),
-    bytes("@pure"), bytes("@stub"), bytes("@requires"), bytes("@ensures"), bytes("@mem"),
-    bytes("@panics"), bytes("@purity"), bytes("@complexity"), bytes("@test"), bytes("@verify"),
-    bytes("@implements"), bytes("@example"), bytes("@export_checked"), bytes("@assert"),
-    bytes("@invariant"), bytes("@alloc"), bytes("@decreases"), bytes("@terminates"),
-    bytes("@overflow"), bytes("+"), bytes("-"), bytes("*"), bytes("/"), bytes("%"), bytes("=="),
-    bytes("!="), bytes("<"), bytes("<="), bytes(">"), bytes(">="), bytes("&&"), bytes("||"),
-    bytes("!"), bytes("&"), bytes("|"), bytes("^"), bytes("~"), bytes("<<"), bytes(">>"),
-    bytes("="), bytes("+="), bytes("-="), bytes("*="), bytes("/="), bytes("%="), bytes("&="),
-    bytes("|="), bytes("^="), bytes("<<="), bytes(">>="), bytes("("), bytes(")"), bytes("{"),
-    bytes("}"), bytes("["), bytes("]"), bytes(","), bytes(":"), bytes(";"), bytes("."),
-    bytes("..."), bytes(".."), bytes("->"), bytes("=>"), bytes("::"),
+    bytes("capture"), bytes("dyn"), bytes("frozen"), bytes("view"), bytes("@repr"), bytes("@stack"),
+    bytes("@noalloc"), bytes("@nodiverg"), bytes("@validator"), bytes("@pure"), bytes("@stub"),
+    bytes("@requires"), bytes("@ensures"), bytes("@mem"), bytes("@panics"), bytes("@purity"),
+    bytes("@complexity"), bytes("@test"), bytes("@verify"), bytes("@implements"), bytes("@example"),
+    bytes("@export_checked"), bytes("@assert"), bytes("@invariant"), bytes("@alloc"),
+    bytes("@decreases"), bytes("@terminates"), bytes("@overflow"), bytes("@private"),
+    bytes("@packed"), bytes("@align"), bytes("@bits"), bytes("@depends"), bytes("@globals"),
+    bytes("@declassify"), bytes("@always"), bytes("@eventually"), bytes("@realtime"),
+    bytes("@draft"), bytes("@step"), bytes("@steps"), bytes("+"), bytes("-"), bytes("*"),
+    bytes("/"), bytes("%"), bytes("=="), bytes("!="), bytes("<"), bytes("<="), bytes(">"),
+    bytes(">="), bytes("&&"), bytes("||"), bytes("!"), bytes("&"), bytes("|"), bytes("^"),
+    bytes("~"), bytes("<<"), bytes(">>"), bytes("="), bytes("+="), bytes("-="), bytes("*="),
+    bytes("/="), bytes("%="), bytes("&="), bytes("|="), bytes("^="), bytes("<<="), bytes(">>="),
+    bytes("("), bytes(")"), bytes("{"), bytes("}"), bytes("["), bytes("]"), bytes(","), bytes(":"),
+    bytes(";"), bytes("."), bytes("..."), bytes(".."), bytes("->"), bytes("=>"), bytes("::"),
 ];
