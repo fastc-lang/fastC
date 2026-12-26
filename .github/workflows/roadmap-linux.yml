@@ -44,7 +44,7 @@ jobs:
           python3 -B benchmarks/runtime/search.py --fastc target/release/fastc --cc gcc
       - name: Recursive measures, lexer parity and executable examples
         run: |
-          cargo test --locked --release -p fastc --test termination --test selfhost_probe --test examples_run --no-fail-fast -- --test-threads=2
+          cargo test --locked --release -p fastc --test termination --test selfhost_probe --test examples_run --test porting_wc --no-fail-fast -- --test-threads=2
           cargo test --locked --release -p fastc --test pancake_backend the_integer_examples_are_in_the_fragment
       - name: Compare resident and fresh checks
         if: '!cancelled()'
