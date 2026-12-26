@@ -180,6 +180,10 @@ fn prove_prelude(program: &str) -> (Vec<String>, BTreeSet<String>) {
 #[test]
 fn prelude_proven_by_build_functions_are_proven_at_v3() {
     if !z3() {
+        assert!(
+            std::env::var_os("FASTC_PRELUDE_REPORT").is_none(),
+            "coverage requires Z3"
+        );
         return;
     }
     let (failures, trusted) = prove_prelude(PROOF_PROGRAM);
@@ -224,6 +228,46 @@ fn prelude_proven_by_build_functions_are_proven_at_v3() {
         assert!(trusted.contains(f), "{f} not among {trusted:?}");
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    if let Some(path) = std::env::var_os("FASTC_PRELUDE_REPORT") {
+        let report = prelude_coverage(&items, &declared, &generic, &trusted);
+        std::fs::write(path, report).unwrap();
+    }
+}
+
+fn prelude_coverage(
+    items: &[fastc::ast::Item],
+    declared: &BTreeSet<String>,
+    generic: &std::collections::HashSet<String>,
+    trusted: &BTreeSet<String>,
+) -> String {
+    fn count(items: &[fastc::ast::Item], bodies: &mut usize, methods: &mut usize) {
+        use fastc::ast::Item;
+        for item in items {
+            match item {
+                Item::Fn(_) => *bodies += 1,
+                Item::Impl(block) => *methods += block.methods.len(),
+                Item::Mod(m) => count(m.body.as_deref().unwrap_or_default(), bodies, methods),
+                _ => {}
+            }
+        }
+    }
+    let (mut functions, mut methods) = (0, 0);
+    count(items, &mut functions, &mut methods);
+    let names = fastc::prelude::fn_names(items);
+    assert_eq!(functions, names.len(), "ambiguous prelude function names");
+    assert!(declared.iter().all(|name| names.contains(name)));
+    let total = functions + methods;
+    let covered = declared.len();
+    let generic_count = declared.iter().filter(|f| generic.contains(*f)).count();
+    let percentage = 100.0 * covered as f64 / total as f64;
+    format!(
+        "### Prelude V3 coverage\n\n{covered}/{total} source bodies ({percentage:.2}%) covered by build-time proofs.\n\n\
+         Denominator: {functions} functions and {methods} impl methods. Excludes externs and trait signatures.\n\n\
+         {} concrete bodies checked, including specializations of {generic_count} generic declarations. \
+         Each generic counts once with at least one tested specialization. \
+         Raw memory, foreign calls, allocation and termination remain separate assumptions.\n",
+        trusted.len()
+    )
 }
 
 #[test]
