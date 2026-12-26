@@ -108,6 +108,45 @@ fn stdout_of(label: &str, src: &str) -> Option<String> {
     first
 }
 
+#[test]
+fn trim_keeps_binary_contents_and_independent_storage() {
+    let _ = stdout_of(
+        "trim_binary",
+        r#"
+fn same(actual: ref(Str), expected: slice(u8)) -> bool {
+    let want = str::from_bytes(expected);
+    let matches = str::eq(actual, addr(want));
+    str::dispose(addrm(want));
+    return matches;
+}
+fn main() -> i32 {
+    let src = str::from_bytes(bytes(" \t\0a b\0\r\n"));
+    let left = str::trim_start(addr(src));
+    let right = str::trim_end(addr(src));
+    let both = str::trim(addr(src));
+    if !same(addr(src), bytes(" \t\0a b\0\r\n")) { return 1; }
+    str::dispose(addrm(src));
+    if !same(addr(left), bytes("\0a b\0\r\n")) { return 2; }
+    if !same(addr(right), bytes(" \t\0a b\0")) { return 3; }
+    if !same(addr(both), bytes("\0a b\0")) { return 4; }
+    str::dispose(addrm(left));
+    str::dispose(addrm(right));
+    str::dispose(addrm(both));
+    let ws = str::from_bytes(bytes("\t\r\n "));
+    let empty = str::trim(addr(ws));
+    let again = str::trim(addr(empty));
+    if str::byte_count(addr(empty)) != 0 { return 5; }
+    str::push_byte(addrm(again), 65);
+    if !same(addr(again), bytes("A")) { return 6; }
+    str::dispose(addrm(again));
+    str::dispose(addrm(empty));
+    str::dispose(addrm(ws));
+    return 0;
+}
+"#,
+    );
+}
+
 fn assert_lines(label: &str, actual: &str, expected: &[&str]) {
     let got: Vec<&str> = actual.lines().collect();
     assert_eq!(got, expected, "{label}: output mismatch");
