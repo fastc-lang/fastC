@@ -645,12 +645,25 @@ use crypto::sha256_finish;          // (ctx: mref(Sha256)) -> Vec[u8]; frees the
 ```fastc
 use crypto::Sha256;
 
+// Check the remaining byte budget before allocating the chunk.
+fn update(ctx: mref(Sha256), chunk: slice(u8)) -> bool {
+    let limit: u64 = 2305843009213693951;
+    let n = cast(u64, chunk.len);
+    if n > limit { return false; }
+    if deref(ctx).total > (limit - n) { return false; }
+    let data: Vec[u8] = vec::from_slice(chunk);
+    crypto::sha256_update(ctx, addr(data));
+    vec::release(addrm(data));
+    return true;
+}
+
 fn main() -> i32 {
     let bundle: Caps = caps::init();
     let msg: Str = str::from_cstr(cstr("abc"));
     let d: Vec[u8] = crypto::sha256(addr(msg.data));
     let h: Str = hex::encode(addr(d));
     str::write_line(addr(h));    // ba7816bf...f20015ad
+    str::dispose(addrm(h));
 
     // A fresh 32-byte key from the OS, and a tag over the message.
     let key: Vec[u8] = crypto::random_bytes(addr(bundle.rand), cast(usize, 32));
@@ -659,20 +672,23 @@ fn main() -> i32 {
     // Verify a tag received from elsewhere without leaking, through
     // timing, how many leading bytes were right.
     let again: Vec[u8] = crypto::hmac_sha256(addr(key), addr(msg.data));
-    if (!crypto::constant_time_compare(addr(tag), addr(again))) {
-        return 1;
-    }
+    let valid = crypto::constant_time_compare(addr(tag), addr(again));
+    vec::release(addrm(again));
+    vec::release(addrm(tag));
+    vec::release(addrm(key));
+    str::dispose(addrm(msg));
 
     // The same digest, streamed.
     let ctx: Sha256 = crypto::sha256_new();
-    let part1: Str = str::from_cstr(cstr("a"));
-    let part2: Str = str::from_cstr(cstr("bc"));
-    crypto::sha256_update(addrm(ctx), addr(part1.data));
-    crypto::sha256_update(addrm(ctx), addr(part2.data));
+    let first = update(addrm(ctx), bytes("a"));
+    let second = update(addrm(ctx), bytes("bc"));
     let d2: Vec[u8] = crypto::sha256_finish(addrm(ctx));
-    if (!crypto::constant_time_compare(addr(d), addr(d2))) {
-        return 2;
-    }
+    let same = crypto::constant_time_compare(addr(d), addr(d2));
+    vec::release(addrm(d2));
+    vec::release(addrm(d));
+    if !valid { return 1; }
+    if (!first) || (!second) { return 3; }
+    if !same { return 2; }
     return 0;
 }
 ```
@@ -692,8 +708,10 @@ frees the state.
 `@ensures(result.len == 32)`, `random_bytes` carries
 `@ensures(result.len == n)`, and `sha256_update` has a `@requires` that
 keeps the total message under 2^61 bytes (FIPS 180-4's 2^64-bit
-limit). They are checked at run time and, as library obligations, do
-not appear in your program's `discharge.json`.
+limit). The library checks its return contracts at run time. The caller
+must establish the input bound at V3. Here `update` checks the chunk
+length before subtracting it from the limit, then checks the current
+total against the remaining budget.
 
 **Constant time.** `constant_time_compare` visits every byte position
 up to the longer length, ORs the differences into an accumulator and
