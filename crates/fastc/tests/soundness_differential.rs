@@ -3277,7 +3277,7 @@ fn program_indices(programs: usize, only: Option<usize>, shard: Option<&str>) ->
 
 #[test]
 fn shards_partition_the_original_indices() {
-    for (n, count) in [(1, 1), (8, 8), (67, 8), (1000, 32), (3000, 32)] {
+    for (n, count) in [(1, 1), (8, 8), (67, 8), (1000, 64), (3000, 64)] {
         let mut all = Vec::new();
         for i in 0..count {
             let indices = program_indices(n, None, Some(&format!("{i}/{count}")));
