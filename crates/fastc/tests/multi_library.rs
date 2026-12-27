@@ -84,21 +84,40 @@ fn gcc_libasan(cc: &str) -> Option<PathBuf> {
     (p.is_absolute() && p.exists()).then_some(p)
 }
 
-/// The global symbols an object defines (`nm -g --defined-only`), or
-/// `None` without `nm`.
+/// MSVC and clang-cl emit link-once string constants and inline CRT
+/// definitions in COFF objects. These aren't fastC library exports.
+fn msvc_runtime_symbol(name: &str) -> bool {
+    name.starts_with("??_C@")
+        || matches!(
+            name.trim_start_matches('_'),
+            "Avx2WmemEnabledWeakValue"
+                | "local_stdio_printf_options"
+                | "snprintf"
+                | "sprintf"
+                | "time"
+                | "vsnprintf"
+                | "vsnprintf_l"
+                | "vsprintf"
+                | "vsprintf_l"
+        )
+}
+
+/// The global symbols an object defines, or `None` without a compatible nm.
 fn defined_globals(obj: &Path) -> Option<Vec<String>> {
-    let out = Command::new("nm")
-        .args(["-g", "--defined-only", "-P"])
-        .arg(obj)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
+    let msvc = obj.extension().is_some_and(|ext| ext == "obj");
+    let out = ["nm", "llvm-nm"].iter().find_map(|tool| {
+        Command::new(tool)
+            .args(["-g", "--defined-only", "-P"])
+            .arg(obj)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+    })?;
     Some(
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter_map(|l| l.split_whitespace().next())
+            .filter(|s| !msvc || !msvc_runtime_symbol(s))
             .map(|s| s.trim_start_matches('_').to_string())
             .filter(|s| !s.starts_with("asan") && !s.starts_with("odr_asan"))
             .collect(),
