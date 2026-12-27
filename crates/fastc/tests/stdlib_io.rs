@@ -341,6 +341,10 @@ fn fs_sync_failure_is_reported_even_after_a_successful_write() {
 #if defined(_WIN32) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+/* Match fastc_runtime.h before the test includes any system headers. */
+#if (defined(__linux__) || defined(__wasi__)) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE 1
+#endif
 #include <errno.h>
 #ifdef _WIN32
 #include <io.h>

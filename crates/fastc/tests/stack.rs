@@ -75,7 +75,7 @@ fn entry() -> i32 { return down(255); }
 fn main() -> i32 { return entry(); }";
         let report = stack_report(src, "test.fc").unwrap();
         let peak = report["down"].bytes.unwrap_or_else(|| panic!("{report:?}"));
-        assert!(peak >= 256 * 8 && peak % 256 == 0);
+        assert!(peak >= 256 * 8 && peak.is_multiple_of(256));
         assert!(report["entry"].bytes.unwrap() > peak);
         let claim = |n| format!("@stack(<= {n}) {src}");
         stack_report(&claim(peak), "test.fc").unwrap();
