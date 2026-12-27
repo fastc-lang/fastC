@@ -7,7 +7,7 @@ and versions are MAJOR.MINOR as described in [VERSIONING.md](VERSIONING.md).
 
 ## [Unreleased]
 
-## [1.6] - 2026-12-26
+## [1.6] - 2026-12-27
 
 The language grows the syntax a self-hosted compiler needs, unsigned arithmetic is checked like signed arithmetic, V3 now means no runtime trap is left, and every verdict says what it rests on.
 
@@ -238,7 +238,7 @@ Each of these can make a program or build that passed 1.5 fail. Where `fastc fix
 - **`HashMap` and `HashSet` iteration order differs from run to run** (#333): each map made by `hashmap::new_map` (and each set) gets its own SipHash key, so iterating it, and output printed in that order, is no longer the same on every run. **Migration:** for a reproducible order with the same operations and inputs (tests, golden output), build the map with fixed keys (`hashmap::seeded_map(k_seed, v_seed, a, b)`), not for untrusted input; or sort the entries before printing them.
 - **`fastc fmt` output changes** for lines over 100 columns made of a long parameter list, argument list, struct literal or array literal (#292), so `fastc fmt --check` reports such files until they are formatted once. This repository's examples and benchmarks were reformatted.
 - **A struct that contains itself by value is a type error** (#425, #426): `struct L { next: opt(L) }`, `next: L`, `arr(L, 2)`, `res(L, E)`, a cycle through another struct or an enum payload, and a generic instance (`W[L]`, `struct L[T] { next: opt(L[T]) }`). Such a struct never compiled to valid C (the emitted C had a field of incomplete type), so no working program is affected; the error is earlier and names the field that closes the cycle. **Migration:** the error suggests an indirection: an arena (`Vec[L]`) with `usize` / `opt(usize)` links, a `Vec[L]`, or `ref(L)` / `raw(L)`. Structs now follow the rule enums already had.
-- **Caches**: the function proof cache format moved to `fastc-fn-proof-v11` (it keys on every enum with payloads and its variants in order, and on the definitions a function inlines into its contracts, and it stores a kept check's solver model so a cached report equals a fresh one, #408), and the obligation records and other cache formats changed too; old entries miss once and are re-proven, never trusted.
+- **Caches**: the function proof cache now uses `fastc-fn-proof-v11-fields-stability`. Its keys include enum payloads, variant order and definitions inlined into contracts. It also stores the solver model for a retained check (#408). Changes to field evaluation and parameter stability invalidate earlier function and module records. The first build after upgrading recomputes those proofs.
 
 ### Fixed
 
