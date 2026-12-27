@@ -1055,6 +1055,17 @@ mod tests {
     }
 
     #[test]
+    fn signed_narrowing_preserves_operand_traps() {
+        // Soundness program 1633: checked unsigned negation traps before
+        // the implementation-defined conversion to i8.
+        let src = "fn f(y: i8) -> i8 { return cast(i8, -cast(u32, y)); }\n\
+                   fn main() -> i32 { return 0; }\n";
+        for y in [-1, 7] {
+            assert_eq!(run(src, "f", &[y]), Outcome::Trap);
+        }
+    }
+
+    #[test]
     fn contracts_are_checked_where_the_c_checks_them() {
         let src = "@requires(x > 0)\n@ensures(result > x)\n\
                    fn f(x: i32) -> i32 { if (x > 10) { return x; } return x + 1; }\n\

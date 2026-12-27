@@ -38,17 +38,17 @@ jobs:
   soundness:
     if: github.event.schedule != '41 4 * * 0' && !inputs.faults
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 360
     strategy:
       fail-fast: false
-      # Limit concurrent runners while keeping each job well below the
-      # four-hour timeout. The 3,000-program run gets 93 or 94 per job.
+      # The 3,000-program run gets 46 or 47 programs per job.
       max-parallel: 8
       matrix:
         shard: >-
           ${{ fromJSON(inputs.programs && inputs.programs < 64 && '[0]' ||
               inputs.programs && inputs.programs < 1000 && '[0,1,2,3,4,5,6,7]' ||
-              '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]') }}
+              '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,
+                32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -94,7 +94,7 @@ jobs:
           if-no-files-found: ignore
 
   # Verifier fault injection (#186): every planted fault against every
-  # test binary, in six shards. A fault no test catches fails the job;
+  # test binary. A fault no test catches fails the job;
   # see docs/soundness-record.md for the kill rate and the faults known
   # to be harmless.
   fault-injection:
@@ -103,8 +103,10 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -120,8 +122,8 @@ jobs:
 
       - name: Run the faults of this shard
         run: >-
-          python3 scripts/fault_injection.py --shard ${{ matrix.shard }}/6
-          --programs 60 --jobs 2 --out target/fault-injection
+          python3 scripts/fault_injection.py --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          --programs 60 --jobs 2 --timeout 3600 --out target/fault-injection
 
       - name: Upload the results
         if: always()

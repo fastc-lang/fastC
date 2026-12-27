@@ -379,4 +379,4 @@ gets a test (`tests/verifier_semantics.rs` holds those that fit no other
 suite, each naming the fault it kills), or a reason in the script's
 `HARMLESS` table saying why no program can tell it apart from the real
 verifier; any other survivor makes the script exit with status 1. The
-weekly `soundness.yml` job runs every fault in six shards.
+weekly `soundness.yml` job runs every fault across 32 shards, six at a time.
