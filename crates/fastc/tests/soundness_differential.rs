@@ -3277,10 +3277,10 @@ fn program_indices(programs: usize, only: Option<usize>, shard: Option<&str>) ->
 
 #[test]
 fn shards_partition_the_original_indices() {
-    for n in [8, 67, 3000] {
+    for (n, count) in [(1, 1), (8, 8), (67, 8), (1000, 32), (3000, 32)] {
         let mut all = Vec::new();
-        for i in 0..8 {
-            let indices = program_indices(n, None, Some(&format!("{i}/8")));
+        for i in 0..count {
+            let indices = program_indices(n, None, Some(&format!("{i}/{count}")));
             assert_eq!(indices[0], i);
             all.extend(indices);
         }
@@ -3344,6 +3344,7 @@ fn proven_obligations_never_fail_at_runtime() {
     let shard = std::env::var("FASTC_SOUNDNESS_SHARD").ok();
     let indices = program_indices(programs, only, shard.as_deref());
     let next = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
     let stats = Stats::default();
     let problems: Mutex<Vec<String>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
@@ -3355,6 +3356,13 @@ fn proven_obligations_never_fail_at_runtime() {
                     let found = check_program(&env, &stats, i, program_seed(base, i));
                     let _ = std::fs::remove_dir_all(env.dir.join(format!("p{}", i)));
                     problems.lock().unwrap().extend(found);
+                    let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+                    if shard.is_some() && (done.is_multiple_of(10) || done == indices.len()) {
+                        eprintln!(
+                            "soundness: finished {done}/{} programs (last index {i})",
+                            indices.len()
+                        );
+                    }
                 }
             });
         }

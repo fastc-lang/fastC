@@ -41,9 +41,14 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      # Limit concurrent runners while keeping each job well below the
+      # four-hour timeout. The 3,000-program run gets 93 or 94 per job.
+      max-parallel: 8
       matrix:
-        # Small manual reproductions only need one runner.
-        shard: ${{ fromJSON(inputs.programs && inputs.programs < 64 && '[0]' || '[0,1,2,3,4,5,6,7]') }}
+        shard: >-
+          ${{ fromJSON(inputs.programs && inputs.programs < 64 && '[0]' ||
+              inputs.programs && inputs.programs < 1000 && '[0,1,2,3,4,5,6,7]' ||
+              '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
