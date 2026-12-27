@@ -3692,6 +3692,20 @@ impl<'a> Lowerer<'a> {
         to: IntTy,
         at: usize,
     ) -> Result<Expr, String> {
+        // Evaluate the operand once as executable code. A trap here belongs
+        // to the source expression, before the assumption about the result.
+        let mut stmts = Vec::new();
+        let a = match a {
+            Expr::Var(_) | Expr::Int(..) => a,
+            value => {
+                let var = self.fresh("operand", Ty::Int(from));
+                stmts.push(Stmt::Assign {
+                    var: var.clone(),
+                    value,
+                });
+                Expr::Var(var)
+            }
+        };
         let (wide, wide_ty) = if from.size {
             let u64_ty = IntTy {
                 bits: 64,
@@ -3719,7 +3733,6 @@ impl<'a> Lowerer<'a> {
         } else {
             le_max
         };
-        let mut stmts = Vec::new();
         let v = self.havoc(Ty::Int(to), at, &mut stmts);
         stmts.push(Stmt::Assume(Expr::Or(
             Box::new(Expr::Not(Box::new(fits))),
