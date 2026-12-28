@@ -52,11 +52,6 @@ HARMLESS: dict[str, str] = {
         "expression VIR lowers (a literal on the left is i32, a constant or a call its "
         "declared type), so the refusal never fires today; it guards against the two drifting"
     ),
-    "lower-signed-narrowing-cast": (
-        "every C compiler fastC supports (gcc, clang, zig cc, MSVC) converts to a narrower "
-        "signed type by two's-complement truncation, which is what the fault models; VIR "
-        "refuses it only because C11 leaves it implementation-defined"
-    ),
     "elim-detail-ignored": (
         "a proven check's detail (type i32, len 4, slice s) always matches lowering's own view "
         "of the operation, because VIR refuses arithmetic whose C type would differ; the "
