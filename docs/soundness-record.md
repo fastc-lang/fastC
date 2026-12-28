@@ -171,7 +171,7 @@ overlap, a field taken as disjoint from its struct), and in 1.6 termination meas
 | 13 (2026-12-24, 1.6) | 2 new faults for generic types in the type checker's analyses: a generic enum's payloads (#292) or a generic struct's fields (#422) read without the instance's type arguments, so `Opt2[Str]` or `Box[Str]` owns nothing and `Box[Inner]` holds no `mref` | 2 | 0 | `tests/sum_types.rs`, `tests/generic_structs.rs`, `accepted_emits_valid_c`, corpus cases `generic-enum-owning-instance-copied`, `generic-struct-owning-instance-copied` and `generic-struct-mref-hidden-from-untrusted`. CSV in [`benchmarks/fault-injection/2026-12-24/`](../benchmarks/fault-injection/2026-12-24/) |
 | 14 (2026-12-24, 1.6) | 3 new faults for checked unsigned arithmetic (#403, RFC 0033): the SMT encoding dropping the unsigned overflow fact, the interval tier widening an unsigned overflow instead of trapping, the C wrapping unsigned arithmetic outside `@overflow(wrap)`; and `iv-unsigned-clamped` again, now planted in wrapping arithmetic; run 13's two again on the merged tree, still caught | 4 | 0 | `discharge`, `narrow_arithmetic`, `v3_idioms`, `vir`, `verifier_semantics`, the differential harness, corpus cases `u32-parser-without-overflow-guard` and `unsigned-decrement-below-zero-at-v3`. CSV in [`benchmarks/fault-injection/2026-12-24/`](../benchmarks/fault-injection/2026-12-24/) |
 | 15 (2026-12-28, 1.6) | 5 existing faults from shard 3 | 5 | 0 | The [first run](https://github.com/fastc-lang/fastC/actions/runs/52156271031) missed `iv-select-unchecked`: the quantified upper bound `s.len + 1` could itself overflow. A separate case with an independent bound now tests the element read. The [shard replay](https://github.com/fastc-lang/fastC/actions/runs/52202995217) on `7815051b` caught all five, with no timeouts. |
-| **Now** | **149** | **144** (96%) | 5 | every fault that can change a verdict is caught |
+| **Now** | **149** | **145** (97%) | 4 | Combined results: 31 shards on `df3da749` and the shard 3 replay on `7815051b`, counting each fault once. |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
@@ -184,13 +184,15 @@ real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
   interval tier is cross-checked against Z3 only where Z3 agrees, so an
   interval proof Z3 would refute goes unnoticed unless something runs it.
 
-The five that survive both runs can't change a verdict today; each is a
-second line of defence behind another check:
+Of the five survivors of run 2, `lower-signed-narrowing-cast` is now
+caught by `soundness_differential` and `vir`. C11 leaves the conversion
+implementation-defined. Since 1.6 VIR requires the value to fit in a
+clause (#288) and gives an out-of-range value an unknown result in a
+body (#247). The four remaining faults have the following safeguards:
 
 | Fault | Why no program can tell it apart |
 |---|---|
 | `lower-narrow-cview-ignored` | VIR's model of lowering's type inference agrees with the typechecker on every expression VIR lowers, so the refusal it guards never fires. |
-| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so since 1.6 VIR requires the value to fit in a clause (#288) and gives an out-of-range value an unknown result in a body (#247). |
 | `elim-detail-ignored` | A proven check's detail (`type i32`, `len 4`, `slice s`) always matches lowering's view, because VIR refuses arithmetic whose C type would differ. |
 | `elim-in-spec` | VIR places safety checks only in body code, so no proven check has a span inside a specification. |
 | `elim-duplicate-span` | No two obligations of one function share a kind and a non-empty span. |
@@ -229,7 +231,7 @@ fails if one survives that is not in the script's `HARMLESS` table.
 What the number does not say: these faults are ours, and a test suite
 can be good at catching the bugs its authors imagine. Rattle's kernel
 mutation caught 130 of 149 faults before tests were added for the
-misses; we are at 44 of 52 before and 79 of 84 after, 67 of 72 in 1.5 and 144 of 149 in 1.6, with the 5 others
+misses; we are at 44 of 52 before and 79 of 84 after, 67 of 72 in 1.5 and 145 of 149 in 1.6, with the 4 others
 argued harmless rather than caught. A mutation tool (`cargo-mutants`
 restricted to `src/vir/` and `src/discharge/`) would add faults nobody
 chose; that is the next step
