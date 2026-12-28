@@ -494,16 +494,21 @@ fn an_index_out_of_range_is_never_proven() {
     }
     // Every element equals itself, but the loop reads `s[s.len]`, which
     // traps: not proven (`bv-select-bounds-dropped`,
-    // `bv-select-index-le`, `bv-quant-body-traps-dropped`,
-    // `iv-select-unchecked`).
+    // `bv-select-index-le`, `bv-quant-body-traps-dropped`).
+    // In `h` the upper bound cannot overflow, so the interval tier
+    // must reject the read itself: nothing says n <= s.len. Otherwise
+    // the u8 range alone proves the body (`iv-select-unchecked`).
     let src = "@ensures(forall(k in 0..(s.len + cast(usize, 1)), at(s, k) == at(s, k)))\n\
                fn f(s: slice(u8)) -> void {}\n\
                @ensures(forall(k in 0..(s.len + cast(usize, 1)), at(s, k) >= cast(u8, 0)))\n\
                fn g(s: slice(u8)) -> void {}\n\
+               @ensures(forall(k in 0..n, at(s, k) >= cast(u8, 0)))\n\
+               fn h(s: slice(u8), n: usize) -> void {}\n\
                fn main() -> i32 { return 0; }\n";
     let r = report(src);
     assert_proven(&r, "f", ObligationKind::Ensures, false, src);
     assert_proven(&r, "g", ObligationKind::Ensures, false, src);
+    assert_proven(&r, "h", ObligationKind::Ensures, false, src);
 }
 
 #[test]
