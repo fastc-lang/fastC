@@ -380,3 +380,6 @@ suite, each naming the fault it kills), or a reason in the script's
 `HARMLESS` table saying why no program can tell it apart from the real
 verifier; any other survivor makes the script exit with status 1. The
 weekly `soundness.yml` job runs every fault across 32 shards, six at a time.
+To repeat a single shard on a new commit, dispatch `soundness.yml` with
+`faults=true` and `fault_shard=1` through `32`. This runs all test binaries
+for the selected faults only. Leave `fault_shard` at zero for a full run.
