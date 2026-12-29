@@ -125,17 +125,6 @@ jobs:
         if: env.QUEUE_SKIP != 'true' && (runner.os != 'Windows')
         run: cargo test --locked --all --no-fail-fast
 
-      # The differential harness on two compilers at -O0 and -O2, and
-      # against the VIR reference evaluator (#187): a short fixed seed here,
-      # the long mode on every compiler nightly (soundness.yml).
-      - name: Differential soundness, gcc and clang (short)
-        if: env.QUEUE_SKIP != 'true' && (runner.os == 'Linux')
-        env:
-          FASTC_SOUNDNESS_COMPILERS: gcc,clang
-          FASTC_SOUNDNESS_OPT: O0,O2
-          FASTC_SOUNDNESS_PROGRAMS: '24'
-        run: cargo test --locked -p fastc --test soundness_differential
-
       # The generated C on Windows (MSVC, clang-cl) is the
       # `windows-c` job's; here the compiler's own tests.
       - name: Run compiler unit tests (Windows)
@@ -240,6 +229,16 @@ jobs:
           cargo test --locked --release -p fastc
           --test discharge --test adversarial --test soundness_regressions
           --test solver_portfolio
+
+      # Run the short fixed-seed differential suite on this required Linux
+      # runner alongside the workspace job. FASTC_SOLVER above is step-local:
+      # this still exercises the default solver in the debug profile.
+      - name: Differential soundness, gcc and clang (short)
+        env:
+          FASTC_SOUNDNESS_COMPILERS: gcc,clang
+          FASTC_SOUNDNESS_OPT: O0,O2
+          FASTC_SOUNDNESS_PROGRAMS: '24'
+        run: cargo test --locked -p fastc --test soundness_differential
 
   windows-c:
     # Since 1.4 the generated C and runtime header build on Windows (#95).
@@ -524,9 +523,13 @@ jobs:
         with:
           command: check
 
-  skill:
-    name: Agent Skill and benchmark harness
+  skill-tests:
+    name: Agent tests (${{ matrix.suite }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [harness, benchmarks]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -554,21 +557,32 @@ jobs:
       - name: Build fastc (release)
         run: cargo build --locked --release -p fastc
 
+      # Offline: per-agent MCP config files are valid and name real tools,
+      # and every agent-harness task's reference solution passes the grader.
+      # No coding agent is run in CI.
+      - name: Agent harness tests
+        if: matrix.suite == 'harness'
+        run: python3 -I benchmarks/agent-harness/test_harness.py
+
       # Frontmatter, links, every `fastc <cmd> --flag` against --help,
       # every fastC block compiles, and the worked examples prove (or
       # are disproved) as the text says.
       - name: Validate skills/fastc
+        if: matrix.suite == 'benchmarks'
         run: python3 scripts/check_skill.py --verbose
 
       - name: Check package page and pinned Git sources
+        if: matrix.suite == 'benchmarks'
         run: python3 scripts/package_index.py --check --verify target/release/fastc
 
       - name: Changelog fragments
+        if: matrix.suite == 'benchmarks'
         run: python3 scripts/changelog.py check
 
       # .pre-commit-hooks.yaml: every hook runs through `pre-commit
       # try-repo` against a sample project (scripts/test_precommit_hooks.py).
       - name: pre-commit hooks
+        if: matrix.suite == 'benchmarks'
         run: |
           python3 -m venv /tmp/pre-commit-venv
           /tmp/pre-commit-venv/bin/pip install --quiet pre-commit==4.7.0
@@ -576,17 +590,13 @@ jobs:
 
       # Offline: the verify / repair-loop pipeline runs against a fake model.
       - name: Benchmark harness tests
+        if: matrix.suite == 'benchmarks'
         run: python3 benchmarks/cross-lang/first-compile/test_harness.py
-
-      # Offline: per-agent MCP config files are valid and name real tools,
-      # and every agent-harness task's reference solution passes the grader.
-      # No coding agent is run in CI.
-      - name: Agent harness tests
-        run: python3 -I benchmarks/agent-harness/test_harness.py
 
       # #285: how many examples and documentation programs pass V3, before
       # and after `fastc fix --v3`; fails if fewer pass than the baseline.
       - name: V3 adoption
+        if: matrix.suite == 'benchmarks'
         # The runner's apt Z3 is older than the 5.5.0 of the baseline, so a
         # wider tolerance.
         run: python3 -I benchmarks/v3-adoption/run.py --fastc target/release/fastc --jobs 4 --check benchmarks/v3-adoption/baseline.json --tolerance 10
@@ -595,18 +605,21 @@ jobs:
       # gen_hidden.py, and each reference solution passes the grader in
       # every language whose toolchain is installed here.
       - name: Agent task tests
+        if: matrix.suite == 'benchmarks'
         run: python3 -I benchmarks/agent-tasks/test_run.py
 
       # Offline: the parallel-development benchmark's reference passes every
       # gate and hidden test in fastC, C and Rust, the stubs fail, and a
       # stand-in agent runs whole trials through the merge queue.
       - name: Parallel-dev benchmark tests
+        if: matrix.suite == 'benchmarks'
         run: python3 -I benchmarks/parallel-dev/test_pdev.py
 
       # Offline: the hard agent tasks. Cases are deterministic, the oracles
       # agree with the specs, and every reference solution is correct while
       # every start file and planted-bug mutant is a defect, per toolchain.
       - name: Hard agent task tests
+        if: matrix.suite == 'benchmarks'
         run: python3 -I benchmarks/agent-tasks-hard/test_run.py
 
       # Offline: the equal-guarantee benchmark. Cheat, contract-edit and
@@ -615,7 +628,20 @@ jobs:
       # (start files failing) per installed toolchain. The verifiers
       # themselves (Frama-C, Kani, Dafny) are not installed here.
       - name: Equal-guarantee benchmark tests
+        if: matrix.suite == 'benchmarks'
         run: python3 -I benchmarks/equal-guarantee/test_run.py
+
+  # Keep the branch protection check and fail it if either suite did not pass.
+  skill:
+    name: Agent Skill and benchmark harness
+    needs: skill-tests
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both agent suites
+        env:
+          RESULT: ${{ needs.skill-tests.result }}
+        run: test "$RESULT" = success
 
   playground-frontend:
     name: Playground frontend
