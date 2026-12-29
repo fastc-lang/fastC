@@ -361,6 +361,17 @@ pub fn run_all(config: &BudgetConfig, project_root: &Path) -> BenchReport {
     }
 }
 
+/// Errors that mean the environment cannot run this budget (no solver,
+/// unsupported platform, missing inputs): these are reported as skipped
+/// rather than failed.
+fn is_setup_skip(err: &str) -> bool {
+    err.starts_with("z3 not on PATH")
+        || err.starts_with("peak_rss is only measured on Unix")
+        || err.starts_with("this mode needs")
+        || err.starts_with("the fixture's entry file is not")
+        || err.starts_with("no inputs matched")
+}
+
 fn run_one(
     name: &str,
     entry: &BudgetEntry,
@@ -410,11 +421,22 @@ fn run_one(
         }
     }
 
+    if let Some(err) = last_err {
+        if !is_setup_skip(&err) {
+            // A budget whose command fails is an error, not a skip: it
+            // must fail the gate and show in the report (#444).
+            result.status = BudgetStatus::Fail;
+            result.note = Some(match &entry.note {
+                Some(note) => format!("{note}; error: {err}"),
+                None => format!("error: {err}"),
+            });
+            eprintln!("  {name}: error ({err})");
+            return result;
+        }
+        return skip(result, err);
+    }
     if runs.is_empty() {
-        return skip(
-            result,
-            last_err.unwrap_or_else(|| "no runs completed".into()),
-        );
+        return skip(result, "no runs completed".into());
     }
 
     let measured = aggregate(&runs, &measurement.report_metric);

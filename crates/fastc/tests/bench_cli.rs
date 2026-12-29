@@ -60,3 +60,51 @@ emit_json = "report.json"
     let rss = results.iter().find(|r| r["name"] == "rss").unwrap();
     assert_eq!(rss["unit"], "MB");
 }
+
+#[test]
+fn bench_fails_when_the_measured_command_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("broken.fc"),
+        "fn main() -> i32 { return ; }\n",
+    )
+    .unwrap();
+    let budget = dir.path().join("compile-time-budget.toml");
+    std::fs::write(
+        &budget,
+        r#"
+[budgets.broken]
+description = "peak rss of a file that fails to compile"
+target_mb = 4096
+inputs = "broken.fc"
+mode = "peak_rss"
+
+[measurement]
+runs_per_benchmark = 1
+warmup_runs = 0
+
+[reporting]
+emit_json = "report.json"
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_fastc"))
+        .args(["bench", "--budget"])
+        .arg(&budget)
+        .arg("--fail-on-regression")
+        .output()
+        .expect("spawn fastc");
+    assert!(
+        !out.status.success(),
+        "a failing budget command must fail the gate\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("report.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["overall_status"], "fail", "{}", report);
+    let r = &report["results"][0];
+    assert_eq!(r["status"], "fail", "{}", r);
+    assert!(r["note"].as_str().unwrap_or("").contains("error:"), "{}", r);
+}
