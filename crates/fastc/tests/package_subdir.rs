@@ -29,13 +29,18 @@ fn supported() -> bool {
     true
 }
 
+/// Point XDG_CACHE_HOME at the same private cache macOS derives from HOME.
+fn cache_home(home: &Path) -> PathBuf {
+    home.join(".home/Library/Caches")
+}
+
 /// `fastc` with a private cache, run in `dir`.
 fn fastc(home: &Path, dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fastc"))
         .args(args)
         .current_dir(dir)
         .env("HOME", home.join(".home"))
-        .env("XDG_CACHE_HOME", home.join(".home/cache"))
+        .env("XDG_CACHE_HOME", cache_home(home))
         .env("SOURCE_DATE_EPOCH", "1798761599")
         .env_remove("FASTC_RUNTIME")
         .output()
@@ -319,7 +324,7 @@ fn lock_detects_an_edit_to_the_fetched_package() {
     assert!(out.status.success(), "{}", stderr(&out));
 
     // Tamper with the cached copy of the package.
-    let cache = tmp.path().join(".home/cache/fastc/deps/fastc-core-alpha");
+    let cache = cache_home(tmp.path()).join("fastc/deps/fastc-core-alpha");
     let checkout = std::fs::read_dir(&cache)
         .unwrap()
         .next()
@@ -1062,12 +1067,12 @@ fn a_name_taken_by_another_source_is_refused() {
     );
     let err = stderr(&out);
     assert!(!out.status.success(), "{err}");
-    assert!(
-        err.contains(&format!(
-            "fastc.toml already has a dependency named `fastc-core-alpha`, from {repo} (directory packages/alpha). Nothing changed."
-        )),
-        "{err}"
-    );
+    // A long temp path can wrap inside the URL. Ignore wrapping only there.
+    let (source, _) = err
+        .split_once("fastc.toml already has a dependency named `fastc-core-alpha`, from ")
+        .and_then(|(_, rest)| rest.split_once(" (directory packages/alpha). Nothing changed."))
+        .unwrap_or_else(|| panic!("{err}"));
+    assert_eq!(source.replace(' ', ""), repo.replace(' ', ""), "{err}");
     assert!(err.contains("--name <name>"), "{err}");
     assert_eq!(std::fs::read(app.join("fastc.toml")).unwrap(), manifest);
     assert_eq!(std::fs::read(app.join("fastc.lock")).unwrap(), lock);

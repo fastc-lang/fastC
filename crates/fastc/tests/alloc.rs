@@ -434,7 +434,8 @@ fn try_apis_report_failure_instead_of_trapping() {
     if asan {
         cmd.args(["-fsanitize=address", "-fno-omit-frame-pointer"]);
     }
-    let built = cmd.arg(&c).arg("-o").arg(&bin).arg("-lm").output().unwrap();
+    let math = (!cfg!(target_env = "msvc")).then_some("-lm");
+    let built = cmd.arg(&c).arg("-o").arg(&bin).args(math).output().unwrap();
     assert!(
         built.status.success(),
         "{}",
@@ -445,9 +446,14 @@ fn try_apis_report_failure_instead_of_trapping() {
         if let Some(b) = budget {
             r.env("FASTC_ALLOC_FAIL_AFTER", b.to_string());
         }
-        r.env("ASAN_OPTIONS", "detect_leaks=1:allocator_may_return_null=1")
-            .output()
-            .unwrap()
+        // Apple Clang's ASan aborts at startup if LeakSanitizer is
+        // requested. Keep address checks and allocation failure handling.
+        let options = if cfg!(any(target_os = "macos", windows)) {
+            "allocator_may_return_null=1"
+        } else {
+            "detect_leaks=1:allocator_may_return_null=1"
+        };
+        r.env("ASAN_OPTIONS", options).output().unwrap()
     };
     let full = run(None);
     assert_eq!(
@@ -464,8 +470,11 @@ fn try_apis_report_failure_instead_of_trapping() {
         // A clean error exit, or the trap of an infallible constructor
         // (`vec::new`, `str::make`, `hashmap::new_map`) the budget hit;
         // never a sanitizer report.
+        let trap_exit = if cfg!(windows) { Some(3) } else { None };
         assert!(
-            !err.contains("ERROR: AddressSanitizer") && matches!(code, None | Some(0 | 10..=14)),
+            !err.contains("ERROR: AddressSanitizer")
+                && (matches!(code, Some(0 | 10..=14))
+                    || (code == trap_exit && err.contains("runtime safety check failed"))),
             "budget {}: exit {:?}\n{}",
             budget,
             code,
@@ -497,7 +506,7 @@ fn try_apis_report_failure_instead_of_trapping() {
         .arg(&c)
         .arg("-o")
         .arg(&bin)
-        .arg("-lm")
+        .args(math)
         .output()
         .unwrap();
     assert!(built.status.success());

@@ -16,6 +16,8 @@
 //!   (whitespace is normalised before comparing).
 //! - `<!-- doc-test: expect-cc-error -->`: fastC accepts it, but the C
 //!   compiler must reject the generated C.
+//! - `<!-- doc-test: stack -->`: compile normally on hosts that can
+//!   measure stack frames; elsewhere require the unsupported-host error.
 //! - `<!-- doc-test: fragment -->`: the block is a sequence of
 //!   statements. It is compiled as the body of
 //!   `fn main() -> i32 { ... return 0; }`; leading `use` lines stay at
@@ -284,6 +286,14 @@ fn blocks() -> (Vec<Block>, Vec<String>) {
                 match m.as_str() {
                     "expect-error" => b.expect_error = Some(quoted(w.next(), &at, m, &mut lint)),
                     "expect-cc-error" => b.expect_cc_error = true,
+                    "stack" => {
+                        if !cfg!(all(
+                            target_arch = "x86_64",
+                            any(target_os = "linux", windows)
+                        )) {
+                            b.expect_error = Some("stack analysis requires x86-64".into());
+                        }
+                    }
                     "fragment" => b.fragment = true,
                     "project" => b.project = Some(specs.clone()),
                     "level" => b.level = Some(quoted(w.next(), &at, m, &mut lint)),
@@ -407,7 +417,9 @@ fn check(b: &Block, work: &Path, cc: Option<&str>, z3: bool) -> Option<String> {
     let accepted = out.status.success();
     if let Some(want) = &b.expect_error {
         if accepted {
-            return Some(format!("{at}: marked expect-error but fastc accepted it"));
+            return Some(format!(
+                "{at}: expected `{want}` but fastc accepted the block"
+            ));
         }
         let got = squash(&String::from_utf8_lossy(&out.stderr));
         return (!got.contains(&squash(want)))

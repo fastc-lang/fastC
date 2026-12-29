@@ -10,9 +10,8 @@ and runtime messages shown below are checked against the compiler on
 `main` (see [How this page is tested](#how-this-page-is-tested)).
 
 !!! note "Releases"
-    This page describes `main`; the current release is 1.5. A recipe
-    or behaviour marked "since 1.x" needs that release, and one marked
-    "since 1.6" needs a build from `main`.
+    This page describes `main`. A recipe or behaviour marked "since 1.x"
+    requires that version or later. For an unreleased version, build from `main`.
     Where 1.0 behaves
     differently, a recipe says "since 1.1" and what 1.0
     did. The short version: 1.0 proved only clauses over a function whose
@@ -1617,6 +1616,7 @@ fence changes the expectation:
 | `<!-- doc-test: expect-cc-error -->` | fastC accepts it, the C compiler must reject the C |
 | `<!-- doc-test: fragment -->` | the block is statements, compiled as the body of `fn main() -> i32` (leading `use` lines stay at the top) |
 | `<!-- doc-test: level "V3" -->` | compiled with `--level V3` |
+| `<!-- doc-test: stack -->` | compile and measure `@stack` limits on x86-64 Linux or Windows; on other hosts, check the unsupported-platform diagnostic |
 | `<!-- doc-test: verdicts -->` | compiled with `--prove`; the next `text` block must equal the verdict list (checked when `z3` is on `PATH`) |
 | `<!-- doc-test: run-stdout -->` | the program is run; the next `text` block must equal its stdout |
 | `<!-- doc-test: run-stderr -->` | the program is run; the next `text` block must equal its stderr |
