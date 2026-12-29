@@ -1,0 +1,59 @@
+name: Research - Frama-C sample
+on:
+  push:
+    branches: [research/17-linux-proof-replay]
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Record toolchain and detected provers
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y frama-c-base why3 cvc4 z3
+          why3 config detect
+          {
+            rustc -Vv
+            clang --version
+            z3 --version
+            frama-c -version
+            why3 --version
+            cvc4 --version
+            frama-c -wp-detect
+          } | tee versions.txt
+      - name: Prepare scalar definitions and run witness controls
+        run: |
+          python3 -B benchmarks/frama-c/test_experiment.py
+          cargo build --locked --release -p fastc
+          python3 -B benchmarks/frama-c/prepare.py --fastc "$PWD/target/release/fastc"
+      - name: Collect four original units and one mutant for manual review
+        run: python3 -B benchmarks/frama-c/wp.py --prover cvc4
+      - name: Show goal reports
+        if: always()
+        run: |
+          if [[ -d target/frama-c/wp-sample ]]; then
+            cat target/frama-c/wp-sample/runs.jsonl
+            for file in target/frama-c/wp-sample/*.log; do
+              echo "==== $file"
+              cat "$file"
+            done
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wp-sample-${{ github.run_attempt }}
+          retention-days: 7
+          path: |
+            versions.txt
+            target/frama-c/*.c
+            target/frama-c/*.json
+            target/frama-c/units
+            target/frama-c/wp-sample
