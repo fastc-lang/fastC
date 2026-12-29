@@ -4,6 +4,7 @@
 
 Save this as `entry.fc`. The limit on `entry` includes its call to `answer`.
 
+<!-- doc-test: stack -->
 ```fastc
 @stack(<= 256)
 fn answer() -> i32 { return 42; }

@@ -9,6 +9,7 @@
 
 ## Design
 
+<!-- doc-test: stack -->
 ```fastc
 @stack(<= 4096)
 fn task() -> i32 { return 0; }
