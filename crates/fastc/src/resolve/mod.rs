@@ -2499,6 +2499,29 @@ mod tests {
         check_error("fn foo() -> i32 { return bar(); }", "undefined name 'bar'");
     }
 
+    /// #389: a misspelt function of a module suggests the closest
+    /// function of that module, and a far name gets no suggestion.
+    #[test]
+    fn test_undefined_module_function_suggests_closest() {
+        check_error(
+            "fn f() { io::printn(cstr(\"x\")); }",
+            "did you mean `io::println`?",
+        );
+        check_error(
+            "fn f() { discard(vec::lenn(1)); }",
+            "did you mean `vec::len`?",
+        );
+        check_error(
+            "mod m { pub fn helper() -> i32 { return 1; } } fn f() { discard(m::helpr()); }",
+            "did you mean `m::helper`?",
+        );
+        let result = compile("fn f() { io::zzzzzz(cstr(\"x\")); }", "test.fc");
+        assert!(result.is_err());
+        let err_msg = format!("{:?}", result.unwrap_err());
+        assert!(err_msg.contains("undefined name 'io::zzzzzz'"));
+        assert!(!err_msg.contains("did you mean"));
+    }
+
     #[test]
     fn test_redefinition_variable() {
         check_error(
