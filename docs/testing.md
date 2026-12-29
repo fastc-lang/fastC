@@ -405,7 +405,8 @@ On a manual dispatch set `faults=true` and `shared_fault_baseline=true`.
 Weekly runs and ordinary dispatches still build and check each shard separately.
 The pilot runs one locked `faults` build and one clean baseline (60 programs,
 seed `0x005eed93`, two suites at once, 3,600 seconds per suite). Only a passing
-producer publishes its test executables and `target/faults/fastc` for one day.
+producer publishes its test executables and `target/faults/fastc` for three
+days. Six waves can take up to 36 hours before accounting for queue time.
 There is no persistent cache. The 32 shards still run six at a time. A replay
 with `fault_shard=K` prepares a fresh baseline and runs K/32.
 

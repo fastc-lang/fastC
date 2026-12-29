@@ -208,7 +208,8 @@ jobs:
           path: ${{ runner.temp }}/faults.tar.zst
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          # Six waves of up to six hours each, plus time in the queue.
+          retention-days: 3
 
   # Verifier fault injection (#186): every planted fault against every
   # test binary. A fault no test catches fails the job;
