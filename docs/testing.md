@@ -398,3 +398,39 @@ weekly `soundness.yml` job runs every fault across 32 shards, six at a time.
 To repeat a single shard on a new commit, dispatch `soundness.yml` with
 `faults=true` and `fault_shard=1` through `32`. This runs all test binaries
 for the selected faults only. Leave `fault_shard` at zero for a full run.
+
+### Shared fault baseline pilot
+
+On a manual dispatch set `faults=true` and `shared_fault_baseline=true`.
+Weekly runs and ordinary dispatches still build and check each shard separately.
+The pilot runs one locked `faults` build and one clean baseline (60 programs,
+seed `0x005eed93`, two suites at once, 3,600 seconds per suite). Only a passing
+producer publishes its test executables and `target/faults/fastc` for one day.
+There is no persistent cache. The 32 shards still run six at a time. A replay
+with `fault_shard=K` prepares a fresh baseline and runs K/32.
+
+The producer passes the artifact ID and compressed payload SHA-256 through job
+outputs. Consumers check the digest before decompression, then check the run,
+attempt, workflow, clean commit, absolute checkout, runner image, OS/architecture,
+tool versions, test settings and complete executable inventory before running
+anything from the bundle. Cargo embeds absolute paths, including the CLI path.
+Image rollouts or rerunning only failed jobs across attempts can cause a refusal;
+use a fresh dispatch. A baseline failure stops all dependent shards.
+
+**Cost model.** With 149 faults and 126 suites at this revision, the full run
+removes 31 builds and 3,906 baseline suite invocations. All 18,774 fault/suite
+invocations remain. For a bundle of size S, budget one upload and 32 downloads
+(e.g. 100 MiB would mean 3.125 GiB downloaded), plus disk for the temporary
+uncompressed tar and binaries. Check the logged compressed size. Runner-minute
+savings require 31 × (build + baseline) to exceed producer setup, packing,
+upload and 32 × (download + verification + restore). The producer gates all
+six waves; measure elapsed time separately. A single replay adds transfer
+overhead with no build savings. These are estimates, pending hosted validation.
+
+**Parity check.** Run `python3 -B scripts/test_fault_bundle.py` for fixtures.
+Compare ordinary and pilot dispatches at the same SHA, first for the same
+single shard, then for all 32. Check suite counts, baseline success, shard
+exit codes and summaries. Compare `faults.csv` by fault within each shard,
+excluding only `seconds`; require all 149 distinct faults exactly once and
+investigate any changed nets, examples, timeouts or statuses. Compare total
+runner minutes, elapsed time and transfer costs before changing defaults.

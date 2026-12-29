@@ -31,6 +31,10 @@ on:
         description: Run the fault-injection job instead (#186)
         type: boolean
         default: false
+      shared_fault_baseline:
+        description: With faults enabled, build and check the full baseline once
+        type: boolean
+        default: false
       fault_shard:
         description: With faults enabled, replay one shard (1-32), or 0 for all
         type: number
@@ -176,12 +180,46 @@ jobs:
           path: target/soundness-failures/
           if-no-files-found: ignore
 
+  prepare-faults:
+    if: inputs.faults && inputs.shared_fault_baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.prepare.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Install gcc and z3
+        run: sudo apt-get update && sudo apt-get install -y gcc z3
+      - id: prepare
+        run: |
+          python3 -B scripts/test_fault_bundle.py
+          python3 scripts/fault_injection.py --programs 60 --jobs 2 --timeout 3600 \
+            --prepare-baseline "$RUNNER_TEMP/faults.tar.zst"
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: faults-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/faults.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   # Verifier fault injection (#186): every planted fault against every
   # test binary. A fault no test catches fails the job;
   # see docs/soundness-record.md for the kill rate and the faults known
   # to be harmless.
   fault-injection:
-    if: github.event.schedule == '41 4 * * 0' || inputs.faults
+    needs: prepare-faults
+    if: >-
+      !cancelled() && (github.event.schedule == '41 4 * * 0' || inputs.faults) &&
+      ((!inputs.shared_fault_baseline && needs.prepare-faults.result == 'skipped') ||
+       (inputs.shared_fault_baseline && needs.prepare-faults.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
@@ -204,13 +242,32 @@ jobs:
       - name: Install gcc and z3
         run: sudo apt-get update && sudo apt-get install -y gcc z3
 
+      - name: Require producer outputs
+        if: inputs.shared_fault_baseline
+        env:
+          ARTIFACT: ${{ needs.prepare-faults.outputs.artifact }}
+          DIGEST: ${{ needs.prepare-faults.outputs.digest }}
+        run: '[[ "$ARTIFACT" =~ ^[0-9]+$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]'
+      - name: Download the producer's bundle from this run
+        if: inputs.shared_fault_baseline
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.prepare-faults.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/fault-build
       - name: Run the faults of this shard
         # A single-shard replay must select the same faults as the full run.
         env:
           SHARD: ${{ matrix.shard }}
-        run: >-
-          python3 scripts/fault_injection.py --shard "$SHARD/32"
-          --programs 60 --jobs 2 --timeout 3600 --out target/fault-injection
+          SHARED: ${{ inputs.shared_fault_baseline }}
+          FAULT_BUNDLE_SHA256: ${{ needs.prepare-faults.outputs.digest }}
+        run: |
+          extra=()
+          if [[ "$SHARED" == true ]]; then
+            extra=(--reuse-baseline "$RUNNER_TEMP/fault-build/faults.tar.zst")
+          fi
+          python3 scripts/fault_injection.py --shard "$SHARD/32" \
+            --programs 60 --jobs 2 --timeout 3600 --out target/fault-injection "${extra[@]}"
 
       - name: Upload the results
         if: always()

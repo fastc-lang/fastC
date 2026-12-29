@@ -141,7 +141,14 @@ def main():
     ap.add_argument("--jobs", type=int, default=3, help="test binaries run at once (default 3)")
     ap.add_argument("--shard", help="K/N: run only every N-th fault, starting with the K-th (1-based)")
     ap.add_argument("--out", default=str(ROOT / "target" / "fault-injection"), help="output directory")
+    pilot = ap.add_mutually_exclusive_group()
+    pilot.add_argument("--prepare-baseline", type=Path, help="write a passing full baseline tar for CI")
+    pilot.add_argument("--reuse-baseline", type=Path, help="restore this run's digest-checked baseline tar")
     args = ap.parse_args()
+    if args.prepare_baseline or args.reuse_baseline:
+        import fault_bundle
+        if args.suites or args.faults or (args.prepare_baseline and args.shard):
+            ap.error("shared baselines require the full build; shard only on reuse")
 
     all_faults = faults()
     if args.faults:
@@ -156,26 +163,29 @@ def main():
             sys.exit("fault_injection: --shard K/N needs 1 <= K <= N")
         all_faults = all_faults[k - 1::n]
 
-    bins = build([])
+    env_extra = {
+        "FASTC_SOUNDNESS_PROGRAMS": str(args.programs),
+        "FASTC_SOUNDNESS_SEED": args.seed,
+    }
+    if args.prepare_baseline or args.reuse_baseline:
+        context = fault_bundle.context(ROOT, env_extra, args.jobs, args.timeout)
+    if args.reuse_baseline:
+        bins = fault_bundle.restore(ROOT, args.reuse_baseline, context)
+    else:
+        bins = build(["--locked"] if args.prepare_baseline else [])
     if args.suites:
         keep = set(args.suites.split(","))
         bins = [b for b in bins if b[0] in keep]
     if not bins:
         sys.exit("fault_injection: no test binaries selected")
-    env_extra = {
-        "FASTC_SOUNDNESS_PROGRAMS": str(args.programs),
-        "FASTC_SOUNDNESS_SEED": args.seed,
-    }
     out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-
-    print(f"baseline: {len(bins)} test binaries", flush=True)
-    base = run_all(bins, None, env_extra, args.timeout, args.jobs)
-    broken = {n: r for n, r in base.items() if r[0] or r[1] or r[2]}
-    if broken:
-        for n, (failed, crashed, to, _) in broken.items():
-            print(f"  baseline failure in {n}: {sorted(failed)} crashed={crashed} timeout={to}")
-        sys.exit("fault_injection: the baseline must pass")
+    if not args.prepare_baseline:
+        out.mkdir(parents=True, exist_ok=True)
+    if not args.reuse_baseline:
+        baseline(bins, env_extra, args.timeout, args.jobs)
+    if args.prepare_baseline:
+        fault_bundle.pack(ROOT, args.prepare_baseline, context, bins)
+        return 0
 
     rows = []
     for name, layer, desc in all_faults:
@@ -239,6 +249,16 @@ def main():
         print(f"not killed, and not known to be harmless: {', '.join(unexplained)}", file=sys.stderr)
         return 1
     return 0
+
+
+def baseline(bins, env_extra, timeout, jobs):
+    print(f"baseline: {len(bins)} test binaries", flush=True)
+    base = run_all(bins, None, env_extra, timeout, jobs)
+    broken = {n: r for n, r in base.items() if r[0] or r[1] or r[2]}
+    if broken:
+        for n, (failed, crashed, to, _) in broken.items():
+            print(f"  baseline failure in {n}: {sorted(failed)} crashed={crashed} timeout={to}")
+        sys.exit("fault_injection: the baseline must pass")
 
 
 if __name__ == "__main__":
