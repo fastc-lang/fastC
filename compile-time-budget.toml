@@ -55,8 +55,7 @@ mode = "check_incremental"
 # Misses the 100 ms target, so warn-only until it does: only the edited
 # obligations reach Z3, but every cached function's obligations are still
 # rebuilt (VCs included) to carry their cached verdicts, and the lints
-# re-encode their queries (RFC 0015 phase 2). Needs z3 on PATH (skipped
-# otherwise).
+# re-encode their queries (RFC 0015 phase 2). Missing Z3 produces a warning.
 [budgets.incremental_prove_10k]
 description = "Edit one contract, re-prove the 10K-line fixture (warm SMT cache)"
 target_ms = 100

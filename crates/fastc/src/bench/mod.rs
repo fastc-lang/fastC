@@ -115,7 +115,7 @@ pub enum BudgetMode {
     CheckIncremental,
     /// Edit one function's contract in the fixture, then `fastc prove` the
     /// whole fixture with a warm SMT cache: only the edited obligations
-    /// reach Z3. Skipped without `z3` on PATH.
+    /// reach Z3. Requires Z3.
     ProveIncremental,
     /// Peak resident memory (MB) of `fastc obligations --no-smt` on the
     /// input: the full pipeline, syntactic discharge included, with no Z3
@@ -126,8 +126,8 @@ pub enum BudgetMode {
     /// Edit one function's body in a scale fixture (a `_nospec` one: the
     /// spec gate refuses unapproved specs), then `fastc build --level V3
     /// --cc` it in a child process: front end, proofs, the C of the edited
-    /// module's unit and the link (RFC 0015 phase 3). Skipped without `z3`
-    /// or a C compiler.
+    /// module's unit and the link (RFC 0015 phase 3). Requires Z3 and
+    /// a C compiler.
     BuildIncremental,
     /// `fastc build --level V3 --cc` with nothing changed since the last
     /// build: the project cache and the link skip (RFC 0015 phase 3).
@@ -205,11 +205,11 @@ pub struct BenchResult {
 pub enum BudgetStatus {
     /// Measured at or under target.
     Pass,
-    /// Over target, within the regression threshold (or warn-only).
+    /// Within the regression threshold, or a warn-only failure.
     Warn,
-    /// Over target by more than `regression_threshold`. Fails CI.
+    /// Exceeded the regression threshold or failed to measure. Fails CI.
     Fail,
-    /// Benchmark could not be executed (skipped, missing inputs, etc.).
+    /// Unsupported on this platform (peak RSS outside Unix).
     Skip,
 }
 
@@ -235,6 +235,18 @@ impl BenchReport {
         out.push_str("| Benchmark | Target | Measured | Δ | Status |\n");
         out.push_str("|-----------|-------:|---------:|--:|:------:|\n");
         for r in &self.results {
+            if r.all_runs.is_empty() {
+                let label = match r.status {
+                    BudgetStatus::Skip => "Skipped",
+                    BudgetStatus::Warn => "Error (warn-only)",
+                    _ => "Error",
+                };
+                out.push_str(&format!(
+                    "| {} | {}{} | — | — | {} |\n",
+                    r.name, r.target, r.unit, label
+                ));
+                continue;
+            }
             let delta_pct = if r.target == 0 {
                 0.0
             } else {
@@ -329,7 +341,7 @@ pub fn run_all(config: &BudgetConfig, project_root: &Path) -> BenchReport {
     for (name, entry) in order {
         let inputs = match &entry.fixture {
             Some(f) => fixtures[f].clone().map(|p| vec![p]),
-            None => Ok(resolve_inputs(entry.inputs.as_deref(), project_root)),
+            None => resolve_inputs(entry.inputs.as_deref(), project_root),
         };
         let result = run_one(name, entry, inputs, &config.measurement, project_root);
         match result.status {
@@ -381,41 +393,40 @@ fn run_one(
         status: BudgetStatus::Skip,
         all_runs: vec![],
     };
-    let skip = |result: BenchResult, why: String| {
-        eprintln!("  {}: skipped ({})", name, why);
+    let error = |mut result: BenchResult, why: String| {
+        result.status = if entry.enforce {
+            BudgetStatus::Fail
+        } else {
+            BudgetStatus::Warn
+        };
+        eprintln!("  {}: measurement error ({})", name, why);
+        let mut note = format!("Measurement error: {why}");
+        if let Some(original) = result.note {
+            note.push_str(&format!("; {original}"));
+        }
+        result.note = Some(note);
         result
     };
     let (target, unit) = match entry.target() {
         Ok(t) => t,
-        Err(e) => return skip(result, e),
+        Err(e) => return error(result, e),
     };
     result.target = target;
     let inputs = match inputs {
         Ok(i) => i,
-        Err(e) => return skip(result, e),
+        Err(e) => return error(result, e),
     };
-
-    // Warmup: ignore the measurement, just trigger any first-time costs
-    // (and, for `prove_incremental`, fill the SMT cache).
-    for _ in 0..measurement.warmup_runs {
-        let _ = run_one_mode(entry.mode, &inputs, entry.fixture.as_deref(), project_root);
+    if cfg!(not(unix)) && entry.mode == BudgetMode::PeakRss {
+        result.note = Some("Skipped: peak_rss is only measured on Unix".into());
+        return result;
     }
 
-    let mut runs: Vec<u64> = Vec::with_capacity(measurement.runs_per_benchmark as usize);
-    let mut last_err: Option<String> = None;
-    for _ in 0..measurement.runs_per_benchmark {
-        match run_one_mode(entry.mode, &inputs, entry.fixture.as_deref(), project_root) {
-            Ok(v) => runs.push(v),
-            Err(e) => last_err = Some(e),
-        }
-    }
-
-    if runs.is_empty() {
-        return skip(
-            result,
-            last_err.unwrap_or_else(|| "no runs completed".into()),
-        );
-    }
+    let runs = match collect_runs(measurement, || {
+        run_one_mode(entry.mode, &inputs, entry.fixture.as_deref(), project_root)
+    }) {
+        Ok(runs) => runs,
+        Err(e) => return error(result, e),
+    };
 
     let measured = aggregate(&runs, &measurement.report_metric);
     let mut status = classify(measured, target, entry.regression_threshold);
@@ -440,60 +451,60 @@ fn run_one(
     result
 }
 
-fn resolve_inputs(pattern: Option<&str>, project_root: &Path) -> Vec<PathBuf> {
+/// Warmups prime the caches. Only a complete set of samples can be aggregated.
+fn collect_runs(
+    measurement: &MeasurementConfig,
+    mut run: impl FnMut() -> Result<u64, String>,
+) -> Result<Vec<u64>, String> {
+    if measurement.runs_per_benchmark == 0 {
+        return Err("runs_per_benchmark must be positive".into());
+    }
+    for _ in 0..measurement.warmup_runs {
+        run().map_err(|e| format!("warmup: {e}"))?;
+    }
+    (0..measurement.runs_per_benchmark).map(|_| run()).collect()
+}
+
+fn resolve_inputs(pattern: Option<&str>, project_root: &Path) -> Result<Vec<PathBuf>, String> {
     let Some(pat) = pattern else {
-        return vec![];
+        return Ok(vec![]);
     };
 
     // Tiny glob: only support `<dir>/**/*.fc`, `<dir>/*.fc`, or an exact file
     // path. Anything more elaborate is a CI surface we don't need yet and a
     // full glob crate is an unnecessary dependency.
-    let pat_path = project_root.join(pat);
-    if pat.contains("**") {
-        if let Some(prefix) = pat.split("/**").next() {
-            return walk_fc_files(&project_root.join(prefix));
+    let (prefix, recursive) = if let Some((prefix, _)) = pat.split_once("/**") {
+        (prefix, true)
+    } else if let Some(prefix) = pat.strip_suffix("/*.fc") {
+        (prefix, false)
+    } else {
+        let path = project_root.join(pat);
+        if !path.is_file() {
+            return Err(format!("input is not a file: {}", path.display()));
         }
-    } else if pat.ends_with("/*.fc") {
-        if let Some(prefix) = pat.strip_suffix("/*.fc") {
-            return list_fc_files(&project_root.join(prefix));
-        }
-    } else if pat_path.is_file() {
-        return vec![pat_path];
-    }
-    vec![]
-}
-
-fn walk_fc_files(root: &Path) -> Vec<PathBuf> {
-    fn visit(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                visit(&path, out);
-            } else if path.extension().is_some_and(|e| e == "fc") {
-                out.push(path);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    visit(root, &mut out);
-    out.sort();
-    out
-}
-
-fn list_fc_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return vec![];
+        return Ok(vec![path]);
     };
-    let mut out: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "fc"))
-        .collect();
+    let mut out = Vec::new();
+    visit_fc_files(&project_root.join(prefix), recursive, &mut out)
+        .map_err(|e| format!("resolve {pat}: {e}"))?;
     out.sort();
-    out
+    Ok(out)
+}
+
+fn visit_fc_files(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            if recursive {
+                visit_fc_files(&path, true, out)?;
+            }
+        } else if path.extension().is_some_and(|e| e == "fc") {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// Distinct edit number for every incremental run in this process, so
@@ -594,13 +605,15 @@ fn run_one_mode(
                 .map_err(|e| format!("spawn fastc build: {}", e))?;
             let elapsed = start.elapsed().as_millis() as u64;
             if !out.status.success() {
-                return Err(format!(
-                    "fastc build failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                        .lines()
-                        .last()
-                        .unwrap_or_default()
-                ));
+                // A rendered diagnostic may end in blank lines and a box border.
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let diagnostic = stderr
+                    .lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|line| line.chars().any(char::is_alphanumeric))
+                    .unwrap_or("no diagnostic on stderr");
+                return Err(format!("fastc build failed ({}): {diagnostic}", out.status));
             }
             return Ok(elapsed);
         }
@@ -616,34 +629,23 @@ fn run_one_mode(
 
     let start = Instant::now();
     match mode {
-        BudgetMode::Compile | BudgetMode::CompileDev => {
-            if inputs.is_empty() {
-                return Err("no inputs matched the configured pattern".to_string());
-            }
-            // Per-file errors are tolerated: a benchmark is measuring time, not
-            // correctness. Some example files intentionally fail to compile
-            // (safety tests, overflow tests). We still want their lex/parse/
-            // resolve time captured.
-            for input in inputs {
-                let source = match std::fs::read_to_string(input) {
-                    Ok(s) => s,
-                    Err(_) => continue,
-                };
-                let filename = input.display().to_string();
-                let _ = compile_in_process(&source, &filename);
-            }
-        }
-        BudgetMode::CheckCold | BudgetMode::CheckWarm => {
+        BudgetMode::Compile
+        | BudgetMode::CompileDev
+        | BudgetMode::CheckCold
+        | BudgetMode::CheckWarm => {
             if inputs.is_empty() {
                 return Err("no inputs matched the configured pattern".to_string());
             }
             for input in inputs {
-                let source = match std::fs::read_to_string(input) {
-                    Ok(s) => s,
-                    Err(_) => continue,
-                };
                 let filename = input.display().to_string();
-                let _ = check_in_process(&source, &filename);
+                let source =
+                    std::fs::read_to_string(input).map_err(|e| format!("read {filename}: {e}"))?;
+                if matches!(mode, BudgetMode::Compile | BudgetMode::CompileDev) {
+                    compile_in_process(&source, &filename)
+                } else {
+                    check_in_process(&source, &filename)
+                }
+                .map_err(|e| format!("{filename}: {e}"))?;
             }
         }
         BudgetMode::CargoBuildRelease => {
@@ -653,7 +655,7 @@ fn run_one_mode(
                 .status()
                 .map_err(|e| format!("spawn cargo: {}", e))?;
             if !status.success() {
-                return Err("cargo build failed".to_string());
+                return Err(format!("cargo build failed ({status})"));
             }
         }
         BudgetMode::CheckIncremental
@@ -720,7 +722,9 @@ fn check_in_process(source: &str, filename: &str) -> Result<(), String> {
 }
 
 fn stringify_compile_err(e: CompileError) -> String {
-    format!("{:?}", e)
+    // Debug output includes the entire source file, which can exceed the
+    // size limit for the PR comment.
+    e.to_string()
 }
 
 fn aggregate(samples: &[u64], metric: &str) -> u64 {
@@ -782,6 +786,68 @@ mod tests {
     #[test]
     fn aggregate_median_middle() {
         assert_eq!(aggregate(&[1, 2, 3, 4, 5], "median"), 3);
+    }
+
+    #[test]
+    fn one_failed_sample_invalidates_the_whole_measurement() {
+        let config = MeasurementConfig {
+            warmup_runs: 1,
+            runs_per_benchmark: 3,
+            ..Default::default()
+        };
+        let mut outcomes = [Ok(50), Ok(10), Err("failed".into()), Ok(5)].into_iter();
+        let result = collect_runs(&config, || outcomes.next().unwrap());
+        assert_eq!(result, Err("failed".into()));
+        assert_eq!(outcomes.next(), Some(Ok(5)));
+    }
+
+    #[test]
+    fn setup_and_input_errors_are_reported_alongside_other_results() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bad.fc"), "// source marker\nfn broken(").unwrap();
+        let cfg: BudgetConfig = toml::from_str(
+            r#"
+[budgets.build]
+description = "missing fixture"
+mode = "build_incremental"
+fixture = "unknown"
+target_ms = 100
+
+[budgets.check]
+description = "invalid input"
+mode = "check_cold"
+inputs = "bad.fc"
+target_ms = 100
+enforce = false
+
+[budgets.compile]
+description = "missing input"
+mode = "compile"
+inputs = "missing.fc"
+target_ms = 100
+"#,
+        )
+        .unwrap();
+        let report = run_all(&cfg, dir.path());
+        assert_eq!(report.overall_status, BudgetStatus::Fail);
+        assert!(!report.to_markdown().contains("source marker"));
+        assert_eq!(report.results.len(), 3);
+        for (row, reason) in report
+            .results
+            .iter()
+            .zip(["unknown fixture", "bad.fc", "missing.fc"])
+        {
+            assert_eq!(
+                row.status,
+                if row.enforce {
+                    BudgetStatus::Fail
+                } else {
+                    BudgetStatus::Warn
+                }
+            );
+            assert!(row.all_runs.is_empty());
+            assert!(row.note.as_ref().unwrap().contains(reason), "{row:?}");
+        }
     }
 
     #[test]

@@ -880,7 +880,7 @@ enum Commands {
         #[arg(long)]
         budget: Option<PathBuf>,
 
-        /// Fail with exit code 1 if any benchmark is over budget
+        /// Exit 1 if an enforced budget exceeds its threshold or fails to measure
         #[arg(long)]
         fail_on_regression: bool,
 
