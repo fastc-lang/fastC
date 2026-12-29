@@ -80,6 +80,13 @@ vec::push(m, 1);
 let n: usize = vec::len(m);
 ```
 
+This conversion applies to the reference you pass. The types inside a
+writable slot or a callback must still match exactly. A callback that
+expects `mref(T)` cannot stand in for one that accepts `ref(T)`.
+The fields of a value behind a `ref` remain read-only, including when
+you write `deref` explicitly. Use an `mref` parameter if the helper
+needs to update a field or take its mutable address.
+
 ### A reference can't outlive its value
 
 *Since 1.5.* A reference to a local may be passed down to

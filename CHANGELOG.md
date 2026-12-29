@@ -242,6 +242,7 @@ Each of these can make a program or build that passed 1.5 fail. Where `fastc fix
 
 ### Fixed
 
+- Read-only references stay read-only through field projections and `addrm`. The `mref(T)` to `ref(T)` conversion applies only to the value itself. Callback and writable slot types still have to match exactly (#275, #402).
 - Generated C now avoids 14 additional names from macOS math headers, including `DOMAIN`, `OVERFLOW` and `exception`. Rebuild C hosts with the regenerated header if an exported name collides (#654).
 - The VIR evaluator now reports arithmetic traps in the operand of a narrowing signed cast before applying assumptions about the result, matching generated C (#647).
 - Struct literals and field writes now check the declaring module's predicate, including writes through references. A same-named struct in another module could previously supply the wrong predicate (#513, #518).
@@ -283,6 +284,7 @@ Each of these can make a program or build that passed 1.5 fail. Where `fastc fix
 
 These bugs were in 1.6 changes on main, most from combining them, and were fixed before 1.6 shipped; no release had them.
 
+- Changing a container length accessor to print and return zero could leave a caller's positive-result postcondition marked proven. Incremental verification now tracks the accessor body, and invalidates earlier function, module and generated C cache entries (#611, #656; soundness record entry 52).
 - A `match` binder named like a local `Vec` whose length the verifier tracks read that local's length in its arm: a call site such as `vec::get(addr(v), 3)` there was reported proven from the outer vector's length, and aborted at run time. A local shadowed by a binder is no longer tracked. Found while rebasing #270 onto sum types (RFC 0011) (#383; soundness record entry 35, net "integration").
 - A `ref(Vec)` parameter the body reassigns (`v = w;`) kept its entry length past the `@requires`, so `@ensures(v.len == 1)` was proven although `v` then named another vector. It was a gap in #245's container lengths, found by adversarial case 133 (#270) and fixed in #287 (soundness record entry 36).
 - main did not build after the Pancake backend (#260) and bounded quantifiers (#238) merged without being built together; the Pancake lowering now names the VIR element and quantifier forms, which its fragment check already refuses (#293).
@@ -311,7 +313,7 @@ These bugs were in 1.6 changes on main, most from combining them, and were fixed
 - The grammar reference covers `embed("name")` constants and test domains (#437, #438).
 - The documentation site for docs.fastc-lang.com builds with `mkdocs build --strict` and nothing else to fix: broken anchors in the CLI and coverage pages are fixed, a stray code fence in the `fastc spec` page no longer swallows the `[specs] in fastc.toml` heading, the CLI overview lists `guide`, `verify`, `report`, `record`, `stack` and `why`, and the language guide's topic list links every page in the nav. `documentation/mkdocs.yml` now promotes broken anchors, pages left out of the nav and absolute links to warnings, so the CI job "Documentation site" fails on them, and the same job checks every `https://docs.fastc-lang.com/...` link in the repository against the built site (`scripts/check_docs_urls.py`) (#414). The contracts cookbook and the "Why fastC" page no longer call 1.1 and 1.2 unreleased. These edits were made in the docs-site repo after earlier syncs and are now in `documentation/`, so the next sync keeps them (#414).
 - Verified v1.5 installs on Linux, macOS and Windows, pre-commit hooks, Tree-sitter setup and the project template; assertion fix-its, grammar and how `fastc build --release` selects the verification level (#218).
-- `docs/soundness-record.md`: the 1.6 bugs (entries 32 to 40; 35 to 40 never reached a release, #419) and fault-injection runs 4 to 14; 144 of the 149 planted faults are caught, and the 5 that survive cannot change a verdict.
+- `docs/soundness-record.md`: entries 32 to 51 and fault-injection runs 4 to 15. The combined run and shard 3 replay caught 145 of 149 planted faults. Four documented survivors cannot change a verdict.
 - Changelog entries now live in `changes/` as one fragment file per pull request, assembled into `CHANGELOG.md` at release by `scripts/changelog.py`, so parallel PRs no longer conflict on the changelog. The changelog fragment guide and the PR template ask for claims that name their outcome and scope.
 - CI: pull requests test on Linux and Windows; macOS tests run on every push to main. The CI, budget and Rocq proof workflows also run for the merge queue, which tests each pull request on the latest main before it lands; merge queue runs skip the Windows jobs, which stay required on pull requests and run on every push to main.
 

@@ -1987,6 +1987,7 @@ impl<'a> TypeChecker<'a> {
                 }
                 self.reject_slice_len_write(operand, span);
                 self.reject_sealed_field_write(operand, span, "take a mutable reference to");
+                self.check_write_place(operand, span);
                 if let Some(alias) = self.refined_field_of(operand) {
                     self.error_with_hint(
                         format!(
@@ -2443,25 +2444,34 @@ impl<'a> TypeChecker<'a> {
         Some(sym)
     }
 
-    /// Can a value of type `actual` be used where `expected` is? Exact,
-    /// except for `untrusted` (RFC 0025): at the top, a trusted value may be
-    /// used where an untrusted one is expected (unless it holds a mutable
+    /// Can a value of type `actual` be used where `expected` is? Besides
+    /// the `mref` conversion in `compatible_value`, a trusted value may be
+    /// used where an untrusted one is expected (RFC 0025, unless it holds a mutable
     /// pointer), never the other way round; a validator and the prelude
     /// read untrusted values as trusted.
     fn types_compatible(&self, expected: &TypeExpr, actual: &TypeExpr) -> bool {
         use crate::untrusted::{erase, has_writable_pointer, norm};
         if self.may_unwrap {
-            return self.types_compatible_rec(&erase(expected), &erase(actual));
+            return self.compatible_value(&erase(expected), &erase(actual));
         }
         let (expected, actual) = (norm(expected), norm(actual));
         match (&expected, &actual) {
-            (TypeExpr::Untrusted(e), TypeExpr::Untrusted(a)) => self.types_compatible_rec(e, a),
+            (TypeExpr::Untrusted(e), TypeExpr::Untrusted(a)) => self.compatible_value(e, a),
             (TypeExpr::Untrusted(e), a) => {
-                !has_writable_pointer(a)
-                    && !self.holds_mref_field(a)
-                    && self.types_compatible_rec(e, a)
+                !has_writable_pointer(a) && !self.holds_mref_field(a) && self.compatible_value(e, a)
             }
-            _ => self.types_compatible_rec(&expected, &actual),
+            _ => self.compatible_value(&expected, &actual),
+        }
+    }
+
+    /// A mutable reference can be passed as a shared one (`vec::len(out)`).
+    /// This conversion is only for the value itself: applying it inside a
+    /// function type would let a callback expecting `mref(T)` receive a
+    /// `ref(T)`, and inside a writable slot would allow the reverse store.
+    fn compatible_value(&self, expected: &TypeExpr, actual: &TypeExpr) -> bool {
+        match (expected, actual) {
+            (TypeExpr::Ref(a), TypeExpr::Mref(b)) => self.types_compatible_rec(a, b),
+            _ => self.types_compatible_rec(expected, actual),
         }
     }
 
@@ -2526,9 +2536,6 @@ impl<'a> TypeChecker<'a> {
             }
             (TypeExpr::Untrusted(a), TypeExpr::Untrusted(b)) => self.types_compatible_rec(a, b),
             (TypeExpr::Ref(a), TypeExpr::Ref(b)) => self.types_compatible_rec(a, b),
-            // A mutable reference is also a read-only one: `vec::len(out)`
-            // with `out: mref(Vec[u8])` (C converts `T *` to `const T *`).
-            (TypeExpr::Ref(a), TypeExpr::Mref(b)) => self.types_compatible_rec(a, b),
             (TypeExpr::Mref(a), TypeExpr::Mref(b)) => self.types_compatible_rec(a, b),
             (TypeExpr::Raw(a), TypeExpr::Raw(b)) => self.types_compatible_rec(a, b),
             (TypeExpr::Rawm(a), TypeExpr::Rawm(b)) => self.types_compatible_rec(a, b),
@@ -2691,13 +2698,23 @@ impl<'a> TypeChecker<'a> {
             return;
         }
         match expr {
-            Expr::Ident { .. } => {}
-            Expr::Deref { operand, .. } => self.check_writable_through(operand, span),
-            Expr::At { base, .. } => self.check_writable_through(base, span),
-            Expr::Field { base, .. } => self.check_writable_through(base, span),
-            _ => {
-                self.error("expression is not assignable".to_string(), span.clone());
+            Expr::Ident { .. } | Expr::Deref { .. } | Expr::At { .. } | Expr::Field { .. } => {
+                self.check_write_place(expr, span);
             }
+            _ => self.error("expression is not assignable".to_string(), span.clone()),
+        }
+    }
+
+    /// Both assignment and `addrm` require writable storage, including
+    /// projections such as `(deref(item)).name` inside a read callback.
+    fn check_write_place(&mut self, expr: &Expr, span: &Span) {
+        match expr {
+            Expr::Deref { operand, .. } => self.check_writable_through(operand, span),
+            Expr::At { base, .. } | Expr::Field { base, .. } => {
+                self.check_writable_through(base, span);
+            }
+            Expr::Paren { inner, .. } => self.check_write_place(inner, span),
+            _ => {}
         }
     }
 
@@ -2724,11 +2741,7 @@ impl<'a> TypeChecker<'a> {
                 "use `rawm(T)` for a writable raw pointer",
             ),
             TypeExpr::Mref(_) | TypeExpr::Rawm(_) => {}
-            _ => {
-                if let Expr::Field { base, .. } = base {
-                    self.check_writable_through(base, span);
-                }
-            }
+            _ => self.check_write_place(base, span),
         }
     }
 
@@ -3283,7 +3296,7 @@ impl<'a> TypeChecker<'a> {
         // Only `untrusted` differs (RFC 0025): say so, and name the
         // validators.
         if (crate::untrusted::contains(actual) || crate::untrusted::contains(expected))
-            && self.types_compatible_rec(
+            && self.compatible_value(
                 &crate::untrusted::erase(expected),
                 &crate::untrusted::erase(actual),
             )

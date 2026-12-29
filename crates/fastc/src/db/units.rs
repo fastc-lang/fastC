@@ -14,7 +14,7 @@
 //! - **`unit(text)`** ([`UnitInfo`], keyed by the file's bytes): where the
 //!   bodies of the file's functions are, the file's *function interface*
 //!   (each function's attributes, contracts and signature, the whole text
-//!   of a generic or `@purity(pure)` function), the *rest of its
+//!   of a generic, pure function or potential length accessor), the *rest of its
 //!   interface* (every other item with its function bodies cut out:
 //!   structs, enums, constants, type aliases, `impl` and `trait` blocks,
 //!   `extern` blocks, `use` and `mod` declarations), and the module names
@@ -65,7 +65,7 @@ use crate::discharge::record::{Files, ObRec, SpanRec};
 use crate::lexer::{Span, Spanned, Token};
 
 /// Bumped whenever the key inputs or a record format change.
-pub(crate) const FORMAT: &str = "fastc-query-v5-fields-stability-effects";
+pub(crate) const FORMAT: &str = "fastc-query-v6-fields-stability-accessors";
 
 /// A body (the span of its block, braces included) that may be elided,
 /// relative to the start of its file.
@@ -429,9 +429,13 @@ fn item_span(item: &Item) -> Span {
 /// (RFC 0023): the verifier inlines its body into its callers' contracts,
 /// and `crate::spec_calls` reads the body to decide that it terminates.
 /// Like a generic body, it is part of the function interface, so editing
-/// it re-checks the modules that may call it.
+/// it re-checks the modules that may call it. The same holds for a
+/// length accessor: VIR models the call from the exact return expression.
 fn elidable_fn(f: &crate::ast::FnDecl) -> bool {
-    if !f.generics.is_empty() || f.purity == Some(crate::ast::PurityLevel::Pure) {
+    if !f.generics.is_empty()
+        || f.purity == Some(crate::ast::PurityLevel::Pure)
+        || crate::vir::lower::has_len_accessor_body(f)
+    {
         return false;
     }
     let body = &f.body.span;

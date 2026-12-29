@@ -82,6 +82,9 @@ finding a bug already there, before a release).
 | 47 | [#645](https://github.com/fastc-lang/fastC/pull/645) | An implicit void return omitted runtime postconditions. The checks now follow deferred statements. | U | lowering to C | 1.0 (runtime postconditions) | 1.6 | review |
 | 48 | [#511](https://github.com/fastc-lang/fastC/pull/511) | A root alias such as `a__Value` could inherit the predicate of `a::Value`, proving an invalid return or dropping a division guard. Refinement keys now preserve module boundaries. | F | refinement predicates | 1.2 (#135) | 1.6 | review |
 | 49 | [#513](https://github.com/fastc-lang/fastC/pull/513), [#518](https://github.com/fastc-lang/fastC/pull/518) | Structs with the same name in different modules could share the wrong field predicate. Literals and writes now use the declaring struct, including through references and shadowed module paths. | F | refinement predicates | 1.2 (#135) | 1.6 | review |
+| 50 | [#402](https://github.com/fastc-lang/fastC/issues/402) | A mutable borrow of a field could pass the type checker even when the enclosing value was reached through a read-only reference. Assignment and `addrm` now check the full projection. Test: `mref_as_ref::a_read_only_projection_cannot_be_borrowed_for_writing`. | G | typecheck | 1.0 (present in the first stable release) | 1.6 | review |
+| 51 | [#275](https://github.com/fastc-lang/fastC/issues/275), [#402](https://github.com/fastc-lang/fastC/issues/402) | The new `mref` to `ref` conversion was also applied inside callback and writable slot types. Only a reference passed as a value can be converted. Test: `mref_as_ref::reference_conversion_is_only_for_the_value_itself`. | G | typecheck | 1.6 (#275, before release) | 1.6 | review |
+| 52 | [#611](https://github.com/fastc-lang/fastC/pull/611), [#656](https://github.com/fastc-lang/fastC/pull/656) | After a length accessor changed to print and return zero, the caller could reuse a proof that the result was positive. The function key now records the accessor shape and the module interface retains its body. Tests: `proof_cache::length_accessor_body_is_part_of_the_callee_interface` and `module_queries::length_accessor_survives_caller_edits_and_invalidates_on_body_change`. | F | incremental proof reuse | 1.6 (container lengths, #245) | 1.6 | review |
 
 Among the false proofs found during 1.6 development were #32, a
 shape the syntactic tier took for a tautology without asking the type;
@@ -106,18 +109,18 @@ own nothing).
 | Introduced in | F | U | G | W |
 |---|---|---|---|---|
 | 0.1 (prototype) | 1 | 9 | 0 | 3 |
-| 1.0 | 8 | 3 | 2 | 1 |
+| 1.0 | 8 | 3 | 3 | 1 |
 | 1.1 | 0 | 0 | 3 | 0 |
 | 1.2 | 2 | 0 | 0 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
-| 1.6 (fixed before release) | 8 | 2 | 2 | 0 |
+| 1.6 (fixed before release) | 9 | 2 | 3 | 0 |
 
 (#147, which only lost proofs, is not counted.)
 
 | Net | Bugs found |
 |---|---|
-| review | 33 |
+| review | 36 |
 | harness | 5 |
 | tutorial | 3 |
 | corpus | 4 |

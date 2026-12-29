@@ -81,6 +81,43 @@ fn assert_matches_uncached(src: &str, cached: &DischargeReport) {
 }
 
 #[test]
+fn length_accessor_body_is_part_of_the_callee_interface() {
+    if !z3_available() {
+        return;
+    }
+    let dir = fresh_dir("length_accessor");
+    let accessor = "return (deref(v)).len;";
+    // An ordinary pure callee can already change the caller's pure_callees
+    // fingerprint. An accessor and a callee with I/O both leave it empty.
+    for body in [
+        accessor,
+        "io::print_int(0); return 0;",
+        accessor,
+        "return 0;",
+        accessor,
+    ] {
+        let src = format!(
+            "fn size(v: ref(Vec[i32])) -> usize {{ {body} }}
+@requires((deref(v)).len > 0)
+@ensures(result > 0)
+fn caller(v: ref(Vec[i32])) -> usize {{ return size(v); }}
+"
+        );
+        let (report, _) = run(&src, Some(dir.path().to_path_buf()));
+        assert_matches_uncached(&src, &report);
+        let o = report
+            .obligations
+            .iter()
+            .find(|o| o.function == "caller" && o.kind == fastc::discharge::ObligationKind::Ensures)
+            .unwrap();
+        assert_eq!(
+            matches!(o.status, fastc::discharge::Status::Proven { .. }),
+            body == accessor
+        );
+    }
+}
+
+#[test]
 fn reordered_fields_do_not_reuse_pre_mutation_refinements() {
     if !z3_available() {
         return;
