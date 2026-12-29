@@ -1,0 +1,65 @@
+name: Research - 100K budget evidence
+on:
+  push:
+    branches: [research/17-budget-linux]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - name: Set up the compiler and solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc z3
+          rustc -Vv
+          gcc --version
+          z3 --version
+      - name: Run the two original CI budgets, then repeat with only the fixture from #443
+        run: |
+          set -euo pipefail
+          for variant in original updated; do
+            if [[ $variant == updated ]]; then
+              cp experiment/fixture.rs crates/fastc/src/bench/fixture.rs
+            fi
+            git hash-object crates/fastc/src/bench/fixture.rs
+            cargo build --locked --release -p fastc
+            for key in incremental_build_100k noop_build_100k; do
+              dest="evidence/$variant/$key"
+              mkdir -p "$dest"
+              ./target/release/fastc bench --fail-on-regression --only "$key"
+              mv .fastc/timing/budget.{md,json} "$dest/"
+            done
+          done
+      - name: Require a complete row for each measurement, including any failure
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, tomllib
+          config = tomllib.loads(pathlib.Path("compile-time-budget.toml").read_text())
+          for variant in ("original", "updated"):
+              for key in ("incremental_build_100k", "noop_build_100k"):
+                  dest = pathlib.Path("evidence") / variant / key
+                  row, = json.loads((dest / "budget.json").read_text())["results"]
+                  print(variant, key, row)
+                  assert row["name"] == key and row["status"] in ("pass", "warn")
+                  if not row["all_runs"]:
+                      assert "fastc build failed" in row["note"] and row["status"] == "warn"
+                      assert "Error (warn-only)" in (dest / "budget.md").read_text()
+                      assert variant == "original", "the amended fixture failed"
+                  else:
+                      assert len(row["all_runs"]) == config["measurement"]["runs_per_benchmark"]
+                      assert 0 < row["measured"] == min(row["all_runs"])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: budget-evidence
+          path: evidence
+          retention-days: 7
