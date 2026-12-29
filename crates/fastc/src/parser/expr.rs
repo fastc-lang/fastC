@@ -213,6 +213,20 @@ impl Parser<'_> {
     fn parse_unary(&mut self) -> Result<Expr, CompileError> {
         let start = self.current_span().start;
 
+        // `x++`, `x--`, `++x`, `--x`: no increment/decrement operator (#388).
+        if matches!(self.current(), Token::Plus | Token::Minus) {
+            let doubled = matches!(
+                (self.previous(), self.current()),
+                (Token::Plus, Token::Plus) | (Token::Minus, Token::Minus)
+            ) || matches!(
+                (self.current(), self.peek_at(1)),
+                (Token::Plus, Token::Plus) | (Token::Minus, Token::Minus)
+            );
+            if doubled {
+                return Err(self.increment_error());
+            }
+        }
+
         match self.current() {
             Token::Minus => {
                 self.advance();
@@ -246,6 +260,40 @@ impl Parser<'_> {
             }
             _ => self.parse_postfix(),
         }
+    }
+
+    /// `x++`, `x--`, `++x` or `--x`: name the compound assignment to use.
+    fn increment_error(&self) -> CompileError {
+        let (op, compound, long) = match self.current() {
+            Token::Plus => ("++", "+=", "+"),
+            _ => ("--", "-=", "-"),
+        };
+        let postfix = matches!(
+            (self.previous(), self.current()),
+            (Token::Plus, Token::Plus) | (Token::Minus, Token::Minus)
+        );
+        let name = if postfix {
+            match self
+                .pos
+                .checked_sub(2)
+                .and_then(|p| self.tokens.get(p))
+                .map(|t| &t.node)
+            {
+                Some(Token::Ident(n)) => n.clone(),
+                _ => "x".to_string(),
+            }
+        } else {
+            match self.peek_at(2) {
+                Token::Ident(n) => n.clone(),
+                _ => "x".to_string(),
+            }
+        };
+        CompileError::parse_with_hint(
+            format!("fastC has no `{op}` operator"),
+            self.current_span(),
+            self.source,
+            format!("write `{name} {compound} 1;` (or `{name} = {name} {long} 1;`)"),
+        )
     }
 
     /// Parse postfix expressions (calls, field access)

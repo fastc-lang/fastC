@@ -1,0 +1,5 @@
+---
+source: crates/fastc/tests/error_golden.rs
+expression: error_str
+---
+Parse { message: "fastC has no `++` operator", span: 25..26, src: "fn f() { let a: i32 = 1; ++a; }\n", hint: Some("write `a += 1;` (or `a = a + 1;`)"), file: None }

@@ -20,6 +20,27 @@ fn test_error_snapshot(name: &str, source: &str) {
 // constant tables, sub-slices, doc comments on members.
 
 #[test]
+fn test_error_increment_post() {
+    test_error_snapshot("increment_post", include_str!("errors/increment_post.fc"));
+}
+
+#[test]
+fn test_error_increment_post_dec() {
+    test_error_snapshot(
+        "increment_post_dec",
+        include_str!("errors/increment_post_dec.fc"),
+    );
+}
+
+#[test]
+fn test_error_increment_prefix() {
+    test_error_snapshot(
+        "increment_prefix",
+        include_str!("errors/increment_prefix.fc"),
+    );
+}
+
+#[test]
 fn test_error_char_literal_two_characters() {
     test_error_snapshot(
         "char_literal_two_characters",
