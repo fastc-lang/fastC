@@ -15,27 +15,40 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: stable
-      - name: Record toolchain and detected provers
+      - name: Record compiler toolchain
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y frama-c-base why3 cvc4 z3
-          why3 config detect
+          sudo apt-get install --no-install-recommends -y z3
           {
             rustc -Vv
             clang --version
             z3 --version
-            frama-c -version
-            why3 --version
-            cvc4 --version
-            frama-c -wp-detect
           } | tee versions.txt
       - name: Prepare scalar definitions and run witness controls
         run: |
           python3 -B benchmarks/frama-c/test_experiment.py
           cargo build --locked --release -p fastc
           python3 -B benchmarks/frama-c/prepare.py --fastc "$PWD/target/release/fastc"
-      - name: Collect four original units and one mutant for manual review
-        run: python3 -B benchmarks/frama-c/wp.py --prover cvc4
+      - name: Collect four original units and one mutant with Debian's WP plugin
+        run: |
+          docker run --rm \
+            -v "$PWD/benchmarks/frama-c:/benchmarks/frama-c:ro" \
+            -v "$PWD/target/frama-c:/evidence" \
+            debian:bookworm-slim@sha256:89752e4ca018819124905ecbc6990f385c0e2aab3b7cf7ccb104d7ad3fc5ab5b \
+            bash -euo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends gcc libc6-dev frama-c-base why3 cvc4 python3
+              why3 config detect
+              {
+                frama-c -version
+                echo
+                why3 --version
+                cvc4 --version
+                frama-c -wp-detect
+              } | tee /evidence/provers.txt
+              python3 -B /benchmarks/frama-c/wp.py --out /evidence --prover cvc4
+            '
       - name: Show goal reports
         if: always()
         run: |
@@ -53,6 +66,7 @@ jobs:
           retention-days: 7
           path: |
             versions.txt
+            target/frama-c/provers.txt
             target/frama-c/*.c
             target/frama-c/*.json
             target/frama-c/units
