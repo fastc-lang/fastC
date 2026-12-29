@@ -31,6 +31,10 @@ on:
         description: With faults enabled, replay one shard (1-32), or 0 for all
         type: number
         default: 0
+      mutant_shard:
+        description: Run one generated verifier mutant shard instead (0-2047, blank disables)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -40,7 +44,7 @@ env:
 
 jobs:
   soundness:
-    if: github.event.schedule != '41 4 * * 0' && !inputs.faults
+    if: github.event.schedule != '41 4 * * 0' && !inputs.faults && inputs.mutant_shard == ''
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
@@ -140,3 +144,44 @@ jobs:
           name: fault-injection-${{ matrix.shard }}
           path: target/fault-injection/
           if-no-files-found: ignore
+
+  # Sample two shards weekly. The hand-written suite still runs in full.
+  verifier-mutants:
+    if: github.event.schedule == '41 4 * * 0' || inputs.mutant_shard != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        offset: ${{ fromJSON(inputs.mutant_shard != '' && '[0]' || '[0,1]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - name: Install gcc, Z3 and cargo-mutants 27.1.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc z3
+          curl -fsSL --retry 3 -o mutants.tar.gz https://github.com/sourcefrog/cargo-mutants/releases/download/v27.1.0/cargo-mutants-x86_64-unknown-linux-gnu.tar.gz
+          echo "dfe6dc37d0342c891d2829b5a695aa57c2d0edecef7e7d0399a30cc6e206411e  mutants.tar.gz" | sha256sum -c -
+          tar -xzf mutants.tar.gz cargo-mutants
+          install -m 755 cargo-mutants "$HOME/.cargo/bin/"
+      - name: Test reporting and run the selected shard
+        env:
+          REQUESTED: ${{ inputs.mutant_shard }}
+          OFFSET: ${{ matrix.offset }}
+        run: |
+          python3 -B scripts/test_verifier_mutants.py
+          shard=${REQUESTED:-$(( (2 * ($(date -u +%s) / 604800) + OFFSET) % 2048 ))}
+          python3 scripts/verifier_mutants.py --shard "$shard" --run
+      - name: Upload plan, results and test logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verifier-mutants-${{ matrix.offset }}-${{ github.run_attempt }}
+          path: target/verifier-mutants/
+          if-no-files-found: warn

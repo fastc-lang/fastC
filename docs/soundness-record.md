@@ -234,7 +234,30 @@ What the number does not say: these faults are ours, and a test suite
 can be good at catching the bugs its authors imagine. Rattle's kernel
 mutation caught 130 of 149 faults before tests were added for the
 misses; we are at 44 of 52 before and 79 of 84 after, 67 of 72 in 1.5 and 145 of 149 in 1.6, with the 4 others
-argued harmless rather than caught. A mutation tool (`cargo-mutants`
-restricted to `src/vir/` and `src/discharge/`) would add faults nobody
-chose; that is the next step
-([#222](https://github.com/fastc-lang/fastC/issues/222)).
+argued harmless rather than caught.
+
+### Generated verifier mutations (#222)
+
+The weekly Soundness workflow also samples two of 2,048 zero-based
+round-robin shards from `cargo-mutants` 27.1.0. The pair advances each
+week. Each shard currently contains two or three changes. We restrict
+generation to VIR, discharge, refinement, and the generation and removal
+of safety checks in lowering. Each change requires a separate rebuild.
+This small sample gives us individual cases to investigate; it cannot
+establish a kill rate for the entire verifier.
+
+Each job runs a clean baseline and reports caught / (caught + missed)
+in the Actions summary. Unbuildable changes are listed separately. A
+timeout, failed baseline or incomplete shard gets no score. A survivor
+fails the job. Before labelling one equivalent, explain why it cannot
+affect a verdict or emitted check. Otherwise add a regression and replay
+the change. Keep the commit, plan, test logs and classification together.
+
+To replay, set `mutant_shard` on the Soundness workflow at the same
+revision, or use `python3 scripts/verifier_mutants.py --shard 0` to list
+the changes and add `--run` in a clean disposable Linux checkout with
+Rust, cargo-mutants 27.1.0, GCC and Z3. Mutation happens in place.
+The `faults` profile runs the library tests, `check_elimination`,
+`soundness_differential` (60 programs), `vir`, `discharge`,
+`refinement_differential`, `verifier_semantics` and `adversarial`.
+Plans and raw results are under `target/verifier-mutants/<shard>/`.
