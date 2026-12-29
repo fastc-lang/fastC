@@ -19,6 +19,18 @@ fn test_error_snapshot(name: &str, source: &str) {
 // RFC 0022 (1.6 syntax): character literals, array literals and
 // constant tables, sub-slices, doc comments on members.
 
+/// #388: `--` stays double negation when an operand follows it.
+#[test]
+fn test_double_negation_still_parses() {
+    for source in [
+        "fn f(a: i32) -> i32 { return a - -1; }",
+        "fn f(a: i32) -> i32 { return - -a; }",
+        "fn f(a: i32) -> i32 { return a--1; }",
+    ] {
+        assert!(compile(source, "neg.fc").is_ok(), "{source}");
+    }
+}
+
 #[test]
 fn test_error_increment_post() {
     test_error_snapshot("increment_post", include_str!("errors/increment_post.fc"));

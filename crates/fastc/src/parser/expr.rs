@@ -5,6 +5,7 @@ use crate::ast::{
 };
 use crate::diag::CompileError;
 use crate::lexer::Token;
+use crate::lexer::token::Span;
 
 use super::Parser;
 
@@ -213,24 +214,42 @@ impl Parser<'_> {
     fn parse_unary(&mut self) -> Result<Expr, CompileError> {
         let start = self.current_span().start;
 
-        // `x++`, `x--`, `++x`, `--x`: no increment/decrement operator (#388).
-        if matches!(self.current(), Token::Plus | Token::Minus) {
-            let doubled = matches!(
-                (self.previous(), self.current()),
-                (Token::Plus, Token::Plus) | (Token::Minus, Token::Minus)
-            ) || matches!(
-                (self.current(), self.peek_at(1)),
-                (Token::Plus, Token::Plus) | (Token::Minus, Token::Minus)
-            );
-            if doubled {
-                return Err(self.increment_error());
+        // There is no unary `+`, so `++` anywhere fails to parse; say
+        // what C's increment operator maps to (#388). `--` with an
+        // operand after it is valid double negation, handled below.
+        if matches!(self.current(), Token::Plus) {
+            let prev_plus = matches!(self.previous(), Token::Plus);
+            let next_plus = matches!(self.peek_at(1), Token::Plus);
+            if prev_plus || next_plus {
+                let name = if prev_plus {
+                    self.token_name(self.pos.checked_sub(2))
+                } else {
+                    self.token_name_from(self.peek_at(2))
+                };
+                return Err(self.increment_error(self.current_span(), true, &name));
             }
         }
 
         match self.current() {
             Token::Minus => {
                 self.advance();
-                let operand = self.parse_unary()?;
+                let operand = match self.parse_unary() {
+                    Ok(operand) => operand,
+                    Err(e) => {
+                        let first_minus = self
+                            .pos
+                            .checked_sub(2)
+                            .and_then(|p| self.tokens.get(p))
+                            .is_some_and(|t| matches!(t.node, Token::Minus));
+                        if first_minus && matches!(self.previous(), Token::Minus) {
+                            // `a--;`: the second `-` has no operand, so
+                            // this is C's decrement, not double negation.
+                            let name = self.token_name(self.pos.checked_sub(3));
+                            return Err(self.increment_error(self.previous_span(), false, &name));
+                        }
+                        return Err(e);
+                    }
+                };
                 let end = self.previous_span().end;
                 Ok(Expr::Unary {
                     op: UnaryOp::Neg,
@@ -262,35 +281,32 @@ impl Parser<'_> {
         }
     }
 
+    /// The identifier at token `idx`, or "x" when the operand is not a
+    /// plain name.
+    fn token_name(&self, idx: Option<usize>) -> String {
+        match idx.and_then(|p| self.tokens.get(p)).map(|t| &t.node) {
+            Some(Token::Ident(n)) => n.clone(),
+            _ => "x".to_string(),
+        }
+    }
+
+    fn token_name_from(&self, tok: &Token) -> String {
+        match tok {
+            Token::Ident(n) => n.clone(),
+            _ => "x".to_string(),
+        }
+    }
+
     /// `x++`, `x--`, `++x` or `--x`: name the compound assignment to use.
-    fn increment_error(&self) -> CompileError {
-        let (op, compound, long) = match self.current() {
-            Token::Plus => ("++", "+=", "+"),
-            _ => ("--", "-=", "-"),
-        };
-        let postfix = matches!(
-            (self.previous(), self.current()),
-            (Token::Plus, Token::Plus) | (Token::Minus, Token::Minus)
-        );
-        let name = if postfix {
-            match self
-                .pos
-                .checked_sub(2)
-                .and_then(|p| self.tokens.get(p))
-                .map(|t| &t.node)
-            {
-                Some(Token::Ident(n)) => n.clone(),
-                _ => "x".to_string(),
-            }
+    fn increment_error(&self, span: Span, plus: bool, name: &str) -> CompileError {
+        let (op, compound, long) = if plus {
+            ("++", "+=", "+")
         } else {
-            match self.peek_at(2) {
-                Token::Ident(n) => n.clone(),
-                _ => "x".to_string(),
-            }
+            ("--", "-=", "-")
         };
         CompileError::parse_with_hint(
             format!("fastC has no `{op}` operator"),
-            self.current_span(),
+            span,
             self.source,
             format!("write `{name} {compound} 1;` (or `{name} = {name} {long} 1;`)"),
         )

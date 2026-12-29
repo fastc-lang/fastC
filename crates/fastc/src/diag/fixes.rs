@@ -103,7 +103,7 @@ pub fn hint_for(kind: Kind, message: &str, span: &Span, src: &str) -> Option<Str
     }
 }
 
-fn parse_hint(message: &str, span: &Span, src: &str, at: &str, word: &str) -> Option<String> {
+fn parse_hint(message: &str, _span: &Span, src: &str, at: &str, word: &str) -> Option<String> {
     if message == "expected identifier" && NAME_LIKE_KEYWORDS.contains(&word) {
         return Some(format!(
             "`{word}` is a reserved word in fastC and can't name a variable, parameter, \
@@ -132,25 +132,12 @@ fn parse_hint(message: &str, span: &Span, src: &str, at: &str, word: &str) -> Op
                 .to_string(),
         );
     }
-    if message == "expected expression" {
-        if at.starts_with('&') {
-            return Some(
-                "fastC has no `&`: `addr(x)` gives a `ref(T)`, `addrm(x)` an `mref(T)`, \
-                 e.g. `vec::push(addrm(v), 1);`"
-                    .to_string(),
-            );
-        }
-        let before = span
-            .start
-            .checked_sub(1)
-            .and_then(|s| src.get(s..span.start + 1))
-            .unwrap_or("");
-        if before == "++" || before == "--" {
-            return Some(format!(
-                "fastC has no `{before}`: write `i {}= 1;`",
-                &before[..1]
-            ));
-        }
+    if message == "expected expression" && at.starts_with('&') {
+        return Some(
+            "fastC has no `&`: `addr(x)` gives a `ref(T)`, `addrm(x)` an `mref(T)`, \
+             e.g. `vec::push(addrm(v), 1);`"
+                .to_string(),
+        );
     }
     None
 }
@@ -281,13 +268,10 @@ mod tests {
     }
 
     #[test]
-    fn index_brackets_and_increment() {
+    fn index_brackets() {
         let src = "return v[0];";
         let h = hint(Kind::Parse, "expected ';'", src, "[").unwrap();
         assert!(h.contains("vec::get"));
-        let src = "i++;";
-        let h = hint_for(Kind::Parse, "expected expression", &(2..3), src).unwrap();
-        assert!(h.contains("i += 1"), "{h}");
     }
 
     #[test]
