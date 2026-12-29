@@ -29,7 +29,8 @@
 //!   function's text changing: a struct field or a const declared
 //!   elsewhere changes type. Only the order of the types counts, not
 //!   their positions, so moving or re-indenting the function keeps the key,
-//! - the signature and contracts of every function it may call. "May call"
+//! - the signature, contracts and length accessor shape of every function
+//!   it may call. "May call"
 //!   is any function a name in the body or contracts may refer to. A
 //!   qualified path `a::b::f` (resolve rewrites every reference to a module
 //!   item to its canonical path) may refer to the function mangled
@@ -67,7 +68,7 @@
 //! - whether safety-check obligations (#63, #88) are generated.
 //!
 //! Editing a function therefore re-proves it, and re-proves a caller only
-//! when the edit changed the function's signature or contracts.
+//! when the edit changes a fact the caller's proof can use.
 //!
 //! ## Layout
 //!
@@ -92,7 +93,7 @@ use crate::ast::{Expr, FnDecl};
 use crate::verify::VerifyLevel;
 
 /// Bumped whenever the key inputs or the record format change.
-const FORMAT: &str = "fastc-fn-proof-v11-fields-stability";
+const FORMAT: &str = "fastc-fn-proof-v12-fields-accessors";
 
 /// Program-wide key inputs beyond the function itself.
 pub(super) struct Extra<'a> {
@@ -255,13 +256,16 @@ impl FnIndex<'_> {
 }
 
 /// The parts of a function other functions' proofs may depend on: its
-/// signature and its contracts.
+/// signature, contracts and whether its body can be a length accessor.
 fn interface(f: &FnDecl) -> String {
     let mut s = String::new();
     for p in &f.params {
         s.push_str(&format!("{}:{:?},", p.name, p.ty));
     }
     s.push_str(&format!("->{:?}", f.return_type));
+    if crate::vir::lower::has_len_accessor_body(f) {
+        s.push_str("\u{1}length-accessor");
+    }
     for r in &f.requires {
         s.push_str("\u{1}requires ");
         s.push_str(&crate::fmt::expr_to_source(r));

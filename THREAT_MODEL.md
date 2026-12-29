@@ -126,6 +126,13 @@ A guarantee is only as strong as the components it relies on. All of the followi
 | The build caches, `~/.cache/fastc/build/` and `~/.cache/fastc/project/`, and (since 1.6, RFC 0015) the object cache `<project>/.fastc/cache/obj/` | Store emitted C keyed by source, options and compiler identity (version plus executable size and mtime), and the objects of a dev build's translation units keyed by their C, the headers, the C compiler and its arguments. Anyone who can write there can substitute arbitrary C, or arbitrary machine code in a dev build. `fastc cache clean --build` (since 1.4) empties them; `FASTC_CACHE_MAX_SIZE` bounds them. |
 | Release infrastructure | GitHub Actions, Sigstore (cosign keyless) and the SLSA generator vouch for release binaries. |
 
+When the verifier treats a call as a container length, the proof depends on
+the callee's body. The function cache records whether the body has the
+accessor shape. Module records retain potential accessor bodies so a caller
+edit can still use the length, and changing the accessor invalidates callers.
+Only a type-checked reference to a supported container licenses the inference
+(#245, #611).
+
 ### HashMap seeding
 
 Since 1.6, the runtime reads 128 bits of OS entropy on first

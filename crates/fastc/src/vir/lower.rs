@@ -975,12 +975,16 @@ fn unstable_lens(
 /// (deref(v)).len;` with `v: ref(Vec[T])` (the prelude's `vec::len`)?
 /// A call to it is that length (since 1.6, #245).
 pub(crate) fn is_len_accessor(f: &FnDecl, prelude: &PreludeTypes) -> bool {
+    has_len_accessor_body(f) && is_ref_container(&f.params[0].ty, Some(prelude))
+}
+
+/// The body shape is part of the proof interface. Module indexing runs
+/// before type resolution, so keep candidates even if their parameter
+/// later turns out not to be a prelude container.
+pub(crate) fn has_len_accessor_body(f: &FnDecl) -> bool {
     let [p] = f.params.as_slice() else {
         return false;
     };
-    if !is_ref_container(&p.ty, Some(prelude)) {
-        return false;
-    }
     let [AStmt::Return { value: Some(e), .. }] = f.body.stmts.as_slice() else {
         return false;
     };

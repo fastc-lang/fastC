@@ -284,6 +284,7 @@ Each of these can make a program or build that passed 1.5 fail. Where `fastc fix
 
 These bugs were in 1.6 changes on main, most from combining them, and were fixed before 1.6 shipped; no release had them.
 
+- Changing a container length accessor to print and return zero could leave a caller's positive-result postcondition marked proven. Incremental verification now tracks the accessor body, and invalidates earlier function, module and generated C cache entries (#611, #656; soundness record entry 52).
 - A `match` binder named like a local `Vec` whose length the verifier tracks read that local's length in its arm: a call site such as `vec::get(addr(v), 3)` there was reported proven from the outer vector's length, and aborted at run time. A local shadowed by a binder is no longer tracked. Found while rebasing #270 onto sum types (RFC 0011) (#383; soundness record entry 35, net "integration").
 - A `ref(Vec)` parameter the body reassigns (`v = w;`) kept its entry length past the `@requires`, so `@ensures(v.len == 1)` was proven although `v` then named another vector. It was a gap in #245's container lengths, found by adversarial case 133 (#270) and fixed in #287 (soundness record entry 36).
 - main did not build after the Pancake backend (#260) and bounded quantifiers (#238) merged without being built together; the Pancake lowering now names the VIR element and quantifier forms, which its fragment check already refuses (#293).
