@@ -215,6 +215,12 @@ fn main() -> i32 {
 
 `fastc doc json` lists the rest of the module.
 
+Limits: `find_int` scans only the first 64 KiB of the text (a key after
+that returns the fallback); string values are skipped without honouring
+backslash escapes, so a `\"` inside a string ends the scan early; values
+are base-10 integers with an optional leading `-` (not floats, exponents,
+booleans or strings).
+
 Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/json>
 
 ## `toml`
@@ -236,6 +242,12 @@ let debug: bool = find_bool(cfg, cstr("debug"), false);          // true
 
 Out of scope in v1: arrays of tables, inline tables, dotted-key
 paths, date / time values, multi-line strings.
+
+Limits: `find_int` and `find_bool` scan only the first 64 KiB of the
+text (a key after that returns the fallback); only bare keys in the root
+table are found (`"port" = 1` and `server.port = 1` are not, and a
+`[section]` header ends the root table); integers are base-10 with an
+optional leading `-`, and `find_bool` reads only `true` / `false`.
 
 Implementation: the compiler prelude. Package (facade over the prelude): <https://github.com/fastc-lang/fastc-core/tree/main/packages/toml>
 
