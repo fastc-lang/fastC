@@ -408,6 +408,16 @@ fn main() -> i32 {
 ";
 
 #[test]
+fn rename_is_not_advertised_until_it_returns_edits() {
+    let s = Server::start(&[], "");
+    assert!(
+        s.init["capabilities"].get("renameProvider").is_none(),
+        "{}",
+        s.init["capabilities"]
+    );
+}
+
+#[test]
 fn initialize_advertises_capabilities() {
     let s = Server::start(&[], "");
     let caps = &s.init["capabilities"];
