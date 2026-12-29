@@ -342,6 +342,48 @@ fn main() -> i32 {
     }
 }
 
+/// #391: `toml::find_int` reads TOML integers with underscores and a
+/// leading `+`, and falls back for malformed underscores and the
+/// `0x` / `0o` / `0b` forms (base 10 only).
+#[test]
+fn toml_find_int_reads_underscores_and_leading_plus() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn main() -> i32 {
+    io::print_i64(toml::find_int(cli::flag_value(cstr("t")), cstr("n"), cast(i64, -1)));
+    io::println(cstr(""));
+    return 0;
+}
+"#;
+    let cases: &[(&str, &str)] = &[
+        ("n = 1_000", "1000"),
+        ("n = 1_048_576", "1048576"),
+        ("n = +5", "5"),
+        ("n = -1_0", "-10"),
+        ("n = 1__0", "-1"),
+        ("n = _1", "-1"),
+        ("n = 1_", "-1"),
+        ("n = 0x1F", "-1"),
+        ("n = 0o17", "-1"),
+        ("n = 0b101", "-1"),
+        ("n = 0", "0"),
+        ("n = -0", "0"),
+    ];
+    let bins = build("toml_int_forms", src, dir.path());
+    for bin in &bins {
+        for (doc, want) in cases {
+            let args = [format!("--t={doc}")];
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, out) = run(bin, &args);
+            assert_eq!(code, 0, "{} {args:?}", bin.display());
+            assert_eq!(out.trim(), *want, "{} {args:?}", bin.display());
+        }
+    }
+}
+
 /// #393: `json::find_int` skips a string value whose text equals the
 /// requested key instead of returning the fallback when no `:` follows.
 #[test]

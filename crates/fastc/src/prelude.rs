@@ -5518,7 +5518,9 @@ mod toml {
     /// Scan a TOML document for a top-level `key = <integer>` and
     /// return the parsed value. Returns `fallback` if the key isn't
     /// at the top level (i.e. above any `[section]` header) or its
-    /// value isn't a base-10 integer.
+    /// value isn't a base-10 integer. A leading `+` and underscores
+    /// between digits are accepted; the `0x` / `0o` / `0b` forms are
+    /// not (they return `fallback`).
     ///
     /// Top-level = the bytes between the start of the document and
     /// the first `[section]` header (if any). Section-scoped lookups
@@ -5683,26 +5685,48 @@ mod toml {
     /// leading `-`. Stops at the first non-digit. Returns
     /// `fallback` when no digits are seen.
     fn parse_int_at(text: raw(u8), start: usize, fallback: i64) -> i64 {
-        // Copy the optional `-` and the digit run that follows into a
-        // `Str`, then let `str::parse_i64` do the arithmetic (one
-        // implementation, MIN/MAX-exact). More than 20 digits (leading
-        // zeros included) is treated as malformed.
+        // Copy the optional sign, digits and underscores into a `Str`,
+        // then let `str::parse_i64` do the arithmetic (one
+        // implementation, MIN/MAX-exact). Underscores must sit between
+        // two digits. More than 20 digits (leading zeros included) is
+        // treated as malformed; the value must end at a value boundary
+        // so `1.5`, `1e3` and `0x1F` (base 10 only) fall back.
         let num: Str = str::with_cap(cast(usize, 22));
         let i: usize = start;
         let digits: usize = cast(usize, 0);
+        let prev_digit: bool = false;
+        let good: bool = true;
         unsafe {
-            if (at(text, i) == cast(u8, 45)) {
-                str::push_byte(addrm(num), cast(u8, 45));
+            let sign: u8 = at(text, i);
+            if ((sign == cast(u8, 45)) || (sign == cast(u8, 43))) {
+                if (sign == cast(u8, 45)) {
+                    str::push_byte(addrm(num), cast(u8, 45));
+                }
                 i = (i + cast(usize, 1));
             }
             while (digits <= cast(usize, 20)) {
                 let b: u8 = at(text, i);
-                if ((b < cast(u8, 48)) || (b > cast(u8, 57))) {
+                if ((b >= cast(u8, 48)) && (b <= cast(u8, 57))) {
+                    str::push_byte(addrm(num), b);
+                    digits = (digits + cast(usize, 1));
+                    prev_digit = true;
+                    i = (i + cast(usize, 1));
+                } else if (b == cast(u8, 95)) {
+                    let next: u8 = at(text, (i + cast(usize, 1)));
+                    if (prev_digit && ((next >= cast(u8, 48)) && (next <= cast(u8, 57)))) {
+                        prev_digit = false;
+                        i = (i + cast(usize, 1));
+                    } else {
+                        good = false;
+                        break;
+                    }
+                } else {
                     break;
                 }
-                str::push_byte(addrm(num), b);
-                digits = (digits + cast(usize, 1));
-                i = (i + cast(usize, 1));
+            }
+            let after: u8 = at(text, i);
+            if (!good || !(((((((((after == cast(u8, 0)) || (after == cast(u8, 32))) || (after == cast(u8, 9))) || (after == cast(u8, 10))) || (after == cast(u8, 13))) || (after == cast(u8, 35))) || (after == cast(u8, 44))) || (after == cast(u8, 93))) || (after == cast(u8, 125)))) {
+                digits = cast(usize, 21);
             }
         }
         let out: i64 = fallback;
