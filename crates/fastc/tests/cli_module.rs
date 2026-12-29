@@ -153,3 +153,73 @@ fn cli_demo_uses_fallback_when_flag_absent() {
         stdout
     );
 }
+
+#[test]
+fn cli_has_flag_accepts_eq_form() {
+    let fastc = fastc_release();
+    if !fastc.exists() {
+        eprintln!("skipping: fastc binary missing");
+        return;
+    }
+    let tmp_guard = tempfile::Builder::new()
+        .prefix("fastc_cli_has_flag_eq_")
+        .tempdir()
+        .unwrap();
+    let tmp = tmp_guard.path().to_path_buf();
+    let src = tmp.join("has_flag.fc");
+    std::fs::write(
+        &src,
+        "use io::println;\nuse cli::has_flag;\n\nfn main() -> i32 {\n    if (has_flag(cstr(\"verbose\"))) { println(cstr(\"true\")); } else { println(cstr(\"false\")); }\n    return 0;\n}\n",
+    )
+    .unwrap();
+    let c_out = tmp.join("has_flag.c");
+    let exe = tmp.join("has_flag");
+
+    let out = Command::new(&fastc)
+        .args(["compile"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&c_out)
+        .output()
+        .expect("spawn fastc compile");
+    assert!(
+        out.status.success(),
+        "fastc compile failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let cc_out = Command::new("cc")
+        .arg(&c_out)
+        .arg("-I")
+        .arg(runtime_dir())
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("spawn cc");
+    assert!(
+        cc_out.status.success(),
+        "cc failed:\n{}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+
+    for (arg, want) in [
+        ("--verbose=1", "true"),
+        ("--verbose=", "true"),
+        ("--verbosely", "false"),
+        ("--verbose-x", "false"),
+    ] {
+        let run = Command::new(&exe)
+            .arg(arg)
+            .output()
+            .expect("spawn has_flag");
+        assert!(
+            run.status.success(),
+            "has_flag program exited non-zero for {arg}"
+        );
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            stdout.trim() == want,
+            "for {arg} expected {want}, got:\n{stdout}"
+        );
+    }
+}
