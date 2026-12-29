@@ -37,11 +37,18 @@ def files(root, bins):
         raise ValueError("incomplete or duplicate fault suites")
     profile = root / "target/faults"
     paths = [Path(path) for _, path in bins]
-    if len(set(paths)) != len(paths) or any(
-        p.parent != profile / "deps" or not re.fullmatch(r"[\w-]+-[a-f0-9]+", p.name)
-        for p in paths
-    ):
-        raise ValueError("unexpected Cargo executable paths")
+    if len(set(paths)) != len(paths):
+        raise ValueError("duplicate Cargo executable paths")
+    for (name, _), path in zip(bins, paths):
+        # The stable toolchain on ubuntu-latest uses a per-unit output
+        # directory. Cargo also supports the earlier flat deps layout.
+        target = "fastc" if name in ("lib", "bin") else name
+        unit = re.fullmatch(re.escape(target) + r"-([a-f0-9]{16})", path.name)
+        if not unit or path.parent not in (
+            profile / "deps",
+            profile / "build/fastc" / unit[1] / "out",
+        ):
+            raise ValueError(f"unexpected Cargo executable for {name}: {path}")
     # env!("CARGO_BIN_EXE_fastc") is absolute, and distinct from the bin test.
     return [profile / "fastc", *paths]
 

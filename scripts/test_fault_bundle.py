@@ -21,7 +21,11 @@ class Pilot(unittest.TestCase):
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=fi.ROOT))).resolve()
         self.profile = self.root / "target/faults"
         self.archive = self.root / "build.tar.zst"
-        self.bins = [(n, str(self.profile / "deps" / f"{n}-abcd")) for n in ("lib", "bin", "sample")]
+        self.bins = [
+            ("lib", str(self.profile / "deps/fastc-0123456789abcdef")),
+            ("bin", str(self.profile / "deps/fastc-1123456789abcdef")),
+            ("sample", str(self.profile / "build/fastc/4644a39fce8ebf65/out/sample-4644a39fce8ebf65")),
+        ]
         tests = self.root / "crates/fastc/tests"
         tests.mkdir(parents=True)
         (tests / "sample.rs").touch()
@@ -48,6 +52,12 @@ class Pilot(unittest.TestCase):
         self.assertEqual(list(map(tuple, bins)), self.bins)
         for p in self.paths:
             self.assertEqual(p.read_bytes(), p.name.encode())
+
+    def test_cargo_unit_paths_are_bound_to_the_target_and_hash(self):
+        directory = self.profile / "build/fastc/4644a39fce8ebf65/out"
+        for filename in ("other-4644a39fce8ebf65", "sample-0000000000000000", "sample"):
+            with self.subTest(filename=filename), self.assertRaises(ValueError):
+                bundle.files(self.root, self.bins[:-1] + [("sample", str(directory / filename))])
 
     def test_context_binds_run_checkout_and_settings(self):
         env = dict.fromkeys(("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
