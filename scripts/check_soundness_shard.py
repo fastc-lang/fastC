@@ -22,12 +22,18 @@ def check(log, programs, seed, shard):
         f"soundness: {n} programs (",
         f"soundness: finished {n}/{n} programs",
         "runs under 5 other compiler/optimisation builds",
-        "test proven_never_panics_functions_never_trap ... ok",
-        "test proven_obligations_never_fail_at_runtime ... ok",
         "test result: ok. 2 passed; 0 failed; 0 ignored;",
     ):
         if log.count(marker) != 1:
             raise ValueError(f"{shard}: expected one occurrence of {marker!r}")
+    # With --nocapture and one test thread, the harness's stderr can
+    # appear between libtest's prefix and its `ok` on the merged stream.
+    for name in ("proven_never_panics_functions_never_trap",
+                 "proven_obligations_never_fail_at_runtime"):
+        prefix = f"test {name} ... "
+        passed = re.escape(prefix) + r"(?:(?:soundness|note:)[^\n]*\n)*ok$"
+        if log.count(prefix) != 1 or not re.search(passed, log, re.MULTILINE):
+            raise ValueError(f"{shard}: missing or duplicate pass for {name}")
     if not re.search(r"\b[1-9][0-9]* inputs compared with the VIR evaluator", log):
         raise ValueError(f"{shard}: missing VIR comparisons")
     if re.search(r"note: C compiler .* not found, skipped|skipping: (no C compiler|z3 not on PATH)", log):

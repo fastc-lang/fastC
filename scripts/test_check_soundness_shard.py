@@ -16,6 +16,20 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out
 
 
 class Evidence(unittest.TestCase):
+    def test_interleaved_libtest_output(self):
+        header, panics, first, progress, summary, second, result = LOG.splitlines()
+        merged = "\n".join([
+            header, first.removesuffix("ok") + panics, "ok",
+            second.removesuffix("ok") + progress, summary, "ok", result,
+        ])
+        check(merged, 3000, "7", "0/64")
+        for bad in (merged.replace("\nok\n", "\nFAILED\n", 1),
+                    merged.replace("\nok\n", "\n", 1),
+                    merged.replace("\nok\n", "\nignored\n", 1),
+                    merged + "\n" + first):
+            with self.assertRaises(ValueError):
+                check(bad, 3000, "7", "0/64")
+
     def test_unequal_shards(self):
         check(LOG, 3000, "7", "55/64")
         check(LOG.replace("47", "46"), 3000, "7", "56/64")
