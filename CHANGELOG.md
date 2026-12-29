@@ -314,6 +314,11 @@ These bugs were in 1.6 changes on main, most from combining them, and were fixed
 - Changelog entries now live in `changes/` as one fragment file per pull request, assembled into `CHANGELOG.md` at release by `scripts/changelog.py`, so parallel PRs no longer conflict on the changelog. The changelog fragment guide and the PR template ask for claims that name their outcome and scope.
 - CI: pull requests test on Linux and Windows; macOS tests run on every push to main. The CI, budget and Rocq proof workflows also run for the merge queue, which tests each pull request on the latest main before it lands; merge queue runs skip the Windows jobs, which stay required on pull requests and run on every push to main.
 
+### Fixed
+- `json::find_int`, `toml::find_int` and `toml::find_bool` return the fallback
+  for values such as `1.5`, `1e3` or `trueish` instead of their leading digits
+  or word (#392).
+
 ## [1.5] - 2026-12-21
 
 Proofs you can rely on, memory you can't misuse, and evidence the verifier catches its own bugs. `@panics(never)` now means no input satisfying `@requires` can trap, at every level, and `@example(f(args) == value)` must be entailed by the spec (checked by Z3). `fastc test` runs `@test` functions, `test "name" { }` blocks and examples, each in its own process. Escape analysis (RFC 0007) stops references to locals from outliving them, and move semantics for owning values (RFC 0008) rule out use-after-free and double free in safe code; raw memory now needs `unsafe`. Spec approvals are signed and checked against `[specs] approvers` (RFC 0009), the gate's own settings need approval, and an unimplemented spec fails the build. Soundness nets are measured and published: fault injection (67 of 72 faults caught), a 112-case adversarial corpus, a gcc/clang/zig differential with a VIR reference evaluator, and `docs/soundness-record.md`. Build and proof caches are keyed on the solver. The standard library gains integer formatting and parsing, `HashSet`, `Deque`, a TCP server and CSV.

@@ -1869,6 +1869,7 @@ mod json {
         let num: Str = str::with_cap(cast(usize, 22));
         let i: usize = start;
         let digits: usize = cast(usize, 0);
+        let ends_ok: bool = false;
         unsafe {
             if (at(text, i) == cast(u8, 45)) {
                 str::push_byte(addrm(num), cast(u8, 45));
@@ -1883,9 +1884,15 @@ mod json {
                 digits = (digits + cast(usize, 1));
                 i = (i + cast(usize, 1));
             }
+            // The run must end at a value boundary: `.`, `e` or a letter
+            // makes it a float, exponent or word, not this integer.
+            let next: u8 = at(text, i);
+            if ((((((((next == cast(u8, 0)) || (next == cast(u8, 32))) || (next == cast(u8, 9))) || (next == cast(u8, 10))) || (next == cast(u8, 13))) || (next == cast(u8, 44))) || (next == cast(u8, 93))) || (next == cast(u8, 125))) {
+                ends_ok = true;
+            }
         }
         let out: i64 = fallback;
-        if (digits <= cast(usize, 20)) {
+        if (ends_ok && (digits <= cast(usize, 20))) {
             if let ok(v) = str::parse_i64(addr(num)) {
                 out = v;
             }
@@ -5690,6 +5697,7 @@ mod toml {
         let num: Str = str::with_cap(cast(usize, 22));
         let i: usize = start;
         let digits: usize = cast(usize, 0);
+        let ends_ok: bool = false;
         unsafe {
             if (at(text, i) == cast(u8, 45)) {
                 str::push_byte(addrm(num), cast(u8, 45));
@@ -5704,9 +5712,15 @@ mod toml {
                 digits = (digits + cast(usize, 1));
                 i = (i + cast(usize, 1));
             }
+            // The run must end at a value boundary: `.`, `e` or a letter
+            // makes it a float, exponent or word, not this integer.
+            let next: u8 = at(text, i);
+            if (((((((((next == cast(u8, 0)) || (next == cast(u8, 32))) || (next == cast(u8, 9))) || (next == cast(u8, 10))) || (next == cast(u8, 13))) || (next == cast(u8, 35))) || (next == cast(u8, 44))) || (next == cast(u8, 93))) || (next == cast(u8, 125))) {
+                ends_ok = true;
+            }
         }
         let out: i64 = fallback;
-        if (digits <= cast(usize, 20)) {
+        if (ends_ok && (digits <= cast(usize, 20))) {
             if let ok(v) = str::parse_i64(addr(num)) {
                 out = v;
             }
@@ -5724,7 +5738,11 @@ mod toml {
                 if (at(text, (i + cast(usize, 1))) == cast(u8, 114)) {
                     if (at(text, (i + cast(usize, 2))) == cast(u8, 117)) {
                         if (at(text, (i + cast(usize, 3))) == cast(u8, 101)) {
-                            return true;
+                            let next: u8 = at(text, (i + cast(usize, 4)));
+                            if (((((((((next == cast(u8, 0)) || (next == cast(u8, 32))) || (next == cast(u8, 9))) || (next == cast(u8, 10))) || (next == cast(u8, 13))) || (next == cast(u8, 35))) || (next == cast(u8, 44))) || (next == cast(u8, 93))) || (next == cast(u8, 125))) {
+                                return true;
+                            }
+                            return fallback;
                         }
                     }
                 }
@@ -5734,7 +5752,11 @@ mod toml {
                     if (at(text, (i + cast(usize, 2))) == cast(u8, 108)) {
                         if (at(text, (i + cast(usize, 3))) == cast(u8, 115)) {
                             if (at(text, (i + cast(usize, 4))) == cast(u8, 101)) {
-                                return false;
+                                let next: u8 = at(text, (i + cast(usize, 5)));
+                                if (((((((((next == cast(u8, 0)) || (next == cast(u8, 32))) || (next == cast(u8, 9))) || (next == cast(u8, 10))) || (next == cast(u8, 13))) || (next == cast(u8, 35))) || (next == cast(u8, 44))) || (next == cast(u8, 93))) || (next == cast(u8, 125))) {
+                                    return false;
+                                }
+                                return fallback;
                             }
                         }
                     }

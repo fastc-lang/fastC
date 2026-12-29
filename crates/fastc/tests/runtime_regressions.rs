@@ -706,3 +706,59 @@ fn main() -> i32 {
         assert!(!stderr.contains("calls=0 "), "{stderr}");
     }
 }
+
+/// #392: `json::find_int`, `toml::find_int` and `toml::find_bool` return
+/// the fallback for values with trailing text (`1.5`, `1e3`, `3.9`,
+/// `80abc`, `trueish`) while ordinary values still parse.
+#[test]
+fn json_toml_parsers_reject_trailing_value_text() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn main() -> i32 {
+    let j: i64 = json::find_int(cli::flag_value(cstr("j")), cli::flag_value(cstr("k")), cast(i64, 99));
+    io::print_i64(j);
+    io::println(cstr(""));
+    let t: i64 = toml::find_int(cli::flag_value(cstr("t")), cli::flag_value(cstr("k")), cast(i64, -1));
+    io::print_i64(t);
+    io::println(cstr(""));
+    if (toml::find_bool(cli::flag_value(cstr("b")), cli::flag_value(cstr("k")), false)) {
+        io::println(cstr("T"));
+    } else {
+        io::println(cstr("F"));
+    }
+    return 0;
+}
+"#;
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (r#"{"k": 1.5}"#, "k = 3.9", "k = trueish", "99\n-1\nF"),
+        (r#"{"k": 1e3}"#, "k = 80abc", "k = true", "99\n-1\nT"),
+        (r#"{"k": 1}"#, "k = 3 # comment", "k = true\r\n", "1\n3\nT"),
+        (r#"{"k": 1 }"#, "k = 3", "k = false", "1\n3\nF"),
+        (
+            r#"{"a": 1, "k": 1, "b": 2}"#,
+            "k = 3\n",
+            "k = false # comment",
+            "1\n3\nF",
+        ),
+        (r#"{"k": -7}"#, "k = -12", "k = false\r\n", "-7\n-12\nF"),
+    ];
+    let bins = build("json_toml_trailing", src, dir.path());
+    for bin in &bins {
+        for (j, t, b, want) in cases {
+            let args = [
+                format!("--j={j}"),
+                format!("--t={t}"),
+                format!("--b={b}"),
+                "--k=k".to_string(),
+            ];
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, out) = run(bin, &args);
+            assert_eq!(code, 0, "{} {args:?}", bin.display());
+            let got = out.lines().collect::<Vec<_>>().join("\n");
+            assert_eq!(got, *want, "{} {args:?}", bin.display());
+        }
+    }
+}
