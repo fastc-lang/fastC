@@ -242,6 +242,7 @@ Each of these can make a program or build that passed 1.5 fail. Where `fastc fix
 
 ### Fixed
 
+- Generated C now avoids 14 additional names from macOS math headers, including `DOMAIN`, `OVERFLOW` and `exception`. Rebuild C hosts with the regenerated header if an exported name collides (#654).
 - The VIR evaluator now reports arithmetic traps in the operand of a narrowing signed cast before applying assumptions about the result, matching generated C (#647).
 - Struct literals and field writes now check the declaring module's predicate, including writes through references. A same-named struct in another module could previously supply the wrong predicate (#513, #518).
 - Refinements on `a__Value` and `a::Value` now keep separate predicates. Distinct functions that would emit the same C name, such as `a__f` and `a::f`, produce a diagnostic; rename one function or module (#511, #512).
