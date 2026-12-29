@@ -26,6 +26,34 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+#[test]
+fn grammar_and_stability_rfc_list_the_lexer_keywords_and_annotations() {
+    use std::collections::BTreeSet;
+    let read = |path: &str| std::fs::read_to_string(workspace_root().join(path)).unwrap();
+    let grammar = read("documentation/docs/reference/grammar.md");
+    let rfc = read("docs/rfcs/0031-stability.md");
+    let lexer = read("crates/fastc/src/lexer/token.rs");
+    let fixed: BTreeSet<_> = lexer
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("#[token(\"")?.strip_suffix("\")]"))
+        .filter(|word| word.starts_with('@') || word.starts_with(char::is_alphabetic))
+        .collect();
+    fn blocks<'a>(doc: &'a str, heading: &str, count: usize) -> BTreeSet<&'a str> {
+        doc.split_once(heading)
+            .unwrap()
+            .1
+            .split("```text")
+            .skip(1)
+            .take(count)
+            .flat_map(|block| block.split_once("```").unwrap().0.split_whitespace())
+            .collect()
+    }
+    let mut reference = blocks(&grammar, "### Keywords", 1);
+    reference.extend(blocks(&grammar, "### Annotation tokens", 1));
+    assert_eq!(reference, fixed, "grammar reference");
+    assert_eq!(blocks(&rfc, "### Reserved inventory", 2), fixed, "RFC 0031");
+}
+
 fn z3() -> bool {
     let ok = fastc::discharge::SmtBackend::detect().is_available();
     if !ok {

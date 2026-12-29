@@ -49,19 +49,19 @@ use crate::ast::{
 use crate::diag::CompileError;
 
 /// Prefix of the type-table entry holding the types of an alias's
-/// predicate: `type#net__Port`.
+/// predicate: `type#net::Port`.
 pub const PRED_TABLE_PREFIX: &str = "type#";
 
-/// The type-table key for alias `mangled`'s predicate.
-pub fn pred_table_key(mangled: &str) -> String {
-    format!("{}{}", PRED_TABLE_PREFIX, mangled)
+/// Qualified source paths distinguish `net::Port` from `net__Port`.
+pub fn pred_table_key(qualified: &str) -> String {
+    format!("{}{}", PRED_TABLE_PREFIX, qualified)
 }
 
 /// A refined alias (one whose chain of aliases carries at least one
 /// `where` predicate).
 #[derive(Debug, Clone)]
 pub struct RefineDef {
-    /// Mangled name, `net__Port`.
+    /// Qualified identity, `net::Port`.
     pub name: String,
     /// Source path, `net::Port`.
     pub display: String,
@@ -82,7 +82,7 @@ pub struct RefineDef {
 /// The refinements in one function's signature.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FnRefine {
-    /// Per parameter, the refined alias (mangled) it has, if any.
+    /// Per parameter, the qualified refined alias it has, if any.
     pub params: Vec<Option<String>>,
     /// The refined alias of the return type, if any.
     pub ret: Option<String>,
@@ -119,7 +119,7 @@ impl FlowKind {
 /// alias.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flow {
-    /// The refined alias (mangled).
+    /// The qualified refined alias.
     pub refinement: String,
     pub kind: FlowKind,
     /// Inside a `defer` body, which lowering emits at each exit of its
@@ -130,11 +130,11 @@ pub struct Flow {
 /// Everything later passes need to know about aliases and refinements.
 #[derive(Debug, Clone, Default)]
 pub struct Refinements {
-    /// Refined aliases by mangled name.
+    /// Refined aliases by qualified source path.
     pub defs: BTreeMap<String, RefineDef>,
     /// Functions with a refined parameter or return type, by mangled name.
     pub fns: HashMap<String, FnRefine>,
-    /// `(struct name, field)` -> refined alias.
+    /// `(qualified struct path, field)` -> refined alias.
     pub fields: HashMap<(String, String), String>,
     /// `(function, value span)` -> flow. Arguments are not in here: they
     /// are found at each call from the callee's [`FnRefine`].
@@ -178,7 +178,7 @@ impl Refinements {
                 match item {
                     Item::TypeAlias(a) => {
                         if let Some(p) = &a.refinement {
-                            out.insert(mangle(path, &a.name), p.clone());
+                            out.insert(display(path, &a.name), p.clone());
                         }
                     }
                     Item::Mod(m) => {
@@ -404,7 +404,7 @@ fn mangle(path: &[String], name: &str) -> String {
     }
 }
 
-fn display(path: &[String], name: &str) -> String {
+pub(crate) fn display(path: &[String], name: &str) -> String {
     if path.is_empty() {
         name.to_string()
     } else {
@@ -474,7 +474,6 @@ pub fn implies_nonzero(pred: &Expr) -> bool {
 /// A declared alias before resolution.
 #[derive(Debug, Clone)]
 struct AliasDecl {
-    mangled: String,
     display: String,
     module: Vec<String>,
     decl: TypeAliasDecl,
@@ -486,6 +485,7 @@ struct AliasDecl {
 pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), CompileError> {
     let mut p = Prep {
         source,
+        field_resolver: None,
         aliases: HashMap::new(),
         resolved: HashMap::new(),
         out: Refinements::default(),
@@ -533,6 +533,9 @@ pub fn prepare(mut file: File, source: &str) -> Result<(File, Refinements), Comp
     }
     // Signatures and struct fields first: bodies need them.
     p.signatures(&file.items, &mut Vec::new());
+    if !p.out.fields.is_empty() {
+        p.field_resolver = Some(crate::resolve::Resolver::field_scopes(source, &file));
+    }
     p.items(&mut file.items, &mut Vec::new());
     if p.errors.is_empty() {
         Ok((file, p.out))
@@ -603,7 +606,6 @@ fn collect(
     for item in items {
         match item {
             Item::TypeAlias(a) => out.push(AliasDecl {
-                mangled: mangle(path, &a.name),
                 display: display(path, &a.name),
                 module: path.clone(),
                 decl: a.clone(),
@@ -666,6 +668,8 @@ enum Ctx {
 
 struct Prep<'s> {
     source: &'s str,
+    /// Resolve literal owners only. Alias names remain globally unique in 1.6.
+    field_resolver: Option<crate::resolve::Resolver<'s>>,
     /// Declared aliases by bare name.
     aliases: HashMap<String, AliasDecl>,
     /// Bare alias name -> (expanded base type, refinement chain).
@@ -683,11 +687,7 @@ struct Prep<'s> {
 
 impl Prep<'_> {
     fn error(&mut self, message: String, span: Span, hint: &str) {
-        let span = if span.end <= self.source.len() && span.start <= span.end {
-            span
-        } else {
-            0..0
-        };
+        let span = crate::diag::files::clamp_span(&span, self.source);
         self.errors.push(CompileError::type_error_with_hint(
             message,
             span,
@@ -744,7 +744,7 @@ impl Prep<'_> {
         };
         stack.pop();
         if a.decl.refinement.is_some() {
-            chain.push(a.mangled.clone());
+            chain.push(a.display.clone());
         }
         if !chain.is_empty() {
             let ok = matches!(
@@ -776,16 +776,17 @@ impl Prep<'_> {
                 return None;
             }
             let nonzero = chain.iter().any(|owner| {
+                // In 1.6 bare alias names are unique across the program.
+                // Only this declaration lookup uses the bare name.
                 self.aliases
-                    .values()
-                    .find(|d| &d.mangled == owner)
+                    .get(bare(owner))
                     .and_then(|d| d.decl.refinement.as_ref())
                     .is_some_and(implies_nonzero)
             });
             self.out.defs.insert(
-                a.mangled.clone(),
+                a.display.clone(),
                 RefineDef {
-                    name: a.mangled.clone(),
+                    name: a.display.clone(),
                     display: a.display.clone(),
                     base: base.clone(),
                     chain: chain.clone(),
@@ -809,7 +810,7 @@ impl Prep<'_> {
     }
 
     /// Replace aliases in `ty` by their base types. Returns the refined
-    /// alias (mangled) when `ty` itself is one and `top_ok`; a refined
+    /// alias (qualified) when `ty` itself is one and `top_ok`; a refined
     /// alias anywhere else is an error.
     fn expand(&mut self, ty: &mut TypeExpr, top_ok: bool, span: &Span) -> Option<String> {
         match ty {
@@ -822,7 +823,7 @@ impl Prep<'_> {
                     return None;
                 }
                 if top_ok {
-                    return Some(a.mangled);
+                    return Some(a.display);
                 }
                 self.error(
                     format!(
@@ -877,7 +878,7 @@ impl Prep<'_> {
         };
         let a = self.alias_of(n)?;
         let (_, chain) = self.resolved.get(bare(&a.decl.name))?;
-        (!chain.is_empty()).then(|| a.mangled.clone())
+        (!chain.is_empty()).then(|| a.display.clone())
     }
 
     /// Function signatures and struct fields with refinements.
@@ -902,7 +903,7 @@ impl Prep<'_> {
                         if let Some(r) = self.refined_name(&field.ty) {
                             self.out
                                 .fields
-                                .insert((s.name.clone(), field.name.clone()), r);
+                                .insert((display(path, &s.name), field.name.clone()), r);
                         }
                     }
                 }
@@ -1047,6 +1048,7 @@ impl Prep<'_> {
         let name = mangle(path, &f.name);
         let mut w = FnWalk {
             fn_name: name,
+            module_path: path,
             generic,
             ret: None,
             scopes: vec![HashMap::new()],
@@ -1385,8 +1387,9 @@ fn stmt_types(p: &mut Prep<'_>, s: &mut Stmt) {
 }
 
 /// The scoped walk over one function body.
-struct FnWalk {
+struct FnWalk<'a> {
     fn_name: String,
+    module_path: &'a [String],
     generic: bool,
     /// The function's refined return type.
     ret: Option<String>,
@@ -1397,7 +1400,7 @@ struct FnWalk {
     calls: Vec<(String, Span)>,
 }
 
-impl FnWalk {
+impl FnWalk<'_> {
     fn lookup(&self, name: &str) -> Option<&Binding> {
         self.scopes.iter().rev().find_map(|s| s.get(name))
     }
@@ -1772,10 +1775,15 @@ impl FnWalk {
                 p.expand(ty, false, span);
             }
             Expr::StructLit { name, fields, .. } => {
-                let s = bare(name).to_string();
+                let owner = p
+                    .field_resolver
+                    .as_ref()
+                    .and_then(|r| r.visible_type(self.module_path, name))
+                    .unwrap_or(name)
+                    .to_string();
                 for f in fields {
                     if ctx == Ctx::Exec
-                        && let Some(r) = p.out.fields.get(&(s.clone(), f.name.clone())).cloned()
+                        && let Some(r) = p.out.fields.get(&(owner.clone(), f.name.clone())).cloned()
                     {
                         p.record(&self.fn_name, &f.value, r, FlowKind::Field);
                     }

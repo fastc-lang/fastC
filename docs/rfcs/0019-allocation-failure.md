@@ -89,7 +89,7 @@ Proof outcomes are explicit: allocation failure moves from "never covered" to "h
 
 ## Compatibility
 
-Additive: new prelude functions and an enum, a new attribute token (`@alloc`), report sections that appear only with a claim. The ledger gains entries (unreleased before 1.6). Existing programs compile to the same C, except for the prelude's new functions.
+Additive: new prelude functions and an enum, a new attribute token (`@alloc`), report sections that appear only with a claim. The ledger gains entries (new in 1.6). Existing programs compile to the same C, except for the prelude's new functions.
 
 ## Cost
 

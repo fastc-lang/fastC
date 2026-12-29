@@ -648,6 +648,115 @@ fn main() -> i32 {
 }
 
 #[test]
+fn field_refinements_observe_earlier_writes_only() {
+    if !z3_available() {
+        return;
+    }
+    for (fields, safe) in [
+        ("a: reset(addrm(x)), b: x", false),
+        ("b: x, a: reset(addrm(x))", true),
+    ] {
+        let src = format!(
+            r#"
+type Pos = i32 where self > 0;
+struct Pair {{ a: i32, b: Pos, }}
+fn reset(p: mref(i32)) -> i32 {{ deref(p) = 0; return 1; }}
+fn main() -> i32 {{
+    let x: i32 = 1;
+    let pair = Pair {{ {fields} }};
+    return pair.b;
+}}
+"#
+        );
+        let (c, report) = compile(&src, true);
+        let checks = status(&report, "main", ObligationKind::Refinement);
+        assert_eq!(checks.len(), 1);
+        assert_eq!(proven(checks[0]), safe, "{fields}: {checks:?}");
+        assert_eq!(c.contains("refinement Pos"), !safe);
+        if let Some(exit) = run_c("field_order", &c) {
+            let trap = if cfg!(windows) { Some(3) } else { None };
+            assert_eq!(exit, if safe { Some(1) } else { trap });
+        }
+    }
+}
+
+#[test]
+fn a_store_index_can_mutate_a_refined_initializer() {
+    let src = r#"
+type Pos = i32 where self > 0;
+struct Pair { b: Pos, }
+@ensures(result == 0)
+fn reset(p: mref(i32)) -> usize { deref(p) = 0; return 0; }
+fn main() -> i32 {
+    let x: i32 = 1;
+    let a: arr(Pair, 1) = [Pair { b: 1 }];
+    at(a, reset(addrm(x))) = Pair { b: x };
+    return x;
+}
+"#;
+    let (c, report) = compile(src, z3_available());
+    let field = report
+        .obligations
+        .iter()
+        .find(|o| o.kind == ObligationKind::Refinement && &src[o.span.clone()] == "x")
+        .expect("field flow for x");
+    assert!(!proven(&field.status));
+    let body = fn_body(&c, "fc_user_main");
+    assert!(!body.contains("fc_user___tmp"), "{body}");
+    assert_eq!(body.matches("reset(").count(), 1, "{body}");
+    assert!(
+        body.find("reset(").unwrap() < body.rfind("refinement Pos").unwrap(),
+        "{body}"
+    );
+    if let Some(exit) = run_c("store_field", &c) {
+        assert_eq!(exit, if cfg!(windows) { Some(3) } else { None });
+    }
+}
+
+#[test]
+fn void_postconditions_cover_implicit_and_explicit_returns() {
+    let src = r#"
+@ensures(x > 0)
+fn positive(x: i32) -> void { if x > 0 { return; } }
+fn main() -> i32 { positive(1); positive(0); return 0; }
+"#;
+    for (level, expected) in [
+        (VerifyLevel::V0, 0),
+        (VerifyLevel::V1, 2),
+        (VerifyLevel::V2, 2),
+    ] {
+        let (c, _) = compile_at(src, level, z3_available());
+        assert_eq!(
+            fn_body(&c, "positive").matches("fc_contract_fail(").count(),
+            expected
+        );
+        if let Some(exit) = run_c("void_return", &c) {
+            let trap = if cfg!(windows) { Some(3) } else { None };
+            assert_eq!(exit, if expected == 0 { Some(0) } else { trap });
+        }
+    }
+}
+
+#[test]
+fn implicit_void_return_checks_the_state_after_defers() {
+    let src = r#"
+@ensures(deref(p) == 1)
+fn finish(p: mref(i32)) -> void {
+    defer { deref(p) = 1; }
+    deref(p) = 0;
+}
+fn main() -> i32 { let x: i32 = 0; finish(addrm(x)); return x - 1; }
+"#;
+    let (c, _) = compile_at(src, VerifyLevel::V1, false);
+    let body = fn_body(&c, "finish");
+    assert_eq!(body.matches("fc_contract_fail(").count(), 1, "{body}");
+    assert!(body.find("= 1;").unwrap() < body.find("fc_contract_fail(").unwrap());
+    if let Some(exit) = run_c("defer_void", &c) {
+        assert_eq!(exit, Some(0));
+    }
+}
+
+#[test]
 fn locals_cannot_hide_a_refined_callee() {
     let e = rejected(
         r#"
@@ -717,6 +826,107 @@ fn weakening_a_predicate_invalidates_cached_proofs() {
 }
 
 #[test]
+fn field_owner_lookup_keeps_alias_names_globally_unique() {
+    let error = rejected(
+        "mod a { type N = i32 where self > 0; pub struct Point { x: N, } }
+         mod b { type N = i32 where self < 0; pub struct Point { x: N, } }
+         fn main() -> i32 { return 0; }",
+    );
+    assert!(error.contains("declared twice"), "{error}");
+}
+
+#[test]
+fn qualified_struct_literals_follow_the_nearest_module_and_its_field_rules() {
+    let src = r#"
+type Pos = i32 where self > 0;
+type Neg = i32 where self < 0;
+mod local { pub struct Point { x: Neg, } }
+mod outer {
+    pub mod local { pub struct Point { x: Pos, } }
+    pub fn read() -> i32 { let p = local::Point { x: 3 }; return p.x; }
+}
+fn main() -> i32 {
+    let n = local::Point { x: -4 };
+    let p = outer::local::Point { x: 1 };
+    return (outer::read() + n.x) + p.x;
+}
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, count) in [("main", 2), ("outer__read", 1)] {
+        let checks = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(checks.len(), count);
+        if prove {
+            assert!(checks.into_iter().all(proven));
+        }
+    }
+    if let Some(code) = run_c("qualified_points", &c) {
+        assert_eq!(code, Some(0));
+        let (bad, _) = compile(&src.replace("x: 3", "x: -3"), false);
+        assert_ne!(run_c("wrong_point", &bad).unwrap(), Some(0));
+    }
+    assert!(
+        rejected(&src.replace("outer::local::Point", "outer::missing::Point")).contains("missing")
+    );
+}
+
+#[test]
+fn same_named_struct_fields_use_the_declaring_modules_refinement() {
+    let src = r#"
+type Pos = i32 where self > 0;
+type Neg = i32 where self < 0;
+mod a {
+    pub struct Point { x: Pos, }
+    pub fn make() -> Point { return Point { x: 5 }; }
+    pub fn write(p: mref(Point)) { p.x = -2; }
+}
+mod b {
+    pub struct Point { x: Neg, }
+    pub fn make() -> Point { return Point { x: -6 }; }
+    pub fn write(p: mref(Point)) { deref(p).x = 3; }
+}
+mod plain {
+    pub struct Point { x: i32, }
+    pub fn make() -> Point { let p = Point { x: 0 }; p.x = 0; return p; }
+}
+use a::Point;
+fn imported() -> Point { return Point { x: -7 }; }
+fn main() -> i32 { discard(a::make()); discard(b::make()); discard(plain::make()); return 0; }
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, valid) in [
+        ("a__make", true),
+        ("b__make", true),
+        ("a__write", false),
+        ("b__write", false),
+        ("imported", false),
+    ] {
+        let checks = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(checks.len(), 1, "{name}");
+        if prove {
+            assert_eq!(proven(checks[0]), valid, "{name}: {:?}", checks[0]);
+        }
+    }
+    assert!(status(&report, "plain__make", ObligationKind::Refinement).is_empty());
+    assert_eq!(run_c("field_paths", &c), c_compiler().map(|_| Some(0)));
+    for module in ["a", "b"] {
+        let bad = src.replace(
+            "discard(plain::make());",
+            &format!("let p = {module}::make(); {module}::write(addrm(p));"),
+        );
+        let (c, _) = compile(&bad, false);
+        if let Some(code) = run_c("wrong_field", &c) {
+            assert_ne!(
+                code,
+                Some(0),
+                "{module}::write accepted the other predicate"
+            );
+        }
+    }
+}
+
+#[test]
 fn refined_fields_of_module_structs_are_checked_through_references() {
     let src = r#"
 use link::Conn;
@@ -753,5 +963,73 @@ fn main() -> i32 {
     );
     if let Some(code) = run_c("module_fields", &c) {
         assert_ne!(code, Some(0), "a zero port was stored through a reference");
+    }
+}
+
+#[test]
+fn a_module_nonzero_fact_cannot_remove_a_root_division_check() {
+    let (c, _) = compile(
+        r#"
+type a__Divisor = i64 where self >= 0;
+mod a { pub type Divisor = i64 where self != 0; }
+use a::Divisor;
+type NonZero = Divisor;
+fn guarded(n: i64, d: a__Divisor) -> i64 { return n / d; }
+fn nonzero(n: i64, d: NonZero) -> i64 { return n / d; }
+fn main() -> i32 { return 0; }
+"#,
+        false,
+    );
+    assert!(fn_body(&c, "guarded").contains("== 0"));
+    assert!(!fn_body(&c, "nonzero").contains("== 0"));
+}
+
+#[test]
+fn qualified_predicates_never_share_an_underscore_key() {
+    let src = r#"
+type a__Value = i32 where self < 0;
+mod a { pub type Value = i32 where self > 0; }
+use a::Value;
+type Negative = a__Value;
+fn pos() -> Value { return 1; }
+fn neg() -> Negative { return -1; }
+fn wrong_pos() -> Value { return -1; }
+fn wrong_neg() -> Negative { return 1; }
+fn main() -> i32 { return pos() + neg(); }
+"#;
+    let prove = z3_available();
+    let (c, report) = compile(src, prove);
+    for (name, valid) in [
+        ("pos", true),
+        ("neg", true),
+        ("wrong_pos", false),
+        ("wrong_neg", false),
+    ] {
+        let obligations = status(&report, name, ObligationKind::Refinement);
+        assert_eq!(obligations.len(), 1, "{name}");
+        if prove {
+            if valid {
+                assert!(proven(obligations[0]), "{name}");
+            } else {
+                assert!(matches!(obligations[0], Status::Disproved { .. }), "{name}");
+            }
+        }
+    }
+    assert_eq!(run_c("alias_keys", &c), c_compiler().map(|_| Some(0)));
+    for name in ["wrong_pos", "wrong_neg"] {
+        let (c, _) = compile(
+            &src.replace(
+                "return pos() + neg();",
+                &format!("discard({name}()); return 0;"),
+            ),
+            false,
+        );
+        if let Some(code) = run_c(name, &c) {
+            assert_ne!(
+                code,
+                Some(0),
+                "{name} returned without a refinement failure"
+            );
+        }
     }
 }

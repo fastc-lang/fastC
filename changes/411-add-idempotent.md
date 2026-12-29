@@ -1,2 +1,0 @@
-### Fixed
-- `fastc add` of a dependency `fastc.toml` already has no longer writes a duplicate entry that made every later command fail (#411). The same source (index name, URL, or URL and `--path` directory) at the same commit and hash reports "already a dependency" and changes nothing; at another pin, `fastc add` shows the changed fields and re-pins the entry in place after confirmation or `--yes`, and re-resolves its lock entry. A name already used by another source is refused with that source named.

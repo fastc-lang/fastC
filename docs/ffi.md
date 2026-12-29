@@ -61,6 +61,47 @@ FastC is designed to interoperate with C without an ABI barrier.
   `rawm(u8)` arguments and results are converted to and from `char`
   pointers at the call.
 
+## Sharing protocol constants with Rust (prototype, #308 A.2)
+
+Keep the numeric values and field order in one fastC file. For example,
+save this as `events.fc`:
+
+```fastc
+const BASE: u32 = 40;
+pub const EVENT: u32 = BASE + 2;
+
+@repr(C)
+pub struct Event {
+    kind: u32,
+    count: i64,
+}
+
+pub fn event_kind(event: Event) -> u32 {
+    return event.kind;
+}
+```
+
+From a compiler checkout, run these commands in a shell with UTF-8
+redirection:
+
+```bash
+cargo run -p fastc -- compile events.fc --emit-header -o events.c
+cargo run -p fastc --example host_types -- events.fc EVENT Event > events.rs
+```
+
+The C header includes `Event` because `event_kind` uses it. The Rust
+example emits the requested root declarations in source order, using
+fastC's constant evaluator and Rust `#[repr(C)]`. Include `events.rs`
+as a module. Regenerate both outputs from the same revision and build
+for the same target.
+
+The list of names explicitly selects the interface, including any private
+items you name. This checkout-only example supports integer and boolean
+constants with a target-independent value and nonempty, non-generic
+`@repr(C)` structs with integer or boolean fields. It rejects unsupported
+requests before printing the module. It does not generate function
+bindings, validate bytes from the network or enforce contracts for Rust.
+
 ## Minimal Interop Test Matrix
 
 The following tests define the minimum bar for “working and testable C output.” Each test should compile and link with a plain C11 toolchain.

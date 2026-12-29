@@ -67,41 +67,57 @@ finding a bug already there, before a release).
 | 32 | [#308](https://github.com/fastc-lang/fastC/issues/308) B.3, [#322](https://github.com/fastc-lang/fastC/issues/322) | The syntactic tier took `x == x` (and `x <= x`, `x >= x`) for a tautology whatever `x`'s type: `@ensures(result == result)` on an `f64` was "proven" and its check removed, although it is false for a NaN (and MC003 reported it as a tautology). Since 1.6 only names of a non-float type count, and the SMT tier models floats (RFC 0020). | F | syntactic tier | 1.0 | 1.6 | user (rbrowse's specs) |
 | 33 | [#322](https://github.com/fastc-lang/fastC/issues/322) | `cast(i32, x)` of a float that doesn't fit (or a NaN) was a plain C conversion: undefined behaviour in safe code. Since 1.6 it traps, and the check is an obligation (RFC 0020). | U | lowering to C | 0.1 | 1.6 | review |
 | 34 | [#336](https://github.com/fastc-lang/fastC/issues/336) | Signed `+ - *`, negation, division and shifts inside an `unsafe` block were emitted unchecked, with no `-fwrapv`: overflow there was undefined behaviour, which the documentation of `unsafe` did not say. They are now checked as in safe code. | U | lowering to C | 0.1 | 1.6 | review |
-| 35 | [#383](https://github.com/fastc-lang/fastC/issues/383) | In a `match` arm, a binder named like a local `Vec` whose length was tracked took the outer vector's length: `vec::get(addr(v), 3)` on an empty payload `v` was "proven" and aborted at run time. A local shadowed by a binder is no longer tracked (test `sum_types::a_binder_shadowing_a_tracked_vector_is_another_vector`, corpus case `match-binder-shadows-a-tracked-vector`). Never released. | F | lowering to VIR | 1.6 (unreleased: [#241](https://github.com/fastc-lang/fastC/pull/241)'s `match` binders, for [#243](https://github.com/fastc-lang/fastC/issues/243), with [#273](https://github.com/fastc-lang/fastC/pull/273)'s local `Vec` lengths) | 1.6 ([#287](https://github.com/fastc-lang/fastC/pull/287) for [#270](https://github.com/fastc-lang/fastC/issues/270), before release) | integration |
-| 36 | [#287](https://github.com/fastc-lang/fastC/pull/287) | A `ref(Vec)` parameter the body reassigns (`v = w;`) kept its entry length past the `@requires`: `@ensures(v.len == 1)` was "proven" although `v` then named a vector of length 2. A reassigned or shadowed container parameter's length is now known only in the `@requires` (corpus case `133-view-parameter-reassigned`, fault `lower-rebound-container-len-kept`, also caught by `specs_over_data::a_writable_view_is_not_stable`). Never released. | F | lowering to VIR | 1.6 (unreleased: [#258](https://github.com/fastc-lang/fastC/pull/258)'s container lengths, for [#245](https://github.com/fastc-lang/fastC/issues/245)) | 1.6 ([#287](https://github.com/fastc-lang/fastC/pull/287) for [#270](https://github.com/fastc-lang/fastC/issues/270), before release) | corpus (case 133, written for #270 while rebasing it onto #258) |
-| 37 | [#412](https://github.com/fastc-lang/fastC/pull/412) | The obligation records of [#303](https://github.com/fastc-lang/fastC/pull/303) (RFC 0015 phase 2) did not carry what the allocation pass (#295), the termination pass (#294) and monomorphization read from a body. `fastc prove` with a module proven from its record lost its allocation assumptions, its termination verdicts and obligations, and the obligations of the generic instances its body makes, so an `@alloc(none)`, `@alloc(bounded)` or `@terminates` claim that does not hold was reported as holding. A record now carries them, and does not hold when a recorded callee changes kind or a recursive cycle changes (`module_queries::alloc_claims_fail_the_same_from_records`, `termination_claims_fail_the_same_from_records`, `generic_instances_of_records_are_proven`). `fastc build` never proved from records. Never released. | G | proof records | 1.6 (unreleased: [#303](https://github.com/fastc-lang/fastC/pull/303)'s records) | 1.6 ([#412](https://github.com/fastc-lang/fastC/pull/412), before release) | integration (CI's incremental-equals-clean check) |
-| 38 | [#422](https://github.com/fastc-lang/fastC/issues/422) | The slice-view rule (RFC 0017) read a call's generic struct result only through its type arguments: `fn keep(s: slice(u8)) -> Holder[i32]`, with a `slice(u8)` field, let a view of a vector ride out of the call in that field and be read after `vec::release`, a heap use-after-free in safe code. Fields are now read at the instance's arguments, by every analysis (test `generic_structs::a_view_cannot_ride_out_in_a_generic_struct_field`, corpus case `generic-struct-view-rides-out-in-a-field`). Never released. | U | typecheck | 1.6 (unreleased: RFC 0017's views, #270) | 1.6 (#422, before release) | review |
-| 39 | [#422](https://github.com/fastc-lang/fastC/issues/422) | The untrusted-data rule (RFC 0025) read a generic struct's fields without its type arguments when asking whether a value holds a mutable reference: a trusted `Box[Inner]`, with `Inner` holding an `mref` to a local, could be passed as `untrusted(Box[Inner])`, and the callee could store peer data through it into the trusted local, which then decided a branch with no validator. Now refused (test `generic_structs::untrusted_reads_a_generic_struct_at_its_arguments`, corpus case `generic-struct-mref-hidden-from-untrusted`). Never released. | G | typecheck | 1.6 (unreleased: RFC 0025, #314) | 1.6 (#422, before release) | review |
+| 35 | [#383](https://github.com/fastc-lang/fastC/issues/383) | In a `match` arm, a binder named like a local `Vec` whose length was tracked took the outer vector's length: `vec::get(addr(v), 3)` on an empty payload `v` was "proven" and aborted at run time. A local shadowed by a binder is no longer tracked (test `sum_types::a_binder_shadowing_a_tracked_vector_is_another_vector`, corpus case `match-binder-shadows-a-tracked-vector`). Never released. | F | lowering to VIR | 1.6, before release ([#241](https://github.com/fastc-lang/fastC/pull/241)'s `match` binders, for [#243](https://github.com/fastc-lang/fastC/issues/243), with [#273](https://github.com/fastc-lang/fastC/pull/273)'s local `Vec` lengths) | 1.6 ([#287](https://github.com/fastc-lang/fastC/pull/287) for [#270](https://github.com/fastc-lang/fastC/issues/270), before release) | integration |
+| 36 | [#287](https://github.com/fastc-lang/fastC/pull/287) | A `ref(Vec)` parameter the body reassigns (`v = w;`) kept its entry length past the `@requires`: `@ensures(v.len == 1)` was "proven" although `v` then named a vector of length 2. A reassigned or shadowed container parameter's length is now known only in the `@requires` (corpus case `133-view-parameter-reassigned`, fault `lower-rebound-container-len-kept`, also caught by `specs_over_data::a_writable_view_is_not_stable`). Never released. | F | lowering to VIR | 1.6, before release ([#258](https://github.com/fastc-lang/fastC/pull/258)'s container lengths, for [#245](https://github.com/fastc-lang/fastC/issues/245)) | 1.6 ([#287](https://github.com/fastc-lang/fastC/pull/287) for [#270](https://github.com/fastc-lang/fastC/issues/270), before release) | corpus (case 133, written for #270 while rebasing it onto #258) |
+| 37 | [#412](https://github.com/fastc-lang/fastC/pull/412) | The obligation records of [#303](https://github.com/fastc-lang/fastC/pull/303) (RFC 0015 phase 2) did not carry what the allocation pass (#295), the termination pass (#294) and monomorphization read from a body. `fastc prove` with a module proven from its record lost its allocation assumptions, its termination verdicts and obligations, and the obligations of the generic instances its body makes, so an `@alloc(none)`, `@alloc(bounded)` or `@terminates` claim that does not hold was reported as holding. A record now carries them, and does not hold when a recorded callee changes kind or a recursive cycle changes (`module_queries::alloc_claims_fail_the_same_from_records`, `termination_claims_fail_the_same_from_records`, `generic_instances_of_records_are_proven`). `fastc build` never proved from records. Never released. | G | proof records | 1.6, before release ([#303](https://github.com/fastc-lang/fastC/pull/303)'s records) | 1.6 ([#412](https://github.com/fastc-lang/fastC/pull/412), before release) | integration (CI's incremental-equals-clean check) |
+| 38 | [#422](https://github.com/fastc-lang/fastC/issues/422) | The slice-view rule (RFC 0017) read a call's generic struct result only through its type arguments: `fn keep(s: slice(u8)) -> Holder[i32]`, with a `slice(u8)` field, let a view of a vector ride out of the call in that field and be read after `vec::release`, a heap use-after-free in safe code. Fields are now read at the instance's arguments, by every analysis (test `generic_structs::a_view_cannot_ride_out_in_a_generic_struct_field`, corpus case `generic-struct-view-rides-out-in-a-field`). Never released. | U | typecheck | 1.6, before release (RFC 0017's views, #270) | 1.6 ([#424](https://github.com/fastc-lang/fastC/pull/424) for #422, before release) | review |
+| 39 | [#422](https://github.com/fastc-lang/fastC/issues/422) | The untrusted-data rule (RFC 0025) read a generic struct's fields without its type arguments when asking whether a value holds a mutable reference: a trusted `Box[Inner]`, with `Inner` holding an `mref` to a local, could be passed as `untrusted(Box[Inner])`, and the callee could store peer data through it into the trusted local, which then decided a branch with no validator. Now refused (test `generic_structs::untrusted_reads_a_generic_struct_at_its_arguments`, corpus case `generic-struct-mref-hidden-from-untrusted`). Never released. | G | typecheck | 1.6, before release (RFC 0025, #314) | 1.6 ([#424](https://github.com/fastc-lang/fastC/pull/424) for #422, before release) | review |
+| 40 | [#421](https://github.com/fastc-lang/fastC/pull/421) | `[v; N]` copies `v` into every element, and took any enum value to own nothing: `[Name_Given(s); 2]`, with a `Str` payload, made two owners of one buffer in safe code (a double free or a use after free once either is released). Ownership now follows the payloads, at a generic instance's type arguments too, and such a `[v; N]` is refused like any owning value (corpus case `owning-enum-duplicated-by-an-array-repeat`, test `sum_types::analyses_see_generic_payloads`). Never released. | U | typecheck | 1.6, before release ([#241](https://github.com/fastc-lang/fastC/pull/241)'s enum payloads, for [#243](https://github.com/fastc-lang/fastC/issues/243), with [#356](https://github.com/fastc-lang/fastC/pull/356)'s `[v; N]`, for [#292](https://github.com/fastc-lang/fastC/issues/292)) | 1.6 ([#421](https://github.com/fastc-lang/fastC/pull/421), before release) | review (found while writing generic enums, #421) |
+| 41 | [#329](https://github.com/fastc-lang/fastC/issues/329), [#544](https://github.com/fastc-lang/fastC/pull/544) | Vector length reasoning could mistake a user function for a specialized prelude reader, constructor or mutation and discharge a false postcondition. These shortcuts now require a direct call to a prelude declaration. Test: `v3_counters::vector_effects_require_prelude_identity`. | F | lowering to VIR | 1.6 (container readers and local vector lengths, before release) | 1.6 (backport of #544, before release) | review |
+| 42 | [#575](https://github.com/fastc-lang/fastC/pull/575) | A mutable call could change what VIR read for an earlier operand or argument. The C backend also needed to save a sub-slice's lower bound before evaluating the upper bound. | F | lowering to VIR and C | 1.6 (lent locals, #271) | 1.6 | review |
+| 43 | [#608](https://github.com/fastc-lang/fastC/pull/608) | Rebuilding inlined predicates lost a cached callee's parameter assignments, allowing an invalid postcondition assumption. | F | module proof records | 1.6 (#303) | 1.6 | review |
+| 44 | [#609](https://github.com/fastc-lang/fastC/pull/609) | A cached caller could still assume an unchanged slice after a helper started writing to it, directly or transitively. | F | module proof records | 1.6 (#303) | 1.6 | review |
+| 45 | [#641](https://github.com/fastc-lang/fastC/pull/641), [#645](https://github.com/fastc-lang/fastC/pull/645) | A field refinement could be checked before a preceding field or target index changed its value. Regression: `field_refinements_observe_earlier_writes_only`. The 1.5 verifier kept the check for `PO-099dbb417e` because the body took a local's address. | F | lowering to VIR and C | 1.6 (lent locals, #271) | 1.6 | review |
+| 46 | [#645](https://github.com/fastc-lang/fastC/pull/645) | A slice store could use the index after a mutation in the right-hand side, although the original index had passed the bounds check. | F | lowering to VIR and C | 1.6 (slice element tracking, #238) | 1.6 | review |
+| 47 | [#645](https://github.com/fastc-lang/fastC/pull/645) | An implicit void return omitted runtime postconditions. The checks now follow deferred statements. | U | lowering to C | 1.0 (runtime postconditions) | 1.6 | review |
+| 48 | [#511](https://github.com/fastc-lang/fastC/pull/511) | A root alias such as `a__Value` could inherit the predicate of `a::Value`, proving an invalid return or dropping a division guard. Refinement keys now preserve module boundaries. | F | refinement predicates | 1.2 (#135) | 1.6 | review |
+| 49 | [#513](https://github.com/fastc-lang/fastC/pull/513), [#518](https://github.com/fastc-lang/fastC/pull/518) | Structs with the same name in different modules could share the wrong field predicate. Literals and writes now use the declaring struct, including through references and shadowed module paths. | F | refinement predicates | 1.2 (#135) | 1.6 | review |
 
-Between 1.3 and 1.6 no bug of kind **F** was found; in 1.6 three: #32, a
+Among the false proofs found during 1.6 development were #32, a
 shape the syntactic tier took for a tautology without asking the type;
 #35, where two 1.6 changes (`match` binders and local vector lengths)
 met on main before a release, found while rebasing a third change onto
-them; and #36, a gap in 1.6's container lengths that a corpus case for
-another 1.6 change found before a release. #37, also never released, let
+them; #36, a gap in 1.6's container lengths that a corpus case for
+another 1.6 change found before a release; and #41, which attributed
+prelude behavior to user functions. Entries 42–46 cover evaluation order
+and incremental proof reuse. #37, also never released, let
 `fastc prove` report allocation and termination claims as holding from
-incomplete proof records.
+incomplete proof records. #38 and #40, also never released, let safe
+code free memory it could still read: #40 when two 1.6 changes (enum
+payloads and `[v; N]`) met on main.
 Every **F** so far was in how the verifier encodes values or what it
-assumes; every **U** but one in how lowering emits C (#38, in 1.6 before
-release, was a type checker rule reading a generic struct without its
-type arguments).
+assumes; every **U** but two in how lowering emits C (#38 and #40, both
+in 1.6 before release, were type checker rules: one read a generic
+struct without its type arguments, the other took every enum value to
+own nothing).
 
 ### By release
 
 | Introduced in | F | U | G | W |
 |---|---|---|---|---|
 | 0.1 (prototype) | 1 | 9 | 0 | 3 |
-| 1.0 | 8 | 2 | 2 | 1 |
+| 1.0 | 8 | 3 | 2 | 1 |
 | 1.1 | 0 | 0 | 3 | 0 |
+| 1.2 | 2 | 0 | 0 | 0 |
 | 1.3 | 0 | 1 | 2 | 0 |
 | 1.4 | 0 | 0 | 1 | 0 |
-| 1.6 | 2 | 1 | 2 | 0 |
+| 1.6 (fixed before release) | 8 | 2 | 2 | 0 |
 
 (#147, which only lost proofs, is not counted.)
 
 | Net | Bugs found |
 |---|---|
-| review | 23 |
+| review | 33 |
 | harness | 5 |
 | tutorial | 3 |
 | corpus | 4 |
@@ -154,7 +170,8 @@ overlap, a field taken as disjoint from its struct), and in 1.6 termination meas
 | 12 (2026-12-24, 1.6) | the 1.6 integration branch: 17 faults no run had recorded, #288's narrowing conversion in a clause counted as defined, #355's two `@alloc` faults (an indirect call allocating nothing, a pre-sized container in a loop counted as bounded), #356's sub-slice check removed without a proof, #362's three (`mul_hi` without the carry, an `@export_checked` entry check removed, a tail call's `@ensures` left unchecked) and #321's ten termination faults (a measure never required to decrease or to be non-negative, recursion and callees unchecked, an indirect call taken to terminate, the counted-loop rule's `<=`, `continue` and collapsed steps, any model taken as a counterexample); and the 23 faults of runs 9 to 11 again, on the merged verifier | 17 | 0 | `tests/termination.rs`, `tests/library_boundaries.rs`, `tests/alloc.rs`, `tests/v3_counters.rs`, `tests/verifier_semantics.rs`, adversarial corpus; the 23 of runs 9 to 11 are all still caught (`lower-untyped-requires-off` only by `accepted_emits_valid_c`). CSV in [`benchmarks/fault-injection/2026-12-24/`](../benchmarks/fault-injection/2026-12-24/) |
 | 13 (2026-12-24, 1.6) | 2 new faults for generic types in the type checker's analyses: a generic enum's payloads (#292) or a generic struct's fields (#422) read without the instance's type arguments, so `Opt2[Str]` or `Box[Str]` owns nothing and `Box[Inner]` holds no `mref` | 2 | 0 | `tests/sum_types.rs`, `tests/generic_structs.rs`, `accepted_emits_valid_c`, corpus cases `generic-enum-owning-instance-copied`, `generic-struct-owning-instance-copied` and `generic-struct-mref-hidden-from-untrusted`. CSV in [`benchmarks/fault-injection/2026-12-24/`](../benchmarks/fault-injection/2026-12-24/) |
 | 14 (2026-12-24, 1.6) | 3 new faults for checked unsigned arithmetic (#403, RFC 0033): the SMT encoding dropping the unsigned overflow fact, the interval tier widening an unsigned overflow instead of trapping, the C wrapping unsigned arithmetic outside `@overflow(wrap)`; and `iv-unsigned-clamped` again, now planted in wrapping arithmetic; run 13's two again on the merged tree, still caught | 4 | 0 | `discharge`, `narrow_arithmetic`, `v3_idioms`, `vir`, `verifier_semantics`, the differential harness, corpus cases `u32-parser-without-overflow-guard` and `unsigned-decrement-below-zero-at-v3`. CSV in [`benchmarks/fault-injection/2026-12-24/`](../benchmarks/fault-injection/2026-12-24/) |
-| **Now** | **149** | **144** (96%) | 5 | every fault that can change a verdict is caught |
+| 15 (2026-12-28, 1.6) | 5 existing faults from shard 3 | 5 | 0 | The [first run](https://github.com/fastc-lang/fastC/actions/runs/52156271031) missed `iv-select-unchecked`: the quantified upper bound `s.len + 1` could itself overflow. A separate case with an independent bound now tests the element read. The [shard replay](https://github.com/fastc-lang/fastC/actions/runs/52202995217) on `7815051b` caught all five, with no timeouts. |
+| **Now** | **149** | **145** (97%) | 4 | Combined results: 31 shards on `df3da749` and the shard 3 replay on `7815051b`, counting each fault once. |
 
 The three survivors of run 1 that could produce a false "proven" were
 real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
@@ -167,13 +184,15 @@ real gaps, each now killed by a case in `tests/verifier_semantics.rs`:
   interval tier is cross-checked against Z3 only where Z3 agrees, so an
   interval proof Z3 would refute goes unnoticed unless something runs it.
 
-The five that survive both runs can't change a verdict today; each is a
-second line of defence behind another check:
+Of the five survivors of run 2, `lower-signed-narrowing-cast` is now
+caught by `soundness_differential` and `vir`. C11 leaves the conversion
+implementation-defined. Since 1.6 VIR requires the value to fit in a
+clause (#288) and gives an out-of-range value an unknown result in a
+body (#247). The four remaining faults have the following safeguards:
 
 | Fault | Why no program can tell it apart |
 |---|---|
 | `lower-narrow-cview-ignored` | VIR's model of lowering's type inference agrees with the typechecker on every expression VIR lowers, so the refusal it guards never fires. |
-| `lower-signed-narrowing-cast` | Every C compiler fastC supports truncates to a narrower signed type, which is what the fault models; C11 leaves it implementation-defined, so since 1.6 VIR requires the value to fit in a clause (#288) and gives an out-of-range value an unknown result in a body (#247). |
 | `elim-detail-ignored` | A proven check's detail (`type i32`, `len 4`, `slice s`) always matches lowering's view, because VIR refuses arithmetic whose C type would differ. |
 | `elim-in-spec` | VIR places safety checks only in body code, so no proven check has a span inside a specification. |
 | `elim-duplicate-span` | No two obligations of one function share a kind and a non-empty span. |
@@ -212,7 +231,7 @@ fails if one survives that is not in the script's `HARMLESS` table.
 What the number does not say: these faults are ours, and a test suite
 can be good at catching the bugs its authors imagine. Rattle's kernel
 mutation caught 130 of 149 faults before tests were added for the
-misses; we are at 44 of 52 before and 79 of 84 after (67 of 72 in 1.5), with the 5 others
+misses; we are at 44 of 52 before and 79 of 84 after, 67 of 72 in 1.5 and 145 of 149 in 1.6, with the 4 others
 argued harmless rather than caught. A mutation tool (`cargo-mutants`
 restricted to `src/vir/` and `src/discharge/`) would add faults nobody
 chose; that is the next step

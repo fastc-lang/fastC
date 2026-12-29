@@ -173,37 +173,57 @@ pub fn hint_for(text: &str) -> String {
     if text.contains("verify: failed at test") {
         return "read `fastc guide tests` (tests and `@assert`)".to_string();
     }
-    let (topic, what) = if has(&["verify: failed at prove"])
-        || has(&[
-            "not proven at V3",
-            "V3 blocked",
-            "disproved",
-            "invariant",
-            "call_site",
-            "overflow `",
-            "bounds `",
-            "div_by_zero",
-        ]) {
-        (
-            "loop",
-            "proving: guards, `@invariant` bounds on indexes, counting, what V3 requires",
-        )
-    } else if has(&["Cap", "capabilit", "caps::init"]) {
-        ("caps", "capability parameters and `caps::init()`")
-    } else if has(&["no standard library", "undefined name", "unknown function"]) {
-        (
-            "stdlib",
-            "finding standard-library names (`fastc doc <module>` lists one per line)",
-        )
-    } else if has(&["@requires", "@ensures", "contract", "refinement"]) {
-        ("contracts", "contracts, refinements and spec strength")
-    } else if has(&["test ", "tests:", "@assert"]) {
-        ("tests", "tests and `@assert`")
-    } else if has(&["type mismatch", "expected", "Parse error", "chained binary"]) {
-        ("syntax", "the full rules and a compiling example")
-    } else {
-        return ERROR_HINT.to_string();
-    };
+    let proof = has(&[
+        "verify: failed at prove",
+        "not proven at V3",
+        "V3 blocked",
+        "disproved",
+        "call_site",
+        "overflow `",
+        "bounds `",
+        "div_by_zero",
+        "shift `",
+        "@panics(never)",
+        "failing (V3)",
+    ]);
+    // A proof failure about a loop (a model through a loop, an
+    // invariant's or a measure's obligation) is what `loop` explains; one
+    // in straight-line code, or a `@panics(never)` claim, is in the
+    // symptom table (#425: loop-free code was sent to `loop`).
+    let about_loop = has(&[
+        "loop state",
+        "loop.",
+        "invariant_entry",
+        "invariant_preserved",
+        "@decreases",
+    ]);
+    let (topic, what) =
+        if (proof || has(&["invariant"])) && about_loop || (has(&["invariant"]) && !proof) {
+            (
+                "loop",
+                "proving: guards, `@invariant` bounds on indexes, counting, what V3 requires",
+            )
+        } else if proof {
+            (
+                "errors",
+                "symptom, cause and fix: guards, wider types, library calls, what V3 requires",
+            )
+        } else if has(&["Cap", "capabilit", "caps::init"]) {
+            ("caps", "capability parameters and `caps::init()`")
+        } else if has(&["no standard library", "undefined name", "unknown function"]) {
+            (
+                "stdlib",
+                "finding standard-library names (`fastc doc <module>` lists one per line)",
+            )
+        } else if has(&["@requires", "@ensures", "contract", "refinement"]) {
+            ("contracts", "contracts, refinements and spec strength")
+        } else if has(&["test ", "tests:", "@assert"]) {
+            ("tests", "tests and `@assert`")
+        } else if has(&["type mismatch", "expected", "Parse error", "chained binary"]) {
+            ("syntax", "the full rules and a compiling example")
+        } else {
+            return ERROR_HINT.to_string();
+        };
     format!("read `fastc guide {topic}` ({what})")
 }
 
@@ -213,7 +233,22 @@ mod tests {
 
     #[test]
     fn failures_name_their_topic() {
-        assert!(hint_for("not proven at V3: PO-1 fn `f` overflow `a + b`").contains("guide loop"));
+        // Loop-free code goes to the symptom table, a loop to `loop`.
+        assert!(
+            hint_for("not proven at V3: PO-1 fn `f` overflow `a + b`").contains("guide errors")
+        );
+        assert!(
+            hint_for(
+                "not proven at V3: PO-1 fn `f` overflow `v * 10`: runtime (the model is a \
+                 loop state the invariants allow)"
+            )
+            .contains("guide loop")
+        );
+        assert!(hint_for("PO-2 fn `f` invariant_entry `i <= n`: runtime").contains("guide loop"));
+        assert!(
+            hint_for("`p` is @panics(never), but a trap may be reachable: callee `str::byte_at`")
+                .contains("guide errors")
+        );
         assert!(hint_for("'exists' takes 2 arguments: ref(CapFsRead)").contains("guide caps"));
         assert!(
             hint_for("no standard library module, function or type named `wrapping`")

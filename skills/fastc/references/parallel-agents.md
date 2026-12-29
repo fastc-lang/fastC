@@ -5,14 +5,16 @@ tries several approaches. Each task gets its own copy of the project: an
 [agentvfs](https://github.com/tokenshore/agentvfs) fork when `avfs` is
 installed, a git worktree otherwise. The rules are the same either way.
 
-## Work orders (1.7, unreleased)
+## Work orders (since 1.6)
 
 For an assigned `fastc plan --json` order, match the ID and approved hash
 before editing. Claim the task, check its dependencies and coordinate edits
 to shared files. Run the order's gate, for example
 `fastc verify --level V3 --only frame::payload_end`, before handing back
 the diff. A static `done` status alone cannot confirm test results.
-The coordinator still checks the full project at merge.
+That gate is for your own loop: it checks one order in your copy, not the
+specs or approvals against the base, so it is not a merge gate (a weakened,
+re-approved spec passes it). The coordinator runs the merge gate below.
 
 ## The rules
 
@@ -111,11 +113,15 @@ fastc prove --output-format json
 git reset --hard HEAD   # roll back to the checkpoint
 ```
 
-Before merging, the orchestrator runs the gate on the branch, with the base
-branch as the reference for spec approvals:
+Before merging, the orchestrator runs the merge gate on the branch, with the
+base branch as the reference (`verify --only` is not enough; a single
+merge-gate command that runs these is planned for 2.0):
 
 ```bash
-fastc build --level V3 && fastc spec check --since main && fastc test
+fastc spec check --since main   # approvals unchanged, or signed by a human approver
+git show main:specs/port.fcs > /tmp/base.fcs   # each changed spec file
+fastc diff /tmp/base.fcs specs/port.fcs --deny-weakening
+fastc verify --level V3         # the whole project: check, prove, build, test
 ```
 
 ## A shared proof cache

@@ -250,7 +250,9 @@ jobs:
         with:
           files: signed/*
           body_path: notes.md
-          generate_release_notes: true
+          # The 1.6 changelog alone is 117k characters. Appending the
+          # generated PR list would exceed GitHub's 125k limit.
+          generate_release_notes: ${{ github.ref_name != 'v1.6' && !startsWith(github.ref_name, 'v1.6-rc.') }}
           fail_on_unmatched_files: true
           # vX.Y.Z-rc.N and similar publish as pre-releases.
           prerelease: ${{ contains(github.ref_name, '-') }}

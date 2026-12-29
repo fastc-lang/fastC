@@ -662,7 +662,7 @@ fn function(
                     .iter()
                     .zip(&vir.ensures)
                     .enumerate()
-                    .map(|(i, (e, r))| ("ensures", i, e, r.as_ref().ok().map(&at_return))),
+                    .map(|(i, (e, r))| ("ensures", i, e, r.as_ref().ok().map(at_return))),
             );
         for (kind, i, e, lowered) in clauses {
             let Some(clause) = lowered else { continue };

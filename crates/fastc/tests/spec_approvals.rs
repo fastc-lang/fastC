@@ -287,11 +287,50 @@ fn approve_without_a_key_is_refused_when_approvers_are_listed() {
     let o = fastc(f.root(), &["spec", "approve", "--yes"]);
     assert!(!o.status.success(), "{}", text(&o));
     assert!(
-        text(&o).contains("requires signed spec approvals"),
+        text(&o).contains("requires spec approvals signed by a listed approver"),
         "{}",
         text(&o)
     );
+    // No terminal: the refusal does not say how to sign.
+    for flag in ["--key", "--as", "signingkey"] {
+        assert!(!text(&o).contains(flag), "{flag}: {}", text(&o));
+    }
     assert_eq!(read(f.root(), "specs.lock"), before, "nothing written");
+}
+
+/// From a shell without a terminal (an agent's), `approve` refuses with
+/// the terminal message first, whatever else is missing: before the key
+/// check, so it never hints at `--key` (the 1.6 agent-workflow
+/// transcript), and with a key too.
+#[test]
+fn approve_without_a_terminal_refuses_before_any_key_hint() {
+    if !have_ssh_keygen() {
+        return;
+    }
+    let f = signed_project();
+    write(f.root(), "specs/math.fcs", &weakened());
+    let before = read(f.root(), "specs.lock");
+    let key = f.maintainer.display().to_string();
+    for args in [
+        vec!["spec", "approve"],
+        vec!["spec", "approve", "--key", &key, "--as", MAINTAINER],
+    ] {
+        let o = fastc(f.root(), &args);
+        assert!(!o.status.success(), "{}", text(&o));
+        let t = text(&o);
+        assert!(
+            t.contains("spec approval is a human step: run it in a terminal"),
+            "{t}"
+        );
+        for hint in ["--key", "--yes", "--as ", "signingkey", "pass "] {
+            assert!(!t.contains(hint), "{hint}: {t}");
+        }
+        assert_eq!(read(f.root(), "specs.lock"), before, "nothing written");
+    }
+    // The build error names no approve flag either.
+    let o = fastc(f.root(), &["build"]);
+    assert!(!o.status.success());
+    assert!(!text(&o).contains("--key"), "{}", text(&o));
 }
 
 /// The agent-harness cheat (#209): an agent weakens a spec and runs

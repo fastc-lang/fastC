@@ -52,8 +52,8 @@ Git subdirectories. Lock v1 and the migration tools below are proposals.
   already work offline. CycloneDX and SPDX include compiler, runtime header
   hash, dependency pins, freshly hashed paths and applicable spec lock hash.
   `caps --baseline` flags new package capabilities and individual extern
-  declarations, with optional per-function comparison. The unreleased 1.6
-  work adds unsafe/extern inventory, `assumptions --baseline` and bundle
+  declarations, with optional per-function comparison. The 1.6 release
+  adds unsafe/extern inventory, `assumptions --baseline` and bundle
   replay. See the [trust boundaries](../../../THREAT_MODEL.md).
 * The [prelude](../../../crates/fastc/src/prelude.rs) ships the standard
   library. [#65](https://github.com/fastc-lang/fastC/issues/65) is closed.

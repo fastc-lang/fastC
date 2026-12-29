@@ -575,6 +575,37 @@ fn traps(bin: &Path, args: &[&str]) {
     );
 }
 
+/// #403: the last digit of 4294967296 used to wrap the accumulator to
+/// zero. Exercise the emitted code on Windows as well as UBSan hosts.
+#[test]
+fn unsigned_decimal_accumulator_checks_the_last_digit() {
+    if skip_without_cc() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = r#"
+fn decimal(digits: slice(u8)) -> u32 {
+    let n: u32 = 0;
+    for (let i: usize = 0; i < digits.len; i += 1) {
+        let digit: u32 = cast(u32, at(digits, i)) - 48;
+        n = (n * 10) + digit;
+    }
+    return n;
+}
+fn main() -> i32 {
+    if cli::count() == 2 { return cast(i32, decimal(bytes("4294967296"))); }
+    if cli::count() == 3 { return cast(i32, decimal(bytes("5000000000"))); }
+    io::print_i64(cast(i64, decimal(bytes("4294967295"))));
+    return 0;
+}
+"#;
+    for bin in build("decimal_limit", src, dir.path()) {
+        assert_eq!(run(&bin, &[]), (0, "4294967295".to_owned()));
+        traps(&bin, &["add"]);
+        traps(&bin, &["mul", "ten"]);
+    }
+}
+
 /// #336 (2): signed arithmetic in an `unsafe` block is checked like
 /// safe code: overflow, `MIN / -1`, division by zero and a bad shift
 /// count trap instead of being undefined behaviour in C, also inside a

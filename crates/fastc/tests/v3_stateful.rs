@@ -163,6 +163,110 @@ fn main() -> i32 {
 ";
 
 #[test]
+fn slice_store_uses_the_index_before_rhs_mutation() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@ensures(result == 7)
+@ensures(deref(p) == 1)
+fn change(p: mref(usize)) -> i32 { deref(p) = 1; return 7; }
+@requires(s.len == 2)
+@ensures(at(s, 0) == 7)
+fn first_slot(s: slice(i32)) -> void {
+    let i: usize = 0;
+    at(s, i) = change(addrm(i));
+}
+@requires(s.len == 2)
+@ensures(at(s, 1) == 7)
+fn second_slot(s: slice(i32)) -> void {
+    let i: usize = 0;
+    at(s, i) = change(addrm(i));
+}
+fn main() -> i32 { return 0; }
+"#;
+    let r = report(src);
+    assert_eq!(
+        word(of(&r, "first_slot", ObligationKind::Ensures)[0]),
+        "proven"
+    );
+    assert_ne!(
+        word(of(&r, "second_slot", ObligationKind::Ensures)[0]),
+        "proven"
+    );
+}
+
+#[test]
+fn earlier_operands_survive_later_mutable_calls() {
+    if !z3() {
+        return;
+    }
+    let src = r#"
+@ensures(result == 0)
+@ensures(deref(dst) == 2)
+fn reset(dst: mref(i32)) -> i32 {
+    deref(dst) = 2;
+    return 0;
+}
+@ensures(result == a)
+fn first(a: i32, b: i32) -> i32 { discard(b); return a; }
+@ensures(result == 1)
+fn binary() -> i32 {
+    let x: i32 = 1;
+    return x + reset(addrm(x));
+}
+@ensures(result == 1)
+fn args() -> i32 {
+    let x: i32 = 1;
+    return first(x, reset(addrm(x)));
+}
+@ensures(result == 1)
+fn fallback() -> i32 {
+    let x: i32 = 1;
+    return unwrap_or(some(x), reset(addrm(x)));
+}
+@ensures(result == 255)
+@ensures(deref(dst) == 3)
+fn change(dst: mref(u8)) -> u8 {
+    deref(dst) = 3;
+    return 255;
+}
+@ensures(result == 1)
+fn high() -> u8 {
+    let x: u8 = 2;
+    return mul_hi(x, change(addrm(x)));
+}
+@ensures(result == 3)
+@ensures(deref(dst) == 1)
+fn end_index(dst: mref(usize)) -> usize {
+    deref(dst) = 1;
+    return 3;
+}
+@requires(s.len >= 3)
+@ensures(result == 1)
+fn range_len(s: slice(u8)) -> usize {
+    let start: usize = 2;
+    let part = at(s, start..end_index(addrm(start)));
+    return part.len;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let correct = report(src);
+    let wrong = report(&src.replace("result == 1", "result == 2"));
+    for name in ["binary", "args", "high", "range_len"] {
+        expect(&correct, name, ObligationKind::Ensures, "proven", src);
+    }
+    // This branch models the variant but leaves unwrap_or's payload unknown.
+    for name in ["binary", "args", "fallback", "high", "range_len"] {
+        assert_ne!(
+            word(of(&wrong, name, ObligationKind::Ensures)[0]),
+            "proven",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn stateful_functions_carry_proven_contracts() {
     if !z3() {
         return;

@@ -1023,6 +1023,10 @@ pub struct Ctx<'a> {
     /// (`vec::len` and its instances), by mangled name: a call is that
     /// length (since 1.6, #245).
     pub len_accessors: std::collections::HashSet<String>,
+    /// Mangled names of prelude declarations, including monomorphized instances.
+    pub prelude_fns: std::collections::HashSet<String>,
+    /// Resolved prelude HashMap specializations, by qualified name.
+    map_fns: std::collections::HashMap<String, lower::MapOp>,
     /// The prelude's types ([`PreludeTypes`]).
     pub prelude: PreludeTypes,
     /// The struct, enum and opaque types (by name, after
@@ -1090,6 +1094,8 @@ impl<'a> Ctx<'a> {
             returns: Default::default(),
             pure_fns: Default::default(),
             len_accessors: Default::default(),
+            prelude_fns: Default::default(),
+            map_fns: Default::default(),
             prelude: Default::default(),
             alias_covered: Default::default(),
             enums: Default::default(),
@@ -1099,6 +1105,14 @@ impl<'a> Ctx<'a> {
             inline_why: Default::default(),
         };
         collect_prelude_types(&file.items, &mut ctx.prelude);
+        // mono emits specializations as top-level functions.
+        for item in &file.items {
+            if let crate::ast::Item::Fn(f) = item
+                && let Some(op) = lower::MapOp::of(f)
+            {
+                ctx.map_fns.insert(f.name.clone(), op);
+            }
+        }
         ctx.alias_covered = collect_alias_covered(&file.items);
         collect_structs(&file.items, &mut Vec::new(), &mut ctx.structs);
         // Inside a module its structs are spelled bare (`Guard`): also
@@ -1127,6 +1141,7 @@ impl<'a> Ctx<'a> {
         );
         collect_enums(&file.items, &mut Vec::new(), &mut ctx.enums);
         collect_returns(&file.items, &mut Vec::new(), &ctx.enums, &mut ctx.returns);
+        collect_prelude_fns(&file.items, &mut Vec::new(), &mut ctx.prelude_fns);
         ctx.pure_fns = pure_functions(&file.items, &ctx.enums);
         let mut accessors = Default::default();
         collect_len_accessors(&file.items, &mut Vec::new(), &ctx, &mut accessors);
@@ -1214,10 +1229,20 @@ fn pure_functions(
     }
     let mut fns = Vec::new();
     collect(items, &mut Vec::new(), &mut fns);
+    let elision = crate::db::units::elision().filter(|e| e.proving());
     // What each function calls, or `None` when it may write memory itself.
     let calls: Vec<(String, Option<Vec<String>>)> = fns
         .iter()
         .map(|(name, f)| {
+            // An elided body is empty. Recover its local writes and
+            // edges before computing the fixed point over this program.
+            if let Some(record) = elision
+                .as_ref()
+                .and_then(|e| e.get(f.span.start))
+                .and_then(|f| f.prove.as_ref())
+            {
+                return (name.clone(), record.memory_calls.clone());
+            }
             let mut ok = f.generics.is_empty() && !f.is_unsafe && !f.is_test;
             let mut locals: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
             lower::for_each_stmt_in_block(&f.body, &mut |s| match s {
@@ -1299,9 +1324,25 @@ fn pure_functions(
             }
         }
         if pure.len() == before {
-            return pure;
+            break;
         }
     }
+    if let Some(e) = elision {
+        for ((_, f), (_, edges)) in fns.into_iter().zip(calls) {
+            if let Some(record) = e.get(f.span.start).and_then(|f| f.prove.as_ref()) {
+                if record
+                    .memory_deps
+                    .iter()
+                    .any(|(name, was_pure)| pure.contains(name) != *was_pure)
+                {
+                    e.mark_stale();
+                }
+            } else {
+                e.note_memory(f.span.start, edges);
+            }
+        }
+    }
+    pure
 }
 
 /// The struct and opaque types declared in the prelude (by their span),
@@ -1545,6 +1586,30 @@ fn collect_enums(
                 if let Some(body) = &m.body {
                     path.push(m.name.clone());
                     collect_enums(body, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_prelude_fns(
+    items: &[crate::ast::Item],
+    path: &mut Vec<String>,
+    out: &mut std::collections::HashSet<String>,
+) {
+    for item in items {
+        match item {
+            crate::ast::Item::Fn(f) if f.span.start >= crate::diag::files::PRELUDE_BASE => {
+                let mut p = path.clone();
+                p.push(f.name.clone());
+                out.insert(p.join("__"));
+            }
+            crate::ast::Item::Mod(m) => {
+                if let Some(body) = &m.body {
+                    path.push(m.name.clone());
+                    collect_prelude_fns(body, path, out);
                     path.pop();
                 }
             }

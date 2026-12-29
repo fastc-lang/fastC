@@ -5,16 +5,10 @@
 //! `else if` condition. Each program is compiled, built and run, and its
 //! exit status checked; the genuine traps must still fire.
 
-use std::path::PathBuf;
-use std::process::{Command, ExitStatus};
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .unwrap()
-        .to_path_buf()
-}
+mod common;
+use std::process::Command;
+#[cfg(unix)]
+use std::process::ExitStatus;
 
 /// Compile `src` to C and return the body of `fc_user_main` (the user's
 /// `main`), without `#line` directives.
@@ -54,6 +48,7 @@ fn user_main_c(label: &str, src: &str) -> String {
 }
 
 /// Compile `src` to a binary and return its exit status.
+#[cfg(unix)]
 fn run(label: &str, src: &str) -> ExitStatus {
     let dir =
         std::env::temp_dir().join(format!("fastc_evalorder_{}_{}", label, std::process::id()));
@@ -76,7 +71,7 @@ fn run(label: &str, src: &str) -> ExitStatus {
     );
     let cc = Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".to_string()))
         .args(["-std=c11", "-Wall", "-Werror", "-I"])
-        .arg(workspace_root().join("runtime"))
+        .arg(common::workspace_root().join("runtime"))
         .arg(&c)
         .arg("-o")
         .arg(&bin)
@@ -112,6 +107,41 @@ fn assert_exit_zero(label: &str, src: &str) {
 fn assert_traps(label: &str, src: &str) {
     let status = run(label, src);
     assert!(aborted(status), "{label}: expected a trap, got {status:?}");
+}
+
+#[cfg(windows)]
+fn assert_exit_zero(label: &str, src: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let c = dir.path().join("main.c");
+    std::fs::write(&c, fastc::compile(src, "main.fc").unwrap()).unwrap();
+    let runtime = common::workspace_root().join("runtime");
+    for cc in common::compilers() {
+        let bin = common::exe_path(dir.path(), &cc.name);
+        cc.must_build(label, &c, &[&runtime], &bin, &[]);
+        let out = Command::new(bin).output().unwrap();
+        assert!(out.status.success(), "{label} ({}): {out:?}", cc.name);
+    }
+}
+
+#[test]
+#[cfg(any(unix, windows))]
+fn sub_slice_keeps_lower_bound_before_a_mutating_upper_bound() {
+    assert_exit_zero(
+        "sub_slice_order",
+        r#"
+fn end_index(dst: mref(usize)) -> usize {
+    deref(dst) = 1;
+    return 3;
+}
+fn main() -> i32 {
+    let start: usize = 2;
+    let part = at(bytes("abc"), start..end_index(addrm(start)));
+    if (part.len != 1) || (start != 1) { return 1; }
+    if at(part, 0) != 99 { return 2; }
+    return 0;
+}
+"#,
+    );
 }
 
 // ---- short-circuit operands -------------------------------------------

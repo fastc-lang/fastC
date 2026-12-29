@@ -2,7 +2,7 @@
 
 This is a one-minute fastC demo. An AI agent writes a small, realistic function with a bug that ships in C every year. The compiler finds the exact input that triggers it, and only accepts the build once the fix is proven.
 
-> **Status:** this uses the verification features that shipped in [fastC 1.1](https://github.com/fastc-lang/fastC/releases/tag/v1.1) (`fastc prove`, bit-precise counterexamples, verification levels V0 to V3) and, since 1.6 (unreleased), checked unsigned arithmetic ([RFC 0033](../../../docs/rfcs/0033-checked-unsigned.md)): `offset + len` on `u32` traps instead of wrapping, so the bug is an overflow check V3 can't prove, with the input that fires it. Before 1.6 the sum wrapped, as in C, and `fastc prove` disproved the `@ensures` with the same input instead. fastC 1.0 has contracts as runtime checks and capability-typed I/O, but not `fastc prove`.
+> **Status:** this uses the verification features that shipped in [fastC 1.1](https://github.com/fastc-lang/fastC/releases/tag/v1.1) (`fastc prove`, bit-precise counterexamples, verification levels V0 to V3) and, since 1.6, checked unsigned arithmetic ([RFC 0033](../../../docs/rfcs/0033-checked-unsigned.md)): `offset + len` on `u32` traps instead of wrapping, so the bug is an overflow check V3 can't prove, with the input that fires it. Before 1.6 the sum wrapped, as in C, and `fastc prove` disproved the `@ensures` with the same input instead. fastC 1.0 has contracts as runtime checks and capability-typed I/O, but not `fastc prove`.
 
 Every output below is pasted verbatim from [`transcript.txt`](transcript.txt), written by [`reproduce.sh`](reproduce.sh) (the only substitution: the checkout path is shown as `<repo>`). The run used Z3 5.5.0, gcc 13.3 and x86_64 Linux, with an empty proof cache.
 
@@ -75,7 +75,7 @@ What this run guarantees (V3, verification fails):
   See https://docs.fastc-lang.com/language/what-proofs-guarantee/
 error: 1 obligation(s) not proven at V3:
   PO-e384ec5f07 fn `payload_end` overflow `offset + len`: runtime (it may fire on some path that reaches it (for example buf_len=1 len=4294967295 offset=1), so it stays in)
-    help: the unsigned arithmetic may overflow (or, `-`, go below zero), which traps (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >= b)`), prove a bound with @requires or a refined type, or compute in a wider type; if wrapping is intended (a hash, a checksum), say so with `math::add_wrap_u32(a, b)` (and `sub_wrap` / `mul_wrap`, for each unsigned type) or mark the function `@overflow(wrap)`. V3 keeps no runtime trap (RFC 0014); to accept kept checks anyway, set `allow_runtime_checks = true` under [verification] in fastc.toml (an approved setting, listed in every verdict), or build this function at V2
+    help: the unsigned arithmetic may overflow (or, `-`, go below zero), which traps (RFC 0033): guard the operation (`if (a <= MAX - b)`, `if (a >= b)`), prove a bound with @requires or a refined type, or compute in a wider type; if wrapping is intended (a hash, a checksum), say so with `math::add_wrap_u32(a, b)` (and `sub_wrap` / `mul_wrap`, for each unsigned type) or mark the function `@overflow(wrap)`. V3 keeps no runtime trap (RFC 0014). Whether to accept kept checks (`allow_runtime_checks`, an approved setting) is the project owner's decision, not a fix
 [exit status 1]
 # prove wall time: 1346 ms
 ```
@@ -167,10 +167,9 @@ Error: fastc::verify
         wider type; if wrapping is intended (a hash, a checksum), say so with
         `math::add_wrap_u32(a, b)` (and `sub_wrap` / `mul_wrap`, for each
         unsigned type) or mark the function `@overflow(wrap)`. V3 keeps no
-        runtime trap (RFC 0014); to accept kept checks anyway, set
-        `allow_runtime_checks = true` under [verification] in fastc.toml (an
-        approved setting, listed in every verdict), or build this function at
-        V2
+        runtime trap (RFC 0014). Whether to accept kept checks
+        (`allow_runtime_checks`, an approved setting) is the project owner's
+        decision, not a fix
 [exit status 1]
 ```
 

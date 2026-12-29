@@ -784,11 +784,7 @@ fn bounded_blockers(
 }
 
 fn clamp(span: &Span, source: &str) -> Span {
-    if span.end <= source.len() && span.start <= span.end {
-        span.clone()
-    } else {
-        0..0
-    }
+    crate::diag::files::clamp_span(span, source)
 }
 
 /// One diagnostic per blocker of each user function whose `@alloc`

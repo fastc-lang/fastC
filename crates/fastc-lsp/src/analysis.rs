@@ -376,7 +376,12 @@ pub fn obligation_diagnostics(
                  `@requires` its spec does not imply, and only the spec's owner changes the spec",
                 owner, file
             ),
-            _ => fastc::verify::suggestion(ob, proof.z3),
+            Some(_) => fastc::verify::suggestion(ob, proof.z3, true),
+            None => fastc::verify::suggestion(
+                ob,
+                proof.z3,
+                fastc::verify::is_spec_bound(&proof.report, ob),
+            ),
         };
         let spec = from
             .map(|f| format!("(spec clause from {}) ", f))

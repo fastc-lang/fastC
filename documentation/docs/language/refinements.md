@@ -40,7 +40,9 @@ fn main() -> i32 {
 ```
 
 Alias names are visible in the whole program (no `use` needed) and must
-be unique. `type`, `where` and `ghost` are not reserved words: they only
+be unique. A double underscore in an alias name is literal: `net__Port`
+and `net::Port` can have different predicates.
+`type`, `where` and `ghost` are not reserved words: they only
 mean something in these positions.
 
 ## Refinement types

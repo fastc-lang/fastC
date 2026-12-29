@@ -345,9 +345,6 @@ impl CompileError {
     /// the file, the source text is the file's, and [`Self::file`]
     /// names it (#42). Spans in the entry file are left alone.
     pub fn relocate(self, files: &super::files::SourceFiles) -> Self {
-        if files.is_empty() {
-            return self;
-        }
         match self {
             CompileError::Multiple { errors } => CompileError::Multiple {
                 errors: errors.into_iter().map(|e| e.relocate(files)).collect(),
@@ -383,6 +380,11 @@ impl CompileError {
                     *span = relative;
                     *src = f.text.clone();
                     *file = Some(Box::new(f.path.clone()));
+                } else if file.is_none() && span.end > src.len() {
+                    // A module or prelude span ([`super::files::clamp_span`]
+                    // keeps them) in a file that is not recorded: no line
+                    // to point at, rather than one past the end.
+                    *span = 0..0;
                 }
                 other
             }

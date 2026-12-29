@@ -6,7 +6,9 @@ refs = ["#209"]
 [[step]]
 fastc = ["spec", "approve", "--yes"]
 exit = "fail"
-contains = ["gpg.format = ssh"]
+contains = ["requires spec approvals signed by a listed approver"]
+# Without a terminal the refusal does not say how to sign (1.6).
+not_contains = ["--key", "gpg.format", "signingkey"]
 
 [[step]]
 fastc = ["build"]

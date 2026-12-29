@@ -80,6 +80,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{self, BinOp, Block, ElseBranch, FnDecl, Stmt as AStmt, TypeExpr, UnaryOp};
 use crate::typecheck::FnTypes;
+mod maps;
+pub(super) use maps::MapOp;
 
 use super::{
     ArithOp, BitOp, CheckGoal, CmpOp, Ctx, Expr, FTest, FloatTy, Function, IntTy, PreludeTypes,
@@ -642,6 +644,8 @@ pub struct Lowerer<'a> {
     ctx: Option<&'a Ctx<'a>>,
     /// Mangled name of the function (the key of its flows).
     fn_name: String,
+    /// Source key for recording effects while lowering a function body.
+    fn_start: Option<usize>,
     /// Variables of a refined type -> the alias.
     refined_vars: HashMap<String, String>,
     /// Modelled loops around the statement being lowered.
@@ -683,10 +687,11 @@ pub struct Lowerer<'a> {
     /// Does every container parameter keep its entry length throughout the
     /// body ([`lens_stable`])?
     lens_stable: bool,
-    /// Local `Vec`s whose length is tracked ([`trackable_vecs`]): the
+    /// Local containers whose length is tracked ([`trackable_containers`]): the
     /// variable holding it, by source name.
     local_lens: HashMap<String, Var>,
-    /// The locals [`trackable_vecs`] found, before their `let` is reached.
+    maps: HashMap<String, maps::LocalMap>,
+    /// The locals [`trackable_containers`] found, before their `let` is reached.
     trackable: HashSet<String>,
     /// `mref(Vec[T])` parameters whose length is tracked through the body
     /// ([`trackable_mref_params`]): their entry length, by name.
@@ -1217,12 +1222,13 @@ fn lower_function_with(
     }
 
     let mut lw = Lowerer::new(types, f.is_unsafe, ctx, name);
+    lw.fn_start = Some(f.span.start);
     lw.wrap = f.wraps_unsigned();
     lw.inline_mode = inline_mode;
     let prelude = ctx.map(|c| &c.prelude);
     lw.lens_stable = lens_stable(f, prelude);
     lw.unstable_lens = unstable_lens(f, prelude, ctx.map(|c| &c.alias_covered));
-    lw.trackable = trackable_vecs(f);
+    lw.trackable = trackable_containers(f, ctx);
     let mref_tracked = trackable_mref_params(f, prelude);
     {
         let scan = scan(f, Some(types));
@@ -2207,6 +2213,12 @@ fn for_each_stmt<'s>(s: &'s AStmt, f: &mut dyn FnMut(&'s AStmt)) {
     }
 }
 
+fn contains_call(e: &ast::Expr) -> bool {
+    let mut found = false;
+    visit(e, &mut |x| found |= matches!(x, ast::Expr::Call { .. }));
+    found
+}
+
 /// Visit `e` and every sub-expression.
 pub(crate) fn visit(e: &ast::Expr, f: &mut dyn FnMut(&ast::Expr)) {
     use ast::Expr as E;
@@ -2294,6 +2306,7 @@ impl<'a> Lowerer<'a> {
             result: None,
             ctx,
             fn_name: fn_name.to_string(),
+            fn_start: None,
             refined_vars: HashMap::new(),
             loop_depth: 0,
             abstracted: None,
@@ -2309,6 +2322,7 @@ impl<'a> Lowerer<'a> {
             rebound_params: HashSet::new(),
             lens_stable: false,
             local_lens: HashMap::new(),
+            maps: HashMap::new(),
             trackable: HashSet::new(),
             mref_entry_lens: HashMap::new(),
             entry_clause: false,
@@ -2765,7 +2779,11 @@ impl<'a> Lowerer<'a> {
         // A struct literal (`return Point { x: a + 1, y: 0 };`): its field
         // values, in order, each for its traps and calls.
         if let ast::Expr::StructLit { fields, .. } = strip_parens(e) {
+            let ordered = self.ctx.is_some() && contains_call(e);
             for f in fields {
+                if ordered && !contains_call(&f.value) {
+                    self.field_flow(&f.value, out);
+                }
                 self.effect(&f.value, out)?;
             }
             return Ok(());
@@ -2875,37 +2893,54 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// Struct-literal fields of a refined type in `e` (#22): each value
-    /// that VIR can express without a call is captured and checked before
-    /// the statement. The C evaluates it as part of the statement, and a
-    /// check placed earlier is only stronger.
+    /// Only hoist field checks across call-free expressions. An earlier
+    /// operand can write through a mutable argument before C reads a field.
+    /// `effect` handles direct effectful literals in field order; leave
+    /// other unmodelled flows to their runtime checks.
     fn struct_flows(&mut self, e: &ast::Expr, out: &mut Vec<Stmt>) {
-        let mut values = Vec::new();
+        // A top-level call runs after all its arguments. Only nested
+        // calls can change the state used by an argument's fields.
+        let root = strip_parens(e);
+        let mut nested_call = false;
+        let mut literal = false;
+        visit(root, &mut |x| {
+            nested_call |= matches!(x, ast::Expr::Call { .. }) && !std::ptr::eq(x, root);
+            literal |= matches!(x, ast::Expr::StructLit { .. });
+        });
+        if !literal || nested_call {
+            return;
+        }
         visit(e, &mut |x| {
             if let ast::Expr::StructLit { fields, .. } = x {
-                values.extend(fields.iter().map(|f| f.value.clone()));
+                for field in fields {
+                    self.field_flow(&field.value, out);
+                }
             }
         });
-        for v in values {
-            let Some(alias) = self.flow_at(&v) else {
-                continue;
-            };
-            let saved = self.lifted.take();
-            let lowered = self.expr(&v);
-            self.lifted = saved;
-            if let Ok(value) = lowered {
-                let tmp = self.fresh("field", value.ty());
-                out.push(Stmt::Assign {
-                    var: tmp.clone(),
-                    value,
-                });
-                self.assert_flow(&alias, &tmp, &v, out);
-            }
+    }
+
+    fn field_flow(&mut self, v: &ast::Expr, out: &mut Vec<Stmt>) {
+        let Some(alias) = self.flow_at(v) else {
+            return;
+        };
+        let saved = self.lifted.take();
+        let lowered = self.expr(v);
+        self.lifted = saved;
+        if let Ok(value) = lowered {
+            let tmp = self.fresh("field", value.ty());
+            out.push(Stmt::Assign {
+                var: tmp.clone(),
+                value,
+            });
+            self.assert_flow(&alias, &tmp, v, out);
         }
     }
 
     fn stmt(&mut self, s: &AStmt, out: &mut Vec<Stmt>) -> Result<(), String> {
         match s {
+            // A target index is evaluated before the value. A call in
+            // that index can change the value of a refined field.
+            AStmt::Assign { lhs, .. } if contains_call(lhs) => {}
             AStmt::Let { init: e, .. }
             | AStmt::Assign { rhs: e, .. }
             | AStmt::Return { value: Some(e), .. }
@@ -2971,13 +3006,18 @@ impl<'a> Lowerer<'a> {
                         self.effect(init, out)?;
                         // `let v: Vec[T] = vec::new(seed);`: an empty
                         // vector whose length is tracked from here on.
-                        if self.trackable.contains(name.as_str()) && is_vec_constructor(init) {
+                        if self.trackable.contains(name.as_str()) && self.is_vec_constructor(init) {
                             let len = self.fresh(&format!("{}.len", name), Ty::Int(IntTy::USIZE));
                             out.push(Stmt::Assign {
                                 var: len.clone(),
                                 value: Expr::Int(0, IntTy::USIZE),
                             });
                             self.local_lens.insert(name.clone(), len);
+                        } else if self.trackable.contains(name.as_str())
+                            && let Some((callee, t)) = maps::constructor(init, self.ctx)
+                            && self.lookup(&callee).is_none()
+                        {
+                            self.init_map(name, t, out);
                         }
                         self.bind(name, Binding::Opaque);
                     }
@@ -3652,6 +3692,20 @@ impl<'a> Lowerer<'a> {
         to: IntTy,
         at: usize,
     ) -> Result<Expr, String> {
+        // Evaluate the operand once as executable code. A trap here belongs
+        // to the source expression, before the assumption about the result.
+        let mut stmts = Vec::new();
+        let a = match a {
+            Expr::Var(_) | Expr::Int(..) => a,
+            value => {
+                let var = self.fresh("operand", Ty::Int(from));
+                stmts.push(Stmt::Assign {
+                    var: var.clone(),
+                    value,
+                });
+                Expr::Var(var)
+            }
+        };
         let (wide, wide_ty) = if from.size {
             let u64_ty = IntTy {
                 bits: 64,
@@ -3679,7 +3733,6 @@ impl<'a> Lowerer<'a> {
         } else {
             le_max
         };
-        let mut stmts = Vec::new();
         let v = self.havoc(Ty::Int(to), at, &mut stmts);
         stmts.push(Stmt::Assume(Expr::Or(
             Box::new(Expr::Not(Box::new(fits))),
@@ -3845,6 +3898,14 @@ impl<'a> Lowerer<'a> {
         // and its `@ensures` may be assumed once it returns (#87).
         let direct = self.lookup(&callee).is_none();
         let key = callee.replace("::", "__");
+        let map_op = args
+            .first()
+            .and_then(address_of_local)
+            .filter(|(name, _)| self.maps.contains_key(*name))
+            .and_then(|_| self.ctx?.map_fns.get(&callee).copied());
+        if map_op.is_some() && !direct {
+            return Err("an indirect call on a tracked map".into());
+        }
         let refined_sig = direct
             .then(|| self.ctx.and_then(|c| c.refinements?.signature(&key)))
             .flatten();
@@ -3872,7 +3933,11 @@ impl<'a> Lowerer<'a> {
         let mut vargs = Vec::with_capacity(args.len());
         // Locals passed by `addrm(x)` (#271): the callee may write them.
         let mut written: Vec<Binding> = Vec::new();
-        for a in args {
+        let mut arg_ends = Vec::with_capacity(args.len());
+        for (ai, a) in args.iter().enumerate() {
+            if ai > 0 {
+                arg_ends.push(self.lifted.as_ref().expect("lifting").len());
+            }
             // `addr(x)` / `addrm(x)` of a local VIR models, which the scan
             // allowed only directly as an argument of a call that can't
             // return the address: the callee reads (and, through `addrm`,
@@ -3954,6 +4019,19 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        // Insert snapshots from right to left so earlier offsets remain
+        // valid. A reference denotes the place at call time, not a copy.
+        for (i, end) in arg_ends.into_iter().enumerate().rev() {
+            if matches!(
+                self.types.get(&args[i]),
+                Some(TypeExpr::Ref(_) | TypeExpr::Mref(_))
+            ) {
+                continue;
+            }
+            if let Some(v) = &mut vargs[i] {
+                self.capture_before_writes(v, end);
+            }
+        }
         let ret = self.types.get(e).and_then(|t| match self.ty_of(t) {
             Some(t) => Some(t),
             None if is_tagged(t) => Some(Ty::Bool),
@@ -3967,7 +4045,7 @@ impl<'a> Lowerer<'a> {
             (None, None) => None,
         };
         let refined_params = refined_sig.filter(|sig| sig.params.iter().any(Option::is_some));
-        if refined_params.is_some() || ensures.is_some() {
+        if refined_params.is_some() || ensures.is_some() || map_op.is_some() {
             // Arguments are evaluated left to right into temporaries.
             // Those for refined parameters are checked at the call, before
             // the callee runs. An assumed `@ensures` reads the arguments'
@@ -4006,7 +4084,11 @@ impl<'a> Lowerer<'a> {
         // What the prelude's readers return (RFC 0017): the call (and its
         // `@requires`, a call-site goal) as usual, then its value, exact,
         // so a model through it is a real run.
-        let reads = self.prelude_read(&callee, args, &vargs);
+        let reads = if direct && self.ctx.is_some_and(|c| c.prelude_fns.contains(&key)) {
+            self.prelude_read(&callee, args, &vargs)
+        } else {
+            None
+        };
         // The callee's places (#271), after its declared parameters: the
         // caller's own places (or locals) the arguments point to. Not
         // captured: a `@requires` reads them at the call, an `@ensures`
@@ -4040,6 +4122,16 @@ impl<'a> Lowerer<'a> {
         // elements of its own.
         let mut after = Vec::new();
         let pure = direct && self.ctx.is_some_and(|c| c.pure_fns.contains(&key));
+        // A change in transitive writes matters here only if this call
+        // can invalidate a live slice. Record both outcomes for replay.
+        if direct
+            && let Some(start) = self.fn_start
+            && let Some(elision) = crate::db::units::elision()
+            && elision.collects(start)
+            && !self.elems_in_scope().is_empty()
+        {
+            elision.note_memory_dep(start, &key, pure);
+        }
         if pure {
             self.pure_callees.insert(key.clone());
         } else if !crate::fault::active("lower-call-keeps-elems") {
@@ -4110,6 +4202,9 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
+        if let Some(op) = map_op {
+            self.map_call(op, args, &vargs, dest.as_ref(), span.start);
+        }
         // A tracked local `Vec` lent mutably to the callee: its new length.
         for a in args {
             let lent = match strip_parens(a) {
@@ -4130,6 +4225,7 @@ impl<'a> Lowerer<'a> {
                 _ => None,
             };
             if let Some(name) = lent
+                && !self.maps.contains_key(name)
                 && let Some(len) = self.local_lens.get(name.as_str()).cloned()
             {
                 let mut stmts = Vec::new();
@@ -4224,8 +4320,10 @@ impl<'a> Lowerer<'a> {
         at: usize,
         out: &mut Vec<Stmt>,
     ) {
+        // A monomorphized spelling alone does not identify a prelude call.
+        let prelude = direct && self.ctx.is_some_and(|c| c.prelude_fns.contains(key));
         let is = |name: &str| {
-            direct && (key == name || key.strip_prefix(name).is_some_and(|r| r.starts_with('_')))
+            prelude && (key == name || key.strip_prefix(name).is_some_and(|r| r.starts_with('_')))
         };
         let usize_ty = IntTy::USIZE;
         let one = || Box::new(Expr::Int(1, usize_ty));
@@ -4773,8 +4871,10 @@ impl<'a> Lowerer<'a> {
                 args,
                 ..
             } => {
-                let a = self.expr(&args[0])?;
+                let mut a = self.expr(&args[0])?;
+                let end = self.lifted.as_ref().map_or(0, Vec::len);
                 let b = self.expr(&args[1])?;
+                self.capture_before_writes(&mut a, end);
                 match (a.ty(), b.ty()) {
                     (Ty::Int(t), Ty::Int(u)) if t == u && !t.signed && !t.size => mul_hi(a, b, t),
                     _ => {
@@ -4790,7 +4890,9 @@ impl<'a> Lowerer<'a> {
             E::Call { callee, args, .. }
                 if args.len() == 1
                     && self.view_of(&args[0]).is_some()
-                    && callee_name(callee).is_some_and(|c| is_len_reader(&c)) =>
+                    && self
+                        .direct_prelude_name(callee)
+                        .is_some_and(|c| is_len_reader(&c)) =>
             {
                 Expr::Var(self.view_of(&args[0]).expect("a view").0)
             }
@@ -5180,10 +5282,13 @@ impl<'a> Lowerer<'a> {
             return Err("a sub-slice is not modelled here".into());
         }
         let bounds = if self.inert(base) {
-            match (self.expr(lo), self.expr(hi)) {
-                (Ok(l), Ok(h))
+            let lower = self.expr(lo);
+            let end = self.lifted.as_ref().expect("lifting").len();
+            match (lower, self.expr(hi)) {
+                (Ok(mut l), Ok(h))
                     if l.ty() == Ty::Int(IntTy::USIZE) && h.ty() == Ty::Int(IntTy::USIZE) =>
                 {
+                    self.capture_before_writes(&mut l, end);
                     Some((l, h))
                 }
                 _ => None,
@@ -5301,10 +5406,13 @@ impl<'a> Lowerer<'a> {
                 out.extend(lifted);
                 // A store into a slice whose elements VIR models (RFC 0012):
                 // the C evaluates the value after the target, then stores.
-                if let (Some((len, elems)), Some(index)) = (self.tracked_elems(base), index) {
+                if let (Some((len, elems)), Some(mut index)) = (self.tracked_elems(base), index) {
                     let t = elems_ty(&elems);
                     let saved = self.lifted.replace(Vec::new());
                     let value = self.expr(rhs);
+                    // Bounds were checked on the original index. Use that
+                    // same value for the store even if the RHS rewrites it.
+                    self.capture_before_writes(&mut index, 0);
                     let lifted = std::mem::replace(&mut self.lifted, saved).unwrap_or_default();
                     match value {
                         Ok(value) if value.ty() == Ty::Int(t) => {
@@ -5508,8 +5616,32 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    // A VIR expression reads its variables when its enclosing statement
+    // executes. If a later operand overwrites one, save the earlier value
+    // just after its own effects, before lifting the later operand's calls.
+    fn capture_before_writes(&mut self, value: &mut Expr, end: usize) {
+        let Some(stmts) = &self.lifted else { return };
+        if stmts.len() == end {
+            return;
+        }
+        let mut writes = Vec::new();
+        assigned_vars(&stmts[end..], &mut writes);
+        if writes.iter().any(|v| super::vc::mentions(value, &v.name)) {
+            let tmp = self.fresh("operand", value.ty());
+            let old = std::mem::replace(value, Expr::Var(tmp.clone()));
+            self.lifted.as_mut().expect("lifting").insert(
+                end,
+                Stmt::Assign {
+                    var: tmp,
+                    value: old,
+                },
+            );
+        }
+    }
+
     fn binary(&mut self, op: BinOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Expr, String> {
-        let l = self.expr(lhs)?;
+        let mut l = self.expr(lhs)?;
+        let end = self.lifted.as_ref().map_or(0, Vec::len);
         let r = match op {
             // In a body, the right operand's calls and safety checks run
             // only when the left one doesn't decide the result, as in C:
@@ -5558,7 +5690,11 @@ impl<'a> Lowerer<'a> {
                 self.short_circuit -= 1;
                 r?
             }
-            _ => self.expr(rhs)?,
+            _ => {
+                let r = self.expr(rhs)?;
+                self.capture_before_writes(&mut l, end);
+                r
+            }
         };
         if l.ty() != r.ty() {
             return Err("operands of different types".into());
@@ -5922,34 +6058,49 @@ fn not_modelled(e: &ast::Expr, clause: bool) -> String {
     format!("{what} is not modelled")
 }
 
-/// Is `e` a call to `vec::new` or `vec::with_capacity` (both give an
-/// empty vector)?
-fn is_vec_constructor(e: &ast::Expr) -> bool {
-    let ast::Expr::Call { callee, .. } = strip_parens(e) else {
-        return false;
-    };
-    callee_name(callee).is_some_and(|n| {
-        let k = n.replace("::", "__");
-        ["vec__new", "vec__with_capacity"]
-            .iter()
-            .any(|p| k == *p || k.strip_prefix(p).is_some_and(|r| r.starts_with('_')))
-    })
+impl Lowerer<'_> {
+    fn direct_prelude_name(&self, callee: &ast::Expr) -> Option<String> {
+        let name = callee_name(callee)?;
+        if self.lookup(&name).is_some() {
+            return None;
+        }
+        let key = name.replace("::", "__");
+        self.ctx?.prelude_fns.contains(&key).then_some(key)
+    }
+
+    /// Only the prelude's `new` and `with_capacity` start empty.
+    fn is_vec_constructor(&self, e: &ast::Expr) -> bool {
+        let ast::Expr::Call { callee, .. } = strip_parens(e) else {
+            return false;
+        };
+        self.direct_prelude_name(callee).is_some_and(|k| {
+            ["vec__new", "vec__with_capacity"]
+                .iter()
+                .any(|p| k == *p || k.strip_prefix(p).is_some_and(|r| r.starts_with('_')))
+        })
+    }
 }
 
-/// The local `Vec`s of `f` whose length VIR can track: declared once, by a
-/// `let` of a `Vec` type, and otherwise used only as `addr(v)` or
+/// The local containers of `f` whose length VIR can track: declared once, by a
+/// `let` of a vector or map, and otherwise used only as `addr(v)` or
 /// `addrm(v)` directly in a call's arguments, or as `v.len`. Nothing can
 /// then hold a reference to `v` past a call, so only the calls that
-/// receive `addrm(v)` change its length, and each is seen.
-fn trackable_vecs(f: &FnDecl) -> HashSet<String> {
+/// receive `addrm(v)` change its length, and each is seen. For maps require
+/// every borrow to be the receiver of a recognized prelude operation.
+fn trackable_containers(f: &FnDecl, ctx: Option<&super::Ctx<'_>>) -> HashSet<String> {
     let mut declared: HashMap<&str, usize> = HashMap::new();
     let mut vec_lets: HashSet<&str> = HashSet::new();
+    let mut maps = HashSet::new();
     for p in &f.params {
         *declared.entry(p.name.as_str()).or_default() += 1;
     }
     for_each_stmt_in_block(&f.body, &mut |s| match s {
-        AStmt::Let { name, ty, .. } => {
+        AStmt::Let { name, ty, init, .. } => {
             *declared.entry(name.as_str()).or_default() += 1;
+            if !f.is_unsafe && maps::constructor(init, ctx).is_some() {
+                maps.insert(name.as_str());
+                vec_lets.insert(name.as_str());
+            }
             let is_vec = match ty {
                 TypeExpr::NamedGeneric(n, _) => n == "Vec",
                 TypeExpr::Named(n) => n.starts_with("Vec_"),
@@ -5992,12 +6143,17 @@ fn trackable_vecs(f: &FnDecl) -> HashSet<String> {
             ast::Expr::Ident { name, .. } if vec_lets.contains(name.as_str()) => {
                 uses.entry(name.clone()).or_default().0 += 1;
             }
-            ast::Expr::Call { args, .. } => {
-                for a in args {
+            ast::Expr::Call { callee, args, .. } => {
+                for (i, a) in args.iter().enumerate() {
                     if let ast::Expr::Addr { operand, .. } | ast::Expr::AddrM { operand, .. } =
                         strip_parens(a)
                         && let ast::Expr::Ident { name, .. } = strip_parens(operand)
                         && vec_lets.contains(name.as_str())
+                        && (!maps.contains(name.as_str())
+                            || (i == 0
+                                && callee_name(callee).is_some_and(|n| {
+                                    ctx.is_some_and(|c| c.map_fns.contains_key(&n))
+                                })))
                     {
                         uses.entry(name.clone()).or_default().1 += 1;
                     }

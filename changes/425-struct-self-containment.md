@@ -1,2 +1,0 @@
-### Fixed
-- A struct that contains itself by value is a type error instead of C that doesn't compile (#425). `struct L { next: opt(L) }`, `next: L`, `arr(L, 2)`, `res(L, E)`, a cycle through another struct or an enum payload, and a generic instance (`W[L]`, `struct L[T] { next: opt(L[T]) }`) were accepted, and the emitted C had a field of incomplete type. The error names the field that closes the cycle and suggests an indirection: an arena (`Vec[L]`) with `usize` / `opt(usize)` links, a `Vec[L]`, or `ref(L)` / `raw(L)`. Structs now follow the rule enums already had.

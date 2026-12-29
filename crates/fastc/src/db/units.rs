@@ -65,7 +65,7 @@ use crate::discharge::record::{Files, ObRec, SpanRec};
 use crate::lexer::{Span, Spanned, Token};
 
 /// Bumped whenever the key inputs or a record format change.
-pub(crate) const FORMAT: &str = "fastc-query-v5";
+pub(crate) const FORMAT: &str = "fastc-query-v5-fields-stability-effects";
 
 /// A body (the span of its block, braces included) that may be elided,
 /// relative to the start of its file.
@@ -148,6 +148,11 @@ pub struct ProveSummary {
     /// [`crate::vir::lower::params_stable`] of the function: whether its
     /// callers may assume its `@ensures` (#87).
     params_stable: bool,
+    /// None for a possible local write or indirect call. Otherwise the
+    /// direct callees whose transitive effects must be recomputed.
+    memory_calls: Option<Vec<String>>,
+    /// Purity observed at direct calls with live slice elements.
+    memory_deps: std::collections::BTreeMap<String, bool>,
     /// The direct calls in its body, for entry-check removal (#87):
     /// span, callee as written after qualification, its last segment.
     calls: Vec<(SpanRec, String, String)>,
@@ -604,6 +609,8 @@ pub struct ElidedProof {
     pub sites: Vec<crate::discharge::ContractObligation>,
     pub safety: Vec<crate::discharge::ContractObligation>,
     pub params_stable: bool,
+    pub memory_calls: Option<Vec<String>>,
+    pub memory_deps: std::collections::BTreeMap<String, bool>,
     /// `(span, callee, last segment)` of each direct call in its body.
     pub calls: Calls,
     pub values: Vec<String>,
@@ -671,6 +678,9 @@ struct Collected {
     )>,
     unmodelled: Option<String>,
     params_stable: Option<bool>,
+    // Outer None means the analysis never saw this function.
+    memory: Option<Option<Vec<String>>>,
+    memory_deps: std::collections::BTreeMap<String, bool>,
     calls: Option<(Calls, Vec<String>)>,
     trust: Option<(usize, Vec<String>)>,
     alloc: Option<Vec<BodyCall>>,
@@ -834,6 +844,23 @@ impl Elision {
                 .or_default()
                 .params_stable = Some(stable);
         }
+    }
+
+    /// Persist local edges, never the transitive result as a local fact.
+    pub fn note_memory(&self, start: usize, calls: Option<Vec<String>>) {
+        if self.collects(start) {
+            self.collected.borrow_mut().entry(start).or_default().memory = Some(calls);
+        }
+    }
+
+    /// Both gaining and losing a write can change the caller's verdict.
+    pub fn note_memory_dep(&self, start: usize, name: &str, pure: bool) {
+        self.collected
+            .borrow_mut()
+            .entry(start)
+            .or_default()
+            .memory_deps
+            .insert(name.to_owned(), pure);
     }
 
     /// Record the direct calls and the names used as values in the body
@@ -1312,6 +1339,8 @@ impl Session {
                                     sites: obs(&p.sites, &mut parse)?,
                                     safety: obs(&p.safety, &mut parse)?,
                                     params_stable: p.params_stable,
+                                    memory_calls: p.memory_calls.clone(),
+                                    memory_deps: p.memory_deps.clone(),
                                     calls: p
                                         .calls
                                         .iter()
@@ -1412,7 +1441,8 @@ impl Session {
     /// After a proof with `elision`: did every elided unit's record hold?
     /// A caller may assume a callee's `@ensures` only when the callee keeps
     /// its parameters, which depends on the callee's body; a unit's record
-    /// holds when every unit it may call keeps them as when it was made.
+    /// also depends on the memory effects checked by `vir::pure_functions`,
+    /// which marks the elision stale if a relevant call changes purity.
     /// When it does not, the proof is run again without eliding
     /// ([`Self::without_hits`]).
     pub fn validate(&self, elision: &Elision) -> bool {
@@ -1478,6 +1508,8 @@ impl Session {
                         sites: recs(&sites)?,
                         safety: recs(&safety)?,
                         params_stable: c.params_stable?,
+                        memory_calls: c.memory?,
+                        memory_deps: c.memory_deps,
                         calls: calls
                             .iter()
                             .map(|(sp, callee, bare)| {

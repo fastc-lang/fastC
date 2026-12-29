@@ -33,6 +33,53 @@ fn unproven(r: &DischargeReport, func: &str) -> Vec<String> {
 }
 
 #[test]
+fn vector_effects_require_prelude_identity() {
+    // The interval tier can discharge false claims even without Z3.
+    let src = r#"
+fn vec__push_noop(v: mref(Vec[i32]), x: i32) { discard(v); discard(x); }
+fn vec__len_u16(v: ref(Vec[u16])) -> usize { discard(v); return 4; }
+@ensures(result == deref(v).len)
+fn read_length(v: ref(Vec[u16])) -> usize {
+    return vec__len_u16(v);
+}
+fn vec__new_full(x: i32) -> Vec[i32] {
+    let v: Vec[i32] = vec::new(x);
+    vec::push(addrm(v), x);
+    return v;
+}
+@ensures(result == 1)
+fn count() -> usize {
+    let v: Vec[i32] = vec::new(0);
+    vec__push_noop(addrm(v), 1);
+    let n = vec::len(addr(v));
+    vec::release(addrm(v));
+    return n;
+}
+@ensures(result == 0)
+fn initial() -> usize {
+    let v: Vec[i32] = vec__new_full(0);
+    let n = vec::len(addr(v));
+    vec::release(addrm(v));
+    return n;
+}
+fn main() -> i32 { return 0; }
+"#;
+    let r = report(src);
+    let mut false_proofs = Vec::new();
+    for name in ["count", "initial", "read_length"] {
+        let goal = r
+            .obligations
+            .iter()
+            .find(|o| o.function == name && o.kind == fastc::discharge::ObligationKind::Ensures)
+            .unwrap();
+        if matches!(goal.status, Status::Proven { .. }) {
+            false_proofs.push(name);
+        }
+    }
+    assert!(false_proofs.is_empty(), "{false_proofs:?}");
+}
+
+#[test]
 fn a_count_bounded_by_what_was_consumed_is_proven() {
     if !z3() {
         eprintln!("skipping: z3 not on PATH");

@@ -61,7 +61,7 @@ impl Cc {
 
     /// The compile command with the strict flags, `-I` for each of
     /// `includes`, and `c_file`.
-    fn command(&self, c_file: &Path, includes: &[&Path]) -> Command {
+    pub(crate) fn command(&self, c_file: &Path, includes: &[&Path]) -> Command {
         let mut cmd = Command::new(&self.name);
         match self.flavor {
             Flavor::Gnu => {

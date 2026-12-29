@@ -58,6 +58,19 @@ What this run guarantees (V2, verification fails):
   ...
 ```
 
+The prove line counts everything that blocks the level. Since 1.6 that includes the `@panics(never)` claims, failing `@example`s, `@stub`s, `@alloc` and termination claims the verdict lists apart from obligations, and names them (``V3 blocked by 1: @panics(never) of `port::parse_port` ``); a claim that fails only on an obligation already listed is named, not counted again. A `@panics(never)` item is text, not JSON: the claim, one line per site that may trap (an obligation listed above only by its ID), and the help for the first new one:
+
+```text
+prove: 12 proven, 2 runtime, 0 unknown, 0 disproved; V3 blocked by 1: @panics(never) of `port::parse_port`
+  @panics(never) of `port::parse_port` is not proven; what may trap:
+    callee `str::byte_at`: it calls `str::byte_at`, which may trap: it calls `vec::get[u8]`, which checks its arguments on entry (library functions are not verified; they keep their checks)
+    help: avoid the call: library functions keep their runtime checks, so they can trap. Read the data another way (a `slice(u8)` and `at(s, i)` under a bound the verifier proves, for example); @panics(never) comes from the spec: if no body avoids the trap, stop and report it to the spec's owner
+```
+
+Help in failure output is meant for whoever is fixing the code, often an agent, so since 1.6 it never suggests a shortcut the generated `AGENTS.md` forbids: no "lower this function's level", no "build at V2", no "drop @panics(never)" as a fix, and `allow_runtime_checks` / `allow_unknown` only as the project owner's decision. For a function that implements a spec (`@implements`), which can't add a `@requires` or change its contract, it suggests fixing the body (a guard, a wider type, a loop `@invariant`) or reporting the obligation to the spec's owner. The closing `hint:` names the guide topic for the failure: `fastc guide loop` when it is about a loop (a model through a loop, an invariant), else `fastc guide errors` for proof failures.
+
+`fastc verify --only ID` (a [plan](plan.md) work order) names each failure by file and line, module and spec files included (`src/port.fc:5:`; before 1.6, `<input>:1:`), with its help. It is for the agent's own loop, not a merge gate: it does not compare specs or approvals with the base ([Before merging](plan.md#before-merging)).
+
 Since 1.6 the output ends with "What this run guarantees", the prove step's summary of what the verdict gives you (level, goals proven, checks removed and kept, `@panics(never)`, `@example`, assumptions, what no proof covers; see [`fastc prove`](prove.md#what-this-run-guarantees)), and the JSON has the same object as `guarantees` (`null` when the run stopped before the proofs). When a later step (build, tests, `main`) fails, the summary still describes the proofs alone.
 
 It exits 0 when every step passed and 1 otherwise. The JSON form is

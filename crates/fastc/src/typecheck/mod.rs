@@ -207,13 +207,7 @@ impl<'a> TypeChecker<'a> {
             return None;
         }
         match self.field_owner(base) {
-            Some(s) => self
-                .refined_fields
-                .get(&(
-                    s.rsplit("::").next().unwrap_or(&s).to_string(),
-                    field.clone(),
-                ))
-                .cloned(),
+            Some(s) => self.refined_fields.get(&(s, field.clone())).cloned(),
             None => {
                 self.error_with_hint(
                     format!(
@@ -497,14 +491,10 @@ impl<'a> TypeChecker<'a> {
         let Some(pred) = &alias.refinement else {
             return;
         };
-        let mangled = if self.module_path.is_empty() {
-            alias.name.clone()
-        } else {
-            format!("{}__{}", self.module_path.join("__"), alias.name)
-        };
+        let qualified = crate::refine::display(&self.module_path, &alias.name);
         let prev = self
             .current_fn
-            .replace(crate::refine::pred_table_key(&mangled));
+            .replace(crate::refine::pred_table_key(&qualified));
         self.symbols.enter_scope();
         let _ = self.symbols.define(Symbol {
             name: "self".to_string(),

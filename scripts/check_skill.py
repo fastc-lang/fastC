@@ -22,7 +22,7 @@ Checks, in order:
    [<subcommand>] [--flag ...]` names real subcommands and flags, as for
    `fastc` (flags after `--` belong to the proxied command and are not
    checked); otherwise this is skipped with a notice.
-6. Guide (since 1.6 (unreleased)). Every `<!-- guide:NAME -->` ... `<!-- /guide -->`
+6. Guide (since 1.6). Every `<!-- guide:NAME -->` ... `<!-- /guide -->`
    section is printed verbatim (minus HTML comment lines) by `fastc guide
    NAME`, so the guide can't drift from the skill; every `fastc guide X`
    the skill mentions is a real topic; the copy compiled into the

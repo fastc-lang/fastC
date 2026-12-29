@@ -12,7 +12,7 @@ and runtime messages shown below are checked against the compiler on
 !!! note "Releases"
     This page describes `main`; the current release is 1.5. A recipe
     or behaviour marked "since 1.x" needs that release, and one marked
-    "since 1.6 (unreleased)" needs a build from `main`.
+    "since 1.6" needs a build from `main`.
     Where 1.0 behaves
     differently, a recipe says "since 1.1" and what 1.0
     did. The short version: 1.0 proved only clauses over a function whose
@@ -201,7 +201,7 @@ itself: review what a contract says, not only whether it is proven.
 **Problem.** `@ensures(result >= x)` on `x + y` looks obviously true.
 
 **Pattern.** It holds on every run that returns, because the sum can't
-silently wrap: since 1.6 (unreleased, [RFC 0033](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0033-checked-unsigned.md))
+silently wrap: since 1.6 ([RFC 0033](https://github.com/fastc-lang/fastC/blob/main/docs/rfcs/0033-checked-unsigned.md))
 unsigned `+ - *` trap on overflow like signed ones, so `4000000000 +
 500000000` on `u32` aborts instead of giving `205032704`. The overflow
 check is an obligation of its own, so proving the clause is not the end:
@@ -829,7 +829,7 @@ boolean operators, and a body that is a single `return <expr>;`.
 |---|---|
 | parameters, locals and `result` of type `i8` to `i64`, `u8` to `u64`, `usize` (at both of its widths, since 1.3) and `bool`; which variant an `opt` / `res` holds (`is_some`, `is_ok`, since 1.3) | `isize`, floats, pointers, structs, slices, the payload of an `opt` / `res`; field access (`deref(v).len`, `p.x`) |
 | integer and boolean literals; casts between those integer types | narrowing casts to a signed type (except of a literal that fits) |
-| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow (and, since 1.3, signed `MIN / -1`) traps, unsigned wraps at its type's width, `u8`/`u16` included (since 1.3, #149), `usize` wraps at its width on each target (both are checked) | bit operations and shifts |
+| `+`, `-`, `*`, `/`, `%`, unary `-`: signed overflow (and, since 1.3, signed `MIN / -1`) traps, and since 1.6 so does unsigned overflow (RFC 0033); in an `@overflow(wrap)` function unsigned arithmetic wraps at its type's width (before 1.6 it always did), `u8`/`u16` included (since 1.3, #149), and `usize` is modelled at its width on each target (both are checked) | bit operations and shifts |
 | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!` | |
 | `if`/`else`, `let`, assignments to locals, several `return`s, calls (their result satisfies the callee's `@ensures`, recipe 20, since 1.3; otherwise it is unconstrained); loops, with `@invariant` clauses (recipe 19, since 1.2) or without (since 1.3); index reads `at(a, i)` (any element value, since 1.3); `if let` (since 1.3; the bound payload is unconstrained) | loops whose condition calls a function, `switch`, `defer`, `unsafe` blocks, stores through pointers, fields or indexes |
 
@@ -1202,7 +1202,8 @@ Everything in this list shipped in 1.1:
   and **suggested repairs** ([#15](https://github.com/fastc-lang/fastC/issues/15))
   for disproved clauses (recipes 4 and 6).
 - **Bit-precise integers** ([#13](https://github.com/fastc-lang/fastC/issues/13)):
-  unsigned arithmetic wraps as in C and is provable (recipe 4).
+  unsigned arithmetic wraps as in C and is provable (recipe 4). Since 1.6
+  it traps on overflow instead, unless the function is `@overflow(wrap)`.
 - **Path-sensitive verification** ([#20](https://github.com/fastc-lang/fastC/issues/20)):
   branching bodies (recipes 7, 8 and 11) and guarded call sites
   (recipe 10), and an interval tier that needs no solver

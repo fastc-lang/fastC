@@ -562,6 +562,20 @@ fn main() -> i32 { return f(cli::flag_int(cstr("x"), 0)); }
 // ---------------------------------------------------------------------
 
 #[test]
+fn cast_literal_array_index_keeps_a_nonconstant_guard_without_discharge() {
+    let src = r#"
+fn get(a: arr(i32, 4)) -> i32 { return at(a, cast(usize, 3)); }
+fn main() -> i32 { return 0; }
+"#;
+    let c = fastc::compile(src, "literal.fc").unwrap();
+    let get = body(&c, "get");
+    // MSVC /W4 /WX rejects an `if` comparing two literals (C4127).
+    let guard = get.lines().find(|l| l.contains(">= 4")).unwrap();
+    assert!(guard.contains("__tmp"), "{get}");
+    assert!(get.contains("fc_trap"), "{get}");
+}
+
+#[test]
 fn proven_index_reads_have_no_bounds_check() {
     let src = r#"
 fn byte(i: i32) -> i32 {

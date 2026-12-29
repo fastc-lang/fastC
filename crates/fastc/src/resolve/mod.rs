@@ -80,6 +80,8 @@ pub struct Resolver<'a> {
     /// visible only inside that module and the modules nested in it
     /// (#45).
     private_fns: HashMap<String, Vec<String>>,
+    /// Function keys shared by verification and C emission, before imports.
+    function_paths: HashMap<String, String>,
     /// Every function of an `extern` block inside a module, by the scope
     /// it is declared in and its name, with the path of that module.
     /// Extern items have no `pub`: they are private to the module like a
@@ -229,6 +231,7 @@ impl<'a> Resolver<'a> {
             module_variant_enums: HashMap::new(),
             module_path: Vec::new(),
             private_fns: HashMap::new(),
+            function_paths: HashMap::new(),
             private_externs: HashMap::new(),
             in_extern: false,
             canonical: HashMap::new(),
@@ -240,8 +243,7 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Resolve names in a file
-    pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
+    fn declarations_and_imports(&mut self, file: &File) {
         collect_module_members(
             &file.items,
             None,
@@ -259,7 +261,53 @@ impl<'a> Resolver<'a> {
         for item in &file.items {
             self.resolve_uses(item);
         }
+    }
 
+    /// Refinement expansion runs before reference resolution. Reuse the
+    /// ordinary declaration and import rules for struct literal owners.
+    pub(crate) fn field_scopes(source: &'a str, file: &File) -> Self {
+        let mut resolver = Self::new(source);
+        resolver.declarations_and_imports(file);
+        resolver
+    }
+
+    /// Find the nearest binding of the first component, then follow the
+    /// remaining components inside that module (as in `resolve_path`).
+    pub(crate) fn visible_type(&self, path: &[String], name: &str) -> Option<&str> {
+        let mut parts = name.split("::");
+        let mut name = parts.next()?;
+        let mut scope = 0;
+        let mut binding = self.symbols.lookup_in_scope(scope, name).map(|_| scope);
+        for segment in path {
+            let SymbolKind::Module { scope_id } =
+                self.symbols.lookup_in_scope(scope, segment)?.kind
+            else {
+                return None;
+            };
+            scope = scope_id;
+            if self.symbols.lookup_in_scope(scope, name).is_some() {
+                binding = Some(scope);
+            }
+        }
+        let mut owner = binding?;
+        for part in parts {
+            let SymbolKind::Module { scope_id } = self.symbols.lookup_in_scope(owner, name)?.kind
+            else {
+                return None;
+            };
+            owner = scope_id;
+            name = part;
+        }
+        if self.ambiguous.contains_key(&(owner, name.to_string())) {
+            // Leave the reference intact for the ordinary ambiguity diagnostic.
+            return None;
+        }
+        self.canonical_of(owner, name).map(String::as_str)
+    }
+
+    /// Resolve names in a file
+    pub fn resolve(&mut self, file: &File) -> Result<(), CompileError> {
+        self.declarations_and_imports(file);
         // Second pass: resolve all references
         for item in &file.items {
             self.resolve_item(item);
@@ -434,8 +482,24 @@ impl<'a> Resolver<'a> {
             self.error_redefinition(&sym.name, &sym.span);
         } else {
             self.record_canonical(&fn_decl.name);
+            // The existing ABI joins path components with `__`. Distinct
+            // source paths must never share a proof record or C definition.
+            let canonical = self
+                .canonical_of(self.symbols.current_scope(), &fn_decl.name)
+                .expect("just recorded the function's canonical path")
+                .clone();
+            let key = canonical.replace("::", "__");
+            if let Some(previous) = self.function_paths.get(&key) {
+                self.errors.push(CompileError::resolve_with_hint(
+                    format!("functions `{previous}` and `{canonical}` share the generated name `{key}`"),
+                    fn_decl.span.clone(),
+                    self.source,
+                    "rename a function or module so joining the path components with `__` gives distinct names",
+                ));
+            } else {
+                self.function_paths.insert(key, canonical.clone());
+            }
             if !fn_decl.is_pub && !self.module_path.is_empty() && !self.in_extern {
-                let canonical = format!("{}::{}", self.module_path.join("::"), fn_decl.name);
                 self.private_fns.insert(canonical, self.module_path.clone());
             }
         }
@@ -1512,7 +1576,7 @@ impl<'a> Resolver<'a> {
                 self.resolve_expr(scrutinee);
                 for arm in arms {
                     if let crate::ast::PatternKind::Variant { name, .. } = &arm.pattern.kind
-                        && let Some(canonical) = self.resolve_variant(name, &arm.pattern.span)
+                        && let Some(canonical) = self.resolve_constructor(name, &arm.pattern.span)
                         && canonical != *name
                     {
                         self.qualifications.record_pattern(&arm.pattern, canonical);
@@ -1718,11 +1782,9 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Resolve the variant name of a pattern or of `is(e, V)` (RFC 0011)
-    /// like an identifier; its canonical path, if it is a module item.
-    /// Whether it names a variant (of the right enum) is the type
-    /// checker's question.
-    fn resolve_variant(&mut self, name: &str, span: &Span) -> Option<String> {
+    /// Resolve a pattern, variant test or struct literal like an identifier.
+    /// The type checker checks that the item has the expected kind.
+    fn resolve_constructor(&mut self, name: &str, span: &Span) -> Option<String> {
         let found = if name.contains("::") {
             self.resolve_path(name)
                 .map(|(scope, sym)| (scope, sym.name))
@@ -1841,7 +1903,7 @@ impl<'a> Resolver<'a> {
                 span,
             } => {
                 self.resolve_expr(value);
-                if let Some(canonical) = self.resolve_variant(variant, span)
+                if let Some(canonical) = self.resolve_constructor(variant, span)
                     && canonical != *variant
                 {
                     self.qualifications.record_expr(expr, canonical);
@@ -1861,18 +1923,10 @@ impl<'a> Resolver<'a> {
                 }
             }
             Expr::StructLit { name, fields, span } => {
-                // Check that the struct type exists
-                match self.symbols.lookup_with_scope(name) {
-                    None => self.error_undefined(name, span),
-                    Some((scope, _)) => {
-                        if !self.check_ambiguous(scope, name, span)
-                            && let Some(canonical) = self.canonical_of(scope, name)
-                            && canonical != name
-                        {
-                            let canonical = canonical.clone();
-                            self.qualifications.record_expr(expr, canonical);
-                        }
-                    }
+                if let Some(canonical) = self.resolve_constructor(name, span)
+                    && canonical != *name
+                {
+                    self.qualifications.record_expr(expr, canonical);
                 }
                 for field in fields {
                     self.resolve_expr(&field.value);
