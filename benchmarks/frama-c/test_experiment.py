@@ -83,6 +83,13 @@ class ExperimentTests(unittest.TestCase):
             runs = (work / "wp-all/runs.jsonl").read_text(encoding="utf-8").splitlines()
             self.assertEqual([json.loads(row)["status"] for row in runs], ["needs_review"] * 2)
             self.assertTrue(json.loads(runs[1])["negative_control"])
+            self.assertIn("qed,alt-ergo", json.loads(runs[0])["command"])
+            with patch("wp.SAMPLE", ["pick_larger"]):
+                collect(work, False, "unused", "cvc4")
+            sample = (work / "wp-sample/runs.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual([json.loads(row)["status"] for row in sample], ["needs_review"] * 2)
+            for row in sample:
+                self.assertIn("qed,cvc4", json.loads(row)["command"])
 
 
 if __name__ == "__main__":

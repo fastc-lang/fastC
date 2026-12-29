@@ -10,7 +10,7 @@ import time
 from prepare import DEFAULT, SAMPLE, check
 
 
-def collect(work, full, frama):
+def collect(work, full, frama, prover="alt-ergo"):
     coverage = json.loads((work / "coverage.json").read_text(encoding="utf-8"))
     goals = {r["function"]: [g["id"] for g in r["goals"]]
              for key in ("demo", "fixture") for r in coverage[key] if "excluded" not in r}
@@ -25,7 +25,7 @@ def collect(work, full, frama):
             check(all(f"ensures {oid.replace('-', '_')}:" in text for oid in goals[name]), unit)
             cmd = [frama, "-machdep", "x86_64", "-main", name, "-lib-entry",
                    "-wp", "-wp-fct", name, "-wp-rte", "-warn-signed-overflow",
-                   "-wp-prover", "qed,alt-ergo", "-wp-timeout", "10", "-wp-print", str(src)]
+                   "-wp-prover", f"qed,{prover}", "-wp-timeout", "10", "-wp-print", str(src)]
             with (results / f"{unit}.log").open("wb") as log:
                 start = time.monotonic()
                 proc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT)
@@ -45,8 +45,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=DEFAULT, help="directory from prepare.py")
     parser.add_argument("--all", action="store_true", help="run every selected function")
+    parser.add_argument("--prover", choices=["alt-ergo", "cvc4"], default="alt-ergo",
+                        help="Why3 prover to use after Qed")
     args = parser.parse_args()
     binary = shutil.which("frama-c")
     if not binary:
         raise SystemExit("frama-c unavailable: WP not run; no agreement measurement")
-    collect(args.out.resolve(), args.all, binary)
+    collect(args.out.resolve(), args.all, binary, args.prover)
