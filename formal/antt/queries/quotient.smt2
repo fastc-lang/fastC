@@ -1,0 +1,8 @@
+(set-option :rlimit 10000000)
+(set-logic QF_BV)
+(declare-const p.enabled Bool)
+(declare-const p.x (_ BitVec 8))
+(declare-const p.y (_ BitVec 8))
+(assert (not (and (=> (and (and (not p.enabled) (bvule p.x p.y)) (distinct p.x p.y)) (distinct p.y (_ bv0 8))) (=> (not (and (and (not p.enabled) (bvule p.x p.y)) (distinct p.x p.y))) true))))
+(check-sat)
+(get-model)

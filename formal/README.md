@@ -4,6 +4,8 @@ This is stage 1 of the verified compiler ([#234](https://github.com/fastc-lang/f
 
 The verified compiler itself is built in HOL4, through Pancake and the CakeML backend (see the RFC's *Decision* section). This Rocq development stays as the reference semantics of VIR and the source for the HOL4 port (`formal-hol4/`). Its differential test against `fastc::vir::eval` stays too.
 
+The separate [AnTT certificate experiment](antt/README.md) translates four VIR safety queries from proof bundles (#34). It has no role in the Rocq build or fastC discharge.
+
 | File | What it holds |
 |---|---|
 | `theories/Ints.v` | The integer model: `iN` / `uN` / `usize` at a target width `W` (32 or 64), wrap, trap and range facts; checked `+ - * / %` and wrapping `+ - *` (RFC 0033) |

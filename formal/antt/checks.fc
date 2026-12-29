@@ -1,0 +1,21 @@
+fn difference(enabled: bool, x: u8, y: u8) -> u8 {
+    if (enabled && (x < y)) { return y - x; }
+    return 0;
+}
+
+fn quotient(enabled: bool, x: u8, y: u8) -> u8 {
+    if (!enabled && (x <= y) && (x != y)) { return x / y; }
+    return 0;
+}
+
+fn unsafe_difference(enabled: bool, x: u8, y: u8) -> u8 {
+    if (enabled && (x < y)) { return x - y; }
+    return 0;
+}
+
+fn unsafe_quotient(enabled: bool, x: u8, y: u8) -> u8 {
+    if (!enabled && (x <= y)) { return x / y; }
+    return 0;
+}
+
+fn main() -> i32 { return 0; }
