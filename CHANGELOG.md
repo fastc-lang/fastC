@@ -692,6 +692,7 @@ Not fully additive over 1.4. Most stricter checks close soundness or memory-safe
   bounds.
 
 ### Changed
+- The fastc-core page lists the limits of `json::find_int` and the `toml` finders: 64 KiB scan, base-10 integers, no string escapes, bare root keys (#394).
 - `fastc check` and `fastc build` run the capability, annotation and Power
   of 10 passes over test functions too, before removing them (#190).
 - Runtime-check messages name a `test "..."` block as `test "name"`.
