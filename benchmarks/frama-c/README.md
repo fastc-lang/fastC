@@ -60,14 +60,21 @@ unchanged. The driver caught the wrong return. This simulates a lowering
 error after a successful source proof. Exclude the control from coverage
 and agreement counts.
 
+The 1.7 prototype with #404 reproduced the full preparation counts,
+checked-in sample and both C witness outcomes. Replaying its emitted C
+with just the 197 excluded subtraction handlers changed back to `fc_trap();`
+gave identical exclusion records and selected units.
+
 ## Reproduce
 
-Use Python 3.9+, the matching `fastc` binary, Z3 and Clang on `PATH`.
-From the repository root:
+Use Python 3.9+, Z3 and Clang on `PATH`. Run from the repository root
+with either the original 1.6 compiler or the 1.7 prototype with #404.
+Record the compiler revision as well as `fastc --version`: the prototype
+can still print `fastc 1.6`. Use a separate fresh `--out` for each run.
 
 ```sh
 python3 -B benchmarks/frama-c/test_experiment.py
-python3 -B benchmarks/frama-c/prepare.py
+FASTC_PROVE_JOBS=1 python3 -B benchmarks/frama-c/prepare.py
 ```
 
 `prepare.py` accepts `--fastc PATH`, `--cc PATH` and `--out DIR`. It
@@ -155,9 +162,10 @@ in [prepare.py](prepare.py) are specific to these inputs, not a parser.
   at most 97 to 0…1000. Require WP's signed overflow checks as well as
   return properties. Plain mathematical addition would miss C overflow.
 * `abs(INT32_MIN)` and `span(INT32_MIN, INT32_MAX)` can trap. Their
-  postconditions hold on normal return. The adapter excludes the emitted
-  `__builtin_sub_overflow`/`fc_trap` paths instead of strengthening the
-  precondition, deleting guards or inventing semantics for helpers.
+  postconditions hold on normal return. Exclusion requires a retained
+  overflow check and an emitted `__builtin_sub_overflow` guard calling
+  `fc_trap()` (1.6) or `fc_trap_site` (#404, signed overflow with the
+  matching check ID). Neither handler is allowed in selected units.
 * A scalar index comparison can translate directly. Actual access safety
   also needs valid memory, extents and aliasing assumptions. No pointer
   bounds, `Str`/`Vec` representation, slices, loops, unsigned wrapping,

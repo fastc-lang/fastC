@@ -20,6 +20,13 @@ FUNCTION = re.compile(
     r"^((?:@(?:requires|ensures)\(.+\)\n)+)fn (\w+)\(([^()\n]+)\) -> i32 \{", re.M)
 DEFINITION = re.compile(
     r"^FC_INTERNAL int32_t (\w+)\(([^;\n]*)\) \{\n(.*?)^}", re.M | re.S)
+# Exclusion evidence only: 1.6 and #404 emit different overflow handlers.
+SUB_GUARD = re.compile(
+    r"^ +if \(__builtin_sub_overflow\((?P<lhs>0|hi), (?P<rhs>x|lo), \(&__tmp\d+\)\)\) \{\n"
+    r" +(?:fc_trap\(\)|"
+    r'fc_trap_site\("overflow at (?:ensures_demo|main)\.fc:\d+ \[(?P<id>PO-[0-9a-f]{10})\]", '
+    r"FC_OVERFLOW_SIGNED, \(\(uint64_t\)(?P=lhs)\), \(\(uint64_t\)(?P=rhs)\)\));\n"
+    r" +}$", re.M)
 
 
 def check(ok, detail):
@@ -97,8 +104,10 @@ def extract(src, emitted, report, units):
         record = {"function": name, "goals": goals, "safety": checks[name]}
         records.append(record)
         if name == "abs" or re.fullmatch(r"g\d+_span", name):
-            check("__builtin_sub_overflow" in definition[0] and "fc_trap();" in definition[0]
-                  and any(not c["check_removed"] for c in checks[name]), name)
+            guard = SUB_GUARD.search(definition[3])
+            check(guard and any(c["kind"] == "overflow" and not c["check_removed"]
+                                and (guard["id"] is None or guard["id"] == c["id"])
+                                for c in checks[name]), name)
             record["excluded"] = "checked subtraction and trap"
             continue
         check(name == "pick_larger" or re.fullmatch(r"g\d+_(area|withdraw|grow)", name), name)
