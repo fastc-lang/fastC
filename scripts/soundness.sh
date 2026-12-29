@@ -49,9 +49,16 @@ if ! command -v z3 >/dev/null 2>&1; then
 fi
 
 echo "soundness: ${programs} programs, seed ${seed}, compilers ${compilers}, opt ${opt}"
+runner=(cargo test --locked --release -p fastc --test soundness_differential proven_ --)
+if [[ -n "${FASTC_SOUNDNESS_HARNESS:-}" ]]; then
+    # CI verified the exact artifact against the producer job. Match Cargo's
+    # test cwd, manifest directory, filters and libtest arguments.
+    cd crates/fastc
+    export CARGO_MANIFEST_DIR="$PWD"
+    runner=("$FASTC_SOUNDNESS_HARNESS" proven_)
+fi
 FASTC_SOUNDNESS_PROGRAMS="${programs}" FASTC_SOUNDNESS_SEED="${seed}" \
     FASTC_SOUNDNESS_COMPILERS="${compilers}" FASTC_SOUNDNESS_OPT="${opt}" \
     FASTC_SOUNDNESS_INPUTS="${FASTC_SOUNDNESS_INPUTS:-48}" \
     FASTC_SOUNDNESS_RLIMIT="${FASTC_SOUNDNESS_RLIMIT:-2000000}" \
-    cargo test --release -p fastc --test soundness_differential \
-    proven_ -- --nocapture --test-threads=1
+    "${runner[@]}" --nocapture --test-threads=1

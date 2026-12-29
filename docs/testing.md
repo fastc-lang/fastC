@@ -226,9 +226,24 @@ the program under `target/soundness-failures/`. Rerun it alone with
 and add it to `crates/fastc/tests/soundness_regressions.rs` with the fix.
 A nightly workflow (`.github/workflows/soundness.yml`) runs 3000 programs
 with a fresh seed, under gcc, clang and zig cc at `-O0` and `-O2`.
-Eight jobs share the seed and split the indices. To reproduce one job,
+64 jobs share the seed and split the indices, with eight running at once.
+To reproduce one job,
 set `FASTC_SOUNDNESS_SHARD` and pass the original **total** program count
 and seed to `scripts/soundness.sh`. Manual runs below 64 programs use one job.
+
+For a manual differential run, `shared_harness` builds the locked release
+test executable once. Each worker checks the producer's SHA-256 digest,
+commit and checkout path (the executable embeds `CARGO_MANIFEST_DIR`),
+then runs both tests from the crate directory. The artifact belongs to
+that workflow run and expires after seven days. Rerun the whole workflow
+if it expires. The default remains a separate build per shard.
+Both paths validate the shard counts, six builds, VIR comparisons and
+successful completion of both test modes. The fault jobs are independent.
+
+To compare the two paths, dispatch the same commit twice with the same seed
+and 64 programs. Compare the eight shard summaries and runner minutes
+for each run, including the producer. A pilot does not count as a release
+run. Keep the 3,000-program gate and its exact-commit requirement.
 
 **When to run the long mode.** Before merging any change to
 `src/vir/`, `src/discharge/`, `src/refine.rs` or to how lowering emits
