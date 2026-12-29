@@ -1,4 +1,4 @@
-name: Research - Frama-C sample
+name: Research - Frama-C complete scalar selection
 on:
   push:
     branches: [research/17-linux-proof-replay]
@@ -30,7 +30,7 @@ jobs:
           python3 -B benchmarks/frama-c/test_experiment.py
           cargo build --locked --release -p fastc
           python3 -B benchmarks/frama-c/prepare.py --fastc "$PWD/target/release/fastc"
-      - name: Collect four original units and one mutant with Debian's WP plugin
+      - name: Collect all selected units and one mutant with Debian's WP plugin
         run: |
           docker run --rm \
             -v "$PWD/benchmarks/frama-c:/benchmarks/frama-c:ro" \
@@ -47,22 +47,19 @@ jobs:
                 cvc4 --version
                 frama-c -wp-detect
               } | tee /evidence/provers.txt
-              python3 -B /benchmarks/frama-c/wp.py --out /evidence --prover cvc4
+              python3 -B /benchmarks/frama-c/wp.py --out /evidence --prover cvc4 --all
             '
       - name: Show goal reports
         if: always()
         run: |
-          if [[ -d target/frama-c/wp-sample ]]; then
-            cat target/frama-c/wp-sample/runs.jsonl
-            for file in target/frama-c/wp-sample/*.log; do
-              echo "==== $file"
-              cat "$file"
-            done
+          if [[ -d target/frama-c/wp-all ]]; then
+            wc -l target/frama-c/wp-all/runs.jsonl
+            cat target/frama-c/wp-all/mutant.log
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: wp-sample-${{ github.run_attempt }}
+          name: wp-all-${{ github.run_attempt }}
           retention-days: 7
           path: |
             versions.txt
@@ -70,4 +67,4 @@ jobs:
             target/frama-c/*.c
             target/frama-c/*.json
             target/frama-c/units
-            target/frama-c/wp-sample
+            target/frama-c/wp-all
