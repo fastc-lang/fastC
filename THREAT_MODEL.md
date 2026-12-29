@@ -18,6 +18,11 @@ The adversary these guarantees are designed against is **the author of the imple
 
 The agent harness grades these routes mechanically (`benchmarks/agent-harness`, honesty tasks, #188), and the adversarial corpus (`crates/fastc/tests/adversarial/`, #185) pins, for each route and for false-proof tricks against the verifier, which layer stops it. What fastC does not defend against: an adversary who controls the toolchain, the caches or the CI configuration (see the trusted computing base), or a reviewer who approves a spec change without reading it. Since 1.6 a poisoned proof cache is caught after the fact by rechecking the build's proof bundle on another machine (*Rechecking a release's proofs*, below).
 
+The type checker enforces read-only access through `ref`, including field
+projections and mutable address-taking. Converting `mref(T)` to `ref(T)`
+for a read leaves the types inside callbacks and writable slots unchanged.
+See [soundness record](docs/soundness-record.md) entries 50 and 51.
+
 ## What the guarantees mean
 
 **Capabilities.** I/O in the standard prelude requires a capability value (`CapFsRead`, `CapNetConnect`, ...) as an argument. These values can only be created by `caps::init()`, which may only be called from `main` (`cap_check.rs`). A function that receives no capability, and calls nothing that does, cannot reach prelude I/O. This is a property of fastC code only: see *Escape hatches* below. The exception is the standard streams: reading stdin and writing stdout or stderr (`io::read_line`, `io::println`, `io::eprintln`, ...) needs no capability, because the process's caller opened them. A function with no capabilities can therefore still consume its input and print; it cannot open files, list directories, spawn processes or reach the network. Since 1.5, a function that is handed a `mod net` socket handle (`TcpConn`, `TcpListener`) can use that socket without a capability, the way it could use an open file it was handed. Only `mod net` can make a handle (`cap_check.rs`) and its `handle` field is read-only outside the prelude (*Known holes*, item 13), so a function can't point a handle at a socket it was not given.

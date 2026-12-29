@@ -100,6 +100,40 @@ fn an_mref_is_passed_where_a_ref_is_expected() {
 }
 
 #[test]
+fn a_read_only_projection_cannot_be_borrowed_for_writing() {
+    for body in [
+        "let p = addrm(x.qty);",
+        "let p = addrm((deref(x)).qty);",
+        "(deref(x)).qty = 1;",
+        "str::dispose(addrm((deref(x)).name));",
+    ] {
+        let (ok, text) = check(&format!(
+            "struct Item {{ qty: i32, name: Str, }}\n\
+             fn read(x: ref(Item)) -> i32 {{ {body} return x.qty; }}"
+        ));
+        assert!(!ok && text.contains("read-only"), "{body}: {text}");
+    }
+    let (ok, text) = check(
+        "struct Item { qty: i32, name: Str, }\n\
+         fn edit(x: mref(Item)) { let p = addrm((deref(x)).qty); deref(p) = 2; }",
+    );
+    assert!(ok, "{text}");
+}
+
+#[test]
+fn reference_conversion_is_only_for_the_value_itself() {
+    for src in [
+        "fn change(x: mref(mref(Str))) -> void { let p: mref(ref(Str)) = x; }",
+        "fn change(x: mref(i32)) { deref(x) = 1; }\n\
+         fn accept(f: fn(ref(i32)) -> void) { }\n\
+         fn call() { accept(change); }",
+    ] {
+        let (ok, text) = check(src);
+        assert!(!ok && text.contains("type mismatch"), "{src}: {text}");
+    }
+}
+
+#[test]
 fn a_ref_is_still_not_an_mref() {
     let (ok, text) = check(
         "fn grow(v: ref(Vec[u8])) {\n    vec::push(v, 1);\n}\n\nfn main() -> i32 {\n    return 0;\n}\n",
