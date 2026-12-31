@@ -59,7 +59,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, remote_ip: std::net::
         while let Some(msg) = internal_rx.recv().await {
             if let Ok(json) = serde_json::to_string(&msg) {
                 let mut sender = sender_clone.lock().await;
-                if sender.send(Message::Text(json)).await.is_err() {
+                if sender.send(Message::Text(json.into())).await.is_err() {
                     break;
                 }
             }
