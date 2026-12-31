@@ -1,0 +1,160 @@
+pub struct SlotKey {
+    index: usize,
+    generation: i32,
+}
+
+pub struct SlotMap8 {
+    values: arr(i32, 8),
+    generations: arr(i32, 8),
+    occupied: arr(bool, 8),
+}
+
+@noalloc
+pub fn empty() -> SlotMap8 {
+    let zeros: arr(i32, 8) = [0, 0, 0, 0, 0, 0, 0, 0];
+    let free: arr(bool, 8) = [false, false, false, false, false, false, false, false];
+    return SlotMap8 { values: zeros, generations: zeros, occupied: free };
+}
+
+// Generation zero is reserved. Retire a slot instead of wrapping.
+@noalloc
+@ensures((result == 0) || (result > generation))
+@ensures(result >= 0)
+@ensures((result == 0) == ((generation < 0) || (generation == 2147483647)))
+fn next_generation(generation: i32) -> i32 {
+    if ((generation < 0) || (generation == 2147483647)) {
+        return 0;
+    }
+    return (generation + 1);
+}
+
+@noalloc
+pub fn insert(m: mref(SlotMap8), value: i32) -> opt(SlotKey) {
+    let i: usize = cast(usize, 0);
+    while (i < cast(usize, 8)) {
+        if (!at(deref(m).occupied, i)) {
+            let g: i32 = next_generation(at(deref(m).generations, i));
+            if (g > 0) {
+                at(deref(m).generations, i) = g;
+                at(deref(m).values, i) = value;
+                at(deref(m).occupied, i) = true;
+                return some(SlotKey { index: i, generation: g });
+            }
+        }
+        i = (i + cast(usize, 1));
+    }
+    return none(SlotKey);
+}
+
+@noalloc
+@ensures(!is_some(result) || (index < cast(usize, 8)))
+@ensures(!is_some(result) || (generation > 0))
+fn lookup_at(m: ref(SlotMap8), index: usize, generation: i32) -> opt(i32) {
+    if ((index >= cast(usize, 8)) || (generation <= 0)) {
+        return none(i32);
+    }
+    if (!at(deref(m).occupied, index)) {
+        return none(i32);
+    }
+    if (at(deref(m).generations, index) != generation) {
+        return none(i32);
+    }
+    return some(at(deref(m).values, index));
+}
+
+@noalloc
+pub fn lookup(m: ref(SlotMap8), key: SlotKey) -> opt(i32) {
+    return lookup_at(m, key.index, key.generation);
+}
+
+@noalloc
+@ensures(!result || (index < cast(usize, 8)))
+fn remove_at(m: mref(SlotMap8), index: usize, generation: i32) -> bool {
+    if (index >= cast(usize, 8)) {
+        return false;
+    }
+    if (is_none(lookup_at(addr(deref(m)), index, generation))) {
+        return false;
+    }
+    at(deref(m).occupied, index) = false;
+    return true;
+}
+
+@noalloc
+pub fn remove(m: mref(SlotMap8), key: SlotKey) -> bool {
+    return remove_at(m, key.index, key.generation);
+}
+
+fn check_reuse() -> i32 {
+    let m: SlotMap8 = empty();
+    if let some(first) = insert(addrm(m), 17) {
+        if (!remove(addrm(m), first)) {
+            return 1;
+        }
+        if let some(second) = insert(addrm(m), 42) {
+            if ((first.index != second.index) || (first.generation == second.generation)) {
+                return 2;
+            }
+            if (is_some(lookup(addr(m), first)) || remove(addrm(m), first)) {
+                return 3;
+            }
+            if (unwrap_or(lookup(addr(m), second), 0) == 42) {
+                return 0;
+            }
+        }
+    }
+    return 4;
+}
+
+fn main() -> i32 {
+    return check_reuse();
+}
+
+test "stale keys cannot read or remove a replacement" {
+    let status: i32 = check_reuse();
+    @assert(status == 0);
+}
+
+test "full map rejects a ninth value" {
+    let m: SlotMap8 = empty();
+    let i: i32 = 0;
+    while (i < 8) {
+        let key: opt(SlotKey) = insert(addrm(m), i);
+        @assert(is_some(key));
+        i = (i + 1);
+    }
+    let extra: opt(SlotKey) = insert(addrm(m), 9);
+    @assert(is_none(extra));
+    let last: SlotKey = SlotKey { index: cast(usize, 7), generation: 1 };
+    let found: i32 = unwrap_or(lookup(addr(m), last), -1);
+    @assert(found == 7);
+}
+
+test "out-of-range and empty keys fail" {
+    let m: SlotMap8 = empty();
+    let bad: SlotKey = SlotKey { index: cast(usize, 8), generation: 1 };
+    let missing: opt(i32) = lookup(addr(m), bad);
+    @assert(is_none(missing));
+    let removed: bool = remove(addrm(m), bad);
+    @assert(!removed);
+    let zero: SlotKey = SlotKey { index: cast(usize, 0), generation: 0 };
+    let invalid: opt(i32) = lookup(addr(m), zero);
+    @assert(is_none(invalid));
+}
+
+test "final generation is usable once and then retired" {
+    let m: SlotMap8 = empty();
+    at(m.generations, cast(usize, 0)) = 2147483646;
+    let first: opt(SlotKey) = insert(addrm(m), -1);
+    @assert(is_some(first));
+    let last: SlotKey = SlotKey { index: cast(usize, 0), generation: 2147483647 };
+    let removed: bool = remove(addrm(m), last);
+    @assert(removed);
+    let again: bool = remove(addrm(m), last);
+    @assert(!again);
+    let second: opt(SlotKey) = insert(addrm(m), 7);
+    @assert(is_some(second));
+    let next: SlotKey = SlotKey { index: cast(usize, 1), generation: 1 };
+    let value: i32 = unwrap_or(lookup(addr(m), next), -1);
+    @assert(value == 7);
+}
