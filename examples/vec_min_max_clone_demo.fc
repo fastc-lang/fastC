@@ -28,6 +28,13 @@ fn or_zero(o: opt(i32)) -> i32 {
     return 0;
 }
 
+fn fourth(v: ref(Vec[i32])) -> opt(i32) {
+    if (deref(v).len > cast(usize, 3)) {
+        return some(get(v, cast(usize, 3)));
+    }
+    return none(i32);
+}
+
 fn main() -> i32 {
     let v: Vec[i32] = new(0);
     push(addrm(v), 7);
@@ -39,11 +46,11 @@ fn main() -> i32 {
     let m_min: i32 = or_zero(min_of(addr(v)));    // 2
     let m_max: i32 = or_zero(max_of(addr(v)));    // 9
 
-    // Clone the vec; verify independence by checking the copy's
-    // content matches even after we touch nothing else.
+    // Clear the original before checking the independent copy.
     let cv: Vec[i32] = clone(addr(v));
+    vec::clear(addrm(v));
     let cv_len: i32 = cast(i32, len(addr(cv)));    // 5
-    let cv_3: i32 = get(addr(cv), cast(usize, 3)); // 4
+    let cv_3: i32 = or_zero(fourth(addr(cv))); // 4
 
     // Build a Str from "hi!" via from_cstr. The C-string literal
     // includes a trailing nul that from_cstr stops at.
@@ -61,6 +68,9 @@ fn main() -> i32 {
     // structural numbers). The ASCII trio is checked via equality
     // rather than summed so the exit code stays under 256 — shells
     // truncate exit codes to a byte.
+    if ((m_min != 2) || (m_max != 9) || (cv_len != 5) || (cv_3 != 4) || (sn != 3)) {
+        return 1;
+    }
     let total: i32 = (((m_min + m_max) + cv_len) + cv_3) + sn;  // 23
     if (s0 == 104) { total = (total + 10); }
     if (s1 == 105) { total = (total + 20); }

@@ -79,6 +79,9 @@ fn single(b: u8) -> Str {
 }
 
 fn cur_byte(c: mref(Cursor)) -> u8 {
+    if (deref(c).i >= deref(c).n) {
+        return cast(u8, 0);
+    }
     let buf: rawm(u8) = (deref(c)).buf;
     unsafe {
         return at(buf, (deref(c)).i);
@@ -90,7 +93,9 @@ fn cur_done(c: mref(Cursor)) -> bool {
 }
 
 fn cur_advance(c: mref(Cursor)) -> void {
-    (deref(c)).i = ((deref(c)).i + cast(usize, 1));
+    if (deref(c).i < deref(c).n) {
+        (deref(c)).i = ((deref(c)).i + cast(usize, 1));
+    }
 }
 
 fn scan_string(c: mref(Cursor)) -> Str {
@@ -208,13 +213,21 @@ fn tokenize(input: ref(Str)) -> Vec[Token] {
 fn main() -> i32 {
     let src: Str = from_cstr(cstr("{ \"name\": \"Alice\", \"age\": 30, \"tags\": [\"admin\", true] }"));
     let tokens: Vec[Token] = tokenize(addr(src));
-    let n: i32 = cast(i32, len(addr(tokens)));   // expected 17 tokens
+    let score: i32 = check_tokens(addr(tokens));
+    dispose(addrm(src));
+    release_with(addrm(tokens), drop_token);
+    return score;
+}
 
-    let t0: Token = get_clone(addr(tokens), cast(usize, 0));   // { -> k_lbrace
-    let t1: Token = get_clone(addr(tokens), cast(usize, 1));   // "name" -> k_string
-    let t2: Token = get_clone(addr(tokens), cast(usize, 2));   // : -> k_colon
-    let t3: Token = get_clone(addr(tokens), cast(usize, 3));   // "Alice" -> k_string
-    let t7: Token = get_clone(addr(tokens), cast(usize, 7));   // 30 -> k_number
+fn check_tokens(tokens: ref(Vec[Token])) -> i32 {
+    if (deref(tokens).len != cast(usize, 17)) {
+        return 1;
+    }
+    let t0: Token = get_clone(tokens, cast(usize, 0));   // { -> k_lbrace
+    let t1: Token = get_clone(tokens, cast(usize, 1));   // "name" -> k_string
+    let t2: Token = get_clone(tokens, cast(usize, 2));   // : -> k_colon
+    let t3: Token = get_clone(tokens, cast(usize, 3));   // "Alice" -> k_string
+    let t7: Token = get_clone(tokens, cast(usize, 7));   // 30 -> k_number
 
     let k0: i32 = t0.kind;
     let k1: i32 = t1.kind;
@@ -224,18 +237,17 @@ fn main() -> i32 {
     let n1: i32 = cast(i32, byte_count(addr(t1.value)));   // 4 ("name")
     let n3: i32 = cast(i32, byte_count(addr(t3.value)));   // 5 ("Alice")
     let n7: i32 = cast(i32, byte_count(addr(t7.value)));   // 2 ("30")
-    let first_byte: i32 = cast(i32, byte_at(addr(t3.value), cast(usize, 0)));  // 'A' = 65
+    let first_byte: i32 = -1;
+    if (n3 > 0) {
+        first_byte = cast(i32, byte_at(addr(t3.value), cast(usize, 0)));
+    }
 
-    dispose(addrm(src));
     drop_token(addrm(t0));
     drop_token(addrm(t1));
     drop_token(addrm(t2));
     drop_token(addrm(t3));
     drop_token(addrm(t7));
-    release_with(addrm(tokens), drop_token);
-
-    let total: i32 = 0;
-    if (n == 17) { total = (total + 1); }
+    let total: i32 = 1;  // 17 tokens
     if (k0 == 1) { total = (total + 2); }
     if (k1 == 7) { total = (total + 4); }
     if (k2 == 6) { total = (total + 8); }

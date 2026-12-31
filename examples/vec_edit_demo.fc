@@ -22,7 +22,24 @@ fn show(v: ref(Vec[i32])) -> void {
 // Insert `x` where it keeps `v` sorted, unless it is already there.
 fn insert_sorted(v: mref(Vec[i32]), x: i32) -> void {
     if let err(at_index) = vec::binary_search(addr(deref(v)), addr(x)) {
-        vec::insert_at(v, at_index, x);
+        if (at_index <= deref(v).len) {
+            vec::insert_at(v, at_index, x);
+        }
+    }
+}
+
+fn remove_first(v: mref(Vec[i32])) -> opt(i32) {
+    if (deref(v).len == cast(usize, 0)) {
+        return none(i32);
+    }
+    return some(vec::remove_at(v, cast(usize, 0)));
+}
+
+fn show_middle(v: ref(Vec[i32])) -> void {
+    if (deref(v).len >= cast(usize, 3)) {
+        let middle: Vec[i32] = vec::copy_range(v, cast(usize, 1), cast(usize, 3));
+        show(addr(middle));
+        vec::release(addrm(middle));
     }
 }
 
@@ -34,11 +51,10 @@ fn main() -> i32 {
     insert_sorted(addrm(v), 20);
     insert_sorted(addrm(v), 40);
     show(addr(v));
-    let gone: i32 = vec::remove_at(addrm(v), cast(usize, 0));
-    io::print_int(gone);
+    let gone: opt(i32) = remove_first(addrm(v));
+    io::print_int(unwrap_or(gone, -1));
     io::put_char(10);
-    let middle: Vec[i32] = vec::copy_range(addr(v), cast(usize, 1), cast(usize, 3));
-    show(addr(middle));
+    show_middle(addr(v));
     let runs: Vec[i32] = vec::new(0);
     vec::push(addrm(runs), 1);
     vec::push(addrm(runs), 1);
@@ -50,7 +66,6 @@ fn main() -> i32 {
     vec::truncate(addrm(runs), cast(usize, 1));
     show(addr(runs));
     vec::release(addrm(runs));
-    vec::release(addrm(middle));
     vec::release(addrm(v));
     return 0;
 }

@@ -29,6 +29,21 @@ fn or_zero(o: opt(i32)) -> i32 {
     return 0;
 }
 
+fn histogram(words: ref(Vec[Str]), counter: mref(HashMap[Str, i32])) -> bool {
+    let i: usize = cast(usize, 0);
+    while (i < deref(words).len) {
+        let word: Str = get_clone(words, i);
+        let prev: i32 = or_zero(lookup(addr(deref(counter)), addr(word)));
+        if (prev == 2147483647) {
+            dispose(addrm(word));
+            return false;
+        }
+        discard(put(counter, word, (prev + 1)));
+        i = (i + cast(usize, 1));
+    }
+    return true;
+}
+
 fn main() -> i32 {
     let text: Str = from_cstr(cstr("the quick brown fox jumps over the lazy dog the"));
     let words: Vec[Str] = split(addr(text), cast(u8, 32));    // split on ' '
@@ -37,14 +52,7 @@ fn main() -> i32 {
     let counter: HashMap[Str, i32] = new_map(make(), 0);
 
     // Walk the words and build the histogram.
-    let i: usize = cast(usize, 0);
-    while (i < total_words) {
-        // A copy the map takes over (`vec::get` can't copy a `Str`, #217).
-        let word: Str = get_clone(addr(words), i);
-        let prev: i32 = or_zero(lookup(addr(counter), addr(word)));
-        discard(put(addrm(counter), word, (prev + 1)));
-        i = (i + cast(usize, 1));
-    }
+    let complete: bool = histogram(addr(words), addrm(counter));
 
     // Verify specific counts. "the" appears 3 times; "fox" once;
     // a missing word returns none -> 0.
@@ -71,6 +79,9 @@ fn main() -> i32 {
 
     // Score: n_the=3 + n_fox=1 + n_missing=0 + distinct=8 = 12.
     // Plus a flag-bit per individual observation for sharper test.
+    if (!complete) {
+        return 1;
+    }
     let total: i32 = 0;
     if (n_the == 3) { total = (total + 100); }
     if (n_fox == 1) { total = (total + 50); }

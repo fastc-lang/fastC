@@ -11,14 +11,27 @@ use vec::new;
 use vec::push;
 use vec::pop;
 use vec::get;
-use vec::len;
 use vec::swap;
 use vec::reverse;
 use vec::filter;
 use vec::release;
 
 fn is_even(x: i32) -> bool {
-    return ((x - ((x / 2) * 2)) == 0);
+    return ((x % 2) == 0);
+}
+
+fn endpoints(v: ref(Vec[i32]), first: i32, last: i32) -> bool {
+    if (deref(v).len != cast(usize, 4)) {
+        return false;
+    }
+    return ((get(v, cast(usize, 0)) == first) && (get(v, cast(usize, 3)) == last));
+}
+
+fn check_evens(v: ref(Vec[i32])) -> bool {
+    if (deref(v).len != cast(usize, 2)) {
+        return false;
+    }
+    return ((get(v, cast(usize, 0)) == 2) && (get(v, cast(usize, 1)) == 4));
 }
 
 fn main() -> i32 {
@@ -30,13 +43,11 @@ fn main() -> i32 {
 
     // swap(v, 0, 3): [4, 2, 3, 1]
     swap(addrm(v), cast(usize, 0), cast(usize, 3));
-    let s0: i32 = get(addr(v), cast(usize, 0));  // 4
-    let s3: i32 = get(addr(v), cast(usize, 3));  // 1
+    let swapped: bool = endpoints(addr(v), 4, 1);
 
     // reverse(v): [1, 3, 2, 4]
     reverse(addrm(v));
-    let r0: i32 = get(addr(v), cast(usize, 0));  // 1
-    let r3: i32 = get(addr(v), cast(usize, 3));  // 4
+    let reversed: bool = endpoints(addr(v), 1, 4);
 
     // Reset to [1, 2, 3, 4, 5] for the filter check.
     pop(addrm(v));
@@ -52,13 +63,15 @@ fn main() -> i32 {
 
     // filter keeps even numbers: [2, 4].
     let evens: Vec[i32] = filter(addr(v), is_even);
-    let n: i32 = cast(i32, len(addr(evens)));   // 2
-    let e0: i32 = get(addr(evens), cast(usize, 0));  // 2
-    let e1: i32 = get(addr(evens), cast(usize, 1));  // 4
+    let filtered: bool = check_evens(addr(evens));
 
     release(addrm(v));
     release(addrm(evens));
 
-    // 4 + 1 + 1 + 4 + 2 + 2 + 4 = 18
-    return ((((((s0 + s3) + r0) + r3) + n) + e0) + e1);
+    // Score each operation separately so errors cannot cancel.
+    let score: i32 = 0;
+    if (swapped) { score = (score + 5); }
+    if (reversed) { score = (score + 5); }
+    if (filtered) { score = (score + 8); }
+    return score;
 }

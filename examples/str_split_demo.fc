@@ -15,6 +15,20 @@ use str::dispose;
 use vec::get_clone;
 use vec::len;
 
+fn segment(parts: ref(Vec[Str]), index: usize) -> Str {
+    if (index < deref(parts).len) {
+        return get_clone(parts, index);
+    }
+    return str::make();
+}
+
+fn first_byte(part: ref(Str)) -> i32 {
+    if (byte_count(part) == cast(usize, 0)) {
+        return -1;
+    }
+    return cast(i32, byte_at(part, cast(usize, 0)));
+}
+
 fn main() -> i32 {
     let s: Str = from_cstr(cstr("alpha:beta:gamma"));
     let parts: Vec[Str] = split(addr(s), cast(u8, 58));   // ':' = 58
@@ -22,24 +36,24 @@ fn main() -> i32 {
     let n: i32 = cast(i32, len(addr(parts)));   // 3
 
     // Read each segment back and verify length + first byte.
-    let p0: Str = get_clone(addr(parts), cast(usize, 0));
-    let p1: Str = get_clone(addr(parts), cast(usize, 1));
-    let p2: Str = get_clone(addr(parts), cast(usize, 2));
+    let p0: Str = segment(addr(parts), cast(usize, 0));
+    let p1: Str = segment(addr(parts), cast(usize, 1));
+    let p2: Str = segment(addr(parts), cast(usize, 2));
 
     let l0: i32 = cast(i32, byte_count(addr(p0)));   // 5 ("alpha")
     let l1: i32 = cast(i32, byte_count(addr(p1)));   // 4 ("beta")
     let l2: i32 = cast(i32, byte_count(addr(p2)));   // 5 ("gamma")
 
-    let c0: i32 = cast(i32, byte_at(addr(p0), cast(usize, 0)));  // 'a' = 97
-    let c1: i32 = cast(i32, byte_at(addr(p1), cast(usize, 0)));  // 'b' = 98
-    let c2: i32 = cast(i32, byte_at(addr(p2), cast(usize, 0)));  // 'g' = 103
+    let c0: i32 = first_byte(addr(p0));
+    let c1: i32 = first_byte(addr(p1));
+    let c2: i32 = first_byte(addr(p2));
 
     // Edge case: split a string containing no delimiter — single
     // element result that equals the original.
     let solo: Str = from_cstr(cstr("nodelim"));
     let solo_parts: Vec[Str] = split(addr(solo), cast(u8, 58));
     let solo_n: i32 = cast(i32, len(addr(solo_parts)));   // 1
-    let solo_p0: Str = get_clone(addr(solo_parts), cast(usize, 0));
+    let solo_p0: Str = segment(addr(solo_parts), cast(usize, 0));
     let solo_l: i32 = cast(i32, byte_count(addr(solo_p0)));  // 7
 
     // `get_clone` returned copies this function owns (`vec::get` can't
@@ -56,6 +70,9 @@ fn main() -> i32 {
 
     // n=3, lengths 5+4+5=14, first chars 97+98+103=298 (truncated).
     // Build a verification score that won't overflow 256.
+    if ((n != 3) || (l0 != 5) || (l1 != 4) || (l2 != 5)) {
+        return 1;
+    }
     let total: i32 = (n + l0);   // 3 + 5 = 8
     total = (total + l1);        // + 4 = 12
     total = (total + l2);        // + 5 = 17
