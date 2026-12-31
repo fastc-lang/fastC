@@ -456,12 +456,18 @@ the vec with `vec::release_with(addrm(v), str::dispose)`:
 fn main() -> i32 {
     let s: Str = str::from_cstr(cstr("alpha beta"));
     let words: Vec[Str] = str::split(addr(s), cast(u8, 32));
-    let second: Str = vec::get_clone(addr(words), cast(usize, 1));
-    str::write_line(addr(second));
-    str::dispose(addrm(second));
+    print_second(addr(words));
     vec::release_with(addrm(words), str::dispose);
     str::dispose(addrm(s));
     return 0;
+}
+
+fn print_second(words: ref(Vec[Str])) -> void {
+    if (deref(words).len > cast(usize, 1)) {
+        let second: Str = vec::get_clone(words, cast(usize, 1));
+        str::write_line(addr(second));
+        str::dispose(addrm(second));
+    }
 }
 ```
 

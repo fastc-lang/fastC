@@ -11,10 +11,12 @@ in a variable of that type, passed as an argument and called.
 use io::print_int;
 use io::put_char;
 
+@requires((x >= -715827882) && (x <= 715827882))
 fn triple(x: i32) -> i32 {
     return (x * 3);
 }
 
+@requires(x < 2147483647)
 fn add_one(x: i32) -> i32 {
     return (x + 1);
 }
@@ -25,7 +27,12 @@ fn apply(f: fn(i32) -> i32, x: i32) -> i32 {
 
 fn main() -> i32 {
     let g: fn(i32) -> i32 = triple;
-    print_int((apply(g, 4) + apply(add_one, 29)));
+    let a: i32 = apply(g, 4);
+    let b: i32 = apply(add_one, 29);
+    if ((a != 12) || (b != 30)) {
+        return 1;
+    }
+    print_int((a + b));
     put_char(10);
     return 0;
 }

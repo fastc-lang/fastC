@@ -123,7 +123,7 @@ enum Cmd {
 fn run(c: Cmd) -> i32 {
     match c {
         Cmd_Move(dx, dy) => {
-            if ((dx > 100) || (dy > 100)) {
+            if ((dx < -100) || (dx > 100) || (dy < -100) || (dy > 100)) {
                 return 0;
             }
             return (dx + dy);
@@ -149,7 +149,10 @@ fn first(r: res(i32, Cmd)) -> i32 {
 }
 
 fn main() -> i32 {
-    return (run(Cmd_Move(1, 2)) + first(ok(4))) - 7;
+    if ((run(Cmd_Move(1, 2)) == 3) && (first(ok(4)) == 4)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
