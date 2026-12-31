@@ -1,0 +1,748 @@
+//! The syntax tree, in arenas.
+//!
+//! Every kind of node lives in its own `Vec` of plain values, and nodes
+//! refer to each other by index. fastC rejects a type that contains
+//! itself by value (`Add(Expr, Expr)`), and a `Vec` element can't be
+//! borrowed, so an index is the only way to build a tree; it also makes
+//! a node a plain value that can be copied out, compared and shared (the
+//! two copies of `x` in `x = (x + 1)`, the long form of `x += 1`, are one
+//! node), and frees the whole tree with one `release` per arena.
+//!
+//! Names are not copied: a name is the index of its token, and its text
+//! is read back from the source. A child list is a `List`, a run of
+//! entries of `Ast.lists`. The shape mirrors `crates/fastc/src/ast`.
+
+/// A run of `len` entries of `Ast.lists`, from `off`. Each entry is the
+/// index of a node in the arena the field's documentation names.
+pub struct List {
+    off: usize,
+    len: usize,
+}
+
+/// A path `a::b::c`: `n` identifier tokens, at `tok`, `tok + 2`, ...
+pub struct Name {
+    tok: usize,
+    n: usize,
+}
+
+/// A byte range of the source (a value inside a module header line).
+pub struct Span {
+    start: usize,
+    end: usize,
+}
+
+/// No token: the name of a test block's function, which the parser
+/// makes up (`__fc_test_<n>`).
+pub const NO_TOK: usize = 0xFFFFFFFF;
+
+// ---- types --------------------------------------------------------------
+
+pub enum Type {
+    /// A primitive type: the kind of its keyword token (`T_I32`, ...).
+    Prim(u8),
+    /// A named type: its identifier token.
+    Named(usize),
+    /// `Name[T, ...]`: the name's token and the type arguments (types).
+    Generic(usize, List),
+    Ref(usize),
+    Mref(usize),
+    Raw(usize),
+    Rawm(usize),
+    Own(usize),
+    Slice(usize),
+    Opt(usize),
+    Untrusted(usize),
+    /// `arr(T, N)`: the element type and the length (a constant
+    /// expression).
+    Arr(usize, usize),
+    Res(usize, usize),
+    /// `fn(...) -> T`: unsafe, the parameter types and the result.
+    FnType(bool, List, usize),
+    Void,
+    /// The type of `let x = e;`.
+    Infer,
+}
+
+// ---- constant expressions -----------------------------------------------
+
+pub enum CExpr {
+    CInt(u64),
+    /// A float: its token (the dump leaves its value out, as the Rust
+    /// tree keeps no spelling for it).
+    CFloat(usize),
+    CBool(bool),
+    /// A name: its token.
+    CIdent(usize),
+    /// An operator (the kind of its token) and two constant expressions.
+    CBinary(u8, usize, usize),
+    CUnary(u8, usize),
+    CParen(usize),
+    /// `cast(T, c)`: a type and a constant expression.
+    CCast(usize, usize),
+    /// `cstr("...")` / `bytes("...")`: the string token.
+    CCStr(usize),
+    CBytes(usize),
+    /// `[a, b]` (elements, no count) or `[v; n]` (one element, the count).
+    CArray(List, usize, bool),
+    /// `embed("name")`: the string token.
+    CEmbed(usize),
+}
+
+// ---- expressions --------------------------------------------------------
+
+pub enum ExprKind {
+    /// An integer or character literal: its value.
+    Int(u64),
+    /// A float literal: its token (the dump prints the spelling).
+    Float(usize),
+    Bool(bool),
+    Ident(Name),
+    /// An operator (the kind of its token) and two operands.
+    Binary(u8, usize, usize),
+    Unary(u8, usize),
+    Paren(usize),
+    /// A callee and its arguments (expressions).
+    Call(usize, List),
+    /// A base and the field's token.
+    Field(usize, usize),
+    Addr(usize),
+    AddrM(usize),
+    Deref(usize),
+    At(usize, usize),
+    SubSlice(usize, usize, usize),
+    /// `cast(T, e)`: a type and an expression.
+    Cast(usize, usize),
+    /// `sizeof(T)`, `none(T)`, `null(T)`: a type.
+    SizeOf(usize),
+    NoneOf(usize),
+    Null(usize),
+    /// `cstr("...")` / `bytes("...")`: the string token.
+    CStr(usize),
+    Bytes(usize),
+    SomeOf(usize),
+    OkOf(usize),
+    ErrOf(usize),
+    /// `is_some(e)` and the like: the keyword's kind and the operand.
+    Is(u8, usize),
+    UnwrapOr(usize, usize),
+    /// `is_nan(e)` and the like: the keyword's kind and the operand.
+    FloatFn(u8, usize),
+    /// `bit_cast(T, e)`: a type and an expression.
+    BitCast(usize, usize),
+    MulHi(usize, usize),
+    /// `Name { f: e, ... }`: the name and the field initializers
+    /// (`Ast.inits`).
+    StructLit(Name, List),
+    /// `[a, b]` (elements, no count) or `[v; n]` (one element and the
+    /// count, a constant expression).
+    ArrayLit(List, usize, bool),
+    /// `forall` / `exists` (true for `exists`), the variable's token, the
+    /// bounds and the body.
+    Quant(bool, usize, usize, usize, usize),
+    /// Parameters (`Ast.params`), the result type and the body (a block).
+    Closure(List, usize, usize),
+}
+
+pub struct Expr {
+    kind: ExprKind,
+    start: usize,
+    end: usize,
+}
+
+/// `name: value` in a struct literal.
+pub struct FieldInit {
+    name: usize,
+    value: usize,
+    start: usize,
+    end: usize,
+}
+
+// ---- statements ---------------------------------------------------------
+
+pub enum Else {
+    NoElse,
+    /// `else if ...`: the `if` statement.
+    ElseIf(usize),
+    /// `else { ... }`: the block.
+    ElseBlock(usize),
+}
+
+/// The init or step of a `for`.
+pub enum ForPart {
+    Nothing,
+    /// `let name: T = e` (init only): the name's token, a type, an
+    /// expression.
+    LetPart(usize, usize, usize),
+    AssignPart(usize, usize),
+    CallPart(usize),
+}
+
+pub enum StmtKind {
+    /// The name's token, a type and the initializer.
+    Let(usize, usize, usize),
+    GhostLet(usize, usize, usize),
+    Assign(usize, usize),
+    /// The condition, the then block and the else branch.
+    If(usize, usize, Else),
+    /// The pattern (`T_UNWRAP_CHECKED`, `T_SOME`, `T_OK` or `T_ERR`), the
+    /// bound name's token, the scrutinee, the then block, the name the
+    /// else branch binds and the else block.
+    IfLet(u8, usize, usize, usize, opt(usize), opt(usize)),
+    /// The scrutinee, the arms (`Ast.arms`), written as `if let`.
+    Match(usize, List, bool),
+    /// The condition, the body, the invariants and the `@decreases`
+    /// (`Ast.decs`).
+    While(usize, usize, List, opt(usize)),
+    /// Init, condition, step, body, invariants, `@decreases`.
+    For(ForPart, opt(usize), ForPart, usize, List, opt(usize)),
+    /// The value, the cases (`Ast.cases`) and the default's statements.
+    Switch(usize, List, opt(List)),
+    /// The value and whether it is `become` (a tail call).
+    Return(opt(usize), bool),
+    Break,
+    Continue,
+    Defer(usize),
+    Unsafe(usize),
+    /// A block statement: the dump prints only the block.
+    BlockStmt(usize),
+    ExprStmt(usize),
+    Discard(usize),
+    Assert(usize),
+}
+
+pub struct Stmt {
+    kind: StmtKind,
+    start: usize,
+    end: usize,
+}
+
+pub struct Block {
+    stmts: List,
+    start: usize,
+    end: usize,
+}
+
+pub struct Decreases {
+    exprs: List,
+    start: usize,
+    end: usize,
+}
+
+pub enum PatKind {
+    Wild,
+    /// A variant: its path and, when written, its binder tokens.
+    Variant(Name, bool, List),
+    /// `some(x)`, `none`, `ok(v)`, `err(e)`: the keyword's kind and the
+    /// binder's token.
+    Tag(u8, opt(usize)),
+}
+
+pub struct Pattern {
+    kind: PatKind,
+    start: usize,
+    end: usize,
+}
+
+pub struct Arm {
+    pattern: usize,
+    body: usize,
+    start: usize,
+    end: usize,
+}
+
+/// `case c: stmts`: a constant expression and statements.
+pub struct Case {
+    value: usize,
+    stmts: List,
+    start: usize,
+    end: usize,
+}
+
+// ---- items --------------------------------------------------------------
+
+/// An item: the index of its declaration in the arena its variant names.
+pub enum Item {
+    FnItem(usize),
+    /// A prototype (`Ast.protos`): a trait method or an `extern` function.
+    ProtoItem(usize),
+    StructItem(usize),
+    EnumItem(usize),
+    ConstItem(usize),
+    OpaqueItem(usize),
+    ExternItem(usize),
+    UseItem(usize),
+    ModItem(usize),
+    ImplItem(usize),
+    TraitItem(usize),
+    AliasItem(usize),
+}
+
+pub struct Param {
+    name: usize,
+    ty: usize,
+    start: usize,
+    end: usize,
+}
+
+/// `T: A + B`: the name's token and the bound tokens.
+pub struct TypeParam {
+    name: usize,
+    bounds: List,
+    start: usize,
+    end: usize,
+}
+
+/// A test domain `x in lo..hi`.
+pub struct Domain {
+    lo: i64,
+    hi: i64,
+}
+
+pub enum Panics {
+    NoPanics,
+    Never,
+    NoExplicit,
+    Always,
+    /// `@panics(on = e)`.
+    On(usize),
+}
+
+pub enum BigO {
+    NoBigO,
+    Const,
+    N,
+    Log,
+    NLogN,
+    NPow(u64),
+    Exp,
+    /// `O(2)`.
+    Two,
+    /// `O(name)`: the name's token.
+    Other(usize),
+}
+
+/// `@implements(a::b)`.
+pub struct Implements {
+    path: Name,
+    start: usize,
+    end: usize,
+}
+
+/// Annotation codes (`FnDecl.annotations`); a code of at least
+/// `ANN_STACK` is `@stack(<= N)`, with `N`'s token at `code - ANN_STACK`.
+pub const ANN_NOALLOC: usize = 1;
+pub const ANN_NODIVERG: usize = 2;
+pub const ANN_TERMINATES: usize = 3;
+pub const ANN_PURE: usize = 4;
+pub const ANN_STUB: usize = 5;
+pub const ANN_ALLOC_NONE: usize = 6;
+pub const ANN_ALLOC_BOUNDED: usize = 7;
+pub const ANN_VALIDATOR: usize = 8;
+pub const ANN_EXPORT_CHECKED: usize = 9;
+pub const ANN_PRED: usize = 10;
+pub const ANN_OVERFLOW_WRAP: usize = 11;
+pub const ANN_STACK: usize = 16;
+
+/// `@purity(...)` levels (`FnDecl.purity`).
+pub const PURITY_NONE: u8 = 0;
+pub const PURITY_PURE: u8 = 1;
+pub const PURITY_EFFECT: u8 = 2;
+pub const PURITY_IO: u8 = 3;
+
+pub struct FnDecl {
+    is_pub: bool,
+    is_unsafe: bool,
+    /// The name's token, or `NO_TOK` for a test block (`__fc_test_<test_no>`).
+    name: usize,
+    test_no: usize,
+    generics: List,
+    params: List,
+    ret: usize,
+    body: usize,
+    start: usize,
+    end: usize,
+    /// `///` comment tokens.
+    docs: List,
+    /// Annotation codes.
+    annotations: List,
+    requires: List,
+    ensures: List,
+    /// `@mem(arena = name)`: the name's token.
+    mem: opt(usize),
+    panics: Panics,
+    purity: u8,
+    complexity: BigO,
+    is_test: bool,
+    /// `test "name"`: the string token.
+    test_name: opt(usize),
+    /// Test domains (`Ast.doms`).
+    test_domains: List,
+    /// `@verify(Vn)`: 1 + n, or 0.
+    verify: u8,
+    implements: opt(Implements),
+    examples: List,
+    decreases: opt(usize),
+}
+
+pub struct FnProto {
+    is_unsafe: bool,
+    name: usize,
+    generics: List,
+    params: List,
+    variadic: bool,
+    ret: usize,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+/// `@repr(...)`: 0 for none, `REPR_C`, or the kind of the integer type's
+/// keyword.
+pub const REPR_C: u8 = 255;
+
+pub struct StructDecl {
+    repr: u8,
+    name: usize,
+    generics: List,
+    fields: List,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+pub struct Field {
+    name: usize,
+    ty: usize,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+pub struct EnumDecl {
+    repr: u8,
+    name: usize,
+    generics: List,
+    variants: List,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+/// A variant: `has_fields` when written with parentheses (`V()` too).
+pub struct Variant {
+    name: usize,
+    has_fields: bool,
+    fields: List,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+pub struct ConstDecl {
+    name: usize,
+    ty: usize,
+    value: usize,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+pub struct OpaqueDecl {
+    name: usize,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+pub struct ExternBlock {
+    /// The ABI string's token.
+    abi: usize,
+    items: List,
+    start: usize,
+    end: usize,
+}
+
+pub enum UseKind {
+    Single(usize),
+    /// The imported names' tokens.
+    Multiple(List),
+    Glob,
+    Module,
+}
+
+pub struct UseDecl {
+    path: Name,
+    kind: UseKind,
+    start: usize,
+    end: usize,
+}
+
+/// A module header: the `//!` lines (tokens) and the values of its
+/// `@key = "value"` lines (`Ast.spans`).
+pub struct Header {
+    lines: List,
+    module_name: opt(usize),
+    owns: List,
+    arch: opt(usize),
+    depends: List,
+    threading: opt(usize),
+    invariants: List,
+}
+
+pub struct ModDecl {
+    is_pub: bool,
+    name: usize,
+    inline: bool,
+    items: List,
+    header: opt(usize),
+    start: usize,
+    end: usize,
+}
+
+pub struct ImplBlock {
+    /// The target's token (a name or a primitive type keyword).
+    target: usize,
+    trait_name: opt(usize),
+    methods: List,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+pub struct TraitDecl {
+    name: usize,
+    methods: List,
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+pub struct TypeAlias {
+    name: usize,
+    ty: usize,
+    refinement: opt(usize),
+    start: usize,
+    end: usize,
+    docs: List,
+}
+
+/// The whole tree: one arena per kind of node, and the file's items.
+pub struct Ast {
+    types: Vec[Type],
+    cexprs: Vec[CExpr],
+    exprs: Vec[Expr],
+    inits: Vec[FieldInit],
+    stmts: Vec[Stmt],
+    blocks: Vec[Block],
+    decs: Vec[Decreases],
+    pats: Vec[Pattern],
+    arms: Vec[Arm],
+    cases: Vec[Case],
+    items: Vec[Item],
+    params: Vec[Param],
+    tparams: Vec[TypeParam],
+    doms: Vec[Domain],
+    fns: Vec[FnDecl],
+    protos: Vec[FnProto],
+    structs: Vec[StructDecl],
+    fields: Vec[Field],
+    enums: Vec[EnumDecl],
+    variants: Vec[Variant],
+    consts: Vec[ConstDecl],
+    opaques: Vec[OpaqueDecl],
+    externs: Vec[ExternBlock],
+    uses: Vec[UseDecl],
+    headers: Vec[Header],
+    mods: Vec[ModDecl],
+    impls: Vec[ImplBlock],
+    traits: Vec[TraitDecl],
+    aliases: Vec[TypeAlias],
+    spans: Vec[Span],
+    lists: Vec[usize],
+    /// The file's items.
+    root: List,
+}
+
+pub fn empty_list() -> List {
+    return List { off: 0, len: 0 };
+}
+
+/// An empty tree. Every arena needs a seed value of its element type
+/// (`vec::new` writes it into the unused capacity); none is stored.
+pub fn new_ast() -> Ast {
+    let l = empty_list();
+    return Ast { types: vec::new(Type_Void), cexprs: vec::new(CExpr_CFloat(0)), exprs: vec::new(
+        Expr { kind: ExprKind_Int(0), start: 0, end: 0 },
+    ), inits: vec::new(FieldInit { name: 0, value: 0, start: 0, end: 0 }), stmts: vec::new(Stmt {
+        kind: StmtKind_Break,
+        start: 0,
+        end: 0,
+    }), blocks: vec::new(Block { stmts: l, start: 0, end: 0 }), decs: vec::new(Decreases {
+        exprs: l,
+        start: 0,
+        end: 0,
+    }), pats: vec::new(Pattern { kind: PatKind_Wild, start: 0, end: 0 }), arms: vec::new(Arm {
+        pattern: 0,
+        body: 0,
+        start: 0,
+        end: 0,
+    }), cases: vec::new(Case { value: 0, stmts: l, start: 0, end: 0 }), items: vec::new(Item_FnItem(
+        0,
+    )), params: vec::new(Param { name: 0, ty: 0, start: 0, end: 0 }), tparams: vec::new(TypeParam {
+        name: 0,
+        bounds: l,
+        start: 0,
+        end: 0,
+    }), doms: vec::new(Domain { lo: 0, hi: 0 }), fns: vec::new(empty_fn()), protos: vec::new(
+        seed_proto(),
+    ), structs: vec::new(StructDecl {
+        repr: 0,
+        name: 0,
+        generics: l,
+        fields: l,
+        start: 0,
+        end: 0,
+        docs: l,
+    }), fields: vec::new(Field { name: 0, ty: 0, start: 0, end: 0, docs: l }), enums: vec::new(
+        EnumDecl { repr: 0, name: 0, generics: l, variants: l, start: 0, end: 0, docs: l },
+    ), variants: vec::new(Variant {
+        name: 0,
+        has_fields: false,
+        fields: l,
+        start: 0,
+        end: 0,
+        docs: l,
+    }), consts: vec::new(ConstDecl { name: 0, ty: 0, value: 0, start: 0, end: 0, docs: l }), opaques: vec::new(
+        OpaqueDecl { name: 0, start: 0, end: 0, docs: l },
+    ), externs: vec::new(ExternBlock { abi: 0, items: l, start: 0, end: 0 }), uses: vec::new(
+        UseDecl { path: Name { tok: 0, n: 0 }, kind: UseKind_Glob, start: 0, end: 0 },
+    ), headers: vec::new(empty_header()), mods: vec::new(seed_mod()), impls: vec::new(seed_impl()), traits: vec::new(
+        TraitDecl { name: 0, methods: l, start: 0, end: 0, docs: l },
+    ), aliases: vec::new(seed_alias()), spans: vec::new(Span { start: 0, end: 0 }), lists: vec::new(
+        cast(usize, 0),
+    ), root: l };
+}
+
+fn seed_proto() -> FnProto {
+    let l = empty_list();
+    return FnProto {
+        is_unsafe: false,
+        name: 0,
+        generics: l,
+        params: l,
+        variadic: false,
+        ret: 0,
+        start: 0,
+        end: 0,
+        docs: l,
+    };
+}
+
+/// A module header with no lines.
+pub fn empty_header() -> Header {
+    let l = empty_list();
+    return Header {
+        lines: l,
+        module_name: none(usize),
+        owns: l,
+        arch: none(usize),
+        depends: l,
+        threading: none(usize),
+        invariants: l,
+    };
+}
+
+fn seed_mod() -> ModDecl {
+    let l = empty_list();
+    return ModDecl {
+        is_pub: false,
+        name: 0,
+        inline: false,
+        items: l,
+        header: none(usize),
+        start: 0,
+        end: 0,
+    };
+}
+
+fn seed_impl() -> ImplBlock {
+    let l = empty_list();
+    return ImplBlock { target: 0, trait_name: none(usize), methods: l, start: 0, end: 0, docs: l };
+}
+
+fn seed_alias() -> TypeAlias {
+    let l = empty_list();
+    return TypeAlias { name: 0, ty: 0, refinement: none(usize), start: 0, end: 0, docs: l };
+}
+
+/// A function declaration with every field empty.
+pub fn empty_fn() -> FnDecl {
+    let l = empty_list();
+    return FnDecl {
+        is_pub: false,
+        is_unsafe: false,
+        name: 0,
+        test_no: 0,
+        generics: l,
+        params: l,
+        ret: 0,
+        body: 0,
+        start: 0,
+        end: 0,
+        docs: l,
+        annotations: l,
+        requires: l,
+        ensures: l,
+        mem: none(usize),
+        panics: Panics_NoPanics,
+        purity: PURITY_NONE,
+        complexity: BigO_NoBigO,
+        is_test: false,
+        test_name: none(usize),
+        test_domains: l,
+        verify: 0,
+        implements: none(Implements),
+        examples: l,
+        decreases: none(usize),
+    };
+}
+
+/// Release every arena.
+pub fn release_ast(a: mref(Ast)) {
+    vec::release(addrm(a.types));
+    vec::release(addrm(a.cexprs));
+    vec::release(addrm(a.exprs));
+    vec::release(addrm(a.inits));
+    vec::release(addrm(a.stmts));
+    vec::release(addrm(a.blocks));
+    vec::release(addrm(a.decs));
+    vec::release(addrm(a.pats));
+    vec::release(addrm(a.arms));
+    vec::release(addrm(a.cases));
+    vec::release(addrm(a.items));
+    vec::release(addrm(a.params));
+    vec::release(addrm(a.tparams));
+    vec::release(addrm(a.doms));
+    vec::release(addrm(a.fns));
+    vec::release(addrm(a.protos));
+    vec::release(addrm(a.structs));
+    vec::release(addrm(a.fields));
+    vec::release(addrm(a.enums));
+    vec::release(addrm(a.variants));
+    vec::release(addrm(a.consts));
+    vec::release(addrm(a.opaques));
+    vec::release(addrm(a.externs));
+    vec::release(addrm(a.uses));
+    vec::release(addrm(a.headers));
+    vec::release(addrm(a.mods));
+    vec::release(addrm(a.impls));
+    vec::release(addrm(a.traits));
+    vec::release(addrm(a.aliases));
+    vec::release(addrm(a.spans));
+    vec::release(addrm(a.lists));
+}
+
+/// Entry `i` of the list `l`.
+pub fn list_at(a: ref(Ast), l: List, i: usize) -> usize {
+    return vec::get(addr(a.lists), l.off + i);
+}

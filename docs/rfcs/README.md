@@ -50,3 +50,4 @@ An accepted RFC is a decision, not a promise of a date.
 | [0031](0031-stability.md) | The fastC 2.0 stability promise (#244) | draft |
 | [0032](0032-factory-telemetry.md) | Local work-order telemetry (#265) | draft |
 | [0033](0033-checked-unsigned.md) | Unsigned arithmetic is checked: overflow is an obligation and a trap; `@overflow(wrap)` and `math::*_wrap_*` (#403) | accepted for 1.6 |
+| [0034](0034-self-hosting.md) | Self-hosting: the fastC compiler in fastC, staged bootstrap to a C fixpoint, port order, and a dogfooding report; the front end (lexer, parser, pretty-printer) in `selfhost/`, differential-tested (#233) | draft |

@@ -1,0 +1,4 @@
+[package]
+name = "fastc_selfhost"
+version = "0.1.0"
+type = "binary"
