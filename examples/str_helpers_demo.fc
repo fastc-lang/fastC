@@ -43,6 +43,9 @@ fn main() -> i32 {
     dispose(addrm(empty));
     dispose(addrm(longer));
 
+    if (n != 11) {
+        return 1;
+    }
     let total: i32 = n;
     if (starts_hello) { total = (total + 10); }
     if (!starts_world) { total = (total + 20); }

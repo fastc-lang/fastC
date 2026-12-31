@@ -79,6 +79,10 @@ fn main() -> i32 {
     //   !still -> +20              20  (deleted key no longer present)
     //   missing == 0 -> +30        30  (none returned)
     //                              = 129
+    // Check the full values before dividing away the low digits.
+    if ((n != 10) || (v_3 != 300) || (v_7 != 700) || (prev != 500)) {
+        return 1;
+    }
     let total: i32 = (n + (v_3 / 100));
     total = (total + (v_7 / 100));
     total = (total + (prev / 100));

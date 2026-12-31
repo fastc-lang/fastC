@@ -70,6 +70,9 @@ fn main() -> i32 {
     // + (empty_after_clear ? 5 : 0)= 5    (clear cleared)
     // + n_after_clear              = 0    (len after clear)
     // = 76
+    if ((a != 30) || (b != 20) || (c != 10) || (d != 0) || (n_after_clear != 0)) {
+        return 1;
+    }
     let total: i32 = (((a + b) + c) + d);
     if (empty_after) { total = (total + 1); }
     if (has_11) { total = (total + 10); }

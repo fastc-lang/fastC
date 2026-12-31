@@ -63,6 +63,9 @@ fn main() -> i32 {
     // of the map. `dispose` on them again would be a double-free, so
     // we don't — same ownership rule as Rust's HashMap<String, V>.
 
+    if ((v_alpha != 11) || (v_beta != 22) || (v_gamma != 33)) {
+        return 1;
+    }
     let total: i32 = ((v_alpha + v_beta) + v_gamma);   // 66
     if (v_missing == 0) { total = (total + 10); }
     if (has_alpha) { total = (total + 20); }
