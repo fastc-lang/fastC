@@ -20,11 +20,17 @@ fn classify_number(n: i32) -> i32 {
     }
 }
 
-// Demonstrates while loop
+// Demonstrates while loop. 65535 is the largest n whose sum fits i32.
+@requires(n <= 65535)
 fn sum_to_n(n: i32) -> i32 {
     let sum: i32 = 0;
     let i: i32 = 1;
+    @invariant(i >= 1)
+    @invariant(sum >= 0)
     while (i <= n) {
+        if (sum > (2147483647 - i)) {
+            return -1;
+        }
         sum = (sum + i);
         i = (i + 1);
     }
@@ -32,9 +38,13 @@ fn sum_to_n(n: i32) -> i32 {
 }
 
 // Demonstrates for loop
+@requires(n <= 65535)
 fn sum_with_for(n: i32) -> i32 {
     let sum: i32 = 0;
     for (let i: i32 = 1; (i <= n); i = (i + 1)) {
+        if ((i < 1) || (sum < 0) || (sum > (2147483647 - i))) {
+            return -1;
+        }
         sum = (sum + i);
     }
     return sum;
@@ -86,7 +96,9 @@ fn main() -> i32 {
     discard(negative);
     discard(zero);
     discard(positive);
-    discard(sum2);
+    if (sum1 != sum2) {
+        return 1;
+    }
     discard(weekend);
     discard(weekday);
     discard(valid);

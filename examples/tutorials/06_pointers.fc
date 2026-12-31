@@ -22,9 +22,13 @@ fn set_value(p: mref(i32), value: i32) -> void {
     deref(p) = value;
 }
 
-// Increment through mutable reference
-fn increment(p: mref(i32)) -> void {
+// Return false without changing the value if the result would overflow.
+fn increment(p: mref(i32)) -> bool {
+    if (deref(p) == 2147483647) {
+        return false;
+    }
     deref(p) = (deref(p) + 1);
+    return true;
 }
 
 // Swap two values using mutable references
@@ -48,11 +52,17 @@ fn write_raw(p: rawm(i32), value: i32) -> void {
 }
 
 // Pass-by-reference pattern: modify caller's variable
-fn double_in_place(x: mref(i32)) -> void {
+fn double_in_place(x: mref(i32)) -> bool {
+    if ((deref(x) < -1073741824) || (deref(x) > 1073741823)) {
+        return false;
+    }
     deref(x) = (deref(x) * 2);
+    return true;
 }
 
 // Multiple out parameters via mutable references
+@requires(b != 0)
+@requires((a != -2147483648) || (b != -1))
 fn divide_with_remainder(a: i32, b: i32, quotient: mref(i32), remainder: mref(i32)) -> void {
     deref(quotient) = (a / b);
     deref(remainder) = (a % b);
@@ -66,9 +76,16 @@ fn main() -> i32 {
 
     // addrm(x) gives a mutable reference to a local
     let y: i32 = 5;
-    increment(addrm(y));        // y is now 6
-    double_in_place(addrm(y));  // y is now 12
-    discard(y);
+    if (!increment(addrm(y)) || (y != 6)) {
+        return 1;
+    }
+    if (!double_in_place(addrm(y)) || (y != 12)) {
+        return 1;
+    }
+    let limit: i32 = 2147483647;
+    if (increment(addrm(limit)) || double_in_place(addrm(limit)) || (limit != 2147483647)) {
+        return 1;
+    }
 
     return val;
 }

@@ -8,22 +8,24 @@
 // - slice(T): view into an array (pointer + length); `s.len` is its length
 // - at(container, index): access element with bounds check
 //
-// Note: there are no array literals; an arr(T, N) is a parameter, a struct
-// field or a value received from elsewhere. Integer literals are i32, so a
+// An arr(T, N) can be a parameter or a struct field. Integer literals are i32, so a
 // usize index is written cast(usize, 0). bytes("...") gives a slice(u8),
 // and Vec[T] is the growable array.
 
 // Access array element (bounds-checked)
+@requires(index < cast(usize, 5))
 fn get_element(data: arr(i32, 5), index: usize) -> i32 {
     return at(data, index);
 }
 
 // Access slice element (bounds-checked)
+@requires(index < s.len)
 fn get_from_slice(s: slice(i32), index: usize) -> i32 {
     return at(s, index);
 }
 
 // Access a byte slice element (bounds-checked)
+@requires(index < s.len)
 fn get_from_slice_u8(s: slice(u8), index: usize) -> u8 {
     return at(s, index);
 }
@@ -37,9 +39,13 @@ fn get_or_zero(s: slice(i32), index: usize) -> i32 {
     return 0;
 }
 
-// Add two slice elements at given indices
-fn add_elements(s: slice(i32), i: usize, j: usize) -> i32 {
-    return (at(s, i) + at(s, j));
+// Widen each element before adding so any two i32s fit.
+@requires(i < s.len)
+@requires(j < s.len)
+fn add_elements(s: slice(i32), i: usize, j: usize) -> i64 {
+    let left: i32 = at(s, i);
+    let right: i32 = at(s, j);
+    return (cast(i64, left) + cast(i64, right));
 }
 
 // Check if index is within a bound (using i32 for demonstration)
