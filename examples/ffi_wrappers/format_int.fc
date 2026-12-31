@@ -52,7 +52,7 @@ fn zeroed(n: usize) -> Vec[u8] {
 fn show(buf: ref(Vec[u8]), n: usize) -> void {
     io::put_char(34);
     let i: usize = cast(usize, 0);
-    while (i < n) {
+    while ((i < n) && (i < deref(buf).len)) {
         io::put_char(cast(i32, vec::get(buf, i)));
         i = (i + cast(usize, 1));
     }
@@ -60,16 +60,28 @@ fn show(buf: ref(Vec[u8]), n: usize) -> void {
     io::put_char(10);
 }
 
+fn format_and_show(buf: mref(Vec[u8]), cap: usize, value: i32) -> bool {
+    if ((cap == cast(usize, 0)) || (cap > deref(buf).len)) {
+        return false;
+    }
+    let n: usize = tinyfmt::format_i32(buf, cap, value);
+    show(addr(deref(buf)), n);
+    return true;
+}
+
 fn main() -> i32 {
     let buf: Vec[u8] = zeroed(cast(usize, 16));
     defer {
         vec::release(addrm(buf));
     }
-    let n: usize = tinyfmt::format_i32(addrm(buf), cast(usize, 16), -2147483647);
-    show(addr(buf), n);
-    n = tinyfmt::format_i32(addrm(buf), cast(usize, 4), 123456);
-    show(addr(buf), n);
-    n = tinyfmt::format_i32(addrm(buf), cast(usize, 1), 7);
-    show(addr(buf), n);
+    if (!format_and_show(addrm(buf), cast(usize, 16), -2147483647)) {
+        return 1;
+    }
+    if (!format_and_show(addrm(buf), cast(usize, 4), 123456)) {
+        return 1;
+    }
+    if (!format_and_show(addrm(buf), cast(usize, 1), 7)) {
+        return 1;
+    }
     return 0;
 }
