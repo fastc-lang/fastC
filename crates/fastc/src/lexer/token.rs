@@ -24,7 +24,7 @@ impl<T> Spanned<T> {
 #[logos(skip r"[ \t\r\n\f]+")]
 pub enum Token {
     // Comments (captured for formatting)
-    #[regex(r"//[^\n]*", |lex| lex.slice().to_string())]
+    #[regex(r"//[^\n]*", |lex| lex.slice().to_string(), allow_greedy = true)]
     LineComment(String),
 
     #[regex(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/", |lex| lex.slice().to_string())]
