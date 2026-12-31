@@ -153,6 +153,7 @@ space at every optimisation level.
 use io::print_int;
 
 @requires(n <= 100000000)
+@requires(acc <= (cast(u64, 18446744073709551615) - (cast(u64, n) * cast(u64, 3))))
 fn count(n: u32, acc: u64) -> u64 {
     if (n == 0) {
         return acc;

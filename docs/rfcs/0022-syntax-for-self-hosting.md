@@ -42,6 +42,8 @@ fn count_words(line: slice(u8)) -> usize {
     let words: usize = 0;
     let in_word = false;
     let i: usize = 0;
+    @invariant(words <= i)
+    @invariant(i <= line.len)
     while i < line.len {
         let stop = is_stop(at(line, i));
         if !stop && !in_word {
@@ -57,7 +59,10 @@ fn main() -> i32 {
     let buf: arr(u8, 8) = ['a', 'b', ' ', 'c', ';', 0, 0, 0];
     let t = Token { kind: 1, start: 0 };
     let n = count_words(at(buf, 0..5));
-    return (cast(i32, n) - 2) + cast(i32, t.start);
+    if (n == 2) && (t.start == 0) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

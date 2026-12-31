@@ -40,7 +40,10 @@ fn main() -> i32 {
     let units = str16::unit_count(addr(s));
     str16::dispose(addrm(s));
     // "hé" is three bytes of UTF-8 and two code points.
-    return (cast(i32, units) - 3) + (cast(i32, code_points(bytes("hé"))) - 2);
+    if (units == 3) && (code_points(bytes("hé")) == 2) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

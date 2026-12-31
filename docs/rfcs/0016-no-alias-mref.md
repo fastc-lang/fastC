@@ -95,6 +95,9 @@ Each loan also remembers the **borrow** it comes from: an `addr` / `addrm` expre
 
    ```fastc
    fn bump(x: mref(i32)) -> void {
+       if (deref(x) == 2147483647) {
+           return;
+       }
        deref(x) = deref(x) + 1;
    }
 
@@ -103,7 +106,10 @@ Each loan also remembers the **borrow** it comes from: an `addr` / `addrm` expre
        let r: ref(i32) = addr(x);
        let seen: i32 = deref(r);   // last use of `r`
        bump(addrm(x));             // fine: `r` is no longer used
-       return x + seen;
+       if ((x == 2) && (seen == 1)) {
+           return 0;
+       }
+       return 1;
    }
    ```
 
