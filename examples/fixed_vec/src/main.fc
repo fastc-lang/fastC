@@ -1,0 +1,165 @@
+const CAP: usize = 4;
+
+struct FixedVec4 {
+    slots: arr(i32, 4),
+    used: usize,
+}
+
+@noalloc
+fn empty_vec() -> FixedVec4 {
+    let zeros: arr(i32, 4) = [0, 0, 0, 0];
+    return FixedVec4 { slots: zeros, used: 0 };
+}
+
+// Fields are public. Treat an invalid count as empty.
+@noalloc
+@ensures((deref(v).used > CAP) || (result == deref(v).used))
+@ensures((deref(v).used <= CAP) || (result == 0))
+@ensures(result <= CAP)
+fn length(v: ref(FixedVec4)) -> usize {
+    if deref(v).used > CAP {
+        return 0;
+    }
+    return deref(v).used;
+}
+
+@noalloc
+@ensures(result == ((deref(v).used == 0) || (deref(v).used > CAP)))
+fn is_empty(v: ref(FixedVec4)) -> bool {
+    return length(v) == 0;
+}
+
+@noalloc
+@ensures(result == (deref(v).used == CAP))
+fn is_full(v: ref(FixedVec4)) -> bool {
+    return length(v) == CAP;
+}
+
+@noalloc
+@ensures(is_some(result) == ((i < deref(v).used) && (deref(v).used <= CAP)))
+fn get(v: ref(FixedVec4), i: usize) -> opt(i32) {
+    if i >= length(v) {
+        return none(i32);
+    }
+    return some(at(deref(v).slots, i));
+}
+
+@noalloc
+@ensures(deref(v).used <= CAP)
+@ensures(result || (deref(v).used == CAP))
+@ensures(!result || (deref(v).used > 0))
+fn push(v: mref(FixedVec4), value: i32) -> bool {
+    let n = length(addr(deref(v)));
+    if n == CAP {
+        return false;
+    }
+    at(deref(v).slots, n) = value;
+    deref(v).used = n + 1;
+    return true;
+}
+
+@noalloc
+@ensures(deref(v).used < CAP)
+@ensures(is_some(result) || (deref(v).used == 0))
+fn pop(v: mref(FixedVec4)) -> opt(i32) {
+    let n = length(addr(deref(v)));
+    if n == 0 {
+        deref(v).used = 0;
+        return none(i32);
+    }
+    let last = n - 1;
+    deref(v).used = last;
+    return some(at(deref(v).slots, last));
+}
+
+test "empty reads and pops fail without consuming a slot" {
+    let v = empty_vec();
+    let empty = is_empty(addr(v));
+    let full = is_full(addr(v));
+    @assert(empty && !full);
+    let first = get(addr(v), 0);
+    @assert(!is_some(first));
+    let missing = pop(addrm(v));
+    @assert(!is_some(missing));
+    let before = length(addr(v));
+    @assert(before == 0);
+    let pushed = push(addrm(v), 0);
+    @assert(pushed);
+    let after = length(addr(v));
+    @assert(after == 1);
+    let zero = unwrap_or(get(addr(v), 0), -1);
+    let past = get(addr(v), 1);
+    @assert(zero == 0);
+    @assert(!is_some(past));
+}
+
+test "a full vector rejects the fifth push and preserves every element" {
+    let v = empty_vec();
+    let a = push(addrm(v), -5);
+    let b = push(addrm(v), 20);
+    let c = push(addrm(v), 30);
+    let d = push(addrm(v), 40);
+    @assert((a && b) && (c && d));
+    let full = is_full(addr(v));
+    @assert(full);
+    let extra = push(addrm(v), 99);
+    @assert(!extra);
+    let n = length(addr(v));
+    @assert(n == CAP);
+    let first = unwrap_or(get(addr(v), 0), 0);
+    let second = unwrap_or(get(addr(v), 1), 0);
+    let third = unwrap_or(get(addr(v), 2), 0);
+    let fourth = unwrap_or(get(addr(v), 3), 0);
+    let past = get(addr(v), CAP);
+    @assert(first == -5);
+    @assert(second == 20);
+    @assert(third == 30);
+    @assert(fourth == 40);
+    @assert(!is_some(past));
+}
+
+test "pop hides the removed slot and push reuses it" {
+    let v = empty_vec();
+    discard(push(addrm(v), 7));
+    discard(push(addrm(v), 8));
+    let top = unwrap_or(pop(addrm(v)), 0);
+    @assert(top == 8);
+    let n = length(addr(v));
+    @assert(n == 1);
+    let removed = get(addr(v), 1);
+    @assert(!is_some(removed));
+    discard(push(addrm(v), 9));
+    let next = unwrap_or(pop(addrm(v)), 0);
+    let bottom = unwrap_or(pop(addrm(v)), 0);
+    @assert(next == 9);
+    @assert(bottom == 7);
+    let empty = is_empty(addr(v));
+    @assert(empty);
+}
+
+test "an invalid public count exposes no slots" {
+    let v = empty_vec();
+    v.used = 5;
+    let empty = is_empty(addr(v));
+    @assert(empty);
+    let hidden = get(addr(v), 0);
+    @assert(!is_some(hidden));
+    let pushed = push(addrm(v), 12);
+    @assert(pushed);
+    let n = length(addr(v));
+    @assert(n == 1);
+    let first = unwrap_or(get(addr(v), 0), 0);
+    @assert(first == 12);
+}
+
+@noalloc
+fn main() -> i32 {
+    let v = empty_vec();
+    if !push(addrm(v), 42) {
+        return 1;
+    }
+    if unwrap_or(pop(addrm(v)), 0) != 42 {
+        return 1;
+    }
+    return 0;
+}

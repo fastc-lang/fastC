@@ -30,6 +30,7 @@ examples/expr_interpreter.fc exit=0 stdout=36:5f1350577421b7a4
 examples/ffi_wrappers/file_io.fc exit=0 stdout=65:3fff7a04c2a09789
 examples/ffi_wrappers/parse_int.fc exit=0 stdout=195:0e1f7c50de5d92a1
 examples/ffi_wrappers/snprintf.fc exit=0 stdout=27:64d9e9072f03a924
+examples/fixed_vec/src/main.fc exit=0 stdout=0:cbf29ce484222325
 examples/fn_ptr.fc exit=50 stdout=0:cbf29ce484222325
 examples/fs_cap_demo.fc exit=0 stdout=22:b15f7f8d7306976a
 examples/generic_enums.fc exit=33 stdout=0:cbf29ce484222325
