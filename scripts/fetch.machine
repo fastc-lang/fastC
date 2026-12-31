@@ -1,0 +1,14 @@
+machine Fetch {
+    states { Idle, Pending, Closed }
+    events { Start, Done, Timeout, Close }
+    initial Idle;
+    on Idle + Start => Pending;
+    reject Idle + Done;
+    reject Idle + Timeout;
+    on Idle + Close => Closed;
+    reject Pending + Start;
+    on Pending + Done => Idle;
+    on Pending + Timeout => Idle;
+    on Pending + Close => Closed;
+    reject Closed + _;
+}
