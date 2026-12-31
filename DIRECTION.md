@@ -4,7 +4,9 @@ This document says what fastC is for, what it will not become, the principles th
 
 ## What fastC is
 
-**fastC is a systems language for verifiable AI-generated software.**
+**fastC is a systems language for verifiable AI-generated software: a language native to software factories.**
+
+A software factory, here, means many agents implementing specifications that people own, in parallel, with every part checked by the compiler before it is accepted.
 
 Most code is now written by AI agents and reviewed by people. Writing it has become cheap; trusting it has not. fastC is designed so that a person, or a machine, can check what generated code is allowed to do and whether it does what it claims, without having to trust the author.
 

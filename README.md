@@ -5,17 +5,39 @@
 [![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org/)
 [![Documentation](https://img.shields.io/badge/docs-online-green.svg)](https://docs.fastc-lang.com)
 
-**A systems language for verifiable AI-generated software.**
+**The language for software factories.**
 
-*Specify once. Generate freely. Verify independently.*
+*People own the specs. Agents build in parallel. The compiler checks every part.*
 
-fastC is a small C-like language for a world where most code is written by an AI agent and reviewed by a human. It compiles to readable C11. It refuses to run anything at build time. Capabilities (`fs.read`, `net.connect`, …) are typed function arguments — a function with no capability arguments structurally cannot do I/O. Pre- and postconditions on public APIs are compile-time obligations.
+<!-- 2.0 launch draft. Gates before this text goes live: #263 (fastc plan), #264 (provenance), #232 (parallel agents, policy-enforced gate), #231 (incremental at scale), #50 (V3 default), #234 (verified-compiler wording must match what is proven on launch day). See the PR description. -->
+
+fastC is a small C-like systems language for software that many AI agents build against specifications people own. A person writes and signs the spec; agents implement it in parallel, each in its own fork; the compiler checks every function against its spec before it merges, and records what it proved, what it assumed and who approved the spec. The same promise as always: *specify once, generate freely, verify independently.*
+
+It compiles to readable C11 and refuses to run anything at build time. Capabilities (`fs.read`, `net.connect`, …) are typed function arguments, so a function with no capability arguments structurally cannot do I/O. Pre- and postconditions on public APIs are compile-time obligations. The goal for 2.0 is a compiler that is itself proven correct, down to machine code through the CakeML/Pancake backend ([#234](https://github.com/fastc-lang/fastC/issues/234)); that is a goal in progress, and fastC does not call its compiler verified until the end-to-end theorem is checked.
 
 If the documentation site is unreachable, read the [guides and reference in this repository](documentation/docs/).
 
 ![demo](assets/demo.gif)
 
 ## Why fastC
+
+A software factory needs work orders people own, interchangeable workers, independent stations, parallel lines, quality control the workers can't sign off themselves, and paperwork for every part. In fastC those are part of the language and toolchain:
+
+| A factory needs | fastC provides | Status |
+|---|---|---|
+| Work orders people own | Spec files with `@implements`; `specs.lock` gate with signed approvals; `fastc plan` turns approved specs into claimable work orders | 1.4, 1.5; `fastc plan` planned 1.7 ([#263](https://github.com/fastc-lang/fastC/issues/263)) |
+| Interchangeable workers | Any agent via MCP and the Agent Skill; `fastc guide` and `fastc verify`; the compiler, not the model, is the judge | 1.1; `guide`/`verify` 1.6 (unreleased) |
+| Independent stations | Contracts at function boundaries and modular verification | 1.3 |
+| Parallel lines | agentvfs forks or git worktrees, a shared proof cache, grite claims, a merge gate that re-runs V3 and `fastc spec check --since` | 1.6 (unreleased); policy-enforced gate planned 2.0 ([#232](https://github.com/fastc-lang/fastC/issues/232)) |
+| Quality control | Spec gate, misleading-contract lints, `fastc mutate`, an adversarial corpus of gate-bypass attempts | 1.2 to 1.5; cheat rates planned 1.8 ([#188](https://github.com/fastc-lang/fastC/issues/188)) |
+| Paperwork for every part | Verdicts, SBOM, capability baseline; assumptions ledger and proof bundles; certificates; provenance per function | 1.0 to 1.4; ledger and bundles planned 1.6, certificates 1.7, provenance 1.8 ([#264](https://github.com/fastc-lang/fastC/issues/264)) |
+| A line you can trust | A verified compiler, proven to machine code through CakeML/Pancake | goal for 2.0 ([#234](https://github.com/fastc-lang/fastC/issues/234)); nothing proven yet |
+| Line speed | Proof cache; incremental builds at scale | 1.1; at scale planned 2.0 ([#231](https://github.com/fastc-lang/fastC/issues/231)) |
+| Worker safety | Capabilities, no build-time code, escape analysis and move semantics | 1.0, 1.5 |
+
+The details, and what the factory does not promise, are in [Software factories](https://docs.fastc-lang.com/why/software-factories/).
+
+Compared with the languages agents already write:
 
 | | C | Rust | Zig | Go | **fastC** |
 |---|---|---|---|---|---|
