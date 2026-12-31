@@ -398,7 +398,10 @@ pub fn abs_i32(x: i32) -> i32 {
 }
 
 fn main() -> i32 {
-    return (abs_i32(-3) - 3);
+    if (abs_i32(-3) == 3) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

@@ -80,7 +80,10 @@ mod args {
 
 fn main() -> i32 {
     let a: Args = args::parse(1, false);
-    return (a.argc - 1);
+    if ((a.argc == 1) && !a.verbose) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

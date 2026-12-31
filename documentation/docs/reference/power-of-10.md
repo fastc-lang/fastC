@@ -150,7 +150,10 @@ fn process_with_limit() -> i32 {
 }
 
 fn main() -> i32 {
-    return (process_with_limit() - 1000);
+    if (process_with_limit() == 1000) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -486,6 +489,8 @@ fn step_towards(current: i32, target: i32) -> i32 {
     return altitude;
 }
 
+@requires((current_alt >= MIN_ALTITUDE) && (current_alt <= MAX_ALTITUDE))
+@requires((target_alt >= MIN_ALTITUDE) && (target_alt <= MAX_ALTITUDE))
 fn descent_rate(current_alt: i32, target_alt: i32, time_remaining: i32) -> opt(i32) {
     if (time_remaining <= 0) {
         return none(i32);
@@ -495,8 +500,9 @@ fn descent_rate(current_alt: i32, target_alt: i32, time_remaining: i32) -> opt(i
 
 fn main() -> i32 {
     if let some(rate) = descent_rate(30000, 10000, 20) {
-        discard(rate);
-        return (step_towards(30000, 29950) - 29950);
+        if ((rate == 1000) && (step_towards(30000, 29950) == 29950)) {
+            return 0;
+        }
     }
     return 1;
 }

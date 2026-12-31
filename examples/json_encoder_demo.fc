@@ -37,18 +37,24 @@ fn main() -> i32 {
     str_value(addrm(b), cstr("b"));
     arr_end(addrm(b));
     obj_end(addrm(b));
-
     write_line(addr(b.out));
-
-    let n: i32 = cast(i32, byte_count(addr(b.out)));
+    let n: usize = byte_count(addr(b.out));
+    if (n == cast(usize, 0)) {
+        release_builder(addrm(b));
+        return 0;
+    }
     let first: i32 = cast(i32, byte_at(addr(b.out), cast(usize, 0)));
-    let last: i32 = cast(i32, byte_at(addr(b.out), cast(usize, (n - 1))));
-
+    let last: i32 = cast(i32, byte_at(addr(b.out), (n - cast(usize, 1))));
     release_builder(addrm(b));
-
     let total: i32 = 0;
-    if (first == 123) { total = (total + 1); }    // '{'
-    if (last == 125) { total = (total + 2); }     // '}'
-    if (n > 50) { total = (total + 4); }
+    if (first == 123) {
+        total = (total + 1); // '{'
+    }
+    if (last == 125) {
+        total = (total + 2); // '}'
+    }
+    if (n > cast(usize, 50)) {
+        total = (total + 4);
+    }
     return total;
 }

@@ -362,7 +362,10 @@ fn main() -> i32 {
     vec::push(addrm(nodes), Expr_Add(cast(usize, 0), cast(usize, 1)));
     let v: i64 = eval(addr(nodes), cast(usize, 2), 0);
     vec::release(addrm(nodes));
-    return cast(i32, v - cast(i64, 42));
+    if (v == cast(i64, 42)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -487,7 +490,10 @@ fn width(s: Shape) -> i32 {
 }
 
 fn main() -> i32 {
-    return width(Shape_Rect(4, 2)) - 4;
+    if (width(Shape_Rect(4, 2)) == 4) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -629,7 +635,10 @@ fn count(e: Event) -> i32 {
 }
 
 fn main() -> i32 {
-    return count(Event_Added(4)) - 4;
+    if (count(Event_Added(4)) == 4) {
+        return 0;
+    }
+    return 1;
 }
 ```
 

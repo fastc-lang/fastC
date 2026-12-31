@@ -501,7 +501,10 @@ fn magnitude(x: i32) -> i32 {
 }
 
 fn main() -> i32 {
-    return (magnitude(-3) - 3);
+    if (magnitude(-3) == 3) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
