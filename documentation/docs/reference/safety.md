@@ -65,9 +65,11 @@ unsafe fn read_raw(p: raw(i32)) -> i32 {
     return deref(p);  // allowed: inside an unsafe fn
 }
 
-fn read_twice(p: raw(i32)) -> i32 {
+fn read_twice(p: raw(i32)) -> bool {
     unsafe {
-        return (read_raw(p) + deref(p));
+        let first: i32 = read_raw(p);
+        let second: i32 = deref(p);
+        return ((first == 21) && (second == first));
     }
 }
 
@@ -77,7 +79,10 @@ fn main() -> i32 {
     unsafe {
         p = cast(raw(i32), addr(x));
     }
-    return (read_twice(p) - 42);
+    if (read_twice(p)) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
@@ -253,7 +258,10 @@ fn larger(p: ref(Pair)) -> ref(i32) {
 
 fn main() -> i32 {
     let p: Pair = Pair { a: 3, b: 5 };
-    return (deref(larger(addr(p))) - 5);
+    if (deref(larger(addr(p))) == 5) {
+        return 0;
+    }
+    return 1;
 }
 ```
 
