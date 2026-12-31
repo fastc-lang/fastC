@@ -30,7 +30,7 @@ Since 1.6 (#183), the manifest opens with an **Assumptions** section, before any
 For every function in the file, sorted by name:
 
 - its **signature**, as canonical source;
-- the **capabilities** it takes (`ref(Cap*)` parameters), so you can see at a glance which functions can touch files, the network, the clock or randomness;
+- the **capabilities** it takes (`ref(Cap*)` parameters), plus `caps::init` when `main` calls it to obtain the capability bundle;
 - its **`@requires` and `@ensures`**, as canonical source, each with its obligation ID, status (`proven`, `runtime`, `unknown`, `disproved`) and, when proven, the tier;
 - the **call-site obligations** in its body: other functions' `@requires`, as this function's calls must satisfy them;
 - the obligations **in its body**: each `@assert`, each loop `@invariant` (on entry and preserved) and each value flowing into a refined type, with ID and status;
@@ -40,6 +40,10 @@ For every function in the file, sorted by name:
 - since 1.5, its **Examples**: each `@example` with its status (`entailed`, `underdetermined` with the alternative result, `contradicted`, `violates_requires`, `malformed`, `unknown`).
 
 ## Spec strength
+
+The **Specs** section labels a predicate definition as `pred`. Only `spec fn` declarations list implementations.
+
+In the strength line, `2 entry checks (callers proven)` means both `@requires` checks stay in place and every direct program call proved both preconditions. Review lists removed checks separately. The JSON `strength.runtime` count retains both subsets, identified by `entry_checks_proven` and `entry_checks_removed`. These counts describe the review run; builds that expose a C header keep entry checks for external callers.
 
 *Since 1.4.* Each function has a **Spec strength** line: how its own obligations and call sites ended (proven, runtime, unknown, disproved), the last [`fastc mutate`](mutate.md) result on exactly this source ("mutation: 7 killed, 8 survived", or "not run on this source"), the [misleading-contract lints](../language/contracts.md#contracts-that-mislead) on it, and the outputs no `@ensures` mentions:
 
