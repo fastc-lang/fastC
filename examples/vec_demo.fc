@@ -29,12 +29,22 @@ fn main() -> i32 {
     // second realloc up to 8. The pushed value lands at index 5.
     push(addrm(v), 6);
 
-    // Sum every slot.
+    // Check each element before adding it. The partial sum is at most 21.
     let total: i32 = 0;
     let i: usize = cast(usize, 0);
     let n: usize = len(addr(v));
+    if (n != cast(usize, 6)) {
+        release(addrm(v));
+        return 1;
+    }
+    @invariant((total >= 0) && (total <= 21))
     while (i < n) {
-        total = (total + get(addr(v), i));
+        let item: i32 = get(addr(v), i);
+        if ((item != (cast(i32, i) + 1)) || (total > (21 - item))) {
+            release(addrm(v));
+            return 1;
+        }
+        total = (total + item);
         i = (i + cast(usize, 1));
     }
 

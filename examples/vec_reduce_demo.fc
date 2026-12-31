@@ -12,10 +12,12 @@ use vec::push;
 use vec::reduce;
 use vec::release;
 
+@requires(((cast(i64, acc) + cast(i64, x)) >= -2147483648) && ((cast(i64, acc) + cast(i64, x)) <= 2147483647))
 fn add(acc: i32, x: i32) -> i32 {
     return (acc + x);
 }
 
+@requires(((cast(i64, acc) * cast(i64, x)) >= -2147483648) && ((cast(i64, acc) * cast(i64, x)) <= 2147483647))
 fn mul(acc: i32, x: i32) -> i32 {
     return (acc * x);
 }
@@ -35,6 +37,9 @@ fn main() -> i32 {
 
     release(addrm(v));
 
-    // 15 + 120 = 135
+    // Check both folds independently: two wrong answers could sum to 135.
+    if ((sum != 15) || (product != 120)) {
+        return 1;
+    }
     return (sum + product);
 }

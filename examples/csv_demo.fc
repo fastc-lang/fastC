@@ -5,6 +5,15 @@
 // quotes a field only when it has to, so reading its output gives back
 // the same fields. Errors carry the line and column.
 
+// The writer requires at least one field, even for an empty line.
+fn write_row(out: mref(Str), fields: ref(Vec[Str])) -> bool {
+    if (deref(fields).len == cast(usize, 0)) {
+        return false;
+    }
+    csv::write_record(out, fields, cast(u8, 59));
+    return true;
+}
+
 // Read a small table and write it back out with `;` as the delimiter.
 fn main() -> i32 {
     let text: Str = str::from_cstr(
@@ -17,11 +26,18 @@ fn main() -> i32 {
     while (going) {
         if let some(next) = csv::next_record(addrm(r)) {
             if let ok(rec) = next {
-                csv::write_record(addrm(out), addr(rec), cast(u8, 59));
+                if (rows == 2147483647) {
+                    io::eprintln(cstr("too many CSV records"));
+                    going = false;
+                } else if (write_row(addrm(out), addr(rec))) {
+                    rows = (rows + 1);
+                } else {
+                    io::eprintln(cstr("record has no fields"));
+                    going = false;
+                }
                 csv::release_record(addrm(rec));
-                rows = (rows + 1);
-            } else err(e) {
-                io::eprintln(csv::error_message(e.kind));
+            } else err(read_error) {
+                io::eprintln(csv::error_message(read_error.kind));
                 going = false;
             }
         } else {
@@ -44,5 +60,8 @@ fn main() -> i32 {
     str::dispose(addrm(out));
     csv::release_reader(addrm(r));
     str::dispose(addrm(text));
-    return 0;
+    if (rows == 4) {
+        return 0;
+    }
+    return 1;
 }

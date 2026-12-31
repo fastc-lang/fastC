@@ -76,8 +76,10 @@ fn main() -> i32 {
     // Pass structs to functions
     let result: i32 = take_point(p1);
 
-    let sum: i32 = (p2.x + p2.y);  // field access
-    discard(sum);
+    // Access both fields and check that the constructor kept their order.
+    if ((p2.x != 10) || (p2.y != 20)) {
+        return 1;
+    }
     discard(rect);
     discard(color);
 
