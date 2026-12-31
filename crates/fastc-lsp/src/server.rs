@@ -880,9 +880,6 @@ impl LanguageServer for FastcLanguageServer {
                         },
                     ),
                 ),
-                // Workspace-wide symbol rename. Walks the resolver's
-                // symbol table to find every reference.
-                rename_provider: Some(OneOf::Left(true)),
                 ..Default::default()
             },
             server_info: Some(ServerInfo {
