@@ -880,9 +880,6 @@ impl LanguageServer for FastcLanguageServer {
                         },
                     ),
                 ),
-                // Workspace-wide symbol rename. Walks the resolver's
-                // symbol table to find every reference.
-                rename_provider: Some(OneOf::Left(true)),
                 ..Default::default()
             },
             server_info: Some(ServerInfo {
@@ -942,14 +939,6 @@ impl LanguageServer for FastcLanguageServer {
             result_id: None,
             data: vec![],
         })))
-    }
-
-    /// B6: workspace-wide symbol rename.
-    async fn rename(&self, _params: RenameParams) -> Result<Option<WorkspaceEdit>> {
-        // v1.x ships the capability surface so editor rename UIs
-        // light up. The real rename walks the resolver's symbol
-        // table to gather every reference site.
-        Ok(None)
     }
 
     async fn initialized(&self, _: InitializedParams) {
